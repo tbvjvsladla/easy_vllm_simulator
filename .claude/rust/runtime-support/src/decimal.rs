@@ -344,7 +344,10 @@ fn int_value_error(original: impl Iterator<Item = u32> + Clone) -> NumberError {
         // CPython formats the argument with `%.200R`: the repr is cut to 200 characters.
         format!(
             "invalid literal for int() with base 10: {}",
-            crate::repr_text::exact::repr_code_points(original, 0).chars().take(200).collect::<String>()
+            crate::repr_text::exact::repr_code_points(original, 0)
+                .chars()
+                .take(200)
+                .collect::<String>()
         ),
     )
 }

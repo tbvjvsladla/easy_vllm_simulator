@@ -33,7 +33,12 @@ fn ascii(value: &Record) -> String {
     value.encode(Format::Ascii).unwrap().to_utf8().unwrap()
 }
 
-fn comparison_schedule(keys: &[Record]) -> (Vec<(usize, usize)>, Result<Vec<usize>, sweep_stop::error::Failure>) {
+fn comparison_schedule(
+    keys: &[Record],
+) -> (
+    Vec<(usize, usize)>,
+    Result<Vec<usize>, sweep_stop::error::Failure>,
+) {
     let pairs = RefCell::new(Vec::new());
     let outcome = sort_indices(keys.len(), &|a, b| {
         pairs.borrow_mut().push((a, b));

@@ -290,7 +290,8 @@ fn write_text(io: &mut Streams<'_>, out: &WireText, profile: &TextProfile) -> Re
     if io.stdout_is_absent() {
         return Err(Stop::Absent);
     }
-    let bytes = encode_profiled(out, profile.stdout, profile.stdout_errors).map_err(Stop::Encode)?;
+    let bytes =
+        encode_profiled(out, profile.stdout, profile.stdout_errors).map_err(Stop::Encode)?;
     io.write_encoded(&bytes).map_err(Stop::Write)
 }
 
@@ -646,7 +647,12 @@ fn write_newline(
     }
 }
 
-fn run_caps(owner: &[u8], schema: &LegacyContractText, profile: &TextProfile, io: &mut Streams<'_>) -> i32 {
+fn run_caps(
+    owner: &[u8],
+    schema: &LegacyContractText,
+    profile: &TextProfile,
+    io: &mut Streams<'_>,
+) -> i32 {
     let document = match budget::caps_document(schema) {
         Ok(document) => document,
         Err(Failure::Raised(raised)) => return die(io, owner, profile, vec![], &raised),
@@ -679,7 +685,9 @@ fn run_declare(
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let source = matches.value(arg::SOURCE).map_or_else(WireText::default, text);
+    let source = matches
+        .value(arg::SOURCE)
+        .map_or_else(WireText::default, text);
     let declared = match budget::declare_native(
         matches.int(arg::MAX_TURNS),
         matches.int(arg::TIMEOUT_SECONDS),
@@ -731,7 +739,8 @@ fn run_self_test(
             .map(|name| pyprofile::fs_decode(name))
             .collect()
     });
-    let mut emit = |line: &LegacyContractText, _site: PrintSite| print_line(io, &line.into(), profile);
+    let mut emit =
+        |line: &LegacyContractText, _site: PrintSite| print_line(io, &line.into(), profile);
     match budget::self_test(schema, names.as_deref(), &mut emit) {
         Ok(status) => status,
         Err(SelfTestStop::Raised(raised)) => {

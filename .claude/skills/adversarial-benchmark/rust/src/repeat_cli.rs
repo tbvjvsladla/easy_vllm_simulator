@@ -9,8 +9,6 @@
 //! Exit status: 0 success, 2 for a refusal (`RepeatAxisError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (reported as a traceback marker and the final `Class: message` line).
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{
     self, repeat_axis_args as arg, Matches, Outcome, Spec, REPEAT_AXIS,
     REPEAT_AXIS_AGGREGATE_LEVEL, REPEAT_AXIS_RECORD_RUN, REPEAT_AXIS_RESOLVE,
@@ -24,7 +22,9 @@ use crate::repeat_fs::{aggregate_level, record_run_from_cli, AggregateRequest, R
 use crate::repeat_owner::{resolve_repeats, ConfiguredCampaignOwner, RepoRoot, ResolveRequest};
 use crate::repeat_selftest::run_self_test;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 
 /// What a run of the program is configured with besides its arguments.
@@ -143,7 +143,8 @@ fn error_text(message: &str) -> WireText {
 fn unrecognized_tail(message: &WireText) -> Option<WireText> {
     let prefix = points(UNRECOGNIZED);
     message
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .strip_prefix(prefix.as_slice())
         .map(|tail| WireText::from_code_points(tail.to_vec()))
 }
@@ -357,7 +358,8 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
             line.push_str("\u{1f}");
             let source: Vec<u32> = resolved
                 .source
-                .code_points().collect::<Vec<_>>()
+                .code_points()
+                .collect::<Vec<_>>()
                 .iter()
                 .map(|&point| if point == 0x1F { u32::from(' ') } else { point })
                 .collect();

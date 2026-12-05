@@ -909,8 +909,7 @@ mod r44_routes {
 
     /// Everything one session can be asked, rendered comparably (fixture roots spelled `@ROOT@`).
     fn observe(owner: &dyn CampaignOwner, repo: &Path, roots: &[String]) -> Vec<String> {
-        let repo =
-            os_text(std::os::unix::ffi::OsStrExt::as_bytes(repo.as_os_str()));
+        let repo = os_text(std::os::unix::ffi::OsStrExt::as_bytes(repo.as_os_str()));
         let mut seen = Vec::new();
         let hide = |text: String| {
             roots

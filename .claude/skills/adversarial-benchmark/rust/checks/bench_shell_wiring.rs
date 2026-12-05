@@ -87,7 +87,10 @@ fn every_shell_and_native_route_names_an_operation_and_every_operation_is_called
         .split('"')
         .filter(|token| token.starts_with("native-resource-"))
     {
-        assert!(known.contains(operation), "unknown native route: {operation}");
+        assert!(
+            known.contains(operation),
+            "unknown native route: {operation}"
+        );
         used.insert(operation.to_owned());
     }
     let unused: Vec<_> = known.difference(&used).collect();
@@ -109,7 +112,9 @@ fn each_caller_defines_the_directory_it_launches_from() {
             for launcher in CALLERS.into_iter().filter(|name| *name != caller) {
                 let launcher = source(launcher);
                 if let Some((before, _)) = launcher.split_once("source \"$SDIR/bench_serve.sh\"") {
-                    assert!(before.lines().any(|line| line.trim_start().starts_with("SDIR=")));
+                    assert!(before
+                        .lines()
+                        .any(|line| line.trim_start().starts_with("SDIR=")));
                 }
             }
             continue;

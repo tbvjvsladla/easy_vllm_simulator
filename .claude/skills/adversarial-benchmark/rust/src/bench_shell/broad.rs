@@ -120,7 +120,8 @@ pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
 fn split_commas(value: &WireText) -> Vec<WireText> {
     let comma = u32::from(',');
     value
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .split(|&point| point == comma)
         .map(|part| WireText::from_code_points(part.to_vec()))
         .collect()

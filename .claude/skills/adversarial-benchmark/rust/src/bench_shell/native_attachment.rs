@@ -1,7 +1,7 @@
 //! Reads a live Native attachment from the upstream serving owner.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::{Console, Context, Done, Stop};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::{json, serde_json::Value};
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};

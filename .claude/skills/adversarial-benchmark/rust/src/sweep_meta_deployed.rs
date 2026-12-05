@@ -7,10 +7,10 @@
 //! calls the launcher, a Python program that still assembles the index is hidden in the script, the launcher is
 //! gone, or the program behind it does not start.
 
-use crate::wire_text::WireText;
 use crate::assemble_sweep_meta::ENV_NAMES;
 use crate::captured_process::{captured_text, run_captured_in, Captured, ChildSettings};
 use crate::conformance::Raised;
+use crate::wire_text::WireText;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

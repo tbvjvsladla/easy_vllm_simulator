@@ -21,7 +21,6 @@
 //! arguments · L7 a full sweep's lite leg does not publish · L8 naming key cross-check · L9 measurement configuration
 //! table of the full report · L10 contract constants between the two skills.
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::bench_naming::{bench_filename, measurement_ts};
 use crate::bench_verify_support::{
     dict_of, float, get_eq, get_eq_text, int, is_none, py_lstrip, py_str, py_strip, st,
@@ -45,6 +44,7 @@ use crate::verify_fixture::{
     run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_str,
     write_text, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
 };
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 use std::ffi::OsString;
@@ -652,9 +652,7 @@ fn run_sandbox_cases(
     )?;
     let named_time = measurement_ts(&st(&report_text)).map_err(Raised::from_failure)?;
     let cond = match (&named_time, get(&raw, "measured_utc")?) {
-        (Some(left), Record::String(right)) => {
-            left.code_points().eq(right.code_points())
-        }
+        (Some(left), Record::String(right)) => left.code_points().eq(right.code_points()),
         (None, Record::Null) => true,
         _ => false,
     };

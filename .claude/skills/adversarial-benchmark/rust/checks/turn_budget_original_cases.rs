@@ -83,7 +83,8 @@ fn contract_fixes_codec_module_facts_and_route_events() {
     let root = base.join("repository");
     let schema = root.join(SCHEMA_REL);
     fs::create_dir_all(schema.parent().unwrap()).expect("schema directory");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../schemas/agent-control-request.schema.json");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../schemas/agent-control-request.schema.json");
     fs::copy(source, schema).expect("canonical budget schema");
     // R6: the help text through a codec that cannot spell it is the owner's UnicodeEncodeError with the argparse frames
     let help = run_cli(

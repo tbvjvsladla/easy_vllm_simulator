@@ -21,11 +21,15 @@ fn scripts_dir() -> PathBuf {
 /// Check that the deployed classifier can find its node-identity owner.
 fn installed_owners() -> Owners {
     let scripts = scripts_dir();
-    let owners = Owners::new(Some(os_text(
-        scripts.as_os_str().as_encoded_bytes(),
-    )));
-    assert!(owners.node_identity_resolver().expect("owner lookup").is_some(),
-        "NOT_RUN: no node identity owner for {}", scripts.display());
+    let owners = Owners::new(Some(os_text(scripts.as_os_str().as_encoded_bytes())));
+    assert!(
+        owners
+            .node_identity_resolver()
+            .expect("owner lookup")
+            .is_some(),
+        "NOT_RUN: no node identity owner for {}",
+        scripts.display()
+    );
     owners
 }
 

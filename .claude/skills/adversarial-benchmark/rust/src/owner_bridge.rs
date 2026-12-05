@@ -17,11 +17,11 @@
 //!
 //! Every call is a real call: results are never cached or shared between callers.
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;

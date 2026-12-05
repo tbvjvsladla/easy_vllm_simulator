@@ -491,10 +491,7 @@ fn scenarios(t: &mut Transcript) -> Run {
         r#"{"provenance": "measured", "queries_delta": 100, "hits_delta": 90, "requests_delta": 18, "hit_rate_run": 0.9, "junk": 1}"#,
     )?;
     let mut warnings = WireText::default();
-    let record = carried(prefix_cache_run(
-        Some(&wire_text(&observed)),
-        &mut warnings,
-    ))?;
+    let record = carried(prefix_cache_run(Some(&wire_text(&observed)), &mut warnings))?;
     t.check(
         "G27 measured 운반 · 키 닫힌 목록 · 높은 적중률 경고",
         equals_number(field(&record, "hit_rate_run"), 0.9)
@@ -504,10 +501,7 @@ fn scenarios(t: &mut Transcript) -> Run {
     );
     directory.write(&observed, r#"{"provenance": "unobserved", "reason": "x"}"#)?;
     let mut warnings = WireText::default();
-    let record = carried(prefix_cache_run(
-        Some(&wire_text(&observed)),
-        &mut warnings,
-    ))?;
+    let record = carried(prefix_cache_run(Some(&wire_text(&observed)), &mut warnings))?;
     t.check(
         "G28 unobserved 는 값 없이 사유째 운반",
         record.is_object() && record.members().len() == 2

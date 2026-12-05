@@ -15,7 +15,6 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::bench_preset::{
     campaign_pins, check_dataset_runtime, dataset_cross_problems, dataset_shape_problem,
     grep_yaml_int, load_bindings, load_preset, parse_cli_value, parse_knob_reasons, parse_pins,
@@ -36,6 +35,7 @@ use crate::repeat_api_cli::{
     record_result, record_strings, BoundRecords, RecordArguments, RequestRow, Signature,
 };
 use crate::repeat_owner::RepoRoot;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{Record, Text};
 

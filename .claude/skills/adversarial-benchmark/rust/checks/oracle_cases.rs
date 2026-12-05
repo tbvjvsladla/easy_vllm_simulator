@@ -97,7 +97,11 @@ fn jsonl_transport_matches_every_expected_outcome() {
     let input: String = cases
         .iter()
         .map(|case| {
-            let mut line = case.encode_text(Format::Ascii).unwrap().into_utf8().unwrap();
+            let mut line = case
+                .encode_text(Format::Ascii)
+                .unwrap()
+                .into_utf8()
+                .unwrap();
             line.push('\n');
             line
         })

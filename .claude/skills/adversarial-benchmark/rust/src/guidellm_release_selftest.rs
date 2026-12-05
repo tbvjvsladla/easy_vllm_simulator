@@ -158,7 +158,8 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     }
     report.check(
         "T4 이미지 참조 조립",
-        image_ref(&Record::string("0.7.3"), &default_repo).matches_text("ghcr.io/vllm-project/guidellm:v0.7.3"),
+        image_ref(&Record::string("0.7.3"), &default_repo)
+            .matches_text("ghcr.io/vllm-project/guidellm:v0.7.3"),
         "",
     )?;
 

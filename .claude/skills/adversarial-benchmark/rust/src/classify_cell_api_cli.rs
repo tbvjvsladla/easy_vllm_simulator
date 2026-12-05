@@ -381,7 +381,10 @@ fn dispatch(
 
 /// `_miss_source` is private to the original module; the operation exposes it through the cell classification's own
 /// use (not-scanned / correlation-unavailable / correlation-miss).
-fn classify_miss_source(correlation: &Record, events_scanned: &Record) -> Result<WireText, Failure> {
+fn classify_miss_source(
+    correlation: &Record,
+    events_scanned: &Record,
+) -> Result<WireText, Failure> {
     crate::classify_cell::miss_source(correlation, events_scanned)
 }
 

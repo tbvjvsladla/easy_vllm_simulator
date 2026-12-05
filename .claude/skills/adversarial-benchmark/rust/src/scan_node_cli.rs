@@ -474,7 +474,8 @@ pub fn run(arguments: &[WireText], io: &mut Streams<'_>, world: &World<'_>) -> i
     };
     if matches.flag(args::SELF_TEST) {
         let clock = crate::scan_node_boundary::ContractClock(world.clock);
-        let (text, status) = role_contract::scan_node_selftest::run(world.host, world.files, &clock);
+        let (text, status) =
+            role_contract::scan_node_selftest::run(world.host, world.files, &clock);
         if let Err(failure) = io.write_plain(&b(&wire_text(&text))) {
             return crate::cli::print_failed(io, &failure, "");
         }
@@ -610,7 +611,9 @@ impl Parsed {
             manifest: path_arg(args::MANIFEST)?,
             check_egress: matches.flag(args::CHECK_EGRESS),
             sub_work_dir: path_arg(args::SUB_WORK_DIR)?,
-            model_source: matches.value(args::MODEL_SOURCE).and_then(WireText::to_utf8),
+            model_source: matches
+                .value(args::MODEL_SOURCE)
+                .and_then(WireText::to_utf8),
             emit_sub_manifest: path_arg(args::EMIT_SUB_MANIFEST)?,
             build_method,
             docker_capable,
@@ -1070,8 +1073,12 @@ fn scan_flow(
     }
 
     let nodes = manifest_nodes(result.value());
-    let model_source = report_member(result.value(), "model_source").text_points().map(Into::into);
-    let nas_model_path = report_member(result.value(), "nas_model_path").text_points().map(Into::into);
+    let model_source = report_member(result.value(), "model_source")
+        .text_points()
+        .map(Into::into);
+    let nas_model_path = report_member(result.value(), "nas_model_path")
+        .text_points()
+        .map(Into::into);
     let manifest_scan = ManifestScan {
         topology: a.topology,
         hardware: &hardware,
@@ -1165,10 +1172,22 @@ fn manifest_nodes(report: ReportField<'_>) -> Vec<ScannedNode> {
             Some(ScannedNode {
                 role,
                 host: node.get("host")?.text_points()?.into(),
-                node_id: node.get("node_id").and_then(ReportField::text_points).map(Into::into),
-                hostname: node.get("hostname").and_then(ReportField::text_points).map(Into::into),
-                ssh_user: node.get("ssh_user").and_then(ReportField::text_points).map(Into::into),
-                work_dir: node.get("work_dir").and_then(ReportField::text_points).map(Into::into),
+                node_id: node
+                    .get("node_id")
+                    .and_then(ReportField::text_points)
+                    .map(Into::into),
+                hostname: node
+                    .get("hostname")
+                    .and_then(ReportField::text_points)
+                    .map(Into::into),
+                ssh_user: node
+                    .get("ssh_user")
+                    .and_then(ReportField::text_points)
+                    .map(Into::into),
+                work_dir: node
+                    .get("work_dir")
+                    .and_then(ReportField::text_points)
+                    .map(Into::into),
             })
         })
         .collect()

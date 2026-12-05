@@ -4,11 +4,11 @@
 //! The programs print one line per check, `  [PASS] name` or `  [FAIL] name <detail>`, and keep the failed names for
 //! the closing summary. They differ in how a failure's detail is shown ([`DetailStyle`]).
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_text};
 use crate::conformance::{record_eq, record_index, Raised};
 use crate::dataset_prep::Console;
 use crate::verify_fixture::{get, or_default, tail};
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::is_space_point as is_python_space;
 
@@ -80,8 +80,7 @@ impl<'a> BracketChecks<'a> {
 
     /// `sys.stderr.write(text)` / `print(text, file=sys.stderr)`: `text` carries its own newline.
     pub fn write_error(&mut self, text: &str) {
-        self.console
-            .error(&wire_text(text));
+        self.console.error(&wire_text(text));
     }
 
     /// `"[...] FAIL %d 건: %s" % (len(failures), failures)`: the list as Python shows it.

@@ -3,7 +3,10 @@
 
 use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::guidellm::Failure;
-use agent_runtime_support::decimal::{NumberError, float_from_int, float_from_code_points, float_from_text, int_from_float, int_from_code_points, int_from_text};
+use agent_runtime_support::decimal::{
+    NumberError, float_from_int, float_from_code_points, float_from_text, int_from_float,
+    int_from_code_points, int_from_text,
+};
 use crate::report_support::{json_text, JsonText, ReportValue};
 use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
 use agent_runtime_support::repr_text::exact;
@@ -82,8 +85,7 @@ impl CampaignRecord {
             wire::from_stdin(&bytes)
                 .map(|document| Self::Open(Record::decode(document.root())))
         } else {
-            wire::from_code_points(text.code_points(), false)
-                .map(Self::Open)
+            wire::from_code_points(text.code_points(), false).map(Self::Open)
         }
     }
 
@@ -293,7 +295,12 @@ pub(crate) fn dump_open(
             self.indent(out, depth);
         }
 
-        fn write(&self, value: &Record, out: &mut WireText, depth: usize) -> Result<(), EncodeError> {
+        fn write(
+            &self,
+            value: &Record,
+            out: &mut WireText,
+            depth: usize,
+        ) -> Result<(), EncodeError> {
             let pretty = self.width.is_some();
             match value {
                 Record::Null => out.push_str("null"),
@@ -634,11 +641,9 @@ impl<'a> CampaignField<'a> {
     pub(crate) fn display_text(self) -> WireText {
         match self {
             Self::Native(value) => crate::report_support::display_json(value).into(),
-            Self::Open(value) => value.text().map_or_else(
-                || wire_text(&value.repr()),
-                Clone::clone,
-            ),
-
+            Self::Open(value) => value
+                .text()
+                .map_or_else(|| wire_text(&value.repr()), Clone::clone),
         }
     }
 
@@ -747,10 +752,7 @@ impl<'a> CampaignField<'a> {
     pub(crate) fn text_points(self) -> Option<WireText> {
         match self {
             Self::Native(value) => value.as_str().map(wire_text),
-            Self::Open(value) => value
-                .text()
-                .cloned(),
-
+            Self::Open(value) => value.text().cloned(),
         }
     }
 

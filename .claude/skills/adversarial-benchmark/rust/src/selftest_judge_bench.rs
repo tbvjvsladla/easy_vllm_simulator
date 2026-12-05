@@ -848,9 +848,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
     }
     let document = |run: &TextRun| -> Result<Record, Raised> {
         if run.status == 0 {
-            let loaded = crate::conformance::read_record(
-                &wire_text(&run.stdout),
-            )?;
+            let loaded = crate::conformance::read_record(&wire_text(&run.stdout))?;
             Ok(loaded)
         } else {
             Ok(dict_of(vec![]))

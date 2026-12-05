@@ -299,19 +299,13 @@ fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> Record {
 fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &wire_text(&format!("[verdict] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &wire_text(&format!("[verdict] ERROR stdin: {error}\n")));
         return 2;
     }
     let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[verdict] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &wire_text(&format!("[verdict] ERROR stdin: {error}\n")));
             return 2;
         }
     };
@@ -511,25 +505,27 @@ fn run_authority_check(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     let path = path.clone().into_owned();
-    let checked = on_large_stack(move || -> Result<Result<Authority, WireText>, NumberError> {
-        let document = json_record(&path)?;
-        let empty = JsonRecord::object();
-        let document = if document.value().truthy() {
-            document.value()
-        } else {
-            empty.value()
-        };
-        let authority = json_field(document, "rubric_authority")?;
-        if let Some(selected) = Authority::read(|name| authority.text_is(name)) {
-            return Ok(Ok(selected));
-        }
-        let mut message = wire_text("[broad_search] ERROR 상태 파일의 rubric_authority=");
-        message.push_str(&authority.repr());
-        message.push_str(" 가 없거나 값역 ");
-        message.push_str(&AUTHORITIES.join("|"));
-        message.push_str(" 밖이다 — 권한 없이 판정하지 않는다(기본값을 넣지 않는다)\n");
-        Ok(Err(message))
-    });
+    let checked = on_large_stack(
+        move || -> Result<Result<Authority, WireText>, NumberError> {
+            let document = json_record(&path)?;
+            let empty = JsonRecord::object();
+            let document = if document.value().truthy() {
+                document.value()
+            } else {
+                empty.value()
+            };
+            let authority = json_field(document, "rubric_authority")?;
+            if let Some(selected) = Authority::read(|name| authority.text_is(name)) {
+                return Ok(Ok(selected));
+            }
+            let mut message = wire_text("[broad_search] ERROR 상태 파일의 rubric_authority=");
+            message.push_str(&authority.repr());
+            message.push_str(" 가 없거나 값역 ");
+            message.push_str(&AUTHORITIES.join("|"));
+            message.push_str(" 밖이다 — 권한 없이 판정하지 않는다(기본값을 넣지 않는다)\n");
+            Ok(Err(message))
+        },
+    );
     match checked {
         Err(error) => raise(io, "", &error),
         Ok(Err(message)) => {

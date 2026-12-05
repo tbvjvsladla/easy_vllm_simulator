@@ -714,10 +714,7 @@ impl Program<'_, '_> {
             ),
             None,
         )?;
-        let parsed = crate::conformance::read_record(
-            &wire_text(&status_run.stdout),
-        )
-        .ok();
+        let parsed = crate::conformance::read_record(&wire_text(&status_run.stdout)).ok();
         let out_md = self.sb.temporary().join("legacy_map.md");
         let mut map_words = with_path(
             arguments(&["map", "--state"]),
@@ -1246,10 +1243,7 @@ fn pop_required(value: &Record, key: &str) -> Result<Record, Raised> {
         Record::Object(_) if value.get(key).is_some() => {
             crate::verify_fixture::without_key(value.clone(), key)
         }
-        Record::Object(_) => Err(Raised::new(
-            "KeyError",
-            &wire_text(key).repr(),
-        )),
+        Record::Object(_) => Err(Raised::new("KeyError", &wire_text(key).repr())),
         other => Err(Raised::new(
             "AttributeError",
             &format!("'{}' object has no attribute 'pop'", other.type_name()),

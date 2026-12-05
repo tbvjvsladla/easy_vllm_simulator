@@ -2,7 +2,6 @@
 //! records (written to a scratch file and read back) and the shipped pin file, each printed as `  [PASS] name` or
 //! `  [FAIL] name detail`.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::bench_tool_pin::{
     classify, default_pin_path, is_pin_error, load_pin, Classification, DEFAULT_TOOL, RC_ABSENT,
     RC_OK,
@@ -11,6 +10,7 @@ use crate::campaign_record::{record_points, record_text};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 
 fn text(value: &str) -> Record {
@@ -61,8 +61,7 @@ fn classified(entry: &Record, observed: &Record) -> Result<Classification, Failu
 /// The scratch file of the P7 checks: `$TMPDIR` (or `/tmp`) and `_pin_selftest.json`.
 fn scratch_pin_path() -> WireText {
     let folder = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-    let folder =
-        os_text(std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str()));
+    let folder = os_text(std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str()));
     // `os.path.join`: an empty folder leaves the bare name; nothing is normalised.
     let mut path = folder.clone();
     if !path.is_empty() && !path.ends_with_code_point(u32::from('/')) {

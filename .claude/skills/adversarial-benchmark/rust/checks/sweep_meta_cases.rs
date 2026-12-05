@@ -187,10 +187,6 @@ pub fn uncaught(produced: &Produced) -> (String, String) {
     }
 }
 
-pub fn pystr(text: &str) -> WireText {
-    wire_text(text)
-}
-
 /// The D1 connection-refused lite fixture of the installation, with its result files made absolute and a stored
 /// verdict: a raw lite record the producer's lite block can be built from.
 pub fn lite_raw_from_fixture(cell: &Cell, verdict: &str) -> String {
@@ -873,7 +869,7 @@ fn a_reassembly_without_a_usable_prior_index_stops_and_leaves_the_prior_file_alo
         let produced = produce(&cell.env().with("REASSEMBLE", "1"));
         assert_eq!(
             produced.ending,
-            sweep_stop::assemble_sweep_meta::Ending::Reason(pystr(
+            sweep_stop::assemble_sweep_meta::Ending::Reason(wire_text(
                 "[sweep_bench] --reassemble-only: 기존 index 의 generated_utc 부재 — 측정시각 승계 불가(날조 금지) → 중단"
             )),
             "{prior:?}"
@@ -1259,7 +1255,7 @@ fn the_measurement_shape_is_read_from_the_record_and_inherited_by_a_reassembly()
     let produced = produce(&env);
     assert_eq!(
         produced.ending,
-        sweep_stop::assemble_sweep_meta::Ending::Reason(pystr(
+        sweep_stop::assemble_sweep_meta::Ending::Reason(wire_text(
             "[sweep_bench] bench_knobs 기록을 읽지 못했다('KNOB_RECORD') — 해소 기록 없는 index 를 내지 않는다"
         ))
     );
@@ -1294,7 +1290,7 @@ fn an_unwritable_index_is_the_open_error_and_an_unencodable_text_leaves_the_chun
     let produced = produce(&cell.env().with("COMPLETED", ""));
     assert_eq!(
         produced.ending,
-        sweep_stop::assemble_sweep_meta::Ending::Done(pystr(&format!(
+        sweep_stop::assemble_sweep_meta::Ending::Done(wire_text(&format!(
             "[sweep_bench] sweep_index.json → {} (완료 레벨 [] · 절삭 0건)",
             cell.path("sweep_x/sweep_index.json")
         )))

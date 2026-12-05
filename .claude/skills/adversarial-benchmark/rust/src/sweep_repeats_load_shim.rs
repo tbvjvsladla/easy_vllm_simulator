@@ -12,8 +12,8 @@
 //! The arguments and environment are those the former Python bodies read (`SHIM_ROOT`, `SHIM_CONFIG`, `SHIM_CONC`,
 //! `SHIM_OUT`, `SHIM_PLAN`); the files keep their names, keys and order.
 
-use crate::wire_text::{WireText, WireTextExt as _};
 use crate::campaign_record::{field_mut, record_int, record_text, CampaignField};
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::io::Write;
 use std::path::{Path, PathBuf};

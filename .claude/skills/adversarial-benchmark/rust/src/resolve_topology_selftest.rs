@@ -13,7 +13,6 @@
 //! other native programs, and this program's own binaries); a source that is not configured is an error that ends
 //! the run, never a shorter run. Printed check names are the original's. Nothing replays a transcript.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::captured_process::ChildSettings;
 use crate::dataset_prep::Console;
@@ -23,6 +22,7 @@ use crate::resolve_topology::{
     capture_text, resolve, Resolution, ResolveContext, RunLimit, EXIT_UNRESOLVED,
     EXIT_UNTERRAFORMED, TAG,
 };
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record};
 
 /// The Rust launcher of the parity predicate, relative to a checkout.

@@ -200,7 +200,10 @@ pub(crate) fn prefix_cache_run(
     load_prefix_cache(path, stderr).map(JsonRecord::into_open)
 }
 
-fn load_prefix_cache(path: Option<&WireText>, stderr: &mut WireText) -> Result<JsonRecord, Termination> {
+fn load_prefix_cache(
+    path: Option<&WireText>,
+    stderr: &mut WireText,
+) -> Result<JsonRecord, Termination> {
     let Some(path) = path.filter(|path| !path.is_empty()) else {
         return Ok(JsonRecord::Native(Value::Null));
     };
@@ -371,9 +374,12 @@ fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termina
     let mut measurement = build_record(document.value(), &request).map_err(diagnosed)?;
     let prefix = load_prefix_cache(options.prefix_cache_json.as_ref(), stderr)?;
     measurement.set_record("prefix_cache_run", prefix);
-    let mut json = measurement
-        .dumps_pretty()
-        .map_err(|error| Failure::new(crate::campaign_record::record_encode_failure(error).class(), &crate::campaign_record::encode_error_text(error)))?;
+    let mut json = measurement.dumps_pretty().map_err(|error| {
+        Failure::new(
+            crate::campaign_record::record_encode_failure(error).class(),
+            &crate::campaign_record::encode_error_text(error),
+        )
+    })?;
     json.push_str("\n");
     Ok(json)
 }

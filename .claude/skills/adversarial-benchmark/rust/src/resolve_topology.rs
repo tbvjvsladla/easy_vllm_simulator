@@ -26,7 +26,6 @@
 //! The owner's JSON verdict is read as an ordered record. The legacy API and its diagnostic projections
 //! also accept extended wire values and report type failures at the original operation.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_points};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::captured_process::{
@@ -37,6 +36,7 @@ use crate::dataset_prep::{LineDecoder, TEXT_READ_CHUNK};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::repeat_text::cat;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::repr_text::exact::float_repr;
 use num_traits::ToPrimitive;
@@ -194,7 +194,8 @@ pub fn manifests(repo: &Record) -> Result<Vec<WireText>, Failure> {
 /// white space and then of quote characters; `None` when nothing is left.
 fn topology_value(line: &WireText) -> Option<WireText> {
     let colon = line
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .iter()
         .position(|&point| point == u32::from(':'))?;
     let rest = line.code_points().skip(colon + 1).collect::<Vec<_>>();
@@ -268,7 +269,9 @@ pub fn manifest_topology_line(path: &Record) -> Result<Option<WireText>, Failure
     manifest_topology_field(CampaignField::Open(path))
 }
 
-pub(crate) fn manifest_topology_field(path: CampaignField<'_>) -> Result<Option<WireText>, Failure> {
+pub(crate) fn manifest_topology_field(
+    path: CampaignField<'_>,
+) -> Result<Option<WireText>, Failure> {
     match path.type_name() {
         "int" | "bool" => Err(Failure::new(
             UNSUPPORTED_INPUT,
@@ -628,7 +631,10 @@ pub(crate) fn resolve_repository(
         || {
             format!(
                 "[{}]",
-                argv.iter().map(WireText::repr).collect::<Vec<_>>().join(", ")
+                argv.iter()
+                    .map(WireText::repr)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         },
         &if context.outer_ms == u64::from(RUN_TIMEOUT_SECONDS) * 1000 {

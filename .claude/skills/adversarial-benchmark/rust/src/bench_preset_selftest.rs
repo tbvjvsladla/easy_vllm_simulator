@@ -7,7 +7,6 @@
 //! directory where the checks change files; nothing in the installation is touched. A missing installed file is a
 //! failure of the suite, not a skipped check.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::bench_preset::{
     self, dumps_sorted, load_bindings, load_preset, resolve_text, resolve_transport, serving_caps,
     validate_preset, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
@@ -21,6 +20,7 @@ use crate::pyfs;
 use crate::repeat_api_cli::ascii_record;
 use crate::repeat_axis::SCHEMA_REL;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::Record;
 use ring::digest::{digest, SHA256};

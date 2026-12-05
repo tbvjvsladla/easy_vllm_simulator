@@ -13,11 +13,11 @@
 //! [`Spec::usage`] / [`Spec::help`]; widths beyond the last captured step share its layout. How the width is found is in
 //! [`crate::terminal`].
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::help_layouts::Layout;
-use agent_runtime_support::decimal::{float_from_code_points, int_from_code_points};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::is_decimal;
+use agent_runtime_support::decimal::{float_from_code_points, int_from_code_points};
+use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 
 /// The program name argparse derives from `sys.argv[0]` of the original `sweep_stop.py`.
@@ -1017,7 +1017,10 @@ struct OptionTuple {
 
 fn tail(text: &Text<'_>, skip: usize) -> WireText {
     if let Some(text) = text.as_str() {
-        let start = text.char_indices().nth(skip).map_or(text.len(), |(at, _)| at);
+        let start = text
+            .char_indices()
+            .nth(skip)
+            .map_or(text.len(), |(at, _)| at);
         return text[start..].to_owned().into();
     }
     WireText::from_code_points(text.code_points().skip(skip).collect())
@@ -1025,11 +1028,13 @@ fn tail(text: &Text<'_>, skip: usize) -> WireText {
 
 fn attached_value(arg: &Text<'_>) -> Option<(String, WireText)> {
     if let Some(text) = arg.as_str() {
-        return text.split_once('=').map(|(head, value)| {
-            (head.to_owned(), value.to_owned().into())
-        });
+        return text
+            .split_once('=')
+            .map(|(head, value)| (head.to_owned(), value.to_owned().into()));
     }
-    let at = arg.code_points().position(|point| point == u32::from('='))?;
+    let at = arg
+        .code_points()
+        .position(|point| point == u32::from('='))?;
     let prefix = arg
         .code_points()
         .take(at)
@@ -1058,7 +1063,10 @@ fn option_tuples(spec: &Spec, arg: &Text<'_>) -> Vec<OptionTuple> {
     let second = arg.code_points().nth(1);
     let long = second == Some(u32::from('-'));
     let attached = long.then(|| attached_value(arg)).flatten();
-    let prefix = attached.as_ref().map(|(name, _)| name.as_str()).or_else(|| arg.as_str());
+    let prefix = attached
+        .as_ref()
+        .map(|(name, _)| name.as_str())
+        .or_else(|| arg.as_str());
     let mut matches = Vec::new();
     for &(option_string, action) in spec.options {
         let candidate = if !long
@@ -1067,9 +1075,11 @@ fn option_tuples(spec: &Spec, arg: &Text<'_>) -> Vec<OptionTuple> {
         {
             (Separator::Joined, Some(tail(arg, 2)))
         } else if prefix.is_some_and(|prefix| option_string.starts_with(prefix)) {
-            attached.as_ref().map_or((Separator::Absent, None), |(_, value)| {
-                (Separator::Equals, Some(value.clone()))
-            })
+            attached
+                .as_ref()
+                .map_or((Separator::Absent, None), |(_, value)| {
+                    (Separator::Equals, Some(value.clone()))
+                })
         } else {
             continue;
         };
@@ -1119,7 +1129,9 @@ fn parse_optional(spec: &Spec, arg: &Text<'_>) -> Result<Option<OptionTuple>, Wi
     if let Some(only) = candidates.pop() {
         return Ok(Some(only));
     }
-    if plain.is_some_and(is_negative_number) || arg.code_points().any(|point| point == u32::from(' ')) {
+    if plain.is_some_and(is_negative_number)
+        || arg.code_points().any(|point| point == u32::from(' '))
+    {
         return Ok(None);
     }
     Ok(Some(OptionTuple {
@@ -1289,7 +1301,10 @@ fn convert_value(definition: &ActionDef, text: &Text<'_>) -> Result<Option<ArgNu
         )),
     };
     if !definition.choices.is_empty()
-        && !definition.choices.iter().any(|choice| text.matches_text(choice))
+        && !definition
+            .choices
+            .iter()
+            .any(|choice| text.matches_text(choice))
     {
         let allowed: Vec<String> = definition
             .choices
@@ -1335,7 +1350,9 @@ fn consume_optional(
                 Kind::Value | Kind::Append
             ));
             if takes == 0 && !option_string.starts_with("--") && !value.is_empty() {
-                if separator == Separator::Equals || value.code_points().next() == Some(u32::from('-')) {
+                if separator == Separator::Equals
+                    || value.code_points().next() == Some(u32::from('-'))
+                {
                     return Consumed::Error(argument_error(
                         spec,
                         current,
@@ -1343,8 +1360,13 @@ fn consume_optional(
                     ));
                 }
                 queued.push((current, Vec::new()));
-                let next = value.code_points().next().and_then(|point| u8::try_from(point).ok());
-                if let Some((name, next_action)) = next.and_then(|short| spec.lookup(&[b'-', short])) {
+                let next = value
+                    .code_points()
+                    .next()
+                    .and_then(|point| u8::try_from(point).ok());
+                if let Some((name, next_action)) =
+                    next.and_then(|short| spec.lookup(&[b'-', short]))
+                {
                     option_string = name;
                     action = Some(next_action);
                     let rest = tail(&value, 1);
@@ -1382,7 +1404,11 @@ fn consume_optional(
                 return Consumed::Error(argument_error(spec, current, "expected one argument"));
             }
             stop = start + 1 + wanted;
-            let values = args[start + 1..stop].iter().cloned().map(Text::into_owned).collect();
+            let values = args[start + 1..stop]
+                .iter()
+                .cloned()
+                .map(Text::into_owned)
+                .collect();
             queued.push((current, values));
             break;
         }

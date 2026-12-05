@@ -60,7 +60,8 @@ impl Console for StreamsConsole<'_, '_> {
             .write_plain(text)
             .map_err(|failure| print_failure(&failure))?;
         let breaks_line = text
-            .code_points().collect::<Vec<_>>()
+            .code_points()
+            .collect::<Vec<_>>()
             .iter()
             .any(|&point| point == u32::from('\n') || point == u32::from('\r'));
         if breaks_line {
@@ -224,13 +225,13 @@ fn dispatch(args: &[Text<'_>]) -> Dispatch {
     let command = if args[at].matches_text("prepare-native") {
         Some("prepare-native")
     } else {
-        COMMANDS.iter().copied().find(|name| args[at].matches_text(name))
+        COMMANDS
+            .iter()
+            .copied()
+            .find(|name| args[at].matches_text(name))
     };
     let Some(command) = command else {
-        let choices: Vec<String> = COMMANDS
-            .iter()
-            .map(|name| wire_text(name).repr())
-            .collect();
+        let choices: Vec<String> = COMMANDS.iter().map(|name| wire_text(name).repr()).collect();
         let mut message = wire_text("argument cmd: invalid choice: ");
         message.push_str(&args[at].repr());
         message.push_str(&format!(" (choose from {})", choices.join(", ")));

@@ -10,8 +10,8 @@
 //! proxy of the environment is honoured but `no_proxy` is matched only by the exact host, `getaddrinfo` returns one entry per
 //! address (CPython lists every socket type), and the text encoding of the locale is taken to be UTF-8.
 
-use crate::wire_text::{WireText, os_text};
 use crate::guidellm_release_http::{load_trust_roots, select_trust_sources, HttpEnvironment};
+use crate::wire_text::{os_text, WireText};
 use agent_runtime_support::text::LegacyContractText;
 use role_contract::scan_node_probe::{Capture, Host};
 use std::ffi::OsStr;

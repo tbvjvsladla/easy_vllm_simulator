@@ -10,7 +10,11 @@ use sweep_stop::lite_metrics::{read_lite_verdict, LiteVerdict};
 fn persisted_lite_verdicts_use_the_gate_status_vocabulary() {
     for (spelling, verdict, exit) in [
         ("PASS", LiteVerdict::Pass, 0),
-        ("measurement_path_failed", LiteVerdict::MeasurementPathFailed, 6),
+        (
+            "measurement_path_failed",
+            LiteVerdict::MeasurementPathFailed,
+            6,
+        ),
         ("server_failed", LiteVerdict::ServerFailed, 7),
     ] {
         let record = wire_record(&format!(r#"{{"lite_verdict":"{spelling}"}}"#));

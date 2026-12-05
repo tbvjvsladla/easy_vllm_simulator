@@ -43,7 +43,8 @@ fn read_text(path: &WireText) -> Vec<char> {
 
 /// `text.split()`: the words between whitespace of any Unicode kind.
 fn words(text: &WireText) -> Vec<WireText> {
-    text.code_points().collect::<Vec<_>>()
+    text.code_points()
+        .collect::<Vec<_>>()
         .split(|&point| is_python_space(point))
         .filter(|word| !word.is_empty())
         .map(|word| WireText::from_code_points(word.to_vec()))

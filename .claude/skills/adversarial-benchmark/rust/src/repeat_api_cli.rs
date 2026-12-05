@@ -512,7 +512,8 @@ fn wire_type(value: WireValue<'_>) -> &'static str {
 }
 
 pub(crate) fn ascii_record(record: &wire::Record) -> Result<String, Failure> {
-    record.encode_text(wire::Format::Ascii)
+    record
+        .encode_text(wire::Format::Ascii)
         .map(|points| points.to_utf8().expect("ASCII JSON"))
         .map_err(crate::campaign_record::record_encode_failure)
 }
@@ -527,7 +528,12 @@ pub(crate) fn record_exception(id: wire::Record, failure: &Failure, encoding: Wi
     }
     fields.set("kind", Record::String("exception".to_owned().into()));
     fields.set("type", Record::String(failure.class().to_owned().into()));
-    fields.set("message", Record::String(Text::from_code_points(failure.message().code_points().collect())));
+    fields.set(
+        "message",
+        Record::String(Text::from_code_points(
+            failure.message().code_points().collect(),
+        )),
+    );
     fields
 }
 

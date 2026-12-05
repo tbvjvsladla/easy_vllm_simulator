@@ -6,9 +6,9 @@
 //! Nothing here decides what a failure means: the callers map [`Failure`]s (`TimeoutExpired`, `OSError` classes) to
 //! the exception handling of their own original.
 
-use crate::wire_text::{WireText, wire_text};
 use crate::dataset_commands::spawn_failure;
 use crate::guidellm::Failure;
+use crate::wire_text::{wire_text, WireText};
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
 use rustix::io::{read, Errno};
@@ -172,7 +172,11 @@ pub fn run_captured_in(
 pub(crate) fn command_repr(words: &[WireText]) -> String {
     format!(
         "[{}]",
-        words.iter().map(WireText::repr).collect::<Vec<_>>().join(", ")
+        words
+            .iter()
+            .map(WireText::repr)
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 

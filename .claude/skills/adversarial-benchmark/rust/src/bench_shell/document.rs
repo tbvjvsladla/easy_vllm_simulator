@@ -1,11 +1,11 @@
 //! The reading and writing of JSON documents as the originals did it (`json.load(open(path))`, `json.loads(text)`,
 //! `json.dump(value, open(path, "w"), ...)`), and the few Python expressions every operation shares.
 
-use crate::wire_text::{WireText, WireTextExt as _};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::os_error_class;
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire;
 use std::io::Write;
 

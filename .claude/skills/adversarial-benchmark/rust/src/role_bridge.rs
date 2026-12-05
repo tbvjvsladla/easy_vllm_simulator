@@ -13,10 +13,10 @@
 //! [`FixedRoleContract`] is the production source. A check may install another one (`Owners::with_role_source`) to hand
 //! the classifier crafted typed values; no production path does.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::classify_cell_owner::{Descriptor, Raised};
 use crate::guidellm::Failure;
 use crate::typed_wire::Argument;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::serde_json::Value;
 use role_contract::load::LoadFailure;
 use std::ffi::OsStr;

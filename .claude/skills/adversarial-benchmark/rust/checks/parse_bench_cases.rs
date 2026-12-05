@@ -148,8 +148,9 @@ fn differences(case: &Case, seen: &Observed) -> Vec<&'static str> {
     }
     let (want, got) = (expand(&case.stderr, &seen.scratch), &seen.stderr);
     // Tracebacks carry source-language frames; everything else must be identical.
-    let comparable =
-        |text: &WireText| split_traceback(&String::from_utf8_lossy(&text.to_backslashreplace_bytes()));
+    let comparable = |text: &WireText| {
+        split_traceback(&String::from_utf8_lossy(&text.to_backslashreplace_bytes()))
+    };
     if comparable(&want) != comparable(got) {
         problems.push("stderr");
     }

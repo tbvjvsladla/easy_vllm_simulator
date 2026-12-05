@@ -7,12 +7,12 @@
 //! Status 2 is this port's: the scripts directory is not known (neither `CONFORMANCE_SCRIPTS_DIR` nor an installation
 //! around the running binary), so nothing was checked.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, wire_text};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::conformance::{Context, Raised};
 use crate::conformance_checks::main;
 use crate::dataset_prep_cli::StreamsConsole;
+use crate::wire_text::{wire_text, WireText};
+use agent_runtime_support::json::wire::Text;
 
 /// Runs the program and returns its exit status. `args` excludes the program name and is not read.
 pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {

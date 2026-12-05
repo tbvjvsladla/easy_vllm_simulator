@@ -7,8 +7,6 @@
 //! output is the interpreter's (block-buffered into a pipe); an uncaught exception ends with a traceback marker and
 //! `Class: message` on standard error and status 1.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, bench_tool_args as arg, Outcome, BENCH_TOOL};
 use crate::bench_tool_pin::{
     default_pin_path, is_pin_error, load_installed_pin, resolve_installed_pin, DEFAULT_TOOL,
@@ -22,6 +20,8 @@ use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
 use crate::repeat_text::cat;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText};
+use agent_runtime_support::json::wire::Text;
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
 pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {

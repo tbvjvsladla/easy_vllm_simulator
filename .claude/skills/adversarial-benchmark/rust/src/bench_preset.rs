@@ -14,7 +14,6 @@
 //!   skill directory and the repository root are parameters ([`SkillDir`], [`RepoRoot`]), taken by the programs from
 //!   `BENCH_PRESET_SKILL_DIR` and `BENCH_PRESET_REPO_ROOT`, and an operation that needs one without it fails by name.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_points, record_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
@@ -27,6 +26,7 @@ use crate::repeat_owner::{
 };
 use crate::repeat_text::cat;
 use crate::report_support::{json_text, JsonText};
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{self, ProjectionError, Record, Text};
 use agent_runtime_support::serde_json::{Map, Number, Value};
@@ -700,9 +700,7 @@ impl SkillDir {
     pub fn from_environment() -> Self {
         use std::os::unix::ffi::OsStrExt;
         match std::env::var_os(SKILL_DIR_ENV).filter(|value| !value.is_empty()) {
-            Some(value) => {
-                SkillDir::given(resolve_text(&os_text(value.as_bytes())))
-            }
+            Some(value) => SkillDir::given(resolve_text(&os_text(value.as_bytes()))),
             None => SkillDir::unset(),
         }
     }
@@ -724,9 +722,7 @@ impl SkillDir {
 pub fn repo_root_from_environment() -> RepoRoot {
     use std::os::unix::ffi::OsStrExt;
     match std::env::var_os(REPO_ROOT_ENV).filter(|value| !value.is_empty()) {
-        Some(value) => {
-            RepoRoot::given(resolve_text(&os_text(value.as_bytes())))
-        }
+        Some(value) => RepoRoot::given(resolve_text(&os_text(value.as_bytes()))),
         None => RepoRoot::from_environment(),
     }
 }
@@ -898,7 +894,9 @@ fn suffix_of(path: &WireText) -> WireText {
         .map_or(0, |at| at + 1);
     let name = &points[name_start..];
     match name.iter().rposition(|&p| p == u32::from('.')) {
-        Some(at) if at > 0 && at < name.len() - 1 => WireText::from_code_points(name[at..].to_vec()),
+        Some(at) if at > 0 && at < name.len() - 1 => {
+            WireText::from_code_points(name[at..].to_vec())
+        }
         _ => WireText::default(),
     }
 }
@@ -970,14 +968,18 @@ fn preset_path_in_folder(
     let name = if name.is_truthy() { name } else { &default };
     let candidate = path_of(name)?;
     let shown = name.display_text();
-    let has_slash = shown.code_points().collect::<Vec<_>>().contains(&u32::from('/'));
+    let has_slash = shown
+        .code_points()
+        .collect::<Vec<_>>()
+        .contains(&u32::from('/'));
     let suffix = suffix_of(&candidate);
     if has_slash || suffix.matches_text(".yaml") || suffix.matches_text(".yml") {
-        let absolute = if candidate.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/')) {
-            candidate
-        } else {
-            pyfs::join_text(&current_dir(), &candidate)
-        };
+        let absolute =
+            if candidate.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/')) {
+                candidate
+            } else {
+                pyfs::join_text(&current_dir(), &candidate)
+            };
         if !pyfs::is_file(&absolute)? {
             return Err(preset_error(cat!(
                 "프리셋 파일이 없다: ",
@@ -1114,7 +1116,8 @@ fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<Wir
         let ok = text.is_some_and(|text| {
             text.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/'))
                 && !text
-                    .code_points().collect::<Vec<_>>()
+                    .code_points()
+                    .collect::<Vec<_>>()
                     .split(|&p| p == u32::from('/'))
                     .any(|part| part == [u32::from('.'), u32::from('.')])
         });
@@ -1135,8 +1138,13 @@ fn dataset_shape<V: ValidationValue>(name: &str, value: &V) -> Result<Option<Wir
         )));
     }
     if kind == "text"
-        && !text
-            .is_some_and(|text| !text.is_blank() && !text.code_points().collect::<Vec<_>>().contains(&u32::from('\n')))
+        && !text.is_some_and(|text| {
+            !text.is_blank()
+                && !text
+                    .code_points()
+                    .collect::<Vec<_>>()
+                    .contains(&u32::from('\n'))
+        })
     {
         return Ok(Some(cat!(
             value.repr(),
@@ -1774,7 +1782,8 @@ fn yaml_integer(text: &WireText, key: &str) -> Result<YamlInteger, Failure> {
             let trimmed = strip_char(&strip_char(&stripped, u32::from('"')), u32::from('\''));
             let digits = !trimmed.is_empty()
                 && trimmed
-                    .code_points().collect::<Vec<_>>()
+                    .code_points()
+                    .collect::<Vec<_>>()
                     .iter()
                     .all(|&p| (u32::from('0')..=u32::from('9')).contains(&p));
             return Ok(if digits {
@@ -1969,7 +1978,8 @@ fn decode_replace(bytes: &[u8]) -> WireText {
 fn all_digits(text: &WireText) -> bool {
     !text.is_empty()
         && text
-            .code_points().collect::<Vec<_>>()
+            .code_points()
+            .collect::<Vec<_>>()
             .iter()
             .all(|&p| (u32::from('0')..=u32::from('9')).contains(&p))
 }
@@ -2059,7 +2069,8 @@ fn add_numbers(left: &Record, right: &Record) -> Result<Record, Failure> {
 
 /// `text.split(separator)` for one code point.
 fn split_on(text: &WireText, separator: u32) -> Vec<WireText> {
-    text.code_points().collect::<Vec<_>>()
+    text.code_points()
+        .collect::<Vec<_>>()
         .split(|&p| p == separator)
         .map(|part| WireText::from_code_points(part.to_vec()))
         .collect()
@@ -2083,7 +2094,9 @@ fn item_texts(items: &Record, option: &str) -> Result<Vec<WireText>, Failure> {
         Record::Array(list) => list
             .iter()
             .map(|entry| match entry {
-                Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
+                Record::String(text) => {
+                    Ok(WireText::from_code_points(text.code_points().collect()))
+                }
                 other => Err(type_error(&format!(
                     "argument of type '{}' is not iterable",
                     other.type_name()

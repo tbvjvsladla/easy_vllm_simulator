@@ -155,7 +155,8 @@ impl Encoder<'_> {
                 self.ascii(&separator)?;
             }
             let mut encoded_key = WireText::default();
-            WireText::from_code_points(key.code_points().collect()).write_json(&mut encoded_key, false);
+            WireText::from_code_points(key.code_points().collect())
+                .write_json(&mut encoded_key, false);
             self.chunk(&encoded_key)?;
             self.ascii(": ")?;
             self.item(item, level, frame)?;
@@ -247,8 +248,12 @@ fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
             if matches!(scalar, Record::Float(_)) {
                 enter(frame + 1)?;
             }
-            let encoded = scalar.encode_text(Format::Ascii).map_err(record_encode_failure)?;
-            Ok(Piece::Ascii(encoded.to_utf8().expect("ASCII scalar").into()))
+            let encoded = scalar
+                .encode_text(Format::Ascii)
+                .map_err(record_encode_failure)?;
+            Ok(Piece::Ascii(
+                encoded.to_utf8().expect("ASCII scalar").into(),
+            ))
         }
     }
 }

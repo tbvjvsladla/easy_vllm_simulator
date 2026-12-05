@@ -3,7 +3,6 @@
 
 #![allow(dead_code)]
 
-use sweep_stop::wire_text::{WireText, os_text};
 pub use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::{self, Format, Text};
 use std::collections::BTreeMap;
@@ -12,6 +11,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 pub use sweep_stop::campaign_record::record_text;
 use sweep_stop::pyfs::os_string;
+use sweep_stop::wire_text::{os_text, WireText};
 
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -314,7 +314,9 @@ pub fn run_self_test() -> SelfTestReport {
     rec.check(
         "S16 산출물이 예산과 승인 출처를 싣는다(반복 수·그 출처 포함)",
         limits_are(&out.declared_budget, 6, 3600, 3, Some(3))
-            && out.budget_declared_by.matches_text("hitl:2026-09-04 깊이 승인")
+            && out
+                .budget_declared_by
+                .matches_text("hitl:2026-09-04 깊이 승인")
             && out.budget_basis.matches_text("직전 로드 실측 12분 × 6셀")
             && out
                 .budget_repeats_source
@@ -395,10 +397,7 @@ pub fn run_self_test() -> SelfTestReport {
             exit_code: 0,
         };
     }
-    let names: Vec<String> = failures
-        .iter()
-        .map(|name| wire_text(name).repr())
-        .collect();
+    let names: Vec<String> = failures.iter().map(|name| wire_text(name).repr()).collect();
     SelfTestReport {
         stdout,
         stderr: format!(

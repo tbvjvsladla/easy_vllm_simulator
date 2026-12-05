@@ -235,19 +235,32 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
     let native = ResolveContext::native().with_native_helper(PathBuf::from(HELPER));
     // no owner file at all: the native helper still judges (the reviewed fixture checkout passes as single)
     let without = resolve(&repo, &Record::Null, &native).expect("resolve");
-    assert_eq!(without.code, 0, "{}", without.why.into_utf8().unwrap_or_default());
+    assert_eq!(
+        without.code,
+        0,
+        "{}",
+        without.why.into_utf8().unwrap_or_default()
+    );
     assert!(without.topology.text().and_then(|text| text.as_str()) == Some("single"));
     // a stand-in owner in the checkout changes nothing: it is never run
     std::fs::write(owner_dir.join("topology_parity.sh"), MARKER_OWNER).expect("owner");
     for falsy in [Record::Null, record_text(""), record_int(0), Record::Bool(false)] {
         let judged = resolve(&repo, &falsy, &native).expect("resolve");
         assert_eq!(judged.code, 0);
-        assert!(!judged.why.into_utf8().unwrap_or_default().contains("PYTHON-OWNER-RAN"));
+        assert!(!judged
+            .why
+            .into_utf8()
+            .unwrap_or_default()
+            .contains("PYTHON-OWNER-RAN"));
     }
     // a truthy interpreter argument asks for the retired route: a named configuration error, nothing runs
     let refused = resolve(&repo, &record_text("python3"), &native).expect_err("named configuration error");
     assert_eq!(refused.class(), CONFIGURATION_ERROR);
-    assert!(refused.message().into_utf8().unwrap_or_default().contains("retired"));
+    assert!(refused
+        .message()
+        .into_utf8()
+        .unwrap_or_default()
+        .contains("retired"));
     // a missing helper is a named configuration error, not a Python fallback
     let missing = ResolveContext::native().with_native_helper(root.join("no_such_helper"));
     let failure = resolve(&repo, &Record::Null, &missing).expect_err("named configuration error");

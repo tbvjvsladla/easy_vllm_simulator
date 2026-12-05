@@ -35,7 +35,6 @@
 //! * M the judging reason code (`SPEC_ACCEPT_LEN_MISSING`) of `verdict.json` reaches the cell record's
 //!   `verdict_narrative`; negative control: with `reason_code=null` the narrative keeps its former shape.
 
-use crate::wire_text::wire_text;
 use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
 use crate::verify_fixture::{
@@ -45,6 +44,7 @@ use crate::verify_fixture::{
     write_bytes, write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
     CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 

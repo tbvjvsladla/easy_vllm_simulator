@@ -9,7 +9,6 @@
 //! The installed resolver reads native JSON and carries a selected pin and observed digests into classification.
 //! The public value functions also serve callers of the original Python-shaped API.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_points, CampaignField, CampaignRecord};
 use crate::captured_process::{
     captured_text, run_captured_in_with_display, seconds_text, ChildSettings,
@@ -18,6 +17,7 @@ use crate::dataset_commands::exec_argument;
 use crate::dataset_prep::{is_os_or_value_error, read_text};
 use crate::guidellm::Failure;
 use crate::repeat_text::cat;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::serde_json;
 use std::collections::BTreeSet;
@@ -212,7 +212,10 @@ fn sorted_keys_text(map: CampaignField<'_>) -> String {
     keys.sort_by(|left, right| left.code_points().cmp(right.code_points()));
     format!(
         "[{}]",
-        keys.iter().map(WireText::repr).collect::<Vec<_>>().join(", ")
+        keys.iter()
+            .map(WireText::repr)
+            .collect::<Vec<_>>()
+            .join(", ")
     )
 }
 
@@ -311,7 +314,8 @@ fn pin_fields(
         return Ok((image_ref, None));
     }
     if let Some(text) = index.text_points().filter(|text| {
-        text.code_points().collect::<Vec<_>>()
+        text.code_points()
+            .collect::<Vec<_>>()
             .starts_with(&[115, 104, 97, 50, 53, 54, 58])
     }) {
         return Ok((image_ref, Some(text)));
@@ -585,7 +589,10 @@ fn classify_digests(observed: BTreeSet<Vec<u32>>, known: &AcceptedDigests) -> Cl
 
 // ── inspect ─────────────────────────────────────────────────────────────────────
 
-fn inspect_document(image_ref: &WireText, reference: OsString) -> Result<Option<WireText>, Failure> {
+fn inspect_document(
+    image_ref: &WireText,
+    reference: OsString,
+) -> Result<Option<WireText>, Failure> {
     let command = [
         OsString::from("docker"),
         OsString::from("image"),

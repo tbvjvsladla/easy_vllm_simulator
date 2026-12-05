@@ -10,7 +10,6 @@
 //! Output order is the order of the checks; the report is printed once, at the end ([`crate::conformance::emit`]).
 //! Everything that can raise in the original raises here with the same class and message.
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_points, record_text};
 use crate::conformance::{
     emit, find_position, read, read_file_bytes, read_optional_strict, read_record, record_eq,
@@ -22,6 +21,7 @@ use crate::dataset_prep::Console;
 use crate::repeat_api_cli::ascii_record;
 use crate::sweep_meta_deployed::{caller_binding, DeployedProducer, ProducerRun};
 use crate::verify_fixture::TemporaryDirectory;
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::json;
 use agent_runtime_support::text::decode_file_utf8;

@@ -1,5 +1,5 @@
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::cli::{print_failed, write_stderr, Streams};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use role_contract::build_method::{self, BuildMethod, Error, ManifestPolicy};
 use role_contract::scan_node_files::Files;
 use std::os::unix::ffi::OsStrExt;

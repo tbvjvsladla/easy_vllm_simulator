@@ -192,10 +192,7 @@ pub fn run_self_test() -> SelfTestReport {
             exit_code: 0,
         };
     }
-    let names: Vec<String> = failures
-        .iter()
-        .map(|name| wire_text(name).repr())
-        .collect();
+    let names: Vec<String> = failures.iter().map(|name| wire_text(name).repr()).collect();
     SelfTestReport {
         stdout,
         stderr: format!("{TAG} FAIL {} 건: [{}]\n", failures.len(), names.join(", ")),

@@ -9,7 +9,6 @@
 //! that DO exercise the role library (the unused 617-digit key and cycle, the 5000-digit value, a violation) run it for
 //! real. No Python runs anywhere in this file.
 
-use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text};
 use agent_runtime_support::json::wire::{self, Record};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,6 +20,7 @@ use sweep_stop::classify_cell::{
 use sweep_stop::classify_cell_owner::{Owners, BRIDGE_ERROR, CONFIGURATION_ERROR};
 use sweep_stop::role_bridge::{RoleFailure, RoleSource};
 use sweep_stop::typed_wire::{Argument as Q, Container, EntryKey};
+use sweep_stop::wire_text::{wire_text, WireText, WireTextExt as _};
 
 fn scratch(label: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -549,10 +549,7 @@ impl std::fmt::Debug for StandIn {
 }
 
 impl RoleSource for StandIn {
-    fn load_yaml(
-        &self,
-        _path: &WireText,
-    ) -> Result<Q, RoleFailure> {
+    fn load_yaml(&self, _path: &WireText) -> Result<Q, RoleFailure> {
         self.load.clone()
     }
 
@@ -976,7 +973,10 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
 
     // The production YAML reader accepts ordinary metadata without using it to plan the scan.
     for (label, extra) in [
-        ("metadata", "unused: {image: guide-llm, notes: [first, second]}\n"),
+        (
+            "metadata",
+            "unused: {image: guide-llm, notes: [first, second]}\n",
+        ),
         ("alias", "unused: &paths [one, two]\nalso_unused: *paths\n"),
     ] {
         let (layout, manifest) = owned_layout(label);

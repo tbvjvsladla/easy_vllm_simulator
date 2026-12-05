@@ -9,7 +9,6 @@
 //!
 //! Failures are [`Raised`] values: the exception class and message the original's traceback ends with.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::set_field;
 use crate::campaign_record::{record_int, record_text};
 use crate::captured_process::{captured_text, run_captured_in, ChildSettings};
@@ -18,6 +17,7 @@ use crate::dataset_commands::spawn_failure;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -421,10 +421,7 @@ pub struct TextRun {
 }
 
 fn command_words(words: &[OsString]) -> (Vec<WireText>, Vec<OsString>) {
-    let shown = words
-        .iter()
-        .map(|word| os_text(word.as_bytes()))
-        .collect();
+    let shown = words.iter().map(|word| os_text(word.as_bytes())).collect();
     (shown, words.to_vec())
 }
 

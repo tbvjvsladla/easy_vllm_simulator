@@ -6,7 +6,9 @@ use super::document::write_pretty;
 use super::{Console, Context, Done, Stop};
 use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use agent_runtime_support::decimal::{float_from_code_points, int_from_float, int_from_code_points, round_to_places};
+use agent_runtime_support::decimal::{
+    float_from_code_points, int_from_float, int_from_code_points, round_to_places,
+};
 use agent_runtime_support::text::is_space_point as is_python_space;
 use agent_runtime_support::repr_text::exact::float_repr;
 use crate::repeat_text::cat;

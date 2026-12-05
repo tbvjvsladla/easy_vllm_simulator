@@ -161,11 +161,15 @@ pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<WireText
         out.field(key, get(meta, key)?);
     }
     out.add(WireText::from(""));
-    out.add(WireText::from("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
+    out.add(WireText::from(
+        "# --- 운영 조합명(모델 축 아님 · 정본 필드) ---",
+    ));
     out.field("serving_config", get(meta, "serving_config")?);
     out.field("model_source", get(meta, "model_source")?);
     out.add(WireText::from(""));
-    out.add(WireText::from("# --- 소프트 지문 (불일치 시 stale 경고) ---"));
+    out.add(WireText::from(
+        "# --- 소프트 지문 (불일치 시 stale 경고) ---",
+    ));
     for key in FULL_SOFT_KEYS {
         out.field(key, get(meta, key)?);
     }
@@ -262,7 +266,9 @@ pub(crate) fn build_lite_yaml<V: ReportValue>(
         out.field(key, get(meta, key)?);
     }
     out.add(WireText::from(""));
-    out.add(WireText::from("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
+    out.add(WireText::from(
+        "# --- 운영 조합명(모델 축 아님 · 정본 필드) ---",
+    ));
     out.field("serving_config", get(meta, "serving_config")?);
     out.field("model_source", get(meta, "model_source")?);
     out.field("quantization_source", get(meta, "quantization_source")?);

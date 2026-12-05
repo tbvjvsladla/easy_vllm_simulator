@@ -39,7 +39,9 @@ fn release(mut child: Child) {
 
 /// Descriptors of `pid` that refer to the terminal multiplexer (a master PTY).
 fn master_descriptors(pid: u32) -> Vec<PathBuf> {
-    let device = std::fs::metadata("/dev/ptmx").expect("PTY multiplexer").rdev();
+    let device = std::fs::metadata("/dev/ptmx")
+        .expect("PTY multiplexer")
+        .rdev();
     std::fs::read_dir(format!("/proc/{pid}/fd"))
         .expect("/proc/<pid>/fd")
         .filter_map(|entry| {

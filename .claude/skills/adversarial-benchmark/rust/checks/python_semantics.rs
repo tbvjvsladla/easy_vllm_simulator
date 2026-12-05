@@ -4,7 +4,7 @@
 //! * `_parse_utc` (strip, `fromisoformat`, `astimezone`, `strftime`) over about 27 000 inputs;
 //! * `json.loads` results and `JSONDecodeError` text over about 5 000 documents.
 
-use sweep_stop::wire_text:: {WireText, WireTextExt as _};
+use sweep_stop::wire_text::{WireText, WireTextExt as _};
 #[path = "common.rs"]
 mod common;
 

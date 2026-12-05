@@ -36,7 +36,11 @@ fn items(value: &Record) -> &[Record] {
 }
 
 fn canon(value: &Record) -> String {
-    value.encode_text(Format::Ascii).expect("fixture record").into_utf8().expect("ASCII")
+    value
+        .encode_text(Format::Ascii)
+        .expect("fixture record")
+        .into_utf8()
+        .expect("ASCII")
 }
 
 fn points(text: &Text<'_>) -> LegacyContractText {
@@ -439,7 +443,11 @@ pub fn run_golden(source: &str) -> Outcome {
             provenance: "the local hour of the row's own recorded before/after bracket",
         };
         let operation = text_of(get(row, "operation"));
-        let result = replay(&operation, &args, &crate::scan_node_boundary::ContractClock(&clock));
+        let result = replay(
+            &operation,
+            &args,
+            &crate::scan_node_boundary::ContractClock(&clock),
+        );
         let status = match &result {
             Ok(_) => "returned",
             Err(Failure::Raised(_)) => "raised",

@@ -177,7 +177,9 @@ fn na_with_suffix(value: &impl ReportValue, suffix: &str) -> WireText {
 /// unreadable or belongs to another measurement.
 pub(crate) fn bench_mode_view<V: ReportValue>(record: &V, record_status: &V) -> Res<WireText> {
     if !record.is_object() {
-        return Ok(Row::of(WireText::from("미확정 — ")).val(record_status).done());
+        return Ok(Row::of(WireText::from("미확정 — "))
+            .val(record_status)
+            .done());
     }
     let mode = get(record, "bench_mode")?;
     let reason = get(record, "downgrade_reason")?;
@@ -203,7 +205,10 @@ pub(crate) fn bench_mode_view<V: ReportValue>(record: &V, record_status: &V) -> 
         WireText::default()
     };
     let tail = if let Some(scope_text) = scope {
-        if contains(&source_text.code_points().collect::<Vec<_>>(), &scope_text.code_points().collect::<Vec<_>>()) {
+        if contains(
+            &source_text.code_points().collect::<Vec<_>>(),
+            &scope_text.code_points().collect::<Vec<_>>(),
+        ) {
             WireText::default()
         } else {
             Row::of(WireText::from(" · ")).text(&scope_text).done()
@@ -214,7 +219,9 @@ pub(crate) fn bench_mode_view<V: ReportValue>(record: &V, record_status: &V) -> 
     Ok(if reason.truthy() {
         Row::of(WireText::from("**"))
             .val(mode)
-            .fixed(WireText::from("** — 반복 불성립(기계 이벤트)으로 **강등** · 사유 `"))
+            .fixed(WireText::from(
+                "** — 반복 불성립(기계 이벤트)으로 **강등** · 사유 `",
+            ))
             .val(reason)
             .fixed(WireText::from("` · 사살 대조 `"))
             .val(correlation)
@@ -446,7 +453,11 @@ pub(crate) fn full_measurement_config<V: ReportValue>(
             if has_record {
                 record_get("bench_mode_source")?
             } else {
-                V::from_text(Row::of(WireText::from("미확정 — ")).val(bench_mode_status).done())
+                V::from_text(
+                    Row::of(WireText::from("미확정 — "))
+                        .val(bench_mode_status)
+                        .done(),
+                )
             },
         ),
         ("downgrade_reason", record_get("downgrade_reason")?),
@@ -529,7 +540,11 @@ fn label_path<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
         };
         let mut with_slash = prefix_text.clone();
         with_slash.push_str("/");
-        if text.code_points().collect::<Vec<_>>().starts_with(&with_slash.code_points().collect::<Vec<_>>()) {
+        if text
+            .code_points()
+            .collect::<Vec<_>>()
+            .starts_with(&with_slash.code_points().collect::<Vec<_>>())
+        {
             return concatenate(label, prefix_text.code_point_len(), &text);
         }
     }
@@ -739,7 +754,9 @@ pub(crate) fn build_md<V: ReportValue>(
     }
 
     let lite = get(index, "lite")?;
-    lines.add(WireText::from("## lite 지표 (full ⊇ lite — 열 집합 중첩 보장)"));
+    lines.add(WireText::from(
+        "## lite 지표 (full ⊇ lite — 열 집합 중첩 보장)",
+    ));
     lines.add(WireText::from(""));
     if lite.is_object() && get(lite, "table")?.truthy() {
         lines.add(WireText::from("> full 런이 lite 를 **포함해서 실행**한 결과다(별도 재측정 아님). cold-start TTFT 는 warmup 0 단일요청 측정이라 스윕(warmup 有)이 잴 수 없는 축이다."));
@@ -757,7 +774,9 @@ pub(crate) fn build_md<V: ReportValue>(
     }
     lines.add(WireText::from(""));
 
-    lines.add(WireText::from("## 부하 스윕 곡선 (client-load · reload 없음)"));
+    lines.add(WireText::from(
+        "## 부하 스윕 곡선 (client-load · reload 없음)",
+    ));
     lines.add(WireText::from(""));
     lines.add(WireText::from("> 단일 running serve 에 동시 요청 수만 변화(동시성 축). **동시성=1 행이 판정점**(verdict 재사용). request-rate=inf(각 레벨 포화 측정). config-space(batch×maxlen)는 이 스윕 밖(Max 모드/explorer 소관)."));
     lines.add(WireText::from(""));
@@ -977,7 +996,9 @@ pub(crate) fn build_lite_md<V: ReportValue>(raw: &V, lite: &V, identity: &V) -> 
     }
     lines.add(WireText::from(""));
     lines.extend(measurement_config_section(&lite_measurement_config::<V>()?)?);
-    lines.add(WireText::from("## lite 지표 (서빙 성공 직후 스냅샷 · inform-only)"));
+    lines.add(WireText::from(
+        "## lite 지표 (서빙 성공 직후 스냅샷 · inform-only)",
+    ));
     lines.add(WireText::from(""));
     lines.add(
         Row::of(WireText::from("> cold(warmup 0 단일요청 → cold TTFT) 1회 + warm burst(N="))
@@ -1131,7 +1152,8 @@ fn image_tag_version(text: &[u32]) -> Option<WireText> {
         .filter(|&at| starts_at(text, at, "easy-vllm:"))
         .find_map(|at| {
             let from = at + "easy-vllm:".len();
-            dotted_triple(text, from).map(|end| WireText::from_code_points(text[from..end].to_vec()))
+            dotted_triple(text, from)
+                .map(|end| WireText::from_code_points(text[from..end].to_vec()))
         })
 }
 
@@ -1144,7 +1166,8 @@ fn config_comment_version(text: &[u32]) -> Option<WireText> {
             while from < text.len() && agent_runtime_support::text::is_space_point(text[from]) {
                 from += 1;
             }
-            dotted_triple(text, from).map(|end| WireText::from_code_points(text[from..end].to_vec()))
+            dotted_triple(text, from)
+                .map(|end| WireText::from_code_points(text[from..end].to_vec()))
         })
 }
 
@@ -1182,7 +1205,9 @@ fn engine_quantization(log: &[u32]) -> Option<WireText> {
             };
             let run = config[from..].iter().take_while(|&&p| !stop(p)).count();
             if run > 0 {
-                return Some(WireText::from_code_points(config[from..from + run].to_vec()));
+                return Some(WireText::from_code_points(
+                    config[from..from + run].to_vec(),
+                ));
             }
         }
     }
@@ -1286,7 +1311,8 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
     let env_text = read_text_or_empty(get(raw, "env_file")?)?;
     let manifest_text = read_text_or_empty(get(raw, "manifest")?)?;
     let engine_text = read_text_or_empty(get(raw, "engine_log")?)?;
-    let Some(gpu_model) = grep_yaml(&manifest_text, &WireText::from("gpu_model")).filter(|g| !g.is_empty())
+    let Some(gpu_model) =
+        grep_yaml(&manifest_text, &WireText::from("gpu_model")).filter(|g| !g.is_empty())
     else {
         return Err(identity_failure(&format!(
             "manifest({}) 에 gpu_model 이 없다 — 리포트 이름의 gpu 축을 NA 로 짓지 않는다",
@@ -1322,21 +1348,29 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
     let image_tag = grep_env(&env_text, &WireText::from("IMAGE_TAG"));
     let mut version: Option<(V, WireText)> = None;
     if declared_version.truthy() {
-        version = Some((declared_version, WireText::from("declared(env EASY_VLLM_VERSION)")));
+        version = Some((
+            declared_version,
+            WireText::from("declared(env EASY_VLLM_VERSION)"),
+        ));
     }
     if version.is_none() {
         if let Some(found) = image_tag
             .as_ref()
             .and_then(|tag| image_tag_version(&tag.code_points().collect::<Vec<_>>()))
         {
-            version = Some((V::from_text(found), WireText::from("derived(envfile IMAGE_TAG)")));
+            version = Some((
+                V::from_text(found),
+                WireText::from("derived(envfile IMAGE_TAG)"),
+            ));
         }
     }
     if version.is_none() {
         if let Some(build) = &vllm_build {
             if let Some(end) = dotted_triple(&build.code_points().collect::<Vec<_>>(), 0) {
                 version = Some((
-                    V::from_text(WireText::from_code_points(build.code_points().take(end).collect())),
+                    V::from_text(WireText::from_code_points(
+                        build.code_points().take(end).collect(),
+                    )),
                     WireText::from("measured(engine log 자기보고)"),
                 ));
             }
@@ -1345,16 +1379,20 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
     let (vllm, vllm_source) = match version {
         Some(found) => found,
         None => match config_comment_version(&config_text.code_points().collect::<Vec<_>>()) {
-            Some(found) => (V::from_text(found), WireText::from("declared(config yaml comment)")),
+            Some(found) => (
+                V::from_text(found),
+                WireText::from("declared(config yaml comment)"),
+            ),
             None => (
                 V::string("NA"),
                 WireText::from("absent(env·envfile·엔진 로그·config 모두)"),
             ),
         },
     };
-    let measured_quant =
-        engine_quantization(&engine_text.code_points().collect::<Vec<_>>()).map(|q| strip_both_quotes(&q.strip()));
-    let declared_quant = grep_yaml(&config_text, &WireText::from("quantization")).filter(|q| !q.is_empty());
+    let measured_quant = engine_quantization(&engine_text.code_points().collect::<Vec<_>>())
+        .map(|q| strip_both_quotes(&q.strip()));
+    let declared_quant =
+        grep_yaml(&config_text, &WireText::from("quantization")).filter(|q| !q.is_empty());
     let (quant, quant_source) = if let Some(measured) = measured_quant {
         let value = if measured.matches_text("None") {
             WireText::from("none")
@@ -1379,7 +1417,10 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
             WireText::from("derived(topology=multi — 쌍이 하나의 측정 정체성)"),
         )
     } else if self_role.as_ref().is_some_and(|r| r.matches_text("sub")) {
-        (WireText::from("sub"), WireText::from("derived(manifest.self_role=sub)"))
+        (
+            WireText::from("sub"),
+            WireText::from("derived(manifest.self_role=sub)"),
+        )
     } else if let Some(role) = self_role.filter(|r| !r.is_empty()) {
         (
             WireText::from("main"),
@@ -1389,7 +1430,10 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
                 .done(),
         )
     } else {
-        (WireText::from("main"), WireText::from("defaulted(self_role absent)"))
+        (
+            WireText::from("main"),
+            WireText::from("defaulted(self_role absent)"),
+        )
     };
     let mut identity = vec![
         ("model", V::from_text(model)),
@@ -1429,8 +1473,12 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
 
 /// Tensor parallelism when the config does not state it: one node's GPUs on a single-node topology, the node
 /// list times the GPUs per node otherwise; `1` whenever the manifest cannot say.
-fn infer_tensor_parallel(manifest_text: &WireText, raw_topology: &impl ReportValue) -> Res<WireText> {
-    let gpus_per_node = grep_yaml(manifest_text, &WireText::from("gpus_per_node")).filter(|g| !g.is_empty());
+fn infer_tensor_parallel(
+    manifest_text: &WireText,
+    raw_topology: &impl ReportValue,
+) -> Res<WireText> {
+    let gpus_per_node =
+        grep_yaml(manifest_text, &WireText::from("gpus_per_node")).filter(|g| !g.is_empty());
     let shown = grep_yaml(manifest_text, &WireText::from("topology"))
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| raw_topology.display())
@@ -1454,7 +1502,8 @@ fn infer_tensor_parallel(manifest_text: &WireText, raw_topology: &impl ReportVal
     };
     let fallback = WireText::from("1");
     if shown
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .starts_with(&"single".chars().map(u32::from).collect::<Vec<_>>())
     {
         return Ok(match gpus_per_node {
@@ -1500,7 +1549,6 @@ pub(crate) fn lite_identity_with_environment<V: ReportValue>(
         return lite_identity(raw, &Environment::Mapping(environ));
     }
     use std::os::unix::ffi::OsStrExt;
-    let version = std::env::var_os("EASY_VLLM_VERSION")
-        .map(|value| os_text(value.as_bytes()));
+    let version = std::env::var_os("EASY_VLLM_VERSION").map(|value| os_text(value.as_bytes()));
     lite_identity(raw, &Environment::ProcessVersion(version))
 }

@@ -4512,10 +4512,20 @@ pub fn grounding_terms(decl: &Value) -> Vec<String> {
 
 fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
     let mut fields: Vec<_> = match decl.get("control_variables") {
-        Some(CampaignField::Native(Value::Object(fields))) => fields.iter()
-            .map(|(key, value)| (wire_text(key), CampaignField::Native(value))).collect(),
-        Some(CampaignField::Open(value)) => value.members().iter()
-            .map(|(key, value)| (WireText::from_code_points(key.code_points().collect()), CampaignField::Open(value))).collect(),
+        Some(CampaignField::Native(Value::Object(fields))) => fields
+            .iter()
+            .map(|(key, value)| (wire_text(key), CampaignField::Native(value)))
+            .collect(),
+        Some(CampaignField::Open(value)) => value
+            .members()
+            .iter()
+            .map(|(key, value)| {
+                (
+                    WireText::from_code_points(key.code_points().collect()),
+                    CampaignField::Open(value),
+                )
+            })
+            .collect(),
         _ => Vec::new(),
     };
     fields.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));

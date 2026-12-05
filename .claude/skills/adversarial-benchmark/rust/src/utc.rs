@@ -180,7 +180,9 @@ fn parse_iso_datetime(text: &WireText) -> Result<ParsedDateTime, String> {
             let slot = [7, 8, 10]
                 .into_iter()
                 .find(|&index| {
-                    points.get(index).is_some_and(|point| (0xD800..=0xDFFF).contains(point))
+                    points
+                        .get(index)
+                        .is_some_and(|point| (0xD800..=0xDFFF).contains(point))
                 })
                 .ok_or_else(invalid)?;
             points[slot] = u32::from('T');

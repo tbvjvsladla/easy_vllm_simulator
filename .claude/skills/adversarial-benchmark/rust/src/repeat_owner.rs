@@ -13,13 +13,13 @@
 //! (2026-11-16 · plan_26111615: the former `REPEAT_AXIS_CAMPAIGN_ADAPTER` / `REPEAT_AXIS_PYTHON` /
 //! `REPEAT_AXIS_COMPAT_ADAPTER` settings and the adapter `repeat_axis_owner_query.py` are no longer used).
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_points, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_REL};
 use crate::repeat_text::cat;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;

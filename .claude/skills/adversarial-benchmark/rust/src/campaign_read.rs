@@ -277,7 +277,10 @@ enum Native {
     /// `PurgeGateRefusal`: `[campaign_init] FAIL <message>` on stderr, status 1.
     Refusal(WireText),
     /// An exception the owner does not handle: the whole traceback on stderr, status 1.
-    Traceback { text: WireText, outcome: &'static str },
+    Traceback {
+        text: WireText,
+        outcome: &'static str,
+    },
 }
 
 impl Native {
@@ -415,10 +418,14 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
         }
     };
     let answered: Result<WireText, Crash> = match command {
-        Command::Active => campaign::active_campaign_id(None, &site.root, &site.file)
-            .map(|id| wire_text(&id)),
+        Command::Active => {
+            campaign::active_campaign_id(None, &site.root, &site.file).map(|id| wire_text(&id))
+        }
         Command::Derive(request) => {
-            let camp = request.campaign_id.as_deref().map(agent_runtime_support::text::LegacyContractText::new);
+            let camp = request
+                .campaign_id
+                .as_deref()
+                .map(agent_runtime_support::text::LegacyContractText::new);
             match campaign::derive_path(
                 &request.kind,
                 request.cell.as_deref(),
@@ -499,10 +506,7 @@ fn observe(
     }));
     if let (Some(bytes), None) = (owner, owner_path) {
         // The observer carries a non-UTF-8 owner path via the historical ASCII surrogate escapes.
-        line.set_record(
-            "owner_path",
-            CampaignRecord::from_text(os_text(bytes)),
-        );
+        line.set_record("owner_path", CampaignRecord::from_text(os_text(bytes)));
     }
     let text = line.dumps_ascii().map_err(crate::campaign_record::encode_error_text)?;
     std::fs::OpenOptions::new()

@@ -322,10 +322,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
             exit_code: 0,
         }
     } else {
-        let shown: Vec<String> = failures
-            .iter()
-            .map(|name| wire_text(name).repr())
-            .collect();
+        let shown: Vec<String> = failures.iter().map(|name| wire_text(name).repr()).collect();
         SweepMapReport {
             stdout,
             stderr: format!(

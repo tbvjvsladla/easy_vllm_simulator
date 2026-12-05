@@ -253,10 +253,6 @@ fn scan_failure(failure: scan::ScanFailure) -> Failure {
     Failure::new(failure.class, &failure.message)
 }
 
-fn pystr_of(value: &str) -> WireText {
-    wire_text(value)
-}
-
 /// `or "NA"` over an optional text that is nothing when absent or empty.
 fn or_na(value: Option<String>) -> Value {
     match value {
@@ -402,7 +398,11 @@ fn derived_tensor_parallel(manifest: &[char], topology: &WireText) -> String {
 }
 
 /// The recorded fields of the first level (in level order) whose sidecar can be read.
-fn first_readable(sweep_dir: &WireText, levels: &[BigInt], name: &WireText) -> Flow<Option<JsonRecord>> {
+fn first_readable(
+    sweep_dir: &WireText,
+    levels: &[BigInt],
+    name: &WireText,
+) -> Flow<Option<JsonRecord>> {
     for level in levels {
         if let Some(found) = load_json(&level_file(sweep_dir, level, name))? {
             return Ok(Some(found));
@@ -469,7 +469,11 @@ struct DatasetScan {
     runs: usize,
 }
 
-fn dataset_scan(sweep_dir: &WireText, levels: &[BigInt], cfg: &WireText) -> Flow<Option<DatasetScan>> {
+fn dataset_scan(
+    sweep_dir: &WireText,
+    levels: &[BigInt],
+    cfg: &WireText,
+) -> Flow<Option<DatasetScan>> {
     let file_name = cat!("dataset_", cfg, ".json");
     let mut first: Option<JsonRecord> = None;
     let mut duplicate = false;
@@ -481,7 +485,8 @@ fn dataset_scan(sweep_dir: &WireText, levels: &[BigInt], cfg: &WireText) -> Flow
             crate::pyfs::list_dir(&level_path)?
                 .into_iter()
                 .filter(|name| {
-                    name.code_points().collect::<Vec<_>>()
+                    name.code_points()
+                        .collect::<Vec<_>>()
                         .starts_with(&"run_".chars().map(u32::from).collect::<Vec<_>>())
                 })
                 .map(|name| join(&level_path, &[&name, &file_name]))
@@ -637,7 +642,9 @@ fn repeat_request(
         });
     }
     let requested = match non_empty(env, "REPEATS").filter(is_digit_text) {
-        Some(digits) => JsonRecord::from_integer(int_from_code_points(digits.code_points()).map_err(int_failure)?),
+        Some(digits) => JsonRecord::from_integer(
+            int_from_code_points(digits.code_points()).map_err(int_failure)?,
+        ),
         None => NULL,
     };
     let optional = |name: &str| non_empty(env, name).map_or(NULL, JsonRecord::from_text);
@@ -995,7 +1002,10 @@ fn truncation_lines(sweep_dir: &WireText) -> Vec<Value> {
 }
 
 fn prior_index(env: &dyn EnvSource, sweep_dir: &WireText) -> Flow<Option<JsonRecord>> {
-    if !env.get("REASSEMBLE").is_some_and(|value| value.matches_text("1")) {
+    if !env
+        .get("REASSEMBLE")
+        .is_some_and(|value| value.matches_text("1"))
+    {
         return Ok(None);
     }
     let path = join(sweep_dir, &[&wire_text("sweep_index.json")]);
@@ -1212,16 +1222,16 @@ fn assemble_inner(
     let mut vllm: Option<WireText> =
         non_empty(env, "VLLM_VER").or_else(|| non_empty(env, "EASY_VLLM_VERSION"));
     if vllm.is_none() {
-        vllm = scan::image_line_version(&image_chars).map(|own| pystr_of(&own));
+        vllm = scan::image_line_version(&image_chars).map(WireText::from);
     }
     if vllm.is_none() {
         if let Some(build) = &engine_build {
             let build_chars: Vec<char> = build.chars().collect();
-            vllm = scan::leading_version(&build_chars).map(|own| pystr_of(&own));
+            vllm = scan::leading_version(&build_chars).map(WireText::from);
         }
     }
     let vllm = vllm
-        .or_else(|| scan::comment_version(&cfg_text).map(|own| pystr_of(&own)))
+        .or_else(|| scan::comment_version(&cfg_text).map(WireText::from))
         .unwrap_or_else(|| wire_text("NA"));
 
     // The GPU model is the manifest's alone; without it the certificate key would be `NA`, so the run stops here.
@@ -1246,18 +1256,19 @@ fn assemble_inner(
     let serving_name = scan::grep_env(&env_text, "SERVING_MODEL_NAME");
     let serving_config = serving_name
         .as_deref()
-        .map_or_else(|| cfg.clone(), pystr_of);
-    let (model_key, model_source) = if !model_base.is_empty() {
+        .map_or_else(|| cfg.clone(), wire_text);
+    let uses_fallback = model_base.is_empty();
+    let (model_key, model_source) = if !uses_fallback {
         (
-            pystr_of(&model_base),
+            WireText::from(model_base),
             "derived(model_path basename · lowercased)",
         )
     } else if let Some(name) = &serving_name {
-        (pystr_of(name), "fallback(serving_model_name)")
+        (wire_text(name), "fallback(serving_model_name)")
     } else {
         (cfg.clone(), "fallback(config_name)")
     };
-    if model_base.is_empty() {
+    if uses_fallback {
         stderr.push_text(&cat!(
             "[sweep_bench] ⚠ config yaml 에 model 경로가 없어 강한키를 조합명으로 폴백했다 (model_source=",
             model_source,
@@ -1374,7 +1385,9 @@ fn assemble_inner(
             let given = required(env, "ILEN")?;
             (
                 generated_utc,
-                JsonRecord::from_integer(int_from_code_points(given.code_points()).map_err(int_failure)?),
+                JsonRecord::from_integer(
+                    int_from_code_points(given.code_points()).map_err(int_failure)?,
+                ),
             )
         }
     };

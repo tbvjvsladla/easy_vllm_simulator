@@ -14,7 +14,6 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::bench_tool_cli::main_with;
 use crate::bench_tool_pin::{
     classify_fields, default_pin_path, inspect, load_pin, DEFAULT_TOOL, DIGEST_SOURCE,
@@ -30,6 +29,7 @@ use crate::repeat_api_cli::{
     ascii_record, print_failed, record_exception, record_operation_lines, record_result,
     RecordArguments, RequestRow, Signature,
 };
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{Record, Text};
 
 const NATIVE_HELP: &str = "resolve_bench_tool_api Rust-only commands:\n  resolve_bench_tool_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_bench_tool_api constants        the module constants as one JSON object\n  resolve_bench_tool_api native-help      this text\n";
@@ -81,7 +81,9 @@ fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
         Record::Array(items) => items
             .iter()
             .map(|item| match item {
-                Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
+                Record::String(text) => {
+                    Ok(WireText::from_code_points(text.code_points().collect()))
+                }
                 other => Err(Failure::new(
                     "TypeError",
                     &format!("argument of type '{}' is not iterable", other.type_name()),

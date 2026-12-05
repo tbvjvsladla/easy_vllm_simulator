@@ -395,7 +395,10 @@ pub(super) fn dry_knobs(context: &Context<'_>, console: &mut Console) -> Done {
         }
         JsonField::Open(value) if knobs.is_object() => {
             for (name, knob) in value.members() {
-                console.print(dry_knob_line(WireText::from_code_points(name.code_points().collect()), knob)?);
+                console.print(dry_knob_line(
+                    WireText::from_code_points(name.code_points().collect()),
+                    knob,
+                )?);
             }
         }
         other => {

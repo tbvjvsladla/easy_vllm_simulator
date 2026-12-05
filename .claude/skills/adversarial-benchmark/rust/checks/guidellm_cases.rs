@@ -300,7 +300,10 @@ fn frozen_cli_engine_and_spec_source_cases_match() {
         *tally.entry(group.clone()).or_default() += 1;
         let argv: Vec<WireText> = argv_of(case).iter().map(|a| expand(a, &dir_text)).collect();
         // The self-test reads the owner's real report at run time (the launcher supplies this variable).
-        let sample = argv.iter().any(|a| a.matches_text("--self-test")).then(fixture);
+        let sample = argv
+            .iter()
+            .any(|a| a.matches_text("--self-test"))
+            .then(fixture);
         let envs: Vec<(&str, &Path)> = sample
             .iter()
             .map(|path| ("PARSE_GUIDELLM_FIXTURE", path.as_path()))
@@ -564,12 +567,7 @@ fn native_words_bench_tool_and_helper_usage() {
         assert!(help.contains(word), "{word} is listed: {help}");
     }
     // extra arguments after a Rust-only word fall to the legacy parser, as for every other native binary
-    let seen = run(
-        &dir,
-        None,
-        &[wire_text("bench-tool"), wire_text("x")],
-        &[],
-    );
+    let seen = run(&dir, None, &[wire_text("bench-tool"), wire_text("x")], &[]);
     assert_eq!(seen.exit, Some(2));
     let seen = run(&dir, None, &[wire_text("spec-source")], &[]);
     assert_eq!(seen.exit, Some(2));

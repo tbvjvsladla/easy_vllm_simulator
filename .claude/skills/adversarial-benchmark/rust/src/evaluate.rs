@@ -130,9 +130,12 @@ impl Evaluation {
 
     /// Pretty-print the evaluation with its original output layout.
     pub fn render_pretty(&self) -> Result<WireText, Failure> {
-        self.to_record()
-            .dumps_pretty()
-            .map_err(|error| Failure::new(crate::campaign_record::record_encode_failure(error).class(), &crate::campaign_record::encode_error_text(error)))
+        self.to_record().dumps_pretty().map_err(|error| {
+            Failure::new(
+                crate::campaign_record::record_encode_failure(error).class(),
+                &crate::campaign_record::encode_error_text(error),
+            )
+        })
     }
 
     pub(crate) fn to_record(&self) -> CampaignRecord {

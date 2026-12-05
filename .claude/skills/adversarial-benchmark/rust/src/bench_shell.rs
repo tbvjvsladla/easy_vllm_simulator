@@ -11,7 +11,7 @@
 //! reader, the events-scan summary, the lite-verdict reader, the GPU key, the dataset argument builders); no rule is
 //! restated here.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 mod broad;
 mod document;
 mod envelope;

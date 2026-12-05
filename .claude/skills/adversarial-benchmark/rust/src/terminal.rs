@@ -103,10 +103,7 @@ mod tests {
         assert_eq!(resolve(Some("٦٠"), never), 60);
         assert_eq!(resolve(Some(" 4_0 "), never), 40);
         assert_eq!(
-            resolve(
-                Some("999999999999999999999999999999999999999"),
-                never
-            ),
+            resolve(Some("999999999999999999999999999999999999999"), never),
             u32::MAX
         );
         for unusable in ["0", "-5", "abc", "", "1e2", "4__0"] {

@@ -53,10 +53,14 @@ fn a_malformed_manifest_ends_with_a_parser_error_and_never_hangs() {
 
 #[test]
 fn self_test_passes_and_prints_its_transcript_line() {
-    let output = command(env!("CARGO_BIN_EXE_verdict_rule"), None, &["--self-test".to_string()])
-        .stdin(Stdio::null())
-        .output()
-        .expect("run");
+    let output = command(
+        env!("CARGO_BIN_EXE_verdict_rule"),
+        None,
+        &["--self-test".to_string()],
+    )
+    .stdin(Stdio::null())
+    .output()
+    .expect("run");
     assert_eq!(
         output.status.code(),
         Some(0),

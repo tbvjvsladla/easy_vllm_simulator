@@ -195,7 +195,12 @@ pub(crate) fn load_spec(
     let spec = match read_json(&normalised) {
         Ok(spec) => spec,
         Err(failure) if is_os_or_value_error(failure.class()) => {
-            let message = cat!("데이터셋 해소값(", path.display_text(), ")을 읽지 못했다: ", failure.message());
+            let message = cat!(
+                "데이터셋 해소값(",
+                path.display_text(),
+                ")을 읽지 못했다: ",
+                failure.message()
+            );
             return Err(die(console, 2, &message));
         }
         Err(failure) => return Err(failure),
@@ -268,7 +273,10 @@ pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<Wi
 
 /// `data_arg(kind, path)`: the `--data` argument as one JSON object; a single file is read as a `Dataset`
 /// (`split=train`).
-pub(crate) fn dataset_argument(kind: JsonField<'_>, path: JsonField<'_>) -> Result<WireText, Failure> {
+pub(crate) fn dataset_argument(
+    kind: JsonField<'_>,
+    path: JsonField<'_>,
+) -> Result<WireText, Failure> {
     let mut split = JsonRecord::object();
     split.set("split", "train".into());
     let mut data = JsonRecord::object();
@@ -644,8 +652,9 @@ impl LineDecoder {
             if self.held_return {
                 self.held_return = false;
                 self.current.push(newline);
-                self.lines
-                    .push(WireText::from_code_points(std::mem::take(&mut self.current)));
+                self.lines.push(WireText::from_code_points(std::mem::take(
+                    &mut self.current,
+                )));
                 if point == newline {
                     continue;
                 }
@@ -654,8 +663,9 @@ impl LineDecoder {
                 self.held_return = true;
             } else if point == newline {
                 self.current.push(newline);
-                self.lines
-                    .push(WireText::from_code_points(std::mem::take(&mut self.current)));
+                self.lines.push(WireText::from_code_points(std::mem::take(
+                    &mut self.current,
+                )));
             } else {
                 self.current.push(point);
             }
@@ -687,12 +697,14 @@ impl LineDecoder {
         }
         if self.held_return {
             self.current.push(u32::from('\n'));
-            self.lines
-                .push(WireText::from_code_points(std::mem::take(&mut self.current)));
+            self.lines.push(WireText::from_code_points(std::mem::take(
+                &mut self.current,
+            )));
         }
         if !self.current.is_empty() {
-            self.lines
-                .push(WireText::from_code_points(std::mem::take(&mut self.current)));
+            self.lines.push(WireText::from_code_points(std::mem::take(
+                &mut self.current,
+            )));
         }
         Ok(())
     }

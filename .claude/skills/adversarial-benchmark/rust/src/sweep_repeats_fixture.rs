@@ -11,13 +11,13 @@
 //! Copies are made with [`crate::verify_fixture::IsolatedCheckout::copy_from`], which writes each file as a new inode
 //! (`copy2` refuses a destination that is the source file); nothing is hard-linked or written through an alias.
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::record_int;
 use crate::conformance::{splitlines, Raised};
 use crate::verify_fixture::{
     chmod, dumps, is_file, list, load_json, object, read_text, run_text_within, text,
     unlink_if_present, write_bytes, write_str, IsolatedCheckout, TextRun,
 };
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

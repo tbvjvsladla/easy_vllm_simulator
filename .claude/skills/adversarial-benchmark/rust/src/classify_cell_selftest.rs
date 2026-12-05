@@ -362,7 +362,8 @@ fn cli(owners: &Owners, argv: &[&str]) -> (i32, Record) {
             StdoutProfile::default(),
         ),
     );
-    let parsed = decode_file_utf8(&output).map(|text| wire_text(&text))
+    let parsed = decode_file_utf8(&output)
+        .map(|text| wire_text(&text))
         .ok()
         .and_then(|text| {
             if text.is_blank() {
@@ -1970,7 +1971,8 @@ fn k_mirror(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         return Ok(());
     }
     let bytes = crate::pyfs::read_bytes(&fetch)?;
-    let source = decode_file_utf8(&bytes).map(|text| wire_text(&text))
+    let source = decode_file_utf8(&bytes)
+        .map(|text| wire_text(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?
         .to_utf8()
         .unwrap_or_default();

@@ -157,7 +157,10 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
     }
 }
 
-fn error_line(diagnostics: &mut Diagnostics, message: &str) -> Result<(Vec<WireText>, i32), Failure> {
+fn error_line(
+    diagnostics: &mut Diagnostics,
+    message: &str,
+) -> Result<(Vec<WireText>, i32), Failure> {
     error_text(diagnostics, &wire_text(message))
 }
 
@@ -236,7 +239,11 @@ fn program(
         .cross_node_tolerance_s
         .clone()
         .map_or(Record::Null, |number| Record::Integer(number.to_string()));
-    let cross_source = match args.cross_node_tolerance_source.as_ref().map(WireText::strip) {
+    let cross_source = match args
+        .cross_node_tolerance_source
+        .as_ref()
+        .map(WireText::strip)
+    {
         Some(stripped) if !stripped.is_empty() => Record::from_text(stripped),
         _ => Record::Null,
     };
@@ -417,15 +424,13 @@ fn program(
                 }
                 Err(failure) if is_os_error(&failure) => {
                     let target = bench_mode_record_path(&Record::from_text(index_path.clone()))?;
-                    diagnostics.write(
-                        &cat!(
-                            "[classify_cell] ERROR bench_mode 기록 실패(",
-                            &target,
-                            "): ",
-                            &failure.message(),
-                            "\n",
-                        ),
-                    );
+                    diagnostics.write(&cat!(
+                        "[classify_cell] ERROR bench_mode 기록 실패(",
+                        &target,
+                        "): ",
+                        &failure.message(),
+                        "\n",
+                    ));
                     return Ok((vec![json_print(&record)?], 2));
                 }
                 Err(failure) => return Err(failure),
@@ -556,7 +561,8 @@ fn program(
         scanned_text = cat!(
             &scanned_text,
             " · ",
-            &summarize_events_scan(CampaignField::Open(&scan_doc))?.unwrap_or_else(|| wire_text("None")),
+            &summarize_events_scan(CampaignField::Open(&scan_doc))?
+                .unwrap_or_else(|| wire_text("None")),
         );
     }
     let lite = read_cell_lite(&text_or_none(&args.lite_raw), Some(Moment::At(started)))?;

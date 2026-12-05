@@ -2,10 +2,10 @@
 //! directory (a sweep opened and a cell recorded, the run counters, a claimed output directory, a refusal and an
 //! uncaught failure) and checks what came out. The full behaviour contract is the registered checks, not this.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::{execute, Console, Context, Ending, Operation, PROGRAM};
 use crate::assemble_sweep_meta::MapEnv;
 use crate::cli::{write_stderr, Streams};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use std::path::Path;
 
 fn arguments(words: &[&str]) -> Vec<WireText> {

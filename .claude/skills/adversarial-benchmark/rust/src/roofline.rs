@@ -230,7 +230,10 @@ pub fn resolve_host_path(
     let nas_prefix = rstrip_slashes("/app/models");
     if under(&nas_prefix) {
         let relative = lstrip_slashes(&model[nas_prefix.len()..]);
-        return Ok(path_join(nas_host_root, &WireText::from_code_points(relative)));
+        return Ok(path_join(
+            nas_host_root,
+            &WireText::from_code_points(relative),
+        ));
     }
     Ok(model_path.clone())
 }
@@ -315,9 +318,7 @@ fn object_field<'a>(
 ) -> Result<Option<JsonField<'a>>, NumberError> {
     document
         .checked_get(key)
-        .map_err(|error| {
-            NumberError::new(error.class(), error.text().to_string())
-        })
+        .map_err(|error| NumberError::new(error.class(), error.text().to_string()))
 }
 
 fn float_field(value: JsonField<'_>) -> Result<f64, NumberError> {
@@ -452,7 +453,10 @@ fn tensor_bytes(offsets: JsonField<'_>) -> Result<Option<BigInt>, NumberError> {
             return int_field(offsets.items().nth(index).expect("two offsets"));
         }
         if let Some(text) = offsets.text_points() {
-            return int_from_points(&[text.code_points().nth(index).expect("character at parsed index")]);
+            return int_from_points(&[text
+                .code_points()
+                .nth(index)
+                .expect("character at parsed index")]);
         }
         Err(NumberError::new("KeyError", index.to_string()))
     };
@@ -487,7 +491,10 @@ fn object_entries<'a>(
     Ok(native.into_iter().flatten()
         .map(|(key, value)| (lit(key), JsonField::Native(value)))
         .chain(open.iter().map(|(key, value)| {
-            (WireText::from_code_points(key.code_points().collect()), JsonField::Open(value))
+            (
+                WireText::from_code_points(key.code_points().collect()),
+                JsonField::Open(value),
+            )
         })))
 }
 
@@ -700,7 +707,11 @@ pub fn total_bytes_dense(host_dir: &WireText, stderr: &mut String) -> Result<Big
     };
     let mut total = BigInt::zero();
     for name in names {
-        if !name.code_points().collect::<Vec<_>>().ends_with(&points(".safetensors")) {
+        if !name
+            .code_points()
+            .collect::<Vec<_>>()
+            .ends_with(&points(".safetensors"))
+        {
             continue;
         }
         let header = safetensors_header(&path_join(host_dir, &name))?;

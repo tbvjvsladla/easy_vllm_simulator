@@ -66,7 +66,13 @@ pub(crate) fn render(index: CampaignField<'_>) -> Res<WireText> {
     let text = py;
     add(line(
         "# Max 모드 — HW 안전-최대 컨텍스트 envelope: `",
-        &[&model, &WireText::from("` @ "), &gpu, &WireText::from(" · vLLM "), &vllm],
+        &[
+            &model,
+            &WireText::from("` @ "),
+            &gpu,
+            &WireText::from(" · vLLM "),
+            &vllm,
+        ],
         "",
     ));
     add(text(""));

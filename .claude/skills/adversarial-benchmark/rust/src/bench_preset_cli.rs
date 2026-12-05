@@ -12,8 +12,6 @@
 //! Exit status: 0 success, 2 for a refusal (`PresetError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (a traceback marker and the final `Class: message` line).
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{
     self, bench_preset_args as arg, Matches, Outcome, Spec, BENCH_PRESET, BENCH_PRESET_DEFAULT,
     BENCH_PRESET_RESOLVE, BENCH_PRESET_VALIDATE,
@@ -32,7 +30,9 @@ use crate::pyfs;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
 use crate::repeat_text::cat;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 
@@ -149,7 +149,8 @@ fn top_parser_sees_option(arg: &[u32]) -> bool {
 fn unrecognized_tail(message: &WireText) -> Option<WireText> {
     let prefix = points(UNRECOGNIZED);
     message
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .strip_prefix(prefix.as_slice())
         .map(|tail| WireText::from_code_points(tail.to_vec()))
 }
@@ -427,7 +428,8 @@ fn relative_to(path: &WireText, root: &WireText) -> Option<WireText> {
     if !prefix.ends_with_code_point(u32::from('/')) {
         prefix.push_str("/");
     }
-    path.code_points().collect::<Vec<_>>()
+    path.code_points()
+        .collect::<Vec<_>>()
         .strip_prefix(prefix.code_points().collect::<Vec<_>>().as_slice())
         .map(|rest| WireText::from_code_points(rest.to_vec()))
 }
@@ -561,7 +563,8 @@ fn write_resolution<V: ResolveValue>(
         .and_then(|record| record.field("repeats_source"))
         .map_or_else(WireText::default, ResolveValue::display_text);
     let cleaned: Vec<u32> = repeats_source_text
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .iter()
         .map(|&p| if p == 0x1F { u32::from(' ') } else { p })
         .collect();

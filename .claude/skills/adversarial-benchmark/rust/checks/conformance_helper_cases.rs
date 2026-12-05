@@ -2,7 +2,7 @@
 //! (`data/conformance/helper_cases.json`, `transport_cases.json`), the decoding and newline rules of the readers
 //! against the interpreter's behaviour, and the early exit of `main` when a source is missing.
 
-use sweep_stop::wire_text::{WireTextExt as _, wire_text};
+use sweep_stop::wire_text::{wire_text, WireTextExt as _};
 #[path = "conformance_common.rs"]
 mod common;
 

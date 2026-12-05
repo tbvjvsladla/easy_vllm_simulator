@@ -304,7 +304,9 @@ fn render_lite_report(
     });
     let (lite, identity) = match built {
         Ok(pair) => pair,
-        Err(failure) if failure.class() == LITE_ONLY_ERROR_CLASS || failure.class() == "SystemExit" => {
+        Err(failure)
+            if failure.class() == LITE_ONLY_ERROR_CLASS || failure.class() == "SystemExit" =>
+        {
             let mut message = py("[render_report] ERROR 경량 리포트를 세울 수 없다: ");
             message.push_text(&failure.message());
             message.push_str("\n");
@@ -866,7 +868,10 @@ fn publisher_bench_mode(sweep_index: &WireText, index: &impl ReportValue) -> Res
 
 /// The reason a full certificate cannot be claimed, or `None`: for a sweep with a repetition axis the bench-mode
 /// decision record must exist and say `full`. The decision is the classification owner's; it is only read.
-fn full_definition_unmet(index: &impl ReportValue, sweep_index: &WireText) -> Res<Option<WireText>> {
+fn full_definition_unmet(
+    index: &impl ReportValue,
+    sweep_index: &WireText,
+) -> Res<Option<WireText>> {
     let Some(requested_count) = requested_repeats(index)? else {
         return Ok(None);
     };

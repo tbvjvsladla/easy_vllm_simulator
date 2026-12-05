@@ -189,8 +189,14 @@ fn run_starts_a_listed_command_kills_a_slow_one_and_folds_bad_output() {
     let run = |name: &str, args: &[&str], timeout| {
         let mut argv = vec![wire_text(&format!("{dir}/{name}"))];
         argv.extend(args.iter().map(|word| wire_text(word)));
-        scan_node_probe::run(&host, ProbeCommand::List(&argv.into_iter().map(Into::into).collect::<Vec<_>>()), timeout)
-            .expect("run probe result").to_utf8().expect("UTF-8 output")
+        scan_node_probe::run(
+            &host,
+            ProbeCommand::List(&argv.into_iter().map(Into::into).collect::<Vec<_>>()),
+            timeout,
+        )
+        .expect("run probe result")
+        .to_utf8()
+        .expect("UTF-8 output")
     };
     let started = std::time::Instant::now();
     assert_eq!(run("slow", &[], Some(0.25)), "");

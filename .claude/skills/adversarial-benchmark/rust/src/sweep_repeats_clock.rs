@@ -9,10 +9,10 @@
 //! the compact UTC form; the Unicode decimal digits a `str` pattern would also accept do not occur in it). The
 //! writer leaves the year unpadded, as the C library's `%Y` does.
 
-use crate::wire_text::wire_text;
 #[cfg(test)]
 use crate::campaign_record::{record_int, record_text};
 use crate::conformance::Raised;
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 
 const FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
@@ -328,7 +328,10 @@ mod tests {
         assert_eq!(refused.failure().class(), "TypeError");
         let edge = read("9999-12-31T23:59:59Z").expect("a time");
         assert_eq!(
-            edge.plus_seconds(1).expect_err("overflow").failure().class(),
+            edge.plus_seconds(1)
+                .expect_err("overflow")
+                .failure()
+                .class(),
             "OverflowError"
         );
         assert_eq!(

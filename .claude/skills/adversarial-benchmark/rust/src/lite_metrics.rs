@@ -15,7 +15,9 @@ use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
 use crate::pyfs::{self, FsFailure};
-use agent_runtime_support::decimal::{float_from_text, int_from_text, round_to_places, round_to_two_places};
+use agent_runtime_support::decimal::{
+    float_from_text, int_from_text, round_to_places, round_to_two_places,
+};
 use crate::campaign_record::RecordNumber;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
@@ -634,9 +636,7 @@ impl EngineLog {
 
 /// The figure of a captured group (`float(raw)` or nothing for text `float` refuses), rounded to two places.
 fn rounded_group(group: Option<String>) -> Option<f64> {
-    float_from_text(&group?)
-        .ok()
-        .map(round_to_two_places)
+    float_from_text(&group?).ok().map(round_to_two_places)
 }
 
 /// `parse_engine_log(path)`: KV cache size, weights and non-torch figures of a serve log. A missing path, an
@@ -671,8 +671,8 @@ fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
             });
         }
     }
-    engine.kv_tokens = kv_tokens_group(&text)
-        .and_then(|raw| int_from_text(&raw.replace(',', "")).ok());
+    engine.kv_tokens =
+        kv_tokens_group(&text).and_then(|raw| int_from_text(&raw.replace(',', "")).ok());
     engine.weights_gib = rounded_group(weights_group(&text));
     engine.nontorch_gib = rounded_group(nontorch_group(&text));
     let parts: Vec<f64> = [engine.weights_gib, engine.nontorch_gib, engine.kv_gib]
@@ -1334,7 +1334,8 @@ fn check_requests(bench: LiteInput<'_>, expected: LiteInput<'_>) -> Result<Reque
 /// `_CONNECT_ERROR_RE.search(tail)`: any alternative, ignoring case, anywhere.
 fn mentions_connect_error(tail: &WireText) -> bool {
     let text: Vec<char> = tail
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .iter()
         .map(|&point| char::from_u32(point).unwrap_or('\u{fffd}'))
         .collect();
@@ -1352,7 +1353,8 @@ fn mentions_connect_error(tail: &WireText) -> bool {
 fn contains_text(haystack: &WireText, needle: &str) -> bool {
     let needle: Vec<u32> = needle.chars().map(u32::from).collect();
     haystack
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .windows(needle.len())
         .any(|window| window == needle)
 }

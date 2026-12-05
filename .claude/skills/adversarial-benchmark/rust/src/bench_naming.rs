@@ -19,7 +19,9 @@ use crate::wire_text::{WireText, WireTextExt as _};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit};
+use agent_runtime_support::text::{
+    decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit,
+};
 use agent_runtime_support::json::wire::{Record, Text};
 use crate::report_support::{
     lossy_text_ignoring_errors, py, stat_path_argument, ReportValue,
@@ -217,7 +219,10 @@ pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<WireText>> {
             ),
         ));
     };
-    Ok(measurement_stamp(&text_value.code_points().collect::<Vec<_>>()).map(|stamp| WireText::from_code_points(stamp.to_vec())))
+    Ok(
+        measurement_stamp(&text_value.code_points().collect::<Vec<_>>())
+            .map(|stamp| WireText::from_code_points(stamp.to_vec())),
+    )
 }
 
 pub(crate) fn measurement_stamp(text: &[u32]) -> Option<&[u32]> {
@@ -268,7 +273,11 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
     };
     for name in pyfs::list_dir(&directory)? {
         if let Some(prefix) = &filter {
-            if !name.code_points().collect::<Vec<_>>().starts_with(&prefix.code_points().collect::<Vec<_>>()) {
+            if !name
+                .code_points()
+                .collect::<Vec<_>>()
+                .starts_with(&prefix.code_points().collect::<Vec<_>>())
+            {
                 continue;
             }
         }
@@ -279,9 +288,10 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
         let stamp = match pyfs::read_bytes(&path) {
             Ok(bytes) => {
                 let text = lossy_text_ignoring_errors(&bytes);
-                measurement_stamp(&text.code_points().collect::<Vec<_>>()).map_or(Record::Null, |stamp| {
-                    Record::String(Text::from_code_points(stamp.to_vec()))
-                })
+                measurement_stamp(&text.code_points().collect::<Vec<_>>())
+                    .map_or(Record::Null, |stamp| {
+                        Record::String(Text::from_code_points(stamp.to_vec()))
+                    })
             }
             Err(_) => Record::Null,
         };
@@ -381,8 +391,21 @@ fn combination_of(rest: &[u32]) -> Option<Vec<u32>> {
 /// `name in existing` / `existing[name]` for a container that is not a dict: always a failure of the original.
 fn non_dict_failure(existing: &impl ReportValue, name: &WireText) -> Failure {
     let contains = match existing.type_name() {
-        "list" | "tuple" => Some(existing.items().expect("sequence items").iter().any(|item| stamp_equals(item, name))),
-        "str" => Some(contains_run(&existing.as_text().expect("text").code_points().collect::<Vec<_>>(), &name.code_points().collect::<Vec<_>>())),
+        "list" | "tuple" => Some(
+            existing
+                .items()
+                .expect("sequence items")
+                .iter()
+                .any(|item| stamp_equals(item, name)),
+        ),
+        "str" => Some(contains_run(
+            &existing
+                .as_text()
+                .expect("text")
+                .code_points()
+                .collect::<Vec<_>>(),
+            &name.code_points().collect::<Vec<_>>(),
+        )),
         _ => None,
     };
     match contains {
@@ -434,14 +457,19 @@ fn slot_occupants<'a, V>(
         .filter_map(|(name, stamp)| {
             let parsed = parse_conventional(&name.code_points().collect::<Vec<_>>())?;
             if !parsed.token.iter().copied().eq(token.code_points())
-                || !parsed.combination.iter().copied().eq(combination.code_points())
+                || !parsed
+                    .combination
+                    .iter()
+                    .copied()
+                    .eq(combination.code_points())
             {
                 return None;
             }
             match (&suffix, &parsed.suffix) {
                 (None, None) => {}
                 (Some((minute, second)), Some((m, s)))
-                    if m.iter().copied().eq(minute.code_points()) && s.iter().copied().eq(second.code_points()) => {}
+                    if m.iter().copied().eq(minute.code_points())
+                        && s.iter().copied().eq(second.code_points()) => {}
                 _ => return None,
             }
             Some(Occupant { name, stamp: *stamp })
@@ -649,7 +677,11 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                 if let Some(parsed) = parse_conventional(&name.code_points().collect::<Vec<_>>()) {
                     if let Some((m, s)) = &parsed.suffix {
                         if parsed.token.iter().copied().eq(token.code_points())
-                            && parsed.combination.iter().copied().eq(combination.code_points())
+                            && parsed
+                                .combination
+                                .iter()
+                                .copied()
+                                .eq(combination.code_points())
                             && stamp_equals(*stamp, &generated)
                         {
                             return Ok(name_of(Some((

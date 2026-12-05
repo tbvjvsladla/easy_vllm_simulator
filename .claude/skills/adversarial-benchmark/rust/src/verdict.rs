@@ -11,7 +11,9 @@
 
 use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as VerdictDocument};
-use agent_runtime_support::decimal::{NumberError, float_from_code_points, float_from_text, round_to_places};
+use agent_runtime_support::decimal::{
+    NumberError, float_from_code_points, float_from_text, round_to_places,
+};
 use crate::campaign_record::RecordNumber;
 
 use agent_runtime_support::json::wire::{Record, Text};
@@ -360,7 +362,10 @@ fn validate_values<V: VerdictValue>(
     };
     let opts = V::object([
         (WireText::from("authority"), authority.clone()),
-        (WireText::from("reference_tps"), arguments.reference_tps.clone()),
+        (
+            WireText::from("reference_tps"),
+            arguments.reference_tps.clone(),
+        ),
         (WireText::from("target_tps"), arguments.target_tps.clone()),
         (
             WireText::from("tolerance"),
@@ -368,7 +373,10 @@ fn validate_values<V: VerdictValue>(
         ),
         (WireText::from("node_vram"), node_vram),
         (WireText::from("balance_tol"), arguments.balance_tol.clone()),
-        (WireText::from("spec_declared"), arguments.spec_declared.clone()),
+        (
+            WireText::from("spec_declared"),
+            arguments.spec_declared.clone(),
+        ),
     ]);
     Ok((opts, errors))
 }
@@ -889,7 +897,10 @@ fn spec_axis<V: VerdictValue>(
             WireText::from("accept_len_evidence"),
             field_or_none(roofline, "accept_len_evidence")?.clone(),
         ),
-        (WireText::from("measured_spec_on"), V::boolean(measured_spec_on)),
+        (
+            WireText::from("measured_spec_on"),
+            V::boolean(measured_spec_on),
+        ),
         (WireText::from("limit"), V::null()),
         (WireText::from("basis"), V::null()),
         (WireText::from("missing"), V::boolean(false)),
@@ -908,7 +919,9 @@ fn spec_axis<V: VerdictValue>(
         } else {
             axis.set_field(WireText::from("missing"), V::boolean(true));
             let why = if !one_of(source, &ACCEPT_LEN_SOURCES) {
-                WireText::from("roofline.accept_len_source 부재(구세대 산출물 — 값의 출처를 말하지 못한다)")
+                WireText::from(
+                    "roofline.accept_len_source 부재(구세대 산출물 — 값의 출처를 말하지 못한다)",
+                )
             } else if source_has_value {
                 message(&[
                     &WireText::from("accept_len="),
@@ -969,7 +982,9 @@ fn spec_axis<V: VerdictValue>(
             axis.set_field(WireText::from("limit"), V::text(WireText::from("R_fp")));
             axis.set_field(
                 WireText::from("basis"),
-                V::text(WireText::from("spec 미선언(off) — accept_len 1.0 이 정상(결손 아님)")),
+                V::text(WireText::from(
+                    "spec 미선언(off) — accept_len 1.0 이 정상(결손 아님)",
+                )),
             );
         }
     } else {
@@ -1023,7 +1038,10 @@ fn build_ladder<V: VerdictValue>(
     for (label, state) in slots {
         let mut entry = V::object([(WireText::from("source"), V::text(source_text(label)))]);
         match state {
-            None => entry.set_field(WireText::from("state"), V::text(WireText::from("absent-by-authority"))),
+            None => entry.set_field(
+                WireText::from("state"),
+                V::text(WireText::from("absent-by-authority")),
+            ),
             Some(candidate) => {
                 entry.set_field(WireText::from("state"), V::text(candidate.state_text()));
                 match candidate {
@@ -1089,7 +1107,10 @@ fn evaluate_verdict<V: VerdictValue>(
             &WireText::from(") — 재측정 필요"),
         ]);
         return Ok(V::object([
-            (WireText::from("verdict"), V::text(WireText::from("INVALID"))),
+            (
+                WireText::from("verdict"),
+                V::text(WireText::from("INVALID")),
+            ),
             (WireText::from("failure_axis"), V::null()),
             (WireText::from("structural_or_strategy"), V::null()),
             (WireText::from("reason"), V::text(reason)),
@@ -1145,7 +1166,10 @@ fn evaluate_verdict<V: VerdictValue>(
         .into());
     };
     rubric_common.set_field(WireText::from("authority_note"), V::string(selected.note()));
-    rubric_common.set_field(WireText::from("loop_until_done"), V::boolean(loop_until_done));
+    rubric_common.set_field(
+        WireText::from("loop_until_done"),
+        V::boolean(loop_until_done),
+    );
     rubric_common.set_field(
         WireText::from("candidates"),
         V::list(std::mem::take(&mut ladder.candidates)),
@@ -1244,7 +1268,10 @@ fn evaluate_verdict<V: VerdictValue>(
         WireText::from("R_fp(spec off)")
     };
     let mut physical = V::object([
-        (WireText::from("limit_source"), V::text(limit_source.clone())),
+        (
+            WireText::from("limit_source"),
+            V::text(limit_source.clone()),
+        ),
         (WireText::from("limit_tps"), physical_limit.clone()),
         (WireText::from("exceeds"), V::boolean(false)),
         (WireText::from("required_bandwidth_gbps"), V::null()),
@@ -1258,13 +1285,19 @@ fn evaluate_verdict<V: VerdictValue>(
         if positive(bandwidth) {
             let product = multiply_values(bandwidth, &primary_value)?;
             let required = divide_values(&product, &physical_limit)?;
-            physical.set_field(WireText::from("required_bandwidth_gbps"), rounded(required, 1)?);
+            physical.set_field(
+                WireText::from("required_bandwidth_gbps"),
+                rounded(required, 1)?,
+            );
         }
         let rubric = updated(
             rubric_common,
             [
                 (WireText::from("primary"), primary_value.clone()),
-                (WireText::from("source"), V::text(source_text(primary_source))),
+                (
+                    WireText::from("source"),
+                    V::text(source_text(primary_source)),
+                ),
                 (WireText::from("floor"), V::null()),
                 (WireText::from("ratio_M_over_primary"), V::null()),
                 (WireText::from("physical"), physical.clone()),
@@ -1296,7 +1329,9 @@ fn evaluate_verdict<V: VerdictValue>(
             &limit_source,
             &WireText::from("] 를 넘는다"),
             &required_text,
-            &WireText::from(". 도달 불가능한 문턱으로 낸 REFUTE 는 측정이 아니라 루브릭의 결함이다."),
+            &WireText::from(
+                ". 도달 불가능한 문턱으로 낸 REFUTE 는 측정이 아니라 루브릭의 결함이다.",
+            ),
         ]);
         let ask = message(&[
             &WireText::from("문턱 "),
@@ -1304,8 +1339,14 @@ fn evaluate_verdict<V: VerdictValue>(
             &WireText::from(" t/s 의 출처가 **이 구성과 like-with-like** 인지 확인해 주세요 (같은 모델·HW 라도 양자화 범위·커널 백엔드가 다르면 active 바이트가 달라져 루프라인이 달라집니다). like-with-like 수치가 없으면 --e-search empty 로 재판정하세요."),
         ]);
         return Ok(V::object([
-            (WireText::from("verdict"), V::text(WireText::from("NEEDS_RUBRIC"))),
-            (WireText::from("failure_axis"), V::text(WireText::from("establish"))),
+            (
+                WireText::from("verdict"),
+                V::text(WireText::from("NEEDS_RUBRIC")),
+            ),
+            (
+                WireText::from("failure_axis"),
+                V::text(WireText::from("establish")),
+            ),
             (WireText::from("reason_code"), V::null()),
             (WireText::from("structural_or_strategy"), V::null()),
             (WireText::from("reason"), V::text(reason)),
@@ -1420,7 +1461,9 @@ fn evaluate_verdict<V: VerdictValue>(
         refuted_claims.push(V::object([
             (
                 WireText::from("claim"),
-                V::text(WireText::from("서빙이 충분히 빠르다(production/agent-ready)")),
+                V::text(WireText::from(
+                    "서빙이 충분히 빠르다(production/agent-ready)",
+                )),
             ),
             (WireText::from("reason"), V::text(claim_reason)),
             (WireText::from("evidence"), evidence),
@@ -1471,7 +1514,10 @@ fn evaluate_verdict<V: VerdictValue>(
         rubric_common,
         [
             (WireText::from("primary"), primary_value),
-            (WireText::from("source"), V::text(source_text(primary_source))),
+            (
+                WireText::from("source"),
+                V::text(source_text(primary_source)),
+            ),
             (WireText::from("floor"), rounded(floor, 2)?),
             (WireText::from("ratio_M_over_primary"), V::float(ratio)?),
         ],
@@ -1495,7 +1541,10 @@ fn evaluate_verdict<V: VerdictValue>(
         (WireText::from("note"), V::text(WireText::from("게이트=결정론(이 규칙). LLM Devil's Advocate 는 E 외부검색·정성 진단·재탐색힌트만 보탠다(최종 structural/strategy = LLM+HITL)."))),
     ]);
     if verdict == "PASS" {
-        out.set_field(WireText::from("failure_axis"), V::text(WireText::from("meet")));
+        out.set_field(
+            WireText::from("failure_axis"),
+            V::text(WireText::from("meet")),
+        );
     }
     if let Some(text) = warning {
         out.set_field(WireText::from("warning"), V::string(text));
@@ -1550,7 +1599,10 @@ fn apply_balance<V: VerdictValue>(
     out.set_field(WireText::from("balance"), balance.clone());
     if !pass && gates {
         out.set_field(WireText::from("verdict"), V::text(WireText::from("REFUTE")));
-        out.set_field(WireText::from("failure_axis"), V::text(WireText::from("balance")));
+        out.set_field(
+            WireText::from("failure_axis"),
+            V::text(WireText::from("balance")),
+        );
         let percent = multiply_values(balance_tol, &V::integer(100))?
             .as_field()
             .coerce_integer()?;

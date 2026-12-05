@@ -17,7 +17,6 @@
 //! non-pass verdict (exit 3) · K6 the exit status is derived from the raw verdict · K7 native serving requires
 //! `--engine-log` · K8 the β raw is kept apart from α · K9 campaign cell bench phase.
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::bench_verify_support::{
     dict_of, eq, int, py_len, py_str, st, tuple_text, BracketChecks, DetailStyle,
 };
@@ -30,6 +29,7 @@ use crate::verify_fixture::{
     chmod, contains, copy2, get, is_file, load_json, or_default, read_bytes, read_text,
     repo_root_unknown_message, which, write_str,
 };
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -61,10 +61,7 @@ fn get_int(value: &Record, key: &str, number: i64) -> Result<bool, Raised> {
 }
 
 fn posix_repr(path: &Path) -> String {
-    format!(
-        "PosixPath({})",
-        wire_text(&path_str(path)).repr()
-    )
+    format!("PosixPath({})", wire_text(&path_str(path)).repr())
 }
 
 fn paths_repr(paths: &[PathBuf]) -> String {
@@ -409,11 +406,9 @@ fn run_cases(
             } else {
                 &beta_bytes
             };
-            let document = crate::conformance::read_record(
-                &wire_text(&String::from_utf8_lossy(
-                    document_bytes,
-                )),
-            )?;
+            let document = crate::conformance::read_record(&wire_text(&String::from_utf8_lossy(
+                document_bytes,
+            )))?;
             named_publish
                 && record_eq(
                     &get(&document, "measured_utc")?,

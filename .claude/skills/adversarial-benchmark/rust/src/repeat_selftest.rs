@@ -10,7 +10,6 @@
 //! * **G** writes and rereads real files (run boundaries, `measured.json` aggregation, idempotence, failure
 //!   injection). **H** and **B/P** are pure.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{record_points, record_text, CampaignField};
 use crate::cli::TRACEBACK_HEADER;
 use crate::guidellm::Failure;
@@ -22,6 +21,7 @@ use crate::repeat_axis::{
 };
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{resolve_repeats, CampaignOwner, RepoRoot, ResolveRequest};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::decimal::round_to_places;
 use agent_runtime_support::json::wire::{self, Record};

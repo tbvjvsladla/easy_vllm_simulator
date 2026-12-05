@@ -11,7 +11,9 @@ use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use agent_runtime_support::text::{is_digit_point as is_python_digit, is_space_point as is_python_space};
+use agent_runtime_support::text::{
+    is_digit_point as is_python_digit, is_space_point as is_python_space,
+};
 use agent_runtime_support::json::wire::{EncodeError, Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
@@ -275,7 +277,10 @@ pub(crate) fn na_json(value: &Value) -> WireText {
 fn collapse_cell(shown: WireText) -> WireText {
     if let Some(text) = shown.as_str() {
         let mut out = String::with_capacity(text.len());
-        for word in text.split(agent_runtime_support::text::is_space).filter(|word| !word.is_empty()) {
+        for word in text
+            .split(agent_runtime_support::text::is_space)
+            .filter(|word| !word.is_empty())
+        {
             if !out.is_empty() {
                 out.push(' ');
             }
@@ -286,7 +291,8 @@ fn collapse_cell(shown: WireText) -> WireText {
     let mut out: Vec<u32> = Vec::with_capacity(shown.code_point_len());
     let mut first = true;
     for word in shown
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .split(|&p| is_python_space(p))
         .filter(|word| !word.is_empty())
     {
@@ -354,7 +360,8 @@ fn yaml_scalar_text(text: WireText) -> WireText {
         return WireText::from("N/A");
     }
     let needs_quote = text
-        .code_points().collect::<Vec<_>>()
+        .code_points()
+        .collect::<Vec<_>>()
         .iter()
         .any(|&p| matches!(char::from_u32(p), Some(':' | '#' | ' ' | '\'' | '"')));
     if needs_quote {
@@ -663,7 +670,8 @@ pub fn grep_yaml(text: &WireText, key: &WireText) -> Option<WireText> {
 pub fn grep_env(text: &WireText, key: &WireText) -> Option<WireText> {
     let text = text.code_points().collect::<Vec<_>>();
     for start in (0..=text.len()).filter(|&p| at_line_start(&text, p)) {
-        let Some((value_start, _)) = after_key_and_separator(&text, start, &key.code_points().collect::<Vec<_>>(), '=')
+        let Some((value_start, _)) =
+            after_key_and_separator(&text, start, &key.code_points().collect::<Vec<_>>(), '=')
         else {
             continue;
         };
@@ -680,7 +688,9 @@ pub fn grep_env(text: &WireText, key: &WireText) -> Option<WireText> {
 /// `manifest_path_labels(manifest_path)`: for each top-level `<name>_path: /absolute/value` of a manifest, the
 /// pair `(value without trailing slashes, "<manifest.<name>>")`, longest value first. A manifest that cannot be
 /// opened gives no labels; one that is not UTF-8 is the decoder's failure.
-pub(crate) fn manifest_path_labels(manifest_path: &impl ReportValue) -> Res<Vec<(WireText, WireText)>> {
+pub(crate) fn manifest_path_labels(
+    manifest_path: &impl ReportValue,
+) -> Res<Vec<(WireText, WireText)>> {
     let Some(text) = read_text_strict_or_none(manifest_path)? else {
         return Ok(Vec::new());
     };
@@ -814,7 +824,8 @@ pub(crate) trait ReportValue: Clone + 'static {
     }
 
     fn text_is(&self, expected: &str) -> bool {
-        self.as_text().is_some_and(|text| text.matches_text(expected))
+        self.as_text()
+            .is_some_and(|text| text.matches_text(expected))
     }
 
     fn table_cell(&self) -> WireText {
@@ -897,7 +908,11 @@ impl ReportValue for Value {
     }
 
     fn entries(&self) -> Vec<(WireText, &Self)> {
-        self.as_object().into_iter().flatten().map(|(key, value)| (wire_text(key), value)).collect()
+        self.as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (wire_text(key), value))
+            .collect()
     }
 
     fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
@@ -1088,7 +1103,15 @@ impl ReportValue for Record {
     }
 
     fn entries(&self) -> Vec<(WireText, &Self)> {
-        self.members().iter().map(|(key, value)| (WireText::from_code_points(key.code_points().collect()), value)).collect()
+        self.members()
+            .iter()
+            .map(|(key, value)| {
+                (
+                    WireText::from_code_points(key.code_points().collect()),
+                    value,
+                )
+            })
+            .collect()
     }
 
     fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {

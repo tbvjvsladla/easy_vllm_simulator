@@ -338,7 +338,14 @@ mod tests {
     #[test]
     fn json_is_read_from_bytes() {
         let value = loads_bytes(b"\xEF\xBB\xBF{\"tag_name\":\"v1.2.3\"}").expect("BOM JSON");
-        assert_eq!(value.encode_text(wire::Format::Ascii).unwrap().to_utf8().unwrap(), "{\"tag_name\": \"v1.2.3\"}");
+        assert_eq!(
+            value
+                .encode_text(wire::Format::Ascii)
+                .unwrap()
+                .to_utf8()
+                .unwrap(),
+            "{\"tag_name\": \"v1.2.3\"}"
+        );
         assert!(loads_bytes(b"").is_err());
     }
 }

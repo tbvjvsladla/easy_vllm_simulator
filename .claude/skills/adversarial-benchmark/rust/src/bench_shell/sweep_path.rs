@@ -1,10 +1,10 @@
 //! `sweep-path`: the one place a sweep's output directory is chosen, checked and (for a fresh measurement) claimed.
 
-use crate::wire_text::{WireText, WireTextExt as _, os_text};
 use super::{Console, Context, Done, Stop};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs::{is_dir, mkdir_parents_exist_ok, mkdir_plain, normalize, os_string, FsFailure};
+use crate::wire_text::{os_text, WireText, WireTextExt as _};
 use std::path::Path;
 
 /// `print("[sweep_bench] ERROR --sweep-dir: " + reason, file=sys.stderr)` and `SystemExit(2)`.
@@ -16,7 +16,8 @@ fn refuse(console: &mut Console, reason: &str) -> Stop {
 /// The components of `PurePosixPath(text).parts` without the root.
 fn components(text: &WireText) -> Vec<WireText> {
     let slash = u32::from('/');
-    text.code_points().collect::<Vec<_>>()
+    text.code_points()
+        .collect::<Vec<_>>()
         .split(|&point| point == slash)
         .filter(|part| !part.is_empty() && *part != [u32::from('.')])
         .map(|part| WireText::from_code_points(part.to_vec()))
@@ -49,9 +50,8 @@ fn resolve(path: &WireText) -> Result<WireText, Failure> {
         let os = os_string(&existing).map_err(FsFailure::into_failure)?;
         match std::fs::canonicalize(Path::new(&os)) {
             Ok(real) => {
-                let mut resolved = os_text(
-                    std::os::unix::ffi::OsStrExt::as_bytes(real.as_os_str()),
-                );
+                let mut resolved =
+                    os_text(std::os::unix::ffi::OsStrExt::as_bytes(real.as_os_str()));
                 for part in rest.iter().rev() {
                     resolved = ospath::join(&resolved, &[part]);
                 }

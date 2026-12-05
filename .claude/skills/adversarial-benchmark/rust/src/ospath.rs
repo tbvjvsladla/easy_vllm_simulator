@@ -135,9 +135,7 @@ fn current_directory() -> Result<WireText, Failure> {
             &crate::cli::os_error_text(&error, &wire_text("")).replacen(": ''", "", 1),
         )
     })?;
-    Ok(os_text(
-        directory.as_os_str().as_bytes(),
-    ))
+    Ok(os_text(directory.as_os_str().as_bytes()))
 }
 
 /// `posixpath.abspath(path)`.
@@ -226,7 +224,10 @@ pub fn entries_ending_with(directory: &WireText, suffix: &str) -> Vec<WireText> 
     entries
         .flatten()
         .map(|entry| os_text(entry.file_name().as_bytes()))
-        .filter(|name| name.code_points().collect::<Vec<_>>().first() != Some(&DOT) && name.code_points().collect::<Vec<_>>().ends_with(&tail))
+        .filter(|name| {
+            name.code_points().collect::<Vec<_>>().first() != Some(&DOT)
+                && name.code_points().collect::<Vec<_>>().ends_with(&tail)
+        })
         .map(|name| join(directory, &[&name]))
         .collect()
 }
@@ -295,7 +296,14 @@ mod tests {
         }
         let mut found: Vec<String> = entries_ending_with(&text(&dir.to_string_lossy()), ".jsonl")
             .iter()
-            .map(|path| path.as_str().unwrap().rsplit('/').next().unwrap().to_string())
+            .map(|path| {
+                path.as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
             .collect();
         found.sort();
         assert_eq!(found, ["a.jsonl", "b.jsonl"]);

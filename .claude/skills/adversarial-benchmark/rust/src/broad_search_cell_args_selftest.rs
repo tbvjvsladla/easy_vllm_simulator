@@ -26,7 +26,6 @@
 //! * N5★ no `rubric_authority` in the state file: exit 2, measurer not called (no default is invented).
 //! * N6 negative control: reassembly (`--reassemble-only`) is not blocked without `--backend` (it is no load path).
 
-use crate::wire_text::wire_text;
 use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
 use crate::verify_fixture::{
@@ -35,6 +34,7 @@ use crate::verify_fixture::{
     write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
     CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 

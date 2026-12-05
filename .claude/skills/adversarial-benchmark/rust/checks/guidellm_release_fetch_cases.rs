@@ -119,7 +119,11 @@ fn the_response_is_closed_after_a_value_a_decode_failure_and_a_read_failure() {
             dropped: Rc::clone(&dropped),
         };
         let outcome = fetch_latest(&repo, &transport);
-        assert_eq!(outcome.err().map(|failure| failure.class()), class, "{label}");
+        assert_eq!(
+            outcome.err().map(|failure| failure.class()),
+            class,
+            "{label}"
+        );
         assert_eq!(
             dropped.get(),
             1,

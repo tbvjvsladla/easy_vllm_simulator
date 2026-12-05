@@ -238,11 +238,24 @@ impl ErrorSplit {
         Record::object([
             ("tool_boundary", Record::Integer(self.tool_boundary.to_string())),
             ("server", Record::Integer(self.server.to_string())),
-            ("unclassified_samples", Record::Array(
-                self.unclassified_samples.iter().cloned().map(Record::from_text).collect(),
-            )),
-            ("server_alive_at_bench_end", self.server_alive_at_bench_end.clone()),
-            ("boundary_exemption", Record::string(self.boundary_exemption())),
+            (
+                "unclassified_samples",
+                Record::Array(
+                    self.unclassified_samples
+                        .iter()
+                        .cloned()
+                        .map(Record::from_text)
+                        .collect(),
+                ),
+            ),
+            (
+                "server_alive_at_bench_end",
+                self.server_alive_at_bench_end.clone(),
+            ),
+            (
+                "boundary_exemption",
+                Record::string(self.boundary_exemption()),
+            ),
         ])
     }
 }
@@ -658,7 +671,8 @@ fn declared_concurrency(
     }
     if let Some(text) = streams.text_points() {
         Ok(text
-            .code_points().collect::<Vec<_>>()
+            .code_points()
+            .collect::<Vec<_>>()
             .get(position)
             .map(|&point| JsonRecord::from_text(WireText::from_code_points(vec![point]))))
     } else {
@@ -1022,10 +1036,14 @@ mod tests {
             ("requests_delta".into(), Record::Integer("5".into())),
         ]);
         let carried = carry_prefix_cache(&observation).unwrap();
-        let (native_record, native_warning) = prefix_cache_record(JsonField::Native(&native)).unwrap();
+        let (native_record, native_warning) =
+            prefix_cache_record(JsonField::Native(&native)).unwrap();
 
         assert_eq!(carried.record, native_record.into_open());
-        assert_eq!(carried.record.get("hit_rate_run"), Some(&Record::Bool(true)));
+        assert_eq!(
+            carried.record.get("hit_rate_run"),
+            Some(&Record::Bool(true))
+        );
         assert_eq!(carried.warning, native_warning);
         assert!(carried.warning.unwrap().contains("1.00"));
     }

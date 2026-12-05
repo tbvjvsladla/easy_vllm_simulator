@@ -158,7 +158,8 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
     } else {
         BigInt::zero()
     };
-    let (chosen, duplicate, how): (Vec<&WireText>, bool, WireText) = if &start + &count <= available {
+    let (chosen, duplicate, how): (Vec<&WireText>, bool, WireText) = if &start + &count <= available
+    {
         let rows_used = count.to_usize().expect("a count within the pool fits");
         let first = (&base + &start)
             .to_usize()
@@ -306,8 +307,7 @@ pub(crate) fn exec_argument(value: JsonField<'_>) -> Result<OsString, Failure> {
 }
 
 pub(crate) fn spawn_failure(error: &std::io::Error, program: &OsString) -> Failure {
-    let name =
-        os_text(std::os::unix::ffi::OsStrExt::as_bytes(program.as_os_str()));
+    let name = os_text(std::os::unix::ffi::OsStrExt::as_bytes(program.as_os_str()));
     Failure::new(
         pyfs::os_error_class(error),
         &crate::cli::os_error_text(error, &name),

@@ -105,7 +105,8 @@ pub fn main_with(
             Ok(res) => res,
             Err(failure) if is_os_error(failure.class()) => {
                 let mut message = wire_text(&format!(
-                    "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ", failure.class(),
+                    "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ",
+                    failure.class(),
                 ));
                 message.push_text(&failure.message());
                 message.push_str(").\n  → 조용히 옛 버전으로 떨어지지 않는다. 쓸 버전을 선언하라: --version <x.y.z>\n");

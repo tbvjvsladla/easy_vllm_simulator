@@ -62,9 +62,7 @@ impl<'a> Streams<'a> {
 
     /// `print(text)`: the text, then a newline, as two writes. `text` carries no trailing newline of its own.
     pub(crate) fn print(&mut self, text: &WireText) -> Result<(), PrintFailure> {
-        let bytes = text
-            .os_bytes()
-            .map_err(PrintFailure::Encode)?;
+        let bytes = text.os_bytes().map_err(PrintFailure::Encode)?;
         self.model
             .write(self.stdout, &bytes)
             .map_err(PrintFailure::Write)?;
@@ -75,9 +73,7 @@ impl<'a> Streams<'a> {
 
     /// `sys.stdout.write(text)`: one write, no newline added.
     pub(crate) fn write_plain(&mut self, text: &WireText) -> Result<(), PrintFailure> {
-        let bytes = text
-            .os_bytes()
-            .map_err(PrintFailure::Encode)?;
+        let bytes = text.os_bytes().map_err(PrintFailure::Encode)?;
         self.model
             .write(self.stdout, &bytes)
             .map_err(PrintFailure::Write)
@@ -288,9 +284,7 @@ pub(crate) fn raise(
 /// Bytes of a file named by a Python string (`os.fsencode`, i.e. UTF-8 with `surrogateescape`).
 pub(crate) fn read_path(path: &Text<'_>) -> Result<Vec<u8>, String> {
     use std::os::unix::ffi::OsStringExt;
-    let bytes = path
-        .os_bytes()
-        .map_err(|failure| failure.to_string())?;
+    let bytes = path.os_bytes().map_err(|failure| failure.to_string())?;
     std::fs::read(std::ffi::OsString::from_vec(bytes)).map_err(|error| os_error_text(&error, path))
 }
 

@@ -103,7 +103,8 @@ pub enum Entry {
 pub type Tree = BTreeMap<Vec<u32>, Entry>;
 
 fn name_of(key: &Text<'_>) -> OsString {
-    os_string(&WireText::from_code_points(key.code_points().collect())).unwrap_or_else(|_| panic!("a tree name must be encodable"))
+    os_string(&WireText::from_code_points(key.code_points().collect()))
+        .unwrap_or_else(|_| panic!("a tree name must be encodable"))
 }
 
 /// A scratch tree under the system temporary directory, removed when dropped.

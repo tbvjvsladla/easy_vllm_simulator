@@ -11,7 +11,6 @@
 //! call into this crate's own library, so a broken launcher or a missing binary shows up here as it does in the
 //! original.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::captured_process::{run_captured_in, run_captured_unbounded, ChildSettings};
@@ -21,6 +20,7 @@ use crate::conformance::{
 };
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::ascii_record;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::python_default;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Value};

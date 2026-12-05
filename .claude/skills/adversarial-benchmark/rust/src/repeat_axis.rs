@@ -11,10 +11,10 @@
 //!
 //! The file operations live in [`crate::repeat_fs`], the campaign declaration in [`crate::repeat_owner`].
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{record_points, CampaignField, RecordNumber};
 use crate::guidellm::Failure;
 use crate::repeat_text::cat;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::decimal::{float_from_int, int_from_code_points, round_to_places};
 use agent_runtime_support::json::wire::{Record, Text};

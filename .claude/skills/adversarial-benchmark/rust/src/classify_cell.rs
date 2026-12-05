@@ -11,7 +11,6 @@
 //!
 //! Names follow the original wire (`generated_by="classify_cell.py"`, the Korean notes, key order).
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::classify_cell_owner::{Descriptor, Owners};
 use crate::guidellm::{Failure, BENCH_TOOL};
@@ -24,6 +23,7 @@ use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
 use crate::typed_wire::Argument;
 use crate::utc::{parse_instant_text, InstantFailure, UtcInstant};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
@@ -186,7 +186,10 @@ pub fn path_segment(value: &Record) -> bool {
 
 pub(crate) fn segment_text(text: &WireText) -> bool {
     !text.is_empty()
-        && !text.code_points().collect::<Vec<_>>().contains(&u32::from('/'))
+        && !text
+            .code_points()
+            .collect::<Vec<_>>()
+            .contains(&u32::from('/'))
         && text.code_points().collect::<Vec<_>>().first() != Some(&u32::from('.'))
 }
 
@@ -847,12 +850,7 @@ pub(crate) fn read_bench_mode_record_for(
     let record = match CampaignRecord::parse_file(&bytes) {
         Ok(record) => record,
         Err(error @ wire::Error::TooDeep { .. }) => return Err(wire_load_failure(&error)),
-        Err(error) => {
-            return Ok(pair(
-                None,
-                unreadable(&name, wire_text(&error.to_string())),
-            ))
-        }
+        Err(error) => return Ok(pair(None, unreadable(&name, wire_text(&error.to_string())))),
     };
     if !record.value().is_object() {
         return Ok(pair(None, cat!("unreadable(", &name, " 가 객체가 아니다)")));
@@ -1013,7 +1011,10 @@ fn replace(source: &WireText, destination: &WireText) -> Result<(), Failure> {
 }
 
 /// `tempfile.mkstemp(prefix=prefix, dir=directory)`: an exclusively created, owner-only file with a random name.
-fn create_temporary(directory: &WireText, prefix: &str) -> Result<(std::fs::File, WireText), Failure> {
+fn create_temporary(
+    directory: &WireText,
+    prefix: &str,
+) -> Result<(std::fs::File, WireText), Failure> {
     use std::os::unix::fs::OpenOptionsExt;
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
     for _ in 0..10_000 {
@@ -1090,7 +1091,12 @@ pub(crate) fn bench_mode_kind_field(record: CampaignField<'_>) -> &'static str {
             record
                 .get("bench_mode_source")
                 .and_then(CampaignField::text_points)
-                .is_some_and(|source| source.code_points().collect::<Vec<_>>().starts_with(&prefix))
+                .is_some_and(|source| {
+                    source
+                        .code_points()
+                        .collect::<Vec<_>>()
+                        .starts_with(&prefix)
+                })
         },
     )
 }
@@ -1199,7 +1205,11 @@ pub fn miss_source(correlation: &Record, events_scanned: &Record) -> Result<Wire
     } else {
         WireText::from("correlation-miss(")
     };
-    Ok(cat!(&prefix, (events_scanned).display(), &WireText::from(")")))
+    Ok(cat!(
+        &prefix,
+        (events_scanned).display(),
+        &WireText::from(")")
+    ))
 }
 
 /// `read_cell_lite(raw_path, started)`: the lite raw of this cell as `{lite_verdict, lite_verdict_source,
@@ -1233,7 +1243,9 @@ pub fn read_cell_lite(raw_path: &Record, started: Option<Moment>) -> Result<Reco
                 Ok(os) => os,
                 Err(error) => {
                     let raised = error.into_failure();
-                    return if raised.class() == "ValueError" || raised.class() == "UnicodeEncodeError" {
+                    return if raised.class() == "ValueError"
+                        || raised.class() == "UnicodeEncodeError"
+                    {
                         Ok(unreadable())
                     } else {
                         Err(raised)
@@ -2102,7 +2114,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
         Record::object([(
             "source",
             Record::from_text(WireText::from(
-                "explicit(호출자가 대상 events 를 선언했다 — 노드 계획 없음)"
+                "explicit(호출자가 대상 events 를 선언했다 — 노드 계획 없음)",
             )),
         )])
     };
@@ -2317,7 +2329,10 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             kill_hits: hits_value,
             correlation: correlation_value(correlation),
             events_scan: scan_doc,
-            ..BenchModeFields::new(Record::from_text(WireText::from(BENCH_MODE_FULL)), text_value(source))
+            ..BenchModeFields::new(
+                Record::from_text(WireText::from(BENCH_MODE_FULL)),
+                text_value(source),
+            )
         }
         .into_record());
     }
@@ -2328,7 +2343,10 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
         kill_hits: hits_value,
         correlation: correlation_value(correlation),
         events_scan: scan_doc,
-        ..BenchModeFields::new(Record::from_text(WireText::from(BENCH_MODE_LITE)), text_value(why))
+        ..BenchModeFields::new(
+            Record::from_text(WireText::from(BENCH_MODE_LITE)),
+            text_value(why),
+        )
     }
     .into_record())
 }
@@ -2346,7 +2364,8 @@ fn correlation_value(word: &str) -> Record {
 
 /// `text.split(",")`.
 fn split_on_comma(text: &WireText) -> Vec<Record> {
-    text.code_points().collect::<Vec<_>>()
+    text.code_points()
+        .collect::<Vec<_>>()
         .split(|&point| point == ',' as u32)
         .map(|piece| Record::from_text(WireText::from_code_points(piece.to_vec())))
         .collect()
