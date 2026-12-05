@@ -247,9 +247,9 @@ adversarial-benchmark	status	status	unresolved	그라운딩 미해소	fixed	-	.c
 adversarial-benchmark	status	status	absent	없음(정상일 수 있음 · W9)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:1452	-
 adversarial-benchmark	status	status	proposed	제안됨(사람 승인 전)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:2049	-
 adversarial-benchmark	status	status	blocked	scan_node: 성능 미검증 등으로 차단(W10)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs:1043	-
-adversarial-benchmark	status	status	returned	manifest_contract_bridge 답: 정상 반환	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs:678	-
-adversarial-benchmark	status	status	raised	manifest_contract_bridge 답: 오류로 끝남	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs:660	-
-adversarial-benchmark	status	status	unsupported	manifest_contract_bridge 답: 지원하지 않는 요청	fixed	-	.claude/skills/adversarial-benchmark/rust/src/manifest_contract_bridge.rs:86	-
+adversarial-benchmark	status	status	returned	manifest_contract_bridge 답: 정상 반환	retired	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs:678	-
+adversarial-benchmark	status	status	raised	manifest_contract_bridge 답: 오류로 끝남	retired	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks_campaign.rs:660	-
+adversarial-benchmark	status	status	unsupported	manifest_contract_bridge 답: 지원하지 않는 요청	retired	-	.claude/skills/adversarial-benchmark/rust/src/manifest_contract_bridge.rs:86	-
 adversarial-benchmark	status	status	safe	envelope 표준: 안전 구간	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_shell/envelope.rs:75	-
 adversarial-benchmark	status	status	unreadable	읽을 수 없음	fixed	-	.claude/skills/adversarial-benchmark/rust/src/bench_shell/broad.rs:577	-
 adversarial-benchmark	status	status	verified	출처 검증됨(provenance-status)	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs:1395	-
