@@ -23,8 +23,8 @@ use crate::guidellm::Failure;
 use crate::report_support::ReportValue;
 use crate::stdout::OutputFailure;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 
 /// The subcommands in the order `add_subparsers` registered them.
 const COMMANDS: [&str; 3] = ["prepare", "slice", "synthetic-sidecar"];
@@ -134,10 +134,6 @@ enum Dispatch {
     Error(&'static Spec, String),
 }
 
-fn text_value(text: Option<&WireText>, default: &str) -> Record {
-    Record::from_text(text.cloned().unwrap_or_else(|| wire_text(default)))
-}
-
 fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
     let mut fields = Record::Object(Vec::new());
     let mut put = |name: &str, action: usize, default: Option<&str>| {
@@ -146,7 +142,7 @@ fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
         } else if let Some(text) = matches.value(action) {
             fields.set(name, Record::string(text));
         } else if let Some(default) = default {
-            fields.set(name, text_value(None, default));
+            fields.set(name, Record::string(default));
         }
     };
     match command {
@@ -229,7 +225,7 @@ fn dispatch(args: &[OsString]) -> Dispatch {
         COMMANDS.iter().copied().find(|name| args[at] == *name)
     };
     let Some(command) = command else {
-        let choices: Vec<String> = COMMANDS.iter().map(|name| wire_text(name).repr()).collect();
+        let choices: Vec<String> = COMMANDS.iter().map(|name| repr_str(name)).collect();
         let Some(word) = args[at].to_str() else {
             return Dispatch::Error(
                 &DATASET_TOP,

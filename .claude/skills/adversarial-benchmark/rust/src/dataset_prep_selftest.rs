@@ -9,7 +9,7 @@ use crate::dataset_prep::{
 };
 use crate::guidellm::Failure;
 use crate::report_support::ReportValue;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::{json, Value};
 use std::path::PathBuf;
@@ -26,8 +26,8 @@ fn loads(text: &str) -> Result<Record, wire::Error> {
     wire::from_str(text).map(|document| Record::decode(document.root()))
 }
 
-fn parsed(text: &WireText) -> Record {
-    loads(&text.to_utf8().expect("JSON arguments are ASCII")).expect("JSON argument")
+fn parsed(text: &str) -> Record {
+    loads(text).expect("JSON argument")
 }
 
 struct ScratchDir(PathBuf);

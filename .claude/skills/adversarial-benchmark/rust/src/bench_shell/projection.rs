@@ -357,7 +357,7 @@ pub(super) fn native_tool_sidecar(context: &Context<'_>) -> Done {
 /// The GuideLLM column mapper of a dataset spec, with the token-count columns (the measuring form).
 pub(super) fn column_mapper(context: &Context<'_>, console: &mut Console) -> Done {
     let spec = load_record(context.argument(0)?)?;
-    console.print(crate::dataset_prep::column_mapper(spec.value(), true)?);
+    console.print(crate::dataset_prep::column_mapper(spec.value(), true)?.into());
     Ok(())
 }
 
@@ -365,10 +365,7 @@ pub(super) fn column_mapper(context: &Context<'_>, console: &mut Console) -> Don
 pub(super) fn data_arg(context: &Context<'_>, console: &mut Console) -> Done {
     let kind = JsonRecord::from_text(context.argument(0)?.clone());
     let path = JsonRecord::from_text(context.argument(1)?.clone());
-    console.print(crate::dataset_prep::dataset_argument(
-        kind.value(),
-        path.value(),
-    )?);
+    console.print(crate::dataset_prep::dataset_argument(kind.value(), path.value())?.into());
     Ok(())
 }
 

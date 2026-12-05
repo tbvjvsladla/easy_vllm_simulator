@@ -15,16 +15,17 @@ use crate::campaign_record::{
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::repeat_api_cli::wire_load_failure;
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
 use crate::report_support::{json_text, JsonText, ReportValue};
-use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::encoding::decode_utf8;
 use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use ring::digest::{Context, SHA256};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 /// The prepared dataset and its key record inside a cache folder.
 pub const PREP_NAME: &str = "prepared.jsonl";
@@ -99,52 +100,36 @@ impl Console for Recorder {
 // ── Python plumbing shared by the commands ──────────────────────────────────────
 
 /// `_die(rc, msg)`: the message on standard error, then `SystemExit(rc)`.
-pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &WireText) -> Failure {
+pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &str) -> Failure {
     console.error(&format!("[dataset_prep] {message}\n"));
     Failure::Exit(rc)
 }
 
-/// `Path(value)` rendered as `str(path)`: only a string (or path-like) is accepted, and the text is normalised.
-pub(crate) fn path_text(value: JsonField<'_>) -> Result<WireText, Failure> {
-    value.text_points().map(|text| pyfs::normalize(&text)).ok_or_else(|| {
-        Failure::builtin(ErrorKind::TypeError,
-            &format!(
-                "argument should be a str or an os.PathLike object where __fspath__ returns a str, not {}",
-                wire_text(value.type_name()).repr(),
-            ),
-        )
-    })
-}
-
-/// `Path.name`.
-pub(crate) fn path_name(path: &WireText) -> WireText {
-    let points = path.code_points().collect::<Vec<_>>();
-    if points == [u32::from('.')] {
-        return WireText::default();
+/// Decode a dataset path from an open JSON record.
+pub(crate) fn path_from_field(value: JsonField<'_>) -> Result<PathBuf, Failure> {
+    if value.type_name() == "str" {
+        return value.path().map(|path| pyfs::native::normalize(&path));
     }
-    let start = points
-        .iter()
-        .rposition(|&point| point == u32::from('/'))
-        .map_or(0, |at| at + 1);
-    WireText::from_code_points(points[start..].to_vec())
-}
-
-/// `Path / name` for a name that holds no separator.
-pub(crate) fn child_path(base: &WireText, name: &WireText) -> WireText {
-    pyfs::join_text(base, name)
+    Err(Failure::Builtin(
+        ErrorKind::TypeError,
+        format!(
+        "argument should be a str or an os.PathLike object where __fspath__ returns a str, not {}",
+        repr_str(value.type_name()),
+    ),
+    ))
 }
 
 pub(crate) use crate::campaign_record::record_encode_failure as dump_failure;
 
-pub(crate) fn pretty_document(value: &JsonRecord) -> Result<WireText, Failure> {
+pub(crate) fn pretty_document(value: &JsonRecord) -> Result<wire::Text<'static>, Failure> {
     let mut text = value.dumps_pretty().map_err(dump_failure)?;
     text.push_str("\n");
     Ok(text)
 }
 
 /// A named UTF-8 JSON file.
-pub(crate) fn read_json(path: &WireText) -> Result<JsonRecord, Failure> {
-    let bytes = pyfs::read_bytes(path)?;
+pub(crate) fn read_json(path: &Path) -> Result<JsonRecord, Failure> {
+    let bytes = pyfs::native::read_bytes(path)?;
     JsonRecord::parse_file(&bytes).map_err(|error| wire_load_failure(&error))
 }
 
@@ -192,7 +177,7 @@ pub(crate) fn load_spec(
     path: JsonField<'_>,
     console: &mut dyn Console,
 ) -> Result<JsonRecord, Failure> {
-    let normalised = path_text(path)?;
+    let normalised = path_from_field(path)?;
     let spec = match read_json(&normalised) {
         Ok(spec) => spec,
         Err(failure) if is_os_or_value_error(&failure) => {
@@ -226,27 +211,47 @@ fn hex(bytes: &[u8]) -> String {
 /// the file name and the SHA-256 digest of the whole file. `d` is a `pathlib.Path` (a string on the wire); anything
 /// else has no `iterdir`.
 pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
-    let text = folder.text_points().ok_or_else(|| {
-        Failure::builtin(
+    if folder.type_name() != "str" {
+        return Err(Failure::Builtin(
             ErrorKind::AttributeError,
-            &format!("'{}' object has no attribute 'iterdir'", folder.type_name()),
-        )
-    })?;
-    let base = pyfs::normalize(&text);
-    let mut names = pyfs::list_dir(&base)?;
-    names.sort_by(|left, right| left.code_points().cmp(right.code_points()));
+            format!("'{}' object has no attribute 'iterdir'", folder.type_name(),),
+        ));
+    }
+    let base = folder.path()?;
+    digest_directory(&base)
+}
+
+pub(crate) fn digest_directory(base: &Path) -> Result<String, Failure> {
+    let base = pyfs::native::normalize(base);
+    let mut names = pyfs::native::list_dir(&base)?;
+    names.sort_by(|a, b| crate::ospath::native::compare_os_names(a, b));
     let mut outer = Context::new(&SHA256);
     for name in &names {
-        let path = child_path(&base, name);
-        if !pyfs::is_file(&path)? {
+        let path = base.join(name);
+        if !pyfs::native::is_file(&path)? {
             continue;
         }
-        let encoded = pyfs::strict_utf8(name).map_err(|failure| {
-            Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
-        })?;
-        outer.update(&encoded);
+        let bytes = name.as_encoded_bytes();
+        if std::str::from_utf8(bytes).is_err() {
+            // Tokenizer digests include UTF-8 filenames. Keep the codec's character positions.
+            let mut points = agent_runtime_support::encoding::surrogateescaped(bytes).enumerate();
+            let (start, first) = points
+                .find(|&(_, point)| char::from_u32(point).is_none())
+                .expect("invalid byte has an escaped code point");
+            let end = start
+                + 1
+                + points
+                    .take_while(|&(_, point)| char::from_u32(point).is_none())
+                    .count();
+            let failure = agent_runtime_support::encoding::EncodeError { start, end, first };
+            return Err(Failure::Builtin(
+                ErrorKind::UnicodeEncodeError,
+                failure.to_string(),
+            ));
+        }
+        outer.update(bytes);
         let mut inner = Context::new(&SHA256);
-        pyfs::read_in_blocks(&path, |block| inner.update(block))?;
+        pyfs::native::read_in_blocks(&path, |block| inner.update(block))?;
         outer.update(inner.finish().as_ref());
     }
     Ok(hex(outer.finish().as_ref()))
@@ -255,16 +260,18 @@ pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
 // ── argument builders ───────────────────────────────────────────────────────────
 
 /// `json.dumps(value, separators=(",", ":"))` (ASCII output).
-pub(crate) fn tight_dumps(value: JsonRecord) -> Result<WireText, Failure> {
+pub(crate) fn tight_dumps(value: JsonRecord) -> Result<String, Failure> {
     match value {
-        JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight).into()),
-        JsonRecord::Open(value) => JsonRecord::open_ascii(&value, true).map_err(dump_failure),
+        JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight)),
+        JsonRecord::Open(value) => JsonRecord::open_ascii(&value, true)
+            .map(|text| text.into_utf8().expect("ASCII serialization"))
+            .map_err(dump_failure),
     }
 }
 
 /// `column_mapper_arg(spec, with_counts)`: the GuideLLM column mapper as one JSON object. Giving
 /// `column_mappings` replaces GuideLLM's whole default mapping, so the measuring form names all three columns.
-pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<WireText, Failure> {
+pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<String, Failure> {
     let text_column = spec.required("column_map")?.required("text_column")?;
     let mut mappings = JsonRecord::object();
     mappings.set_record("text_column", text_column.to_record());
@@ -283,7 +290,7 @@ pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<Wi
 pub(crate) fn dataset_argument(
     kind: JsonField<'_>,
     path: JsonField<'_>,
-) -> Result<WireText, Failure> {
+) -> Result<String, Failure> {
     let mut split = JsonRecord::object();
     split.set("split", "train".into());
     let mut data = JsonRecord::object();
@@ -642,8 +649,8 @@ pub struct TextLines {
 }
 
 /// `path.open(encoding="utf-8")` read to its end; the open itself can fail (`FileNotFoundError`, ...).
-pub fn text_lines(path: &WireText) -> Result<TextLines, Failure> {
-    let bytes = pyfs::read_bytes(path)?;
+pub fn text_lines(path: &Path) -> Result<TextLines, Failure> {
+    let bytes = pyfs::native::read_bytes(path)?;
     Ok(decode_lines(&bytes))
 }
 

@@ -5,9 +5,6 @@
 //! The generator is the published algorithm (Matsumoto and Nishimura, 1998); nothing here is tied to a seed, a
 //! pool size or a result.
 
-use crate::wire_text::WireText;
-use crate::pyfs::strict_utf8;
-use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use ring::digest::{digest, SHA512};
 
 const STATE_WORDS: usize = 624;
@@ -23,9 +20,9 @@ pub struct PythonRandom {
 }
 
 impl PythonRandom {
-    /// `random.Random(seed)` for a `str` seed; a lone surrogate cannot be encoded (`UnicodeEncodeError`).
-    pub fn from_text(seed: &WireText) -> Result<Self, EncodeFailure> {
-        let mut bytes = strict_utf8(seed)?;
+    /// Seed the generator with the UTF-8 bytes of a text seed.
+    pub fn from_text(seed: &str) -> Self {
+        let mut bytes = seed.as_bytes().to_vec();
         let hash = digest(&SHA512, &bytes);
         bytes.extend_from_slice(hash.as_ref());
         // The integer is big-endian; its 32-bit words are taken from the least significant end.
@@ -47,7 +44,7 @@ impl PythonRandom {
         if key.is_empty() {
             key.push(0);
         }
-        Ok(Self::from_key(&key))
+        Self::from_key(&key)
     }
 
     fn from_key(key: &[u32]) -> Self {

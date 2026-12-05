@@ -137,7 +137,7 @@ fn evaluate_arguments(
         "column_mapper_arg" => {
             let call = COLUMN_MAPPER_ARG.bind_records(arguments)?;
             let spec = call.get("spec");
-            Ok(Record::from_text(crate::dataset_prep::column_mapper(
+            Ok(Record::string(&crate::dataset_prep::column_mapper(
                 CampaignField::Open(&spec),
                 call.get("with_counts").is_truthy(),
             )?))
@@ -146,7 +146,7 @@ fn evaluate_arguments(
             let call = DATA_ARG.bind_records(arguments)?;
             let kind = call.get("kind");
             let path = call.get("path");
-            Ok(Record::from_text(crate::dataset_prep::dataset_argument(
+            Ok(Record::string(&crate::dataset_prep::dataset_argument(
                 CampaignField::Open(&kind),
                 CampaignField::Open(&path),
             )?))
@@ -184,7 +184,7 @@ fn evaluate_arguments(
             let code = call.get("rc");
             let failure = match code {
                 Record::Integer(number) => match number.parse::<i32>() {
-                    Ok(code) => die(streams, code, &crate::wire_text::wire_text(&message)),
+                    Ok(code) => die(streams, code, &message),
                     Err(_) => {
                         streams.error(&format!(
                             "[dataset_prep] {}\n",
