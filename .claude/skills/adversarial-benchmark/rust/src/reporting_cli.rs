@@ -273,7 +273,7 @@ fn report_output_name<V: ReportValue>(
     } else {
         scan_bench_dir(&Record::from_text(directory.clone()), &Record::Null)?
     };
-    filename_for_measurement(kind, meta, measured, &existing, &py(extension))
+    filename_for_measurement(kind, meta, measured, &existing, extension).map(Into::into)
 }
 
 fn render_lite_report(

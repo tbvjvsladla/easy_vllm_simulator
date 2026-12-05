@@ -407,7 +407,7 @@ fn dispatch(
         }
         ("doc_naming", "measurement_ts") => {
             let call = owner_signature!("measurement_ts"; ["text"], []).bind_records(arguments)?;
-            Ok(measurement_ts(&call.get("text"))?.map_or(Record::Null, Record::from_text))
+            Ok(measurement_ts(&call.get("text"))?.map_or(Record::Null, str_result))
         }
         ("doc_naming", "scan_bench_dir") => {
             let call = owner_signature!("scan_bench_dir"; ["out_dir", "kind": optional], [])

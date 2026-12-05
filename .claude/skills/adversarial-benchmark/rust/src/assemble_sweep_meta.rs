@@ -1229,7 +1229,7 @@ fn assemble_inner(
         ));
         return Err(Stop::Status(2));
     };
-    let gpu_key = crate::bench_naming::gpu_key_text(&wire_text(&gpu_model));
+    let gpu_key = crate::bench_naming::gpu_key_text(&gpu_model);
 
     let tensor_parallel = scan::grep_yaml(&cfg_text, "tensor-parallel-size")
         .unwrap_or_else(|| derived_tensor_parallel(&manifest, &topo));

@@ -686,7 +686,7 @@ pub(crate) trait ReportValue: Clone + 'static {
     fn array(values: Vec<Self>) -> Self;
 
     fn field(&self, key: &str) -> Option<&Self>;
-    fn entries(&self) -> Vec<(WireText, &Self)>;
+    fn entries(&self) -> Vec<(&str, &Self)>;
     fn visit_fields(&self, visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()>;
     fn is_object(&self) -> bool;
     fn as_array(&self) -> Option<&[Self]>;
@@ -826,11 +826,11 @@ impl ReportValue for Value {
         self.as_object()?.get(key)
     }
 
-    fn entries(&self) -> Vec<(WireText, &Self)> {
+    fn entries(&self) -> Vec<(&str, &Self)> {
         self.as_object()
             .into_iter()
             .flatten()
-            .map(|(key, value)| (wire_text(key), value))
+            .map(|(key, value)| (key.as_str(), value))
             .collect()
     }
 
@@ -995,7 +995,7 @@ impl ReportValue for Record {
     }
 
     fn from_text(text: WireText) -> Self {
-        Self::String(Text::from_code_points(text.code_points().collect()))
+        Self::String(text)
     }
 
     fn int(number: i64) -> Self {
@@ -1023,15 +1023,10 @@ impl ReportValue for Record {
         self.get(key)
     }
 
-    fn entries(&self) -> Vec<(WireText, &Self)> {
+    fn entries(&self) -> Vec<(&str, &Self)> {
         self.members()
             .iter()
-            .map(|(key, value)| {
-                (
-                    WireText::from_code_points(key.code_points().collect()),
-                    value,
-                )
-            })
+            .filter_map(|(key, value)| key.as_str().map(|key| (key, value)))
             .collect()
     }
 

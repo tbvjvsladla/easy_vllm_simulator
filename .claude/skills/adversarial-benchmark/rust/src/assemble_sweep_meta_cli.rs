@@ -16,7 +16,7 @@ use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::repeat_text::cat;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::WireTextExt as _;
 use std::path::Path;
 
 const PROGRAM: &str = crate::assemble_sweep_meta::PROGRAM;

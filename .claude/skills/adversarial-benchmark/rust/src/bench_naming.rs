@@ -17,12 +17,13 @@
 use crate::error::ErrorKind;
 
 use crate::guidellm::Failure;
-use crate::ospath;
-use crate::pyfs;
-use crate::report_support::{lossy_text_ignoring_errors, py, stat_path_argument, ReportValue};
-use crate::wire_text::{WireText, WireTextExt as _};
+use crate::ospath::native as ospath;
+use crate::pyfs::native as fs;
+use crate::report_support::{lossy_text_ignoring_errors, stat_path_argument, ReportValue};
 use agent_runtime_support::decimal;
 use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
+use std::os::unix::ffi::OsStrExt;
 use std::sync::LazyLock;
 
 /// `(kind, default extension)` in the original's dict order.
@@ -34,8 +35,8 @@ pub const KIND_DEFAULT_EXTENSIONS: [(&str, &str); 3] = [
 
 type Res<T> = Result<T, Failure>;
 
-fn cp(text: &str) -> Vec<u32> {
-    text.chars().map(u32::from).collect()
+fn characters(text: &str) -> Vec<char> {
+    text.chars().collect()
 }
 
 // ── kst_tokens ─────────────────────────────────────────────────────────────────
@@ -89,11 +90,11 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// UTC `'YYYY-MM-DDTHH:MM:SSZ'` -> `(YYMMDDHH, MM, SS)` in KST. `None`, a malformed text or a date the calendar does
 /// not have all give `("NA", "00", "00")`; nothing raises.
-pub(crate) fn kst_tokens(generated_utc: &impl ReportValue) -> (WireText, WireText, WireText) {
+pub(crate) fn kst_tokens(generated_utc: &impl ReportValue) -> (String, String, String) {
     // The anchored UTC shape admits only decimal digits and fixed ASCII characters.
     // An isolated surrogate therefore has the same result as other malformed input.
     let text = generated_utc.as_record_field().text();
-    let [token, minute, second] = kst_token_strings(text.as_deref()).map(|token| py(&token));
+    let [token, minute, second] = kst_token_strings(text.as_deref());
     (token, minute, second)
 }
 
@@ -136,74 +137,56 @@ fn kst_token_strings(text: Option<&str>) -> [String; 3] {
 // ── gpu_key / measurement_ts ──────────────────────────────────────────────────
 
 /// Free-text GPU model -> file-name-safe key: `"NVIDIA GB10"` -> `"GB10"`; nothing usable -> `"NA"`.
-pub(crate) fn gpu_key(gpu_model: &impl ReportValue) -> WireText {
+pub(crate) fn gpu_key(gpu_model: &impl ReportValue) -> String {
     if !gpu_model.truthy() {
-        return WireText::from("NA");
+        return "NA".to_owned();
     }
-    gpu_key_text(&crate::wire_text::wire_text(&gpu_model.display()))
+    gpu_key_text(&gpu_model.display())
 }
 
-pub(crate) fn gpu_key_text(text: &WireText) -> WireText {
-    let without_vendor = replace_all(&text.code_points().collect::<Vec<_>>(), &cp("NVIDIA"), &[]);
-    let kept: Vec<u32> = without_vendor
-        .into_iter()
-        .filter(|&p| char::from_u32(p).is_some_and(|c| c.is_ascii_alphanumeric()))
+pub(crate) fn gpu_key_text(text: &str) -> String {
+    let key: String = text
+        .replace("NVIDIA", "")
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
         .collect();
-    if kept.is_empty() {
-        WireText::from("NA")
+    if key.is_empty() {
+        "NA".to_owned()
     } else {
-        WireText::from_code_points(kept)
+        key
     }
-}
-
-fn replace_all(text: &[u32], needle: &[u32], with: &[u32]) -> Vec<u32> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut at = 0;
-    while at < text.len() {
-        if text[at..].starts_with(needle) {
-            out.extend_from_slice(with);
-            at += needle.len();
-        } else {
-            out.push(text[at]);
-            at += 1;
-        }
-    }
-    out
 }
 
 const MEASUREMENT_KEYWORDS: [&str; 3] = ["measured_utc", "generated_utc", "생성일"];
-static MEASUREMENT_KEYWORD_POINTS: LazyLock<Vec<Vec<u32>>> = LazyLock::new(|| {
+static MEASUREMENT_KEYWORD_POINTS: LazyLock<Vec<Vec<char>>> = LazyLock::new(|| {
     MEASUREMENT_KEYWORDS
         .iter()
-        .map(|keyword| cp(keyword))
+        .map(|keyword| characters(keyword))
         .collect()
 });
 
 /// The 20 code points of `\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z` at `at`, if they are there.
-fn stamp_at(text: &[u32], at: usize) -> Option<&[u32]> {
+fn stamp_at(text: &[char], at: usize) -> Option<&[char]> {
     let mut position = at;
     for (width, separator) in STAMP_SHAPE {
         let chunk = text.get(position..position + width)?;
-        if !chunk
-            .iter()
-            .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
-        {
+        if !chunk.iter().all(|&p| decimal::is_decimal(p)) {
             return None;
         }
         position += width;
         if let Some(separator) = separator {
-            if text.get(position) != Some(&u32::from(separator)) {
+            if text.get(position) != Some(&separator) {
                 return None;
             }
             position += 1;
         }
     }
-    (text.get(position) == Some(&u32::from('Z'))).then(|| &text[at..=position])
+    (text.get(position) == Some(&'Z')).then(|| &text[at..=position])
 }
 
 /// The measurement time a document names (`measured_utc`, `generated_utc` or `생성일`, then non-digits, then the UTC
 /// second): the first such place in the text, else `None`. A non-string argument is the `TypeError` `re` raises.
-pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<WireText>> {
+pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<String>> {
     if !text.truthy() {
         return Ok(None);
     }
@@ -216,20 +199,17 @@ pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<WireText>> {
             ),
         ));
     };
-    Ok(
-        measurement_stamp(&text_value.chars().map(u32::from).collect::<Vec<_>>())
-            .map(|stamp| WireText::from_code_points(stamp.to_vec())),
-    )
+    Ok(measurement_stamp(&characters(&text_value)).map(|stamp| stamp.iter().collect()))
 }
 
-pub(crate) fn measurement_stamp(text: &[u32]) -> Option<&[u32]> {
+pub(crate) fn measurement_stamp(text: &[char]) -> Option<&[char]> {
     for start in 0..text.len() {
         for keyword in MEASUREMENT_KEYWORD_POINTS.iter() {
             if !text[start..].starts_with(keyword) {
                 continue;
             }
             let mut at = start + keyword.len();
-            while at < text.len() && !char::from_u32(text[at]).is_some_and(decimal::is_decimal) {
+            while at < text.len() && !decimal::is_decimal(text[at]) {
                 at += 1;
             }
             if let Some(stamp) = stamp_at(text, at) {
@@ -250,11 +230,13 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
     if !out_dir.truthy() {
         return Ok(Record::Object(found));
     }
-    let Some(directory) = out_dir.as_text() else {
+    let field = out_dir.as_record_field();
+    if field.type_name() != "str" {
         stat_path_argument(out_dir.type_name())?;
         return Ok(Record::Object(found));
-    };
-    if !ospath::isdir(&crate::wire_text::wire_text(&directory)) {
+    }
+    let directory = field.path()?;
+    if !ospath::isdir(&directory) {
         return Ok(Record::Object(found));
     }
     let filter = if kind.truthy() {
@@ -268,31 +250,27 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
     } else {
         None
     };
-    for name in pyfs::list_dir(&crate::wire_text::wire_text(&directory))? {
-        if let Some(prefix) = &filter {
-            if !name
-                .code_points()
-                .collect::<Vec<_>>()
-                .starts_with(&prefix.chars().map(u32::from).collect::<Vec<_>>())
-            {
-                continue;
-            }
+    for name in fs::list_dir(&directory)? {
+        if filter
+            .as_ref()
+            .is_some_and(|prefix| !name.as_bytes().starts_with(prefix.as_bytes()))
+        {
+            continue;
         }
-        let path = ospath::join(&crate::wire_text::wire_text(&directory), &[&name]);
+        let path = directory.join(&name);
         if !ospath::isfile(&path) {
             continue;
         }
-        let stamp = match pyfs::read_bytes(&path) {
+        let stamp = match fs::read_bytes(&path) {
             Ok(bytes) => {
                 let text = lossy_text_ignoring_errors(&bytes);
-                measurement_stamp(&text.chars().map(u32::from).collect::<Vec<_>>())
-                    .map_or(Record::Null, |stamp| {
-                        Record::String(Text::from_code_points(stamp.to_vec()))
-                    })
+                measurement_stamp(&characters(&text)).map_or(Record::Null, |stamp| {
+                    Record::from_text(stamp.iter().collect::<String>().into())
+                })
             }
             Err(_) => Record::Null,
         };
-        found.push((Text::from_code_points(name.code_points().collect()), stamp));
+        found.push((Text::from_os_bytes(name.as_bytes()).into_owned(), stamp));
     }
     Ok(Record::Object(found))
 }
@@ -319,39 +297,34 @@ pub(crate) fn concat_failure(kind: &str) -> Failure {
 
 /// A name that follows the naming convention, split into its slot parts.
 struct ConventionalName {
-    token: Vec<u32>,
-    suffix: Option<(Vec<u32>, Vec<u32>)>,
-    combination: Vec<u32>,
+    token: Vec<char>,
+    suffix: Option<(Vec<char>, Vec<char>)>,
+    combination: Vec<char>,
 }
 
 /// `^(?:bench_report|benchmark|max_envelope)_(\d{8}|NA)(?:_(\d\d)_(\d\d))?_(.+)\.(?:md|yaml)$` on a whole name.
-fn parse_conventional(name: &[u32]) -> Option<ConventionalName> {
+fn parse_conventional(name: &[char]) -> Option<ConventionalName> {
     let rest = KIND_DEFAULT_EXTENSIONS.iter().find_map(|(kind, _)| {
-        let prefix = cp(&format!("{kind}_"));
+        let prefix = characters(&format!("{kind}_"));
         name.strip_prefix(prefix.as_slice())
     })?;
-    let (token, after_token) = if rest.len() >= 8
-        && rest[..8]
-            .iter()
-            .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
-    {
-        (&rest[..8], &rest[8..])
-    } else if rest.starts_with(&cp("NA")) {
-        (&rest[..2], &rest[2..])
-    } else {
-        return None;
-    };
+    let (token, after_token) =
+        if rest.len() >= 8 && rest[..8].iter().all(|&p| decimal::is_decimal(p)) {
+            (&rest[..8], &rest[8..])
+        } else if rest.starts_with(&characters("NA")) {
+            (&rest[..2], &rest[2..])
+        } else {
+            return None;
+        };
     let with_suffix = (|| {
-        let tail = after_token.strip_prefix(&[u32::from('_')])?;
-        let minute = tail.get(..2).filter(|d| {
-            d.iter()
-                .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
-        })?;
-        let tail = tail[2..].strip_prefix(&[u32::from('_')])?;
-        let second = tail.get(..2).filter(|d| {
-            d.iter()
-                .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
-        })?;
+        let tail = after_token.strip_prefix(&['_'])?;
+        let minute = tail
+            .get(..2)
+            .filter(|d| d.iter().all(|&p| decimal::is_decimal(p)))?;
+        let tail = tail[2..].strip_prefix(&['_'])?;
+        let second = tail
+            .get(..2)
+            .filter(|d| d.iter().all(|&p| decimal::is_decimal(p)))?;
         let combination = combination_of(&tail[2..])?;
         Some(ConventionalName {
             token: token.to_vec(),
@@ -369,16 +342,16 @@ fn parse_conventional(name: &[u32]) -> Option<ConventionalName> {
 }
 
 /// `_(.+)\.(md|yaml)$`: the combination between the separating underscore and the extension.
-fn combination_of(rest: &[u32]) -> Option<Vec<u32>> {
-    let rest = rest.strip_prefix(&[u32::from('_')])?;
+fn combination_of(rest: &[char]) -> Option<Vec<char>> {
+    let rest = rest.strip_prefix(&['_'])?;
     let body = match rest.last() {
-        Some(&10) => &rest[..rest.len() - 1],
+        Some(&'\n') => &rest[..rest.len() - 1],
         _ => rest,
     };
     for extension in [".md", ".yaml"] {
-        let extension = cp(extension);
+        let extension = characters(extension);
         if let Some(combination) = body.strip_suffix(extension.as_slice()) {
-            if !combination.is_empty() && !combination.contains(&10) {
+            if !combination.is_empty() && !combination.contains(&'\n') {
                 return Some(combination.to_vec());
             }
         }
@@ -388,7 +361,7 @@ fn combination_of(rest: &[u32]) -> Option<Vec<u32>> {
 
 /// The `existing` argument as the original treats it: only a dict has usable `.items()`.
 /// `name in existing` / `existing[name]` for a container that is not a dict: always a failure of the original.
-fn non_dict_failure(existing: &impl ReportValue, name: &WireText) -> Failure {
+fn non_dict_failure(existing: &impl ReportValue, name: &str) -> Failure {
     let contains = match existing.type_name() {
         "list" | "tuple" => Some(
             existing
@@ -397,15 +370,11 @@ fn non_dict_failure(existing: &impl ReportValue, name: &WireText) -> Failure {
                 .iter()
                 .any(|item| stamp_equals(item, name)),
         ),
-        "str" => Some(contains_run(
-            &existing
+        "str" => Some(
+            existing
                 .as_text()
-                .expect("text")
-                .chars()
-                .map(u32::from)
-                .collect::<Vec<_>>(),
-            &name.code_points().collect::<Vec<_>>(),
-        )),
+                .is_some_and(|existing| existing.contains(name)),
+        ),
         _ => None,
     };
     match contains {
@@ -430,43 +399,32 @@ fn non_dict_failure(existing: &impl ReportValue, name: &WireText) -> Failure {
     }
 }
 
-fn contains_run(haystack: &[u32], needle: &[u32]) -> bool {
-    needle.is_empty()
-        || haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
-}
-
 struct Occupant<'a, V> {
-    name: &'a WireText,
+    name: &'a str,
     stamp: &'a V,
 }
 
 /// The files occupying the slot `(token[, minute, second], combination)` across all kinds.
 fn slot_occupants<'a, V>(
-    existing: &'a [(WireText, &'a V)],
-    token: &WireText,
-    combination: &WireText,
-    suffix: Option<(&WireText, &WireText)>,
+    existing: &'a [(&'a str, &'a V)],
+    token: &str,
+    combination: &str,
+    suffix: Option<(&str, &str)>,
 ) -> Vec<Occupant<'a, V>> {
     existing
         .iter()
         .filter_map(|(name, stamp)| {
-            let parsed = parse_conventional(&name.code_points().collect::<Vec<_>>())?;
-            if !parsed.token.iter().copied().eq(token.code_points())
-                || !parsed
-                    .combination
-                    .iter()
-                    .copied()
-                    .eq(combination.code_points())
+            let parsed = parse_conventional(&characters(name))?;
+            if !parsed.token.iter().copied().eq(token.chars())
+                || !parsed.combination.iter().copied().eq(combination.chars())
             {
                 return None;
             }
             match (&suffix, &parsed.suffix) {
                 (None, None) => {}
                 (Some((minute, second)), Some((m, s)))
-                    if m.iter().copied().eq(minute.code_points())
-                        && s.iter().copied().eq(second.code_points()) => {}
+                    if m.iter().copied().eq(minute.chars())
+                        && s.iter().copied().eq(second.chars()) => {}
                 _ => return None,
             }
             Some(Occupant {
@@ -487,8 +445,8 @@ enum Alignment {
 /// measurement's time, otherwise taken by another one. An unreadable occupant (no time) refuses outright.
 fn align_or_fail<V: ReportValue>(
     occupants: &[Occupant<'_, V>],
-    generated: &WireText,
-    slot_description: &WireText,
+    generated: &str,
+    slot_description: &str,
 ) -> Res<Alignment> {
     if occupants.is_empty() {
         return Ok(Alignment::Free);
@@ -500,18 +458,15 @@ fn align_or_fail<V: ReportValue>(
         let unreadable: Vec<String> = occupants
             .iter()
             .filter(|occupant| occupant.stamp.is_null())
-            .map(|occupant| occupant.name.repr())
+            .map(|occupant| repr_str(occupant.name))
             .collect();
-        return Err(Failure::NamingSourceUnreadable(
-            message(&[
-                "bench_filename: ",
-                &slot_description.to_utf8().unwrap_or_default(),
-                " 슬롯 점유 파일 [",
-                &unreadable.join(", "),
-                "] 의 측정시각을 읽지 못한다 — 같은 측정인지 판정 불가라 덮어쓰기·접미 모두 거부",
-            ])
-            .to_string(),
-        ));
+        return Err(Failure::NamingSourceUnreadable(message(&[
+            "bench_filename: ",
+            slot_description,
+            " 슬롯 점유 파일 [",
+            &unreadable.join(", "),
+            "] 의 측정시각을 읽지 못한다 — 같은 측정인지 판정 불가라 덮어쓰기·접미 모두 거부",
+        ])));
     }
     let same = occupants
         .iter()
@@ -523,12 +478,12 @@ fn align_or_fail<V: ReportValue>(
     })
 }
 
-fn message(parts: &[&str]) -> WireText {
-    py(&parts.concat())
+fn message(parts: &[&str]) -> String {
+    parts.concat()
 }
 
-fn stamp_equals(stamp: &impl ReportValue, generated: &WireText) -> bool {
-    stamp.as_text().as_deref() == generated.as_str()
+fn stamp_equals(stamp: &impl ReportValue, generated: &str) -> bool {
+    stamp.as_text().as_deref() == Some(generated)
 }
 
 fn ensure_hashable(value: &impl ReportValue) -> Res<()> {
@@ -557,7 +512,7 @@ pub(crate) fn bench_filename<V: ReportValue>(
     generated_utc: &V,
     existing: &V,
     ext: &V,
-) -> Res<WireText> {
+) -> Res<String> {
     ensure_hashable(kind)?;
     let kind_text = match kind.as_text() {
         Some(text)
@@ -590,9 +545,9 @@ pub(crate) fn bench_filename<V: ReportValue>(
     let extension = if ext.truthy() {
         ext.display()
     } else {
-        py(default_extension).to_string()
+        default_extension.to_owned()
     };
-    filename_for_measurement(&kind_text, meta, generated_utc, existing, &extension.into())
+    filename_for_measurement(&kind_text, meta, generated_utc, existing, &extension)
 }
 
 /// Names a report or certificate with an already selected kind and extension.
@@ -601,18 +556,18 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     meta: &V,
     generated_utc: &V,
     existing: &impl ReportValue,
-    extension: &WireText,
-) -> Res<WireText> {
+    extension: &str,
+) -> Res<String> {
     let meta = if meta.truthy() {
         meta
     } else {
         V::empty_object()
     };
     let utc = generated_utc.as_record_field().text();
-    let [token, minute, second] = kst_token_strings(utc.as_deref()).map(|token| py(&token));
+    let [token, minute, second] = kst_token_strings(utc.as_deref());
     let part = |key: &str| {
         meta.checked_field(key)
-            .map(|value| value.map_or_else(|| WireText::from("NA").to_string(), V::display))
+            .map(|value| value.map_or_else(|| "NA".to_owned(), V::display))
     };
     let mut combination = part("model")?;
     combination.push('_');
@@ -620,21 +575,12 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     combination.push('_');
     combination.push_str(&part("vllm_version")?);
     let generated = generated_utc.display();
-    let name_of = |suffix: Option<(&WireText, &WireText)>| -> WireText {
-        let mut name = py(kind);
-        name.push_str("_");
-        name.push_text(&token);
-        if let Some((m, s)) = suffix {
-            name.push_str("_");
-            name.push_text(m);
-            name.push_str("_");
-            name.push_text(s);
+    let name_of = |suffix: Option<(&str, &str)>| {
+        if let Some((minute, second)) = suffix {
+            format!("{kind}_{token}_{minute}_{second}_{combination}.{extension}")
+        } else {
+            format!("{kind}_{token}_{combination}.{extension}")
         }
-        name.push_str("_");
-        name.push_text(&crate::wire_text::wire_text(&combination));
-        name.push_str(".");
-        name.push_text(extension);
-        name
     };
     let base = name_of(None);
     if !existing.truthy() {
@@ -645,52 +591,38 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     }
     let existing_map = existing.entries();
     let base_stamp = existing
-        .field(&base.to_utf8().unwrap_or_default())
-        .filter(|_| existing_map.iter().any(|(name, _)| name == &base));
+        .field(&base)
+        .filter(|_| existing_map.iter().any(|(name, _)| *name == base));
     if let Some(stamp) = base_stamp {
         if stamp.is_null() {
             return Err(Failure::NamingSourceUnreadable(message(&[
                     "bench_filename: ",
-                    &base.repr(),
+                    &repr_str(&base),
                     " exists but its measurement timestamp is unreadable — cannot decide same-vs-different measurement, refusing to overwrite or suffix",
-                ]).to_string(),
+                ]),
             ));
         }
-        if stamp_equals(stamp, &crate::wire_text::wire_text(&generated)) {
+        if stamp_equals(stamp, &generated) {
             return Ok(base);
         }
     } else {
-        let slot = py(&format!(
-            "base({},{})",
-            token.to_utf8().unwrap_or_default(),
-            combination
-        ));
-        let occupants = slot_occupants(
-            &existing_map,
-            &token,
-            &crate::wire_text::wire_text(&combination),
-            None,
-        );
+        let slot = format!("base({token},{combination})");
+        let occupants = slot_occupants(&existing_map, &token, &combination, None);
         if !matches!(
-            align_or_fail(&occupants, &crate::wire_text::wire_text(&generated), &slot)?,
+            align_or_fail(&occupants, &generated, &slot)?,
             Alignment::OtherMeasurement
         ) {
             // A pair already placed in a `_MM_SS` slot of this measurement keeps the pair together.
             for (name, stamp) in existing_map.iter() {
-                if let Some(parsed) = parse_conventional(&name.code_points().collect::<Vec<_>>()) {
+                if let Some(parsed) = parse_conventional(&characters(name)) {
                     if let Some((m, s)) = &parsed.suffix {
-                        if parsed.token.iter().copied().eq(token.code_points())
-                            && parsed
-                                .combination
-                                .iter()
-                                .copied()
-                                .eq(combination.chars().map(u32::from))
-                            && stamp_equals(*stamp, &crate::wire_text::wire_text(&generated))
+                        if parsed.token.iter().copied().eq(token.chars())
+                            && parsed.combination.iter().copied().eq(combination.chars())
+                            && stamp_equals(*stamp, &generated)
                         {
-                            return Ok(name_of(Some((
-                                &WireText::from_code_points(m.clone()),
-                                &WireText::from_code_points(s.clone()),
-                            ))));
+                            let minute: String = m.iter().collect();
+                            let second: String = s.iter().collect();
+                            return Ok(name_of(Some((&minute, &second))));
                         }
                     }
                 }
@@ -699,60 +631,50 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
         }
     }
     let suffixed = name_of(Some((&minute, &second)));
-    if let Some((_, stamp2)) = existing_map.iter().find(|(name, _)| name == &suffixed) {
+    if let Some((_, stamp2)) = existing_map.iter().find(|(name, _)| *name == suffixed) {
         if stamp2.is_null() {
             return Err(Failure::NamingSourceUnreadable(
                 message(&[
                     "bench_filename: ",
-                    &suffixed.repr(),
+                    &repr_str(&suffixed),
                     " exists but its measurement timestamp is unreadable",
                 ])
                 .to_string(),
             ));
         }
-        if stamp_equals(*stamp2, &crate::wire_text::wire_text(&generated)) {
+        if stamp_equals(*stamp2, &generated) {
             return Ok(suffixed);
         }
-        let first =
-            base_stamp.map_or_else(|| WireText::from("-").to_string(), ReportValue::display);
-        return Err(Failure::NamingCollisionExhausted(
-            message(&[
-                "bench_filename: both ",
-                &base.repr(),
-                " and ",
-                &suffixed.repr(),
-                " are occupied by OTHER measurements (",
-                &first,
-                ", ",
-                &stamp2.display(),
-                ") — canon permits only unsuffixed or a single _MM_SS suffix",
-            ])
-            .to_string(),
-        ));
+        let first = base_stamp.map_or_else(|| "-".to_owned(), ReportValue::display);
+        return Err(Failure::NamingCollisionExhausted(message(&[
+            "bench_filename: both ",
+            &repr_str(&base),
+            " and ",
+            &repr_str(&suffixed),
+            " are occupied by OTHER measurements (",
+            &first,
+            ", ",
+            &stamp2.display(),
+            ") — canon permits only unsuffixed or a single _MM_SS suffix",
+        ])));
     }
     let occupants = slot_occupants(
         &existing_map,
         &token,
-        &crate::wire_text::wire_text(&combination),
+        &combination,
         Some((&minute, &second)),
     );
-    let slot = py(&format!(
-        "suffix({}_{}_{},{})",
-        token.to_utf8().unwrap_or_default(),
-        minute.to_utf8().unwrap_or_default(),
-        second.to_utf8().unwrap_or_default(),
-        combination
-    ));
+    let slot = format!("suffix({token}_{minute}_{second},{combination})");
     if !matches!(
-        align_or_fail(&occupants, &crate::wire_text::wire_text(&generated), &slot)?,
+        align_or_fail(&occupants, &generated, &slot)?,
         Alignment::OtherMeasurement
     ) {
         return Ok(suffixed);
     }
-    let names: Vec<String> = occupants.iter().map(|o| o.name.repr()).collect();
+    let names: Vec<String> = occupants.iter().map(|o| repr_str(o.name)).collect();
     Err(Failure::NamingCollisionExhausted(format!(
             "bench_filename: suffix slot {} is occupied by OTHER measurement(s) [{}] of a sibling kind — canon permits only unsuffixed or a single _MM_SS suffix",
-            suffixed.repr(),
+            repr_str(&suffixed),
             names.join(", ")
         )))
 }

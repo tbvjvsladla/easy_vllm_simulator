@@ -576,7 +576,7 @@ fn run_sandbox_cases(
                 &Record::Null,
             )
             .map_err(Raised::from_failure)?;
-            expected.matches_text(&names[0])
+            expected == names[0]
         }
         && bridge.publisher_name_matches(checks.console(), "bench_report", &names[0])?;
     checks.check(
@@ -653,18 +653,14 @@ fn run_sandbox_cases(
     )?;
     let named_time = measurement_ts(&st(&report_text)).map_err(Raised::from_failure)?;
     let cond = match (&named_time, get(&raw, "measured_utc")?) {
-        (Some(left), Record::String(right)) => left.code_points().eq(right.code_points()),
+        (Some(left), Record::String(right)) => right.as_str() == Some(left.as_str()),
         (None, Record::Null) => true,
         _ => false,
     };
     checks.check(
         "L2 본문 측정시각 = raw 측정시각(같은 측정 판정 근거 · doc_naming.measurement_ts)",
         cond,
-        || {
-            named_time.as_ref().map_or("None".to_string(), |value| {
-                value.to_utf8().unwrap_or_default()
-            })
-        },
+        || named_time.clone().unwrap_or_else(|| "None".to_owned()),
     )?;
     let sweep_header = bridge.reader_constant(checks.console(), "REPORT_HEADER")?;
     checks.check(

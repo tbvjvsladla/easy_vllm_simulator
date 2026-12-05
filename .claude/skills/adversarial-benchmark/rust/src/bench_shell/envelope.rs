@@ -1,6 +1,5 @@
 //! The two records of the max-model-len envelope walk: one level's result and the index of the whole walk.
 
-use crate::wire_text::{WireText, wire_text};
 use super::document::write_pretty;
 use super::{Console, Context, Done};
 use crate::campaign_record::CampaignRecord as JsonRecord;
@@ -8,9 +7,10 @@ use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::lite_engine_log::decode_log_text;
 use crate::ospath;
-use agent_runtime_support::decimal::int_from_code_points;
 use crate::repeat_text::cat;
 use crate::sweep_meta_scan as scan;
+use crate::wire_text::{wire_text, WireText};
+use agent_runtime_support::decimal::int_from_code_points;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 
@@ -96,7 +96,7 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     let manifest = read_text(&context.required("MANIFEST")?);
     let serve_config = read_text(&context.required("CFGYAML")?);
     let gpu = or_text(declared(&manifest, "gpu_model"), "NA");
-    let gpu_key = crate::bench_naming::gpu_key_text(&gpu);
+    let gpu_key = crate::bench_naming::gpu_key_text(&gpu.to_string());
     let vllm = match context.non_empty("EASY_VLLM_VERSION") {
         Some(version) => version,
         None => or_text(
@@ -127,7 +127,7 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     for (key, text) in [
         ("model", config.clone()),
         ("gpu_model", gpu),
-        ("gpu_key", gpu_key),
+        ("gpu_key", gpu_key.into()),
         ("vllm_version", vllm),
         ("topology", topology.clone()),
         ("tensor_parallel_size", tensor_parallel),

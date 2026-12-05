@@ -360,12 +360,11 @@ fn existing(entries: &[(&str, Option<&str>)]) -> Record {
 }
 
 fn filename(kind: &str, meta: &Record, utc: &Record, existing: &Record) -> Res<String> {
-    bench_filename(&s(kind), meta, utc, existing, &Record::Null).map(|name| text_of(&name))
+    bench_filename(&s(kind), meta, utc, existing, &Record::Null)
 }
 
 fn tokens(utc: &Record) -> (String, String, String) {
-    let (a, b, c) = kst_tokens(utc);
-    (text_of(&a), text_of(&b), text_of(&c))
+    kst_tokens(utc)
 }
 
 /// Expects `result` to fail with `class`; a success is the self-test's `AssertionError(message)`.
@@ -461,7 +460,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         (Record::Null, "NA"),
         (s("GB10"), "GB10"),
     ] {
-        let actual = text_of(&gpu_key(&given));
+        let actual = gpu_key(&given);
         require(
             actual == expected,
             &format!("gpu_key {} -> {}", given.repr(), wire_text(&actual).repr()),

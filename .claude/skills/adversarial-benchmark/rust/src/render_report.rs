@@ -1414,10 +1414,7 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
             ),
         ),
         ("gpu_model", V::string(&gpu_model.clone())),
-        (
-            "gpu_key",
-            V::from_text(gpu_key_text(&gpu_model.clone().into())),
-        ),
+        ("gpu_key", V::from_text(gpu_key_text(&gpu_model).into())),
         ("vllm_version", vllm),
         ("vllm_version_source", V::from_text(vllm_source.into())),
         ("vllm_build", or_text(vllm_build, "NA")),
