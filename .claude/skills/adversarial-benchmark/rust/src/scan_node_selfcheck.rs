@@ -4,10 +4,10 @@
 
 use crate::scan_node_boundary::{FixedClock, StdFiles};
 use agent_runtime_support::json::wire::{self, Format, Record, Text};
-use role_contract::scan_node_fixture::{FixtureFields, FixtureValue};
 use num_bigint::{BigInt, Sign};
 use role_contract::scan_node::{self as scan, Failure, GateArgs, GateReportValue, Raised, Res};
 use role_contract::scan_node_files as files;
+use role_contract::scan_node_fixture::{FixtureFields, FixtureValue};
 use role_contract::scan_node_manifest::{self as manifest, Clock};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ fn canon(value: &Record) -> String {
         .expect("ASCII")
 }
 
-fn wire_text(text: &Text<'_>) -> Record {
+fn record_open_text(text: &Text<'_>) -> Record {
     Record::String(text.clone().into_owned())
 }
 
@@ -193,10 +193,17 @@ fn fixture_result(value: &FixtureValue, objects: &FixtureObjects) -> Record {
     match value.resolved() {
         FixtureValue::Null => {}
         FixtureValue::Bool(flag) => out.set("v", Record::Bool(*flag)),
-        FixtureValue::Text(text) => out.set("v", wire_text(text)),
+        FixtureValue::Text(text) => out.set("v", record_open_text(text)),
         FixtureValue::Integer(number) => {
-            let sign = if number.sign() == Sign::Minus { "-" } else { "+" };
-            out.set("hex", Record::literal(&format!("{sign}{:x}", number.magnitude())));
+            let sign = if number.sign() == Sign::Minus {
+                "-"
+            } else {
+                "+"
+            };
+            out.set(
+                "hex",
+                Record::literal(&format!("{sign}{:x}", number.magnitude())),
+            );
         }
         FixtureValue::Float(_) => out.set("repr", Record::literal(&value.repr())),
         FixtureValue::Bytes(bytes) => {
@@ -208,12 +215,20 @@ fn fixture_result(value: &FixtureValue, objects: &FixtureObjects) -> Record {
             out.set("hex", Record::literal(&hex));
         }
         FixtureValue::List(entries) | FixtureValue::Tuple(entries) => {
-            out.set("v", Record::Array(entries.iter().map(|entry| fixture_result(entry, objects)).collect()));
+            out.set(
+                "v",
+                Record::Array(
+                    entries
+                        .iter()
+                        .map(|entry| fixture_result(entry, objects))
+                        .collect(),
+                ),
+            );
         }
         FixtureValue::Object(fields) => {
             let pairs = fields.iter().map(|(key, entry)| {
                 let mut encoded_key = tagged("str");
-                encoded_key.set("v", wire_text(key));
+                encoded_key.set("v", record_open_text(key));
                 Record::Array(vec![encoded_key, fixture_result(entry, objects)])
             });
             out.set("v", Record::Array(pairs.collect()));
@@ -250,13 +265,20 @@ fn replay(operation: &str, args: &FixtureFields, clock: &dyn Clock) -> Res<Fixtu
             );
             let mut answer = FixtureFields::default();
             answer.set("ok", FixtureValue::Bool(reason.is_none()));
-            answer.set("reason", reason.as_deref().map_or(FixtureValue::Null, FixtureValue::text));
+            answer.set(
+                "reason",
+                reason
+                    .as_deref()
+                    .map_or(FixtureValue::Null, FixtureValue::text),
+            );
             Ok(FixtureValue::Object(answer))
         }
         "derive_platform_preset" => scan::derive_platform_preset(arg("gpu_model")),
         "assert_homogeneity" => scan::assert_homogeneity(arg("local"), arg("peer")),
         "default_env_interconnect_path" => match arg("compose_path").resolved() {
-            FixtureValue::Text(path) => Ok(FixtureValue::Text(scan::default_env_interconnect_path(path))),
+            FixtureValue::Text(path) => Ok(FixtureValue::Text(
+                scan::default_env_interconnect_path(path),
+            )),
             other => Err(scan::raise(
                 "TypeError",
                 &format!(
@@ -426,7 +448,9 @@ pub fn run_golden(source: &str) -> Outcome {
         }).count();
         let expected_nan_count = items(get(get(row, "identity"), "arg_nan_identity")).len();
         if nan_count != expected_nan_count {
-            outcome.problems.push(format!("{id}: NaN argument identities differ"));
+            outcome
+                .problems
+                .push(format!("{id}: NaN argument identities differ"));
         }
         // only the clock rows carry a bracket; for every other row the hour is never read (and would fail loudly if it were)
         let hour = row.get("clock").map_or_else(

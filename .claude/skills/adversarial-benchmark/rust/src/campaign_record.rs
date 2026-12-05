@@ -65,6 +65,40 @@ pub(crate) enum CampaignRecord {
     Open(Record),
 }
 
+impl role_contract::scan_node::GateReportValue for CampaignRecord {
+    type Object = Self;
+    const NULL: Self = CampaignRecord::NULL;
+
+    fn flag(value: bool) -> Self {
+        Self::Native(value.into())
+    }
+    fn literal(value: &str) -> Self {
+        Self::Native(value.into())
+    }
+    fn wire_text(value: agent_runtime_support::json::wire::Text<'_>) -> Self {
+        Self::from_text(value.into_owned())
+    }
+    fn number(value: f64) -> Self {
+        Self::from_float(value)
+    }
+    fn integer(value: BigInt) -> Self {
+        Self::from_integer(value)
+    }
+    fn list(values: Vec<Self>) -> Self {
+        Self::array(values)
+    }
+    fn record(entries: Vec<(&'static str, Self)>) -> Self {
+        let mut record = Self::object();
+        for (key, value) in entries {
+            record.set_record(key, value);
+        }
+        record
+    }
+    fn object(entries: Vec<(&'static str, Self)>) -> Self::Object {
+        Self::record(entries)
+    }
+}
+
 impl CampaignRecord {
     pub(crate) const NULL: Self = Self::Native(Value::Null);
 

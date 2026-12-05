@@ -12,8 +12,6 @@
 
 use agent_runtime_support::decimal;
 
-use crate::wire_text::wire_text;
-
 fn is_space(character: char) -> bool {
     character.is_whitespace()
 }
@@ -752,8 +750,8 @@ fn digits_after_name(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanFa
         if at == from {
             continue;
         }
-        let group = wire_text(&to_string(&text[from..at]));
-        return match agent_runtime_support::decimal::int_from_code_points(group.code_points()) {
+        let group = text[from..at].iter().copied().map(u32::from);
+        return match agent_runtime_support::decimal::int_from_code_points(group) {
             Ok(number) => Ok(Some(number)),
             Err(error) => Err(ScanFailure {
                 class: error.class,

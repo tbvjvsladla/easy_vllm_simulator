@@ -25,7 +25,7 @@ use crate::verify_fixture::{
     dumps, get, is_file, load_json, read_text, repo_root_unknown_message, write_json_text,
     write_str, TemporaryDirectory,
 };
-use crate::wire_text::{wire_text, WireTextExt as _};
+use crate::wire_text::WireTextExt as _;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -884,7 +884,7 @@ pub fn main(
             if !record_eq(&got, &want.value()) {
                 failures.push(format!(
                     "{prefix}: meta[{}] = {} (기대 {})",
-                    wire_text(key).repr(),
+                    agent_runtime_support::repr_text::exact::repr_str(key),
                     got.repr(),
                     want.value().repr()
                 ));
@@ -978,13 +978,17 @@ pub fn main(
             None if !py_strip(&run.log).is_empty() => failures.push(format!(
                 "{}: 절삭 로그가 비어 있어야 한다: {}",
                 case.name,
-                wire_text(&crate::verify_fixture::tail(&run.log, 200)).repr()
+                agent_runtime_support::repr_text::exact::repr_str(&crate::verify_fixture::tail(
+                    &run.log, 200
+                ))
             )),
             Some(phrase) if !run.log.contains(phrase) => failures.push(format!(
                 "{}: 절삭 로그에 {} 없음: {}",
                 case.name,
-                wire_text(phrase).repr(),
-                wire_text(&crate::verify_fixture::tail(&run.log, 300)).repr()
+                agent_runtime_support::repr_text::exact::repr_str(phrase),
+                agent_runtime_support::repr_text::exact::repr_str(&crate::verify_fixture::tail(
+                    &run.log, 300
+                ))
             )),
             _ => {}
         }
@@ -1030,7 +1034,7 @@ pub fn main(
             if !record_eq(&got, &want.value()) {
                 failures.push(format!(
                     "실 config {name}: meta[{}] = {} (기대 {})",
-                    wire_text(key).repr(),
+                    agent_runtime_support::repr_text::exact::repr_str(key),
                     got.repr(),
                     want.value().repr()
                 ));
@@ -1071,9 +1075,9 @@ pub fn main(
             if !record_eq(&got, &st(expected)) {
                 failures.push(format!(
                     "실로그 {name}: meta[{}] = {} (기대 {})",
-                    wire_text(key).repr(),
+                    agent_runtime_support::repr_text::exact::repr_str(key),
                     got.repr(),
-                    wire_text(expected).repr()
+                    agent_runtime_support::repr_text::exact::repr_str(expected)
                 ));
             } else if verbose {
                 say(

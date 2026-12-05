@@ -10,7 +10,6 @@ use crate::campaign_record::{record_path, record_text};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::path::PathBuf;
 
@@ -177,7 +176,10 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
                 report.check(
                     &name,
                     failure.message().contains(fragment),
-                    &format!("(실제 {})", wire_text(&shown).repr()),
+                    &format!(
+                        "(실제 {})",
+                        agent_runtime_support::repr_text::exact::repr_str(&shown)
+                    ),
                 )?;
             }
             Err(failure) => return Err(failure),

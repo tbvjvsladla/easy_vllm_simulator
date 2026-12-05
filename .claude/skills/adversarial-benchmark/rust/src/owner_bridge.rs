@@ -22,7 +22,6 @@ use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;
@@ -206,7 +205,7 @@ impl OwnerBridge {
                 ErrorKind::ValueError,
                 &format!(
                     "not an owner constant of the reader: {}",
-                    wire_text(other).repr()
+                    agent_runtime_support::repr_text::exact::repr_str(other)
                 ),
             )),
         }

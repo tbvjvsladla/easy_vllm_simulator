@@ -44,7 +44,6 @@ use crate::report_support::{
     format_numeric, grep_env, grep_yaml, load_json_or_exit, read_text_or_empty, repo_root,
     Diagnostics, ReportValue,
 };
-use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact;
@@ -123,8 +122,8 @@ fn strings(values: &[&str]) -> Record {
     Record::Array(values.iter().map(|value| Record::string(value)).collect())
 }
 
-fn str_result(value: impl Into<WireText>) -> Record {
-    Record::from_text(value.into())
+fn str_result(value: impl AsRef<str>) -> Record {
+    Record::string(value.as_ref())
 }
 
 fn lines_value(lines: Vec<String>) -> Record {
@@ -167,7 +166,7 @@ fn dispatch(
             ErrorKind::ValueError,
             &format!(
                 "operation {} is not <owner>.<function>",
-                wire_text(operation).repr()
+                agent_runtime_support::repr_text::exact::repr_str(operation)
             ),
         )
     })?;

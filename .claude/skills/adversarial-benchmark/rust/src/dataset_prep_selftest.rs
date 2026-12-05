@@ -9,7 +9,6 @@ use crate::dataset_prep::{
 };
 use crate::guidellm::Failure;
 use crate::report_support::ReportValue;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::{json, Value};
 use std::path::PathBuf;
@@ -42,7 +41,7 @@ impl ScratchDir {
         std::fs::create_dir(&path).map_err(|error| {
             Failure::builtin(
                 crate::pyfs::os_error_kind(&error),
-                &crate::cli::os_error_text(&error, &wire_text(&path.display().to_string())),
+                &crate::cli::os_path_error(&error, &path),
             )
         })?;
         Ok(ScratchDir(path))
@@ -133,7 +132,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         std::fs::write(folder.join(name), text).map_err(|error| {
             Failure::builtin(
                 crate::pyfs::os_error_kind(&error),
-                &crate::cli::os_error_text(&error, &wire_text(name)),
+                &crate::cli::os_path_error(&error, std::path::Path::new(name)),
             )
         })
     };

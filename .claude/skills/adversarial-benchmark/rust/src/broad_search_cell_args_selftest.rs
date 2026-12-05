@@ -34,7 +34,6 @@ use crate::verify_fixture::{
     write_json_text, write_str, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
     BENCHMARK_SCRIPTS, CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 
@@ -326,7 +325,7 @@ fn run_cases(
         ],
     )?;
     let judge_argv = recorded_argv(&markers.judge_argv)?;
-    let shown_argv = wire_text(&judge_argv).repr();
+    let shown_argv = agent_runtime_support::repr_text::exact::repr_str(&judge_argv);
     checks.check(
         "N3★ 판정기가 상태 파일 권한 weak 를 받는다",
         judge_argv.contains("--authority weak"),

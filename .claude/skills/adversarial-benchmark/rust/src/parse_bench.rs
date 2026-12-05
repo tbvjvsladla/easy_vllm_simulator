@@ -10,10 +10,9 @@
 //! 2. the engine log, whose problems are only warnings;
 //! 3. the remaining `float` fields of the result.
 
-use crate::wire_text::wire_text;
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::engine_log::{decode_replacing, generation_throughputs};
-use agent_runtime_support::decimal::{NumberError, float_from_code_points, round_to_two_places};
+use agent_runtime_support::decimal::{float_from_code_points, round_to_two_places, NumberError};
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -165,8 +164,10 @@ fn engine_throughput_max(source: EngineLogSource<'_>) -> Result<Option<f64>, Str
     let text = decode_replacing(&bytes);
     let mut values = Vec::new();
     for found in generation_throughputs(&text) {
-        let digits = wire_text(&found.replace(',', ""));
-        values.push(float_from_code_points(digits.code_points()).map_err(|error| error.message)?);
+        let digits = found.replace(',', "");
+        values.push(
+            float_from_code_points(digits.chars().map(u32::from)).map_err(|error| error.message)?,
+        );
     }
     let mut values = values.into_iter();
     let Some(mut best) = values.next() else {
@@ -204,7 +205,9 @@ fn missing_get(type_name: &str) -> NumberError {
 
 /// Measures a loaded benchmark record.
 pub fn measure(document: &Record, engine_log: Option<EngineLogSource<'_>>) -> Outcome {
-    measure_with(CampaignField::Open(document), engine_log, |raw| raw.to_record().into_open())
+    measure_with(CampaignField::Open(document), engine_log, |raw| {
+        raw.to_record().into_open()
+    })
 }
 
 /// The log is consulted only after the first group of conversions succeeds.
@@ -356,7 +359,8 @@ mod tests {
     fn warnings_precede_a_later_escape() {
         let document = CampaignRecord::parse(
             r#"{"total_token_throughput": 1e999999999, "output_throughput": 1}"#,
-        ).unwrap();
+        )
+        .unwrap();
         let source = || Err("[Errno 2] No such file or directory: 'x'".to_string());
         let outcome = measure_record(document.value(), Some(&source));
         assert_eq!(
@@ -365,9 +369,10 @@ mod tests {
         );
         assert!(outcome.result.is_ok());
         let overflowing = CampaignRecord::parse(&format!(
-                "{{\"total_token_throughput\": 1{}}}",
-                "0".repeat(400)
-            )).unwrap();
+            "{{\"total_token_throughput\": 1{}}}",
+            "0".repeat(400)
+        ))
+        .unwrap();
         let outcome = measure_record(overflowing.value(), Some(&source));
         assert_eq!(outcome.warnings.len(), 1);
         assert!(outcome.result.is_err());

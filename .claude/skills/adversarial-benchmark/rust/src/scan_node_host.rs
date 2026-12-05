@@ -11,7 +11,6 @@
 //! address (CPython lists every socket type), and the text encoding of the locale is taken to be UTF-8.
 
 use crate::guidellm_release_http::{load_trust_roots, select_trust_sources, HttpEnvironment};
-use crate::wire_text::{os_text, WireText};
 use role_contract::scan_node_probe::{Capture, Host};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -57,8 +56,8 @@ const DEFPATH: &[u8] = b"/bin:/usr/bin";
 /// either written at once (`direct`, the command line) or collected for the bridge to hand to the importer (`collected`).
 pub struct StdHost {
     direct_stderr: bool,
-    lines: Mutex<Vec<WireText>>,
-    errors: Mutex<Vec<(String, WireText)>>,
+    lines: Mutex<Vec<String>>,
+    errors: Mutex<Vec<(String, String)>>,
 }
 
 impl StdHost {
@@ -81,7 +80,7 @@ impl StdHost {
     }
 
     /// The collected `print(..., file=sys.stderr)` texts, in order.
-    pub fn take_stderr_lines(&self) -> Vec<WireText> {
+    pub fn take_stderr_lines(&self) -> Vec<String> {
         std::mem::take(
             &mut *self
                 .lines
@@ -91,7 +90,7 @@ impl StdHost {
     }
 
     /// The collected `PEER_SSH_LAST_ERROR` assignments, in order.
-    pub fn take_peer_errors(&self) -> Vec<(String, WireText)> {
+    pub fn take_peer_errors(&self) -> Vec<(String, String)> {
         std::mem::take(
             &mut *self
                 .errors
@@ -147,7 +146,7 @@ fn spawn_failure(error: &std::io::Error, program: &[u8]) -> Capture {
         .next()
         .unwrap_or(&shown)
         .to_string();
-    let subject = os_text(program).repr();
+    let subject = crate::cli::path_repr(Path::new(OsStr::from_bytes(program)));
     Capture::Failed {
         class: errno_class(code).to_string(),
         message: format!("[Errno {code}] {message}: {subject}"),
@@ -344,7 +343,7 @@ impl Host for StdHost {
             self.lines
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(text.to_owned().into());
+                .push(text.to_owned());
         }
     }
 
@@ -352,6 +351,6 @@ impl Host for StdHost {
         self.errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((what.to_owned(), cause.to_owned().into()));
+            .push((what.to_owned(), cause.to_owned()));
     }
 }

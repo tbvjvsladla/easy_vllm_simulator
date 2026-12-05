@@ -30,7 +30,6 @@ use crate::repeat_api_cli::{
     ascii_record, print_failed, record_exception, record_operation_lines, record_result,
     RecordArguments, RequestRow, Signature,
 };
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{Record, Text};
 
 const NATIVE_HELP: &str = "resolve_bench_tool_api Rust-only commands:\n  resolve_bench_tool_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_bench_tool_api constants        the module constants as one JSON object\n  resolve_bench_tool_api native-help      this text\n";
@@ -128,7 +127,10 @@ fn dispatch(
         }
         other => Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::exact::repr_str(other)
+            ),
         )),
     }
 }

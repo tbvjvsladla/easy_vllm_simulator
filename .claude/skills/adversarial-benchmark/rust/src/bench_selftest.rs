@@ -8,7 +8,7 @@ use crate::argv::{self, Outcome as Parse, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::campaign_record::CampaignRecord;
 use crate::parse_bench::{measure_record, Measurement};
 use crate::selftest::SelfTestReport;
-use crate::wire_text::{wire_text, WireTextExt as _};
+use crate::wire_text::WireTextExt as _;
 use num_bigint::BigInt;
 
 const TAG: &str = "[parse_bench self-test]";
@@ -192,7 +192,10 @@ pub fn run_self_test() -> SelfTestReport {
             exit_code: 0,
         };
     }
-    let names: Vec<String> = failures.iter().map(|name| wire_text(name).repr()).collect();
+    let names: Vec<String> = failures
+        .iter()
+        .map(|name| agent_runtime_support::repr_text::exact::repr_str(name))
+        .collect();
     SelfTestReport {
         stdout,
         stderr: format!("{TAG} FAIL {} 건: [{}]\n", failures.len(), names.join(", ")),

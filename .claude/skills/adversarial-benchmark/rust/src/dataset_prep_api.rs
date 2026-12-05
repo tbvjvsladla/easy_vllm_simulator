@@ -33,7 +33,6 @@ use crate::repeat_api_cli::{
     BoundRecords, RecordArguments, RequestRow, Signature,
 };
 use crate::report_support::ReportValue;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 
 const NATIVE_HELP: &str = "dataset_prep_api Rust-only commands:\n  dataset_prep_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  dataset_prep_api constants        the module constants as one JSON object\n  dataset_prep_api native-help      this text\n";
@@ -209,7 +208,10 @@ fn evaluate_arguments(
         }
         other => Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::exact::repr_str(other)
+            ),
         )),
     }
 }

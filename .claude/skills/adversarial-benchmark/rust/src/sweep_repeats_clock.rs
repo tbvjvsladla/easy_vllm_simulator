@@ -13,7 +13,6 @@
 use crate::campaign_record::{record_int, record_text};
 use crate::conformance::Raised;
 use crate::error::ErrorKind;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 
 const FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
@@ -150,7 +149,7 @@ pub fn strptime(value: &Record) -> Result<WholeSecondTime, Raised> {
         return Err(value_error(&format!(
             "time data {} does not match format {}",
             value.repr(),
-            wire_text(FORMAT).repr()
+            agent_runtime_support::repr_text::exact::repr_str(FORMAT)
         )));
     };
     if end != characters.len() {

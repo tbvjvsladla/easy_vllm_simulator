@@ -28,7 +28,7 @@ use crate::repeat_axis::{
 use crate::repeat_cli::Runtime;
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{load_campaign_budgets, resolve_repeats, RepoRoot, ResolveRequest};
-use crate::wire_text::{wire_text, WireTextExt as _};
+use crate::wire_text::WireTextExt as _;
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{
     self, Document, Fields, Kind, Number, Record, Text, Value as WireValue,
@@ -357,7 +357,10 @@ fn evaluate_operation(
         }
         other => Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::exact::repr_str(other)
+            ),
         )),
     }
 }

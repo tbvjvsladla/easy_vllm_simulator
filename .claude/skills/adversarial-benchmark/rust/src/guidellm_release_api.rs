@@ -36,7 +36,6 @@ use crate::repeat_api_cli::{
     RecordArguments, RequestRow, Signature,
 };
 use crate::report_support::ReportValue;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::cell::RefCell;
 use std::io::{Cursor, Read};
@@ -143,11 +142,12 @@ fn fixture_error(message: &str) -> Failure {
     Failure::builtin(ErrorKind::TypeError, &format!("fetch_fixture: {message}"))
 }
 
-fn hex_bytes(text: &WireText) -> Result<Vec<u8>, Failure> {
-    let text = text
-        .to_utf8()
-        .filter(|text| text.len() % 2 == 0 && text.is_ascii())
-        .ok_or_else(|| fixture_error("response_hex is not an even-length hex string"))?;
+fn hex_bytes(text: &str) -> Result<Vec<u8>, Failure> {
+    if text.len() % 2 != 0 || !text.is_ascii() {
+        return Err(fixture_error(
+            "response_hex is not an even-length hex string",
+        ));
+    }
     (0..text.len())
         .step_by(2)
         .map(|at| {
@@ -164,7 +164,9 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
     }
     match (fixture.get("response_hex"), fixture.get("failure")) {
         (Some(hex), None) if hex.text().is_some() => Ok(FixtureTransport::new(Ok(hex_bytes(
-            &crate::wire_text::wire_text(&hex.as_text().expect("checked text")),
+            hex.text()
+                .and_then(|text| text.as_str())
+                .ok_or_else(|| fixture_error("response_hex is not an even-length hex string"))?,
         )?))),
         (None, Some(failure)) if failure.is_object() => {
             let (Some(class), Some(message)) = (
@@ -265,7 +267,10 @@ fn dispatch(
         }
         other => Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::exact::repr_str(other)
+            ),
         )),
     }
 }

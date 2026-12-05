@@ -45,7 +45,6 @@ use crate::verify_fixture::{
     write_bytes, write_json_text, write_str, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
     CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::path::{Path, PathBuf};
 
@@ -528,7 +527,7 @@ fn run_cases(
     write_bytes(&real, &read_bytes(&checkout.root().join(CAMPAIGN_INIT))?)?;
     let stand_in = format!(
         "#!/bin/bash\ncase \" $* \" in *\" --lockset-precheck \"*) exit 1 ;; esac\nexec bash {} \"$@\"\n",
-        wire_text(&real.to_string_lossy()).repr()
+        crate::cli::path_repr(&real)
     );
     let k_outcome = while_replaced(
         &checkout.root().join(CAMPAIGN_INIT),

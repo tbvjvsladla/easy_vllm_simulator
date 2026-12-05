@@ -30,7 +30,6 @@ use crate::verify_fixture::{
     chmod, contains, copy2, get, is_file, load_json, or_default, read_bytes, read_text,
     repo_root_unknown_message, which, write_str,
 };
-use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -62,7 +61,7 @@ fn get_int(value: &Record, key: &str, number: i64) -> Result<bool, Raised> {
 }
 
 fn posix_repr(path: &Path) -> String {
-    format!("PosixPath({})", wire_text(&path_str(path)).repr())
+    format!("PosixPath({})", crate::cli::path_repr(path))
 }
 
 fn paths_repr(paths: &[PathBuf]) -> String {
@@ -571,13 +570,13 @@ fn run_cases(
     write_str(
         &campaign.join("campaign.yaml"),
         &crate::verify_fixture::dumps(&declaration)?
-            .to_utf8()
+            .into_utf8()
             .unwrap_or_default(),
     )?;
     write_str(
         &campaign.join("evidence_pointers.json"),
         &crate::verify_fixture::dumps(&dict_of(vec![("pointers", Record::Array(vec![]))]))?
-            .to_utf8()
+            .into_utf8()
             .unwrap_or_default(),
     )?;
     let active = sandbox.root().join("campaigns").join("ACTIVE");
@@ -664,7 +663,7 @@ fn run_cases(
         write_str(
             &bad_path,
             &crate::verify_fixture::dumps(&bad)?
-                .to_utf8()
+                .into_utf8()
                 .unwrap_or_default(),
         )?;
         clean_docs(sandbox);

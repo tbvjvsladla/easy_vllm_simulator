@@ -23,8 +23,8 @@ use crate::cli::{on_large_stack, write_stderr, Streams, TRACEBACK_HEADER};
 use crate::scan_node_boundary::ScanClock;
 use crate::scan_node_build_method::{self as method_cli, CAPABILITY_FLAG, METHOD_FLAG};
 use crate::terminal;
-use crate::wire_text::{os_text, wire_text, WireText};
 use agent_runtime_support::decimal::BigInt;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use role_contract::build_method::{BuildMethod, ManifestPolicy};
@@ -222,7 +222,7 @@ fn os_error(error: &std::io::Error) -> scan::Raised {
         }
         None => ("OSError", error.to_string()),
     };
-    scan::Raised::with_message(class, WireText::from(text))
+    scan::Raised::with_message(class, text.into())
 }
 
 /// `getpass.getuser()` over its inputs (the environment, the passwd text, the uid) so that every branch is testable without touching the
@@ -300,22 +300,22 @@ pub struct World<'a> {
     pub local: &'a (dyn Local + Sync),
 }
 
-/// This crate's own string type (what the argparse port and the streams use) <-> the common package's (what the business uses).
-fn b(text: &WireText) -> WireText {
-    WireText::from_code_points(text.code_points().collect())
+enum ScanOutput {
+    Json(Text<'static>),
+    Text(String),
 }
 
 /// The result of the heavy part: the text of the two streams and the status.
 struct Finished {
-    stdout: Vec<WireText>,
-    stderr: WireText,
+    stdout: Vec<ScanOutput>,
+    stderr: String,
     exit_code: i32,
 }
 
 /// A `Host` seen through the program's own stderr: the diagnostic lines of the probes join the program's stderr text in order.
 struct Tee<'a> {
     inner: &'a (dyn Host + Sync),
-    stderr: &'a RefCell<WireText>,
+    stderr: &'a RefCell<String>,
 }
 
 impl Host for Tee<'_> {
@@ -356,8 +356,8 @@ impl Host for Tee<'_> {
     fn peer_error(&self, _what: &str, _cause: &str) {}
 }
 
-fn report_os(value: &OsStr) -> ScanReport {
-    ScanReport::from_text(os_text(value.as_bytes()))
+fn report_text(value: &OsStr) -> ScanReport {
+    ScanReport::literal(value.to_str().expect("validated text argument"))
 }
 
 fn report(entries: impl IntoIterator<Item = (&'static str, ScanReport)>) -> ScanReport {
@@ -368,38 +368,8 @@ fn report(entries: impl IntoIterator<Item = (&'static str, ScanReport)>) -> Scan
     out
 }
 
-impl GateReportValue for ScanReport {
-    type Object = Self;
-    const NULL: Self = ScanReport::NULL;
-
-    fn flag(value: bool) -> Self {
-        Self::Native(value.into())
-    }
-    fn literal(value: &str) -> Self {
-        Self::Native(value.into())
-    }
-    fn wire_text(value: agent_runtime_support::json::wire::Text<'_>) -> Self {
-        Self::from_text(value.into_owned())
-    }
-    fn number(value: f64) -> Self {
-        Self::from_float(value)
-    }
-    fn integer(value: BigInt) -> Self {
-        Self::from_integer(value)
-    }
-    fn list(values: Vec<Self>) -> Self {
-        Self::array(values)
-    }
-    fn record(entries: Vec<(&'static str, Self)>) -> Self {
-        report(entries)
-    }
-    fn object(entries: Vec<(&'static str, Self)>) -> Self::Object {
-        report(entries)
-    }
-}
-
-fn optional_os(value: Option<&OsStr>) -> ScanReport {
-    value.map_or(ScanReport::NULL, report_os)
+fn optional_text(value: Option<&OsStr>) -> ScanReport {
+    value.map_or(ScanReport::NULL, report_text)
 }
 
 fn report_member<'a>(record: ReportField<'a>, key: &str) -> ReportField<'a> {
@@ -418,14 +388,14 @@ pub fn observed_gate_status(args: &ObservedGate<'_>) -> Res<(String, String, i64
 }
 
 /// How the program ends on a `Failure`: the original's traceback ending, or the named boundary.
-fn ends_with(failure: &Failure, stderr: &RefCell<WireText>) -> i32 {
+fn ends_with(failure: &Failure, stderr: &RefCell<String>) -> i32 {
     let mut sink = stderr.borrow_mut();
     match failure {
         Failure::Raised(raised) => {
             sink.push_str(TRACEBACK_HEADER);
             sink.push_str(raised.class);
             sink.push_str(": ");
-            sink.push_text(&raised.message);
+            sink.push_str(&raised.message.to_string());
             sink.push_str("\n");
             1
         }
@@ -491,9 +461,13 @@ pub fn run(arguments: &[OsString], io: &mut Streams<'_>, world: &World<'_>) -> i
     // first stdout write (checked on the original main). Here both are collected, so the order of the original is restored by writing the
     // stderr text FIRST: on a terminal, a merged pipe and a large output that overruns the stdout block buffer alike. A failing `print` then
     // ends the program after the diagnostics, exactly as the original's traceback follows them.
-    crate::cli::write_stderr_wire(io, &finished.stderr);
+    write_stderr(io, &finished.stderr);
     for chunk in &finished.stdout {
-        if let Err(failure) = io.write_wire(&b(chunk)) {
+        let written = match chunk {
+            ScanOutput::Json(json) => io.write_wire(json),
+            ScanOutput::Text(text) => io.write_plain(text),
+        };
+        if let Err(failure) = written {
             return crate::cli::print_failed(io, &failure, "");
         }
     }
@@ -524,9 +498,9 @@ fn parse_install_method(
 /// The parsed command line as plain values (the part of the argparse namespace the program reads).
 struct Parsed {
     topology: ScanTopology,
-    peer_ip: Option<OsString>,
+    peer_ip: Option<String>,
     peer_port: BigInt,
-    peer_ssh: Option<OsString>,
+    peer_ssh: Option<String>,
     compose: PathBuf,
     env_interconnect: Option<PathBuf>,
     bandwidth: Option<f64>,
@@ -547,10 +521,16 @@ impl Parsed {
     // Python truthiness: argparse hands the original the string "" for `--opt ""`, and the original tests `if args.opt:`. The raw value stays in the
     // field (it is echoed by the original where it echoes `args.peer_ip`); every decision site reads these views.
     fn peer_ip_set(&self) -> Option<&OsStr> {
-        self.peer_ip.as_deref().filter(|value| !value.is_empty())
+        self.peer_ip
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(OsStr::new)
     }
     fn peer_ssh_set(&self) -> Option<&OsStr> {
-        self.peer_ssh.as_deref().filter(|value| !value.is_empty())
+        self.peer_ssh
+            .as_deref()
+            .filter(|value| !value.is_empty())
+            .map(OsStr::new)
     }
     fn sub_work_dir_set(&self) -> Option<&Path> {
         self.sub_work_dir
@@ -568,7 +548,7 @@ impl Parsed {
         build_method: Option<BuildMethod>,
         docker_capable: Option<bool>,
     ) -> Res<Parsed> {
-        let os_arg = |id| matches.value(id).map(OsString::from);
+        let text_arg = |id| matches.value(id).map(str::to_owned);
         let path_arg = |id| matches.path(id).map(Path::to_path_buf);
         Ok(Parsed {
             topology: matches
@@ -576,12 +556,12 @@ impl Parsed {
                 .map_or(ScanTopology::Auto, |value| {
                     ScanTopology::parse(value).expect("validated topology choice")
                 }),
-            peer_ip: os_arg(args::PEER_IP),
+            peer_ip: text_arg(args::PEER_IP),
             peer_port: matches
                 .int(args::PEER_PORT)
                 .cloned()
                 .unwrap_or_else(|| 22.into()),
-            peer_ssh: os_arg(args::PEER_SSH),
+            peer_ssh: text_arg(args::PEER_SSH),
             compose: path_arg(args::COMPOSE)
                 .unwrap_or_else(|| "output/multi/docker-compose.yaml".into()),
             env_interconnect: path_arg(args::ENV_INTERCONNECT),
@@ -608,12 +588,12 @@ fn process(
     clock: &(dyn ScanClock + Sync),
     local: &(dyn Local + Sync),
 ) -> Finished {
-    let stderr = RefCell::new(WireText::default());
+    let stderr = RefCell::new(String::new());
     let tee = Tee {
         inner: host,
         stderr: &stderr,
     };
-    let mut stdout: Vec<WireText> = Vec::new();
+    let mut stdout: Vec<ScanOutput> = Vec::new();
     let code =
         match args.and_then(|a| scan_flow(&a, &tee, files, clock, local, &stderr, &mut stdout)) {
             Ok(code) => code,
@@ -626,7 +606,7 @@ fn process(
     }
 }
 
-fn say(stderr: &RefCell<WireText>, line: &str) {
+fn say(stderr: &RefCell<String>, line: &str) {
     stderr.borrow_mut().push_str(line);
 }
 
@@ -637,8 +617,8 @@ fn scan_flow(
     files: &dyn Files,
     clock: &dyn ScanClock,
     local: &dyn Local,
-    stderr: &RefCell<WireText>,
-    stdout: &mut Vec<WireText>,
+    stderr: &RefCell<String>,
+    stdout: &mut Vec<ScanOutput>,
 ) -> Res<i32> {
     // fail-closed interview gate before any probe
     let gate_code = scan::emit_gate(a.emit_manifest, Some(a.topology.as_str()));
@@ -682,19 +662,25 @@ fn scan_flow(
 
     let node = local.node();
     let main_node_host = if node.is_empty() { "localhost" } else { &node };
-    let mut main_node = report([
-        ("role", ScanReport::Native("main".into())),
-        ("node_id", ScanReport::Native("main".into())),
-        ("host", ScanReport::literal(main_node_host)),
-        (
-            "hostname",
-            (!node.is_empty())
-                .then_some(node.as_str())
-                .map_or(ScanReport::NULL, ScanReport::literal),
-        ),
-        ("ssh_user", report_os(&local.user()?)),
-        ("work_dir", report_os(local.cwd()?.as_os_str())),
-    ]);
+    let mut main_node =
+        report([
+            ("role", ScanReport::Native("main".into())),
+            ("node_id", ScanReport::Native("main".into())),
+            ("host", ScanReport::literal(main_node_host)),
+            (
+                "hostname",
+                (!node.is_empty())
+                    .then_some(node.as_str())
+                    .map_or(ScanReport::NULL, ScanReport::literal),
+            ),
+            (
+                "ssh_user",
+                ScanReport::literal(local.user()?.to_str().ok_or_else(|| {
+                    scan::raise("UnicodeError", "local username is not valid UTF-8")
+                })?),
+            ),
+            ("work_dir", ScanReport::from_path(&local.cwd()?)),
+        ]);
     let is_multi = a.topology.equals("multi");
     if is_multi {
         let main_ip = match &socket_iface {
@@ -713,7 +699,7 @@ fn scan_flow(
             );
         } else {
             if let Some(resolved) = probe::scan_loopback_address(host, main_node_host)? {
-                let mut message = wire_text("[scan] FAIL: multi 인데 main.host=");
+                let mut message = String::from("[scan] FAIL: multi 인데 main.host=");
                 message.push_str(&agent_runtime_support::repr_text::exact::repr_str(
                     main_node_host,
                 ));
@@ -722,7 +708,7 @@ fn scan_flow(
                 message.push_str(")으로 해소되고 인터커넥트 iface(");
                 message.push_str(socket_iface.as_deref().unwrap_or("None"));
                 message.push_str(") IPv4 도 얻지 못했다 — 이 값이 Ray head 주소가 되면 서브가 붙을 수 없다(분산 서빙 구조적 불가). manifest.nodes[main].host 에 서브가 도달 가능한 IP 를 직접 지정하라.\n");
-                stderr.borrow_mut().push_text(&message);
+                stderr.borrow_mut().push_str(&message);
                 return Ok(2);
             }
             main_node.set(
@@ -735,20 +721,20 @@ fn scan_flow(
         let mut sub = report([
             ("role", ScanReport::Native("sub".into())),
             ("node_id", ScanReport::Native("sub".into())),
-            ("host", report_os(peer_ip)),
+            ("host", report_text(peer_ip)),
         ]);
         if let Some(ssh) = a.peer_ssh_set() {
             let (user, host_part) = split_once_at(ssh);
             match host_part {
                 Some(rest) => {
-                    sub.set_record("ssh_user", report_os(user));
-                    sub.set_record("hostname", report_os(rest));
+                    sub.set_record("ssh_user", report_text(user));
+                    sub.set_record("hostname", report_text(rest));
                 }
-                None => sub.set_record("hostname", report_os(ssh)),
+                None => sub.set_record("hostname", report_text(ssh)),
             }
         }
         if let Some(work_dir) = a.sub_work_dir_set() {
-            sub.set_record("work_dir", report_os(work_dir.as_os_str()));
+            sub.set_record("work_dir", ScanReport::from_path(work_dir));
         }
         result.set_record("nodes", ScanReport::array(vec![main_node, sub]));
     } else if a.topology.equals("single") {
@@ -760,12 +746,15 @@ fn scan_flow(
             let mut sub = report([
                 ("role", ScanReport::Native("sub".into())),
                 ("node_id", ScanReport::Native("sub".into())),
-                ("host", report_os(sub_host)),
-                ("hostname", optional_os(hostname)),
-                ("ssh_user", optional_os((!user.is_empty()).then_some(user))),
+                ("host", report_text(sub_host)),
+                ("hostname", optional_text(hostname)),
+                (
+                    "ssh_user",
+                    optional_text((!user.is_empty()).then_some(user)),
+                ),
             ]);
             if let Some(work_dir) = a.sub_work_dir_set() {
-                sub.set_record("work_dir", report_os(work_dir.as_os_str()));
+                sub.set_record("work_dir", ScanReport::from_path(work_dir));
             }
             nodes.push(sub);
         }
@@ -777,7 +766,7 @@ fn scan_flow(
         result.set_record(
             "peer_check",
             report([
-                ("ip", report_os(peer_ip)),
+                ("ip", report_text(peer_ip)),
                 ("port", ScanReport::integer(a.peer_port.clone())),
                 ("reachable", ScanReport::Native(peer_reachable.into())),
             ]),
@@ -932,7 +921,7 @@ fn scan_flow(
         stderr
             .borrow_mut()
             .push_str("[scan] FAIL(F10): manifest 가 존재하나 판독 불가 — ");
-        stderr.borrow_mut().push_text(error);
+        stderr.borrow_mut().push_str(&error.to_string());
         say(stderr, "\n");
         say(stderr, "[scan]        판독 불가를 '부재' 로 접으면 3자일치 게이트가 통째로 skip 된다(무증거 통과).\n");
     }
@@ -949,7 +938,7 @@ fn scan_flow(
         branch_topo,
         mani_topo: mani_topo.as_deref(),
         mani_path: &mani_path,
-        peer_ip: a.peer_ip.as_deref(),
+        peer_ip: a.peer_ip.as_deref().map(OsStr::new),
         egress_self,
         egress_peer,
         model_env_blocker: model_env_reason.as_deref(),
@@ -995,10 +984,10 @@ fn scan_flow(
                 .collect();
             gate.set("status", "blocked".into());
             gate.set_record("reasons", ScanReport::array(reasons));
-            let mut note = wire_text("서브 HW 동질성 미충족(fail-closed) — 표기 드리프트(동일 GPU 다른 문자열) 등 오탐 판단 시 HITL 우회 = manifest nodes[sub].hw_verified 수동 기입이 권위(plan_26063021_14_37 D3) — ");
+            let mut note = String::from("서브 HW 동질성 미충족(fail-closed) — 표기 드리프트(동일 GPU 다른 문자열) 등 오탐 판단 시 HITL 우회 = manifest nodes[sub].hw_verified 수동 기입이 권위(plan_26063021_14_37 D3) — ");
             let previous = report_member(gate.value(), "note");
             if !previous.is_null() {
-                note.push_text(&crate::wire_text::wire_text(&previous.display_text()));
+                note.push_str(&previous.display_text());
             }
             gate.set_record("note", ScanReport::from_text(note));
             exit_code = 2;
@@ -1099,17 +1088,16 @@ fn scan_flow(
             &crate::campaign_record::encode_error_text(error),
         )
     })?;
-    stdout.push(rendered);
-    stdout.push(wire_text("\n"));
+    stdout.push(ScanOutput::Json(rendered));
+    stdout.push(ScanOutput::Text("\n".into()));
     if a.emit_manifest && gate_ok && (a.topology.equals("single") || a.topology.equals("multi")) {
-        stdout.push(wire_text(
-            "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n",
+        stdout.push(ScanOutput::Text(
+            "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n"
+                .into(),
         ));
-        stdout.push(manifest::emit_observed_manifest_text(
-            &manifest_scan,
-            &clock.local_hour(),
-        ));
-        stdout.push(wire_text(&yaml::to_block_text(&Value::Object(
+        let manifest = manifest::emit_observed_manifest_text(&manifest_scan, &clock.local_hour());
+        stdout.push(ScanOutput::Text(manifest.to_string()));
+        stdout.push(ScanOutput::Text(yaml::to_block_text(&Value::Object(
             install_policy.fields(),
         ))));
     }
@@ -1187,7 +1175,7 @@ fn build_local_scan_result(
         files::NcclValidation::Compared(compared) => ScanReport::Native(compared),
         files::NcclValidation::Missing(reason) => report([
             ("checked", ScanReport::flag(false)),
-            ("reason", ScanReport::wire_text(reason)),
+            ("reason", ScanReport::from_text(reason)),
         ]),
     };
     out.set_record("cross_validation", cross_validation);

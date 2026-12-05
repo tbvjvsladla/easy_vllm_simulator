@@ -5,7 +5,6 @@
 use crate::campaign_record::CampaignField;
 use crate::evaluate::{evaluate_record, DeclaredLimits, Evaluation, StopReason};
 use crate::utc::{parse_utc_field, UtcInstant};
-use crate::wire_text::wire_text;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 
@@ -414,7 +413,10 @@ pub fn run_self_test() -> SelfTestReport {
             exit_code: 0,
         };
     }
-    let names: Vec<String> = failures.iter().map(|name| wire_text(name).repr()).collect();
+    let names: Vec<String> = failures
+        .iter()
+        .map(|name| agent_runtime_support::repr_text::exact::repr_str(name))
+        .collect();
     SelfTestReport {
         stdout,
         stderr: format!(

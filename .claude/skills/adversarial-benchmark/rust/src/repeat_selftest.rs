@@ -22,7 +22,6 @@ use crate::repeat_axis::{
 };
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{resolve_repeats, CampaignOwner, RepoRoot, ResolveRequest};
-use crate::wire_text::wire_text;
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::decimal::round_to_places;
 use agent_runtime_support::json::wire::{self, Record};
@@ -155,7 +154,7 @@ fn into_exit(result: Result<(), Failure>, mut recorder: Recorder) -> SelfTestRep
             let names: Vec<String> = recorder
                 .failures
                 .iter()
-                .map(|name| wire_text(name).repr())
+                .map(|name| agent_runtime_support::repr_text::exact::repr_str(name))
                 .collect();
             SelfTestReport {
                 stdout: std::mem::take(&mut recorder.stdout),

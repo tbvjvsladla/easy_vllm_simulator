@@ -32,7 +32,6 @@ use crate::repeat_api_cli::{
     record_result, BoundRecords, RecordArguments, RequestRow, Signature,
 };
 use crate::report_support::ReportValue;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 
 const NATIVE_HELP: &str = "lite_metrics_api Rust-only commands:\n  lite_metrics_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  lite_metrics_api constants        the module constants as one JSON object\n  lite_metrics_api self-test        native checks of the core operations and the owner's D1 fixture (LITE_METRICS_FIXTURE)\n  lite_metrics_api native-help      this text\n";
@@ -213,7 +212,10 @@ fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, F
         }
         other => Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::exact::repr_str(other)
+            ),
         )),
     }
 }

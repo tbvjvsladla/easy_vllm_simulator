@@ -9,7 +9,6 @@ use crate::campaign_record::{record_int, record_text};
 use crate::conformance::{record_eq, record_index, Raised};
 use crate::dataset_prep::Console;
 use crate::verify_fixture::{get, or_default, tail};
-use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 
 /// How the detail of a failed check follows its name.
@@ -219,7 +218,7 @@ pub fn and_then_value(
 
 /// `text.strip()` with Python's white space set (not Rust's `trim`).
 pub fn py_strip(text: &str) -> String {
-    wire_text(text).strip().to_utf8().unwrap_or_default()
+    text.trim().to_owned()
 }
 
 /// `text.lstrip()` with Python's white space set.

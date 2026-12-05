@@ -16,7 +16,6 @@ use crate::sweep_repeats_fixture::{Sandbox, CAMPAIGN, KNOB_REASONS, LEVEL_REASON
 use crate::verify_fixture::{
     contains, exists, get, is_file, or_default, read_bytes, read_text, write_str, TextRun,
 };
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -1250,7 +1249,10 @@ fn pop_required(value: &Record, key: &str) -> Result<Record, Raised> {
         Record::Object(_) if value.get(key).is_some() => {
             crate::verify_fixture::without_key(value.clone(), key)
         }
-        Record::Object(_) => Err(Raised::new(ErrorKind::KeyError, &wire_text(key).repr())),
+        Record::Object(_) => Err(Raised::new(
+            ErrorKind::KeyError,
+            &agent_runtime_support::repr_text::exact::repr_str(key),
+        )),
         other => Err(Raised::new(
             ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'pop'", other.type_name()),
