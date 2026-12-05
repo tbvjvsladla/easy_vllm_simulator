@@ -78,13 +78,7 @@ fn st_opts(kw: &Kw) -> (Record, Vec<String>) {
     let (mut opts, errors) = validate_cli(&kw.arguments).expect("validation does not raise here");
     opts.set("spec_supported", Record::Bool(kw.spec_supported));
     opts.set("e_search", s(kw.e_search));
-    (
-        opts,
-        errors
-            .iter()
-            .map(|e| e.as_str().map(str::to_owned).unwrap_or_default())
-            .collect(),
-    )
+    (opts, errors)
 }
 
 fn at<'a>(value: &'a Record, path: &[&str]) -> Option<&'a Record> {

@@ -7,9 +7,9 @@
 //! (<https://github.com/python/cpython/blob/v3.12.3/Modules/_datetimemodule.c>, PSF License; see
 //! `notices/NOTICE.md`). A C string is modelled as bytes followed by an implicit NUL.
 
-use crate::wire_text::{WireText, WireTextExt as _};
 use crate::error::SweepError;
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 
 const MICROS_PER_SECOND: i64 = 1_000_000;
 const MICROS_PER_DAY: i64 = 86_400 * MICROS_PER_SECOND;
@@ -125,7 +125,8 @@ pub(crate) fn parse_utc_field(
     value: crate::campaign_record::CampaignField<'_>,
     field: &str,
 ) -> Result<UtcInstant, SweepError> {
-    parse_instant_text(value.text_points().as_ref()).map_err(|error| match error {
+    parse_instant_field(value).map_err(|error| match error {
+        InstantFailure::NotUtf8 => SweepError::stop_eval(format!("{field} is not valid UTF-8")),
         InstantFailure::NotText => SweepError::stop_eval(format!(
             "{field} 는 ISO-8601 UTC 문자열이어야 한다(받은 값: {})",
             value.repr()
@@ -164,37 +165,12 @@ impl ParsedDateTime {
 }
 
 /// `datetime.fromisoformat(text)`; the error is `str(ValueError)`.
-fn parse_iso_datetime(text: &WireText) -> Result<ParsedDateTime, String> {
-    let invalid = || format!("Invalid isoformat string: {}", text.repr());
-    // CPython rejects anything shorter than 7 characters, then lets one surrogate stand as the date/time
-    // separator by replacing it with `T`: the separator is at character 7, 8 or 10 depending on the format, and
-    // only the first surrogate found there is replaced. Any other lone surrogate leaves the text unencodable.
-    if text.code_point_len() < 7 {
+fn parse_iso_datetime(text: &str) -> Result<ParsedDateTime, String> {
+    let invalid = || format!("Invalid isoformat string: {}", repr_str(text));
+    if text.chars().count() < 7 {
         return Err(invalid());
     }
-    let repaired;
-    let utf8 = match text.as_str() {
-        Some(text) => text,
-        None => {
-            let mut points: Vec<_> = text.code_points().collect();
-            let slot = [7, 8, 10]
-                .into_iter()
-                .find(|&index| {
-                    points
-                        .get(index)
-                        .is_some_and(|point| (0xD800..=0xDFFF).contains(point))
-                })
-                .ok_or_else(invalid)?;
-            points[slot] = u32::from('T');
-            repaired = points
-                .into_iter()
-                .map(char::from_u32)
-                .collect::<Option<String>>()
-                .ok_or_else(invalid)?;
-            &repaired
-        }
-    };
-    let bytes = utf8.as_bytes();
+    let bytes = text.as_bytes();
     let separator = find_datetime_separator(bytes).ok_or_else(invalid)?;
     let (year, month, day) = parse_date(bytes, separator).map_err(|_| invalid())?;
 
@@ -600,6 +576,8 @@ fn ordinal_to_ymd(ordinal: i64) -> (i64, i64, i64) {
 pub enum InstantFailure {
     /// Not a `str`, or nothing but whitespace.
     NotText,
+    /// The open JSON string contains a non-scalar code point.
+    NotUtf8,
     /// `datetime.fromisoformat` raised `ValueError` with this `str(exception)`.
     Unreadable(String),
     /// A well-formed text without a UTC offset (a naive `datetime`).
@@ -611,18 +589,29 @@ pub enum InstantFailure {
 /// `datetime.fromisoformat(text.strip()[:-1] + "+00:00" if it ends with "Z" else ...).astimezone(timezone.utc)`
 /// with the failure kinds kept apart. This is the same parse as [`parse_utc`] (same grammar, same `ValueError` text);
 /// only the wording around it is the caller's.
-pub fn parse_instant_text(text: Option<&WireText>) -> Result<UtcInstant, InstantFailure> {
-    let mut stripped = text.ok_or(InstantFailure::NotText)?.strip();
+pub(crate) fn parse_instant_field(
+    value: crate::campaign_record::CampaignField<'_>,
+) -> Result<UtcInstant, InstantFailure> {
+    match value.text() {
+        Some(text) => parse_instant_text(&text),
+        None if value.type_name() == "str" => Err(InstantFailure::NotUtf8),
+        None => Err(InstantFailure::NotText),
+    }
+}
+
+pub fn parse_instant_text(text: &str) -> Result<UtcInstant, InstantFailure> {
+    let stripped = text.trim();
     if stripped.is_empty() {
         return Err(InstantFailure::NotText);
     }
-    if stripped.ends_with_code_point('Z' as u32) {
-        let mut points: Vec<_> = stripped.code_points().collect();
-        points.pop();
-        points.extend("+00:00".chars().map(u32::from));
-        stripped = WireText::from_code_points(points);
-    }
-    let parsed = parse_iso_datetime(&stripped).map_err(InstantFailure::Unreadable)?;
+    let utc_suffix;
+    let timestamp = if let Some(prefix) = stripped.strip_suffix('Z') {
+        utc_suffix = format!("{prefix}+00:00");
+        &utc_suffix
+    } else {
+        stripped
+    };
+    let parsed = parse_iso_datetime(timestamp).map_err(InstantFailure::Unreadable)?;
     let Some(offset_micros) = parsed.offset_micros else {
         return Err(InstantFailure::NoTimezone);
     };

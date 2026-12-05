@@ -23,7 +23,7 @@ use crate::repeat_axis::{repetition_field, summarize_record, SummarizeRequest};
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
 use crate::typed_wire::Argument;
-use crate::utc::{parse_instant_text, InstantFailure, UtcInstant};
+use crate::utc::{parse_instant_field, InstantFailure, UtcInstant};
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record};
 use num_bigint::BigInt;
@@ -253,7 +253,8 @@ pub(crate) fn parse_event_utc(
     value: CampaignField<'_>,
     field: &str,
 ) -> Result<UtcInstant, Failure> {
-    parse_instant_text(value.text_points().as_ref()).map_err(|why| match why {
+    parse_instant_field(value).map_err(|why| match why {
+        InstantFailure::NotUtf8 => Failure::Classify(format!("{field} is not valid UTF-8")),
         InstantFailure::NotText => Failure::Classify(
             cat!(
                 field,

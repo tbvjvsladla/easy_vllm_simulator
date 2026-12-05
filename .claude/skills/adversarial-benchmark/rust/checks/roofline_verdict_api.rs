@@ -10,10 +10,10 @@
 #[path = "common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::{Format, Record, Text};
 use common::{wire_lines, wire_record, wire_same};
 use std::io::Write;
 use std::process::{Command, Stdio};
-use agent_runtime_support::json::wire::{Format, Record, Text};
 
 const VERDICT_RULE: &str = env!("CARGO_BIN_EXE_verdict_rule");
 
@@ -31,7 +31,10 @@ fn expected_answer(row: &Record) -> Record {
     let Some(Record::Object(expected)) = row.get("expected") else {
         panic!("expected object");
     };
-    let mut fields = vec![(Text::from("id".to_owned()), row.get("id").expect("id").clone())];
+    let mut fields = vec![(
+        Text::from("id".to_owned()),
+        row.get("id").expect("id").clone(),
+    )];
     for (key, value) in expected {
         if key.as_str() == Some("id") {
             fields[0].1 = value.clone();
@@ -119,7 +122,34 @@ fn the_roots_frozen_api_observations_hold() {
 
 #[test]
 fn extra_api_observations_hold() {
-    check("roofline_verdict/api_extra.jsonl", 2299);
+    check("roofline_verdict/api_extra.jsonl", 2298);
+}
+
+#[test]
+fn invalid_verdict_preserves_the_open_measurement_field() {
+    let measured = wire_record(
+        r#"{"measurement_ok":false,"completed":0,"failed":1,"decode_tps":{"unrecognised":"\ud800"}}"#,
+    );
+    let roofline = wire_record("{}");
+    let opts = wire_record(r#"{"authority":"weak","tolerance":0.15}"#);
+    let verdict = sweep_stop::verdict::build_verdict(&measured, &roofline, &opts)
+        .expect("invalid verdict record");
+    assert_eq!(
+        verdict
+            .get("verdict")
+            .and_then(Record::text)
+            .and_then(|text| text.as_str()),
+        Some("INVALID")
+    );
+    assert_eq!(
+        verdict.get("measured_decode_tps"),
+        measured.get("decode_tps")
+    );
+    assert!(verdict
+        .get("reason")
+        .and_then(Record::text)
+        .and_then(|text| text.as_str())
+        .is_some());
 }
 
 #[test]

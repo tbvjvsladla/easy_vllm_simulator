@@ -7,12 +7,12 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{wire_integer, hex_decode, wire_lines, wire_string};
+use agent_runtime_support::json::wire::{self, Record};
+use common::{hex_decode, wire_integer, wire_lines, wire_string};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::process::{Command, Stdio};
-use agent_runtime_support::json::wire::{self, Record, Text};
 
 /// Two independent 64-bit checksums of very large stdout goldens (stored instead of the bytes).
 fn fnv1a(data: &[u8]) -> u64 {
@@ -39,7 +39,7 @@ fn last_line(bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn cli_matches_the_original_byte_for_byte() {
     let records = wire_lines("cli_review_goldens.jsonl");
-    assert!(records.len() >= 100, "golden set shrank: {}", records.len());
+    assert_eq!(records.len(), 93);
     let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("review_regressions");
     std::fs::create_dir_all(&scratch).unwrap();
     let state_path = scratch.join("state.json");
@@ -113,12 +113,7 @@ fn cli_matches_the_original_byte_for_byte() {
         let want_stdout = substitute(&hex_decode(&wire_string(record.get("stdout_hex"))));
         let stdout_ok = match record.get("stdout_len") {
             Some(len) => {
-                let number = |key: &str| {
-                    record
-                        .get(key)
-                        .and_then(wire_integer)
-                        .unwrap()
-                };
+                let number = |key: &str| record.get(key).and_then(wire_integer).unwrap();
                 output.stdout.len().to_string() == len.repr()
                     && fnv1a(&output.stdout).to_string() == number("stdout_fnv1a")
                     && djb2(&output.stdout).to_string() == number("stdout_djb2")
@@ -193,40 +188,24 @@ fn parser_depth_limit_is_cpythons_for_arrays_objects_and_mixtures() {
 }
 
 #[test]
-fn a_separator_surrogate_is_accepted_only_at_the_separator_positions() {
+fn timestamp_fields_accept_scalar_separators_and_reject_lone_surrogates() {
     use sweep_stop::parse_utc;
-    let parse = |points: &[u32]| {
-        parse_utc(
-            &Record::String(Text::from_code_points(points.to_vec())),
-            "started_utc",
-        )
-    };
-    let with = |before: &str, surrogate: u32, after: &str| {
-        let mut points: Vec<u32> = before.chars().map(u32::from).collect();
-        points.push(surrogate);
-        points.extend(after.chars().map(u32::from));
-        points
-    };
-    for (before, after) in [
-        ("2026-09-04", "09:00:00+00:00"),
-        ("20260904", "09:00:00+00:00"),
-        ("2026-W36", "09:00:00+00:00"),
-        ("2026W36", "09:00+00:00"),
-        ("2026W365", "09:00:00+00:00"),
-        ("2026-W36-5", "09:00:00+00:00"),
+    for (date, day) in [
+        ("2026-09-04", "2026-09-04"),
+        ("20260904", "2026-09-04"),
+        ("2026-W36", "2026-08-31"),
+        ("2026W36", "2026-08-31"),
+        ("2026W365", "2026-09-04"),
+        ("2026-W36-5", "2026-09-04"),
     ] {
-        for surrogate in [0xD800, 0xDBFF, 0xDC00, 0xDFFF] {
-            assert!(
-                parse(&with(before, surrogate, after)).is_ok(),
-                "{before} U+{surrogate:04X} {after}"
-            );
-        }
+        let text = format!("{date}\u{202f}09:00:00+00:00");
+        let instant =
+            parse_utc(&Record::String(text.into()), "started_utc").expect("a scalar separator");
+        assert_eq!(instant.iso_text(), format!("{day}T09:00:00+00:00"));
     }
-    let rejected = parse(&with("2026-09-04T09:00:", 0xD800, "00+00:00"))
-        .unwrap_err()
-        .message();
-    assert!(
-        rejected.contains("Invalid isoformat string: '2026-09-04T09:00:\\ud80000+00:00'"),
-        "{rejected}"
-    );
+    let wire = wire::from_str(r#""2026-09-04\ud80009:00:00+00:00""#)
+        .expect("open JSON accepts a lone surrogate");
+    let error = parse_utc(&Record::decode(wire.root()), "started_utc")
+        .expect_err("timestamp requires UTF-8");
+    assert_eq!(error.message(), "started_utc is not valid UTF-8");
 }

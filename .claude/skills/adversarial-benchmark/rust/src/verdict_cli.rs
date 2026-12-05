@@ -143,7 +143,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         let mut text = WireText::default();
         for message in &errors {
             text.push_str("[verdict] ERROR ");
-            text.push_text(message);
+            text.push_str(message);
             text.push_str("\n");
         }
         write_stderr(io, &text);
@@ -261,7 +261,12 @@ fn validate_facade(arguments: &Record) -> Result<Record, NumberError> {
     opts.set_record("e_search", JsonRecord::Open(e_search));
     Ok(Record::Array(vec![
         opts.into_open(),
-        Record::Array(errors.into_iter().map(Record::from_text).collect()),
+        Record::Array(
+            errors
+                .into_iter()
+                .map(|text| Record::String(text.into()))
+                .collect(),
+        ),
     ]))
 }
 
