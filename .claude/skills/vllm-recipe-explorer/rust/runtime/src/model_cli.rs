@@ -75,7 +75,11 @@ impl Streams {
 
 /// The name Python prints for an exception class in a traceback.
 fn qualified(error: &Error) -> &str {
-    match error.kind() {
+    let kind = match error.kind() {
+        kind @ ErrorKind::External(label) => ErrorKind::from_class(label).unwrap_or(kind),
+        kind => kind,
+    };
+    match kind {
         ErrorKind::JsonDecode => "json.decoder.JSONDecodeError",
         ErrorKind::BinaryLayout => "struct.error",
         ErrorKind::InvalidUrl => "http.client.InvalidURL",

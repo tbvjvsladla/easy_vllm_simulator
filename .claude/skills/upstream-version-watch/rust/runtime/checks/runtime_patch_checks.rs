@@ -114,16 +114,20 @@ fn write(root: &Path, relative: &str, bytes: &[u8]) {
     fs::write(&path, bytes).unwrap();
 }
 
-fn base_root(name: &str) -> PathBuf {
-    let root = scratch(name);
-    write(&root, "configs/m1_patch.py", b"print('patch one')\n");
-    write(&root, "configs/m1.yaml", b"model: one\n");
+fn prepare(root: &Path) {
+    write(root, "configs/m1_patch.py", b"print('patch one')\n");
+    write(root, "configs/m1.yaml", b"model: one\n");
     write(
-        &root,
+        root,
         "state/resolution.json",
         b"{\"vllm\": \"0.31.0\", \"unicode\": \"\xc3\xa9\"}\r\n",
     );
     fs::create_dir_all(root.join("envs")).unwrap();
+}
+
+fn base_root(name: &str) -> PathBuf {
+    let root = scratch(name);
+    prepare(&root);
     root
 }
 
@@ -150,23 +154,34 @@ fn text(bytes: &[u8]) -> String {
 
 #[test]
 fn fresh_stamp_and_verify_keep_the_bytes_of_a_non_utf8_configuration_directory() {
-    let root = base_root("non_utf8_config_dir");
+    struct TestDirectory(PathBuf);
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).expect("remove only this fixture");
+        }
+    }
+
+    let root = std::env::temp_dir().join(format!("runtime-patch-non-utf8-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let directory = TestDirectory(root);
+    let root = &directory.0;
+    prepare(root);
     let configs = root.join(OsStr::from_bytes(b"config-\xff"));
     fs::rename(root.join("configs"), &configs).unwrap();
     let sidecar = configs.join("m1_patch.provenance.json");
     let mut expected = sidecar.as_os_str().as_bytes().to_vec();
     expected.push(b'\n');
-    let mut args = arguments(&root, "stamp", "multi");
+    let mut args = arguments(root, "stamp", "multi");
     args[2] = configs.join("m1_patch.py").into_os_string();
     args[6] = configs.into_os_string();
 
-    let stamped = run_in(&root, &args, &[], false);
+    let stamped = run_in(root, &args, &[], false);
     assert_eq!((stamped.exit, stamped.stdout), (0, expected.clone()));
     assert!(stamped.stderr.is_empty());
     assert!(sidecar.is_file());
 
     args[0] = "verify".into();
-    let verified = run_in(&root, &args, &[], false);
+    let verified = run_in(root, &args, &[], false);
     assert_eq!(
         (verified.exit, verified.stdout),
         (0, [b"PASS ".as_slice(), &expected].concat())
