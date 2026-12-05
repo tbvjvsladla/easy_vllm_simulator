@@ -240,10 +240,6 @@ pub fn load_json_or_none(path: &WireText) -> Result<Option<Record>, Failure> {
     native::load_json_or_none(&native_path(path)?)
 }
 
-pub(crate) fn read_optional_json_bytes(path: &WireText) -> Option<Vec<u8>> {
-    native::read_optional_json_bytes(&native_path(path).ok()?)
-}
-
 pub(crate) fn optional_json<T>(decoded: Result<T, wire::Error>) -> Result<Option<T>, Failure> {
     match decoded {
         Ok(value) => Ok(Some(value)),
@@ -319,7 +315,7 @@ pub(crate) mod native {
     use agent_runtime_support::json::wire::Text;
     use std::path::PathBuf;
 
-    fn check_path(path: &Path) -> Result<(), super::FsFailure> {
+    pub(crate) fn check_path(path: &Path) -> Result<(), super::FsFailure> {
         if path.as_os_str().as_bytes().contains(&0) {
             Err(super::FsFailure::EmbeddedNul)
         } else {

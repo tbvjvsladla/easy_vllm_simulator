@@ -17,7 +17,6 @@ use crate::lite_metrics::{
 };
 use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
-use crate::wire_text::WireTextExt as _;
 use agent_runtime_support::json::wire::{self, Record};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -156,7 +155,7 @@ fn core_checks(rec: &mut Recorder) {
         matches!(
             accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": 1.2345}"#), &Record::string("warm")),
             Ok(Some(accept)) if accept.value() == Record::Float(1.2345)
-                && accept.source.matches_text("warm.spec_decode_acceptance_length")
+                && accept.source.eq("warm.spec_decode_acceptance_length")
         ) && matches!(
             accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": true}"#), &Record::string("warm")),
             Ok(None)
@@ -170,12 +169,12 @@ fn core_checks(rec: &mut Recorder) {
     rec.check(
         "node capacity: nvidia-smi figure, else the master's serve-log total, else N/A (never invented)",
         node_capacity(&node, &engine, &Record::Bool(false)).is_ok_and(|cap| {
-            cap.gpu.matches_text("8.0 GiB (50%)") && cap.ram.matches_text("16.0 GiB (50%)")
+            cap.gpu.eq("8.0 GiB (50%)") && cap.ram.eq("16.0 GiB (50%)")
         }) && node_capacity(&unified, &engine, &Record::Bool(true))
-            .is_ok_and(|cap| cap.gpu.matches_text("~34.2 GiB (serve-log 분해; nvidia-smi N/A)"))
+            .is_ok_and(|cap| cap.gpu.eq("~34.2 GiB (serve-log 분해; nvidia-smi N/A)"))
             && node_capacity(&unified, &engine, &Record::Bool(false)).is_ok_and(|cap| {
-                cap.gpu.matches_text("N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)")
-                    && cap.ram.matches_text("N/A")
+                cap.gpu.eq("N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)")
+                    && cap.ram.eq("N/A")
             }),
     );
     let cap = document(r#"{"gpu": "8 GiB", "ram": "16 GiB"}"#);
@@ -189,7 +188,7 @@ fn core_checks(rec: &mut Recorder) {
     rec.check(
         "single table: five rows, KV share of the GPU total",
         single.is_ok_and(|table| {
-            table.matches_text(
+            table.eq(
                 "| 메트릭 | 값 |\n|---|---|\n| gen tokens/sec (warm) | 40.00 t/s |\n| cold-start TTFT | 126 ms |\n| GPU VRAM 점유 | 8 GiB |\n| KV cache 점유 | 20.0 GiB (125%) |\n| 시스템 RAM 점유 | 16 GiB |",
             )
         }),
@@ -203,7 +202,7 @@ fn core_checks(rec: &mut Recorder) {
     rec.check(
         "multi table: N/A where there is no value, the sub column marks the failed probe",
         multi.is_ok_and(|table| {
-            let text = table.to_utf8().unwrap_or_default();
+            let text = table;
             text.contains("| gen tokens/sec (warm) [master] | N/A | — |")
                 && text.contains("| GPU VRAM 점유 | 8 GiB | — (probe 실패) |")
         }),

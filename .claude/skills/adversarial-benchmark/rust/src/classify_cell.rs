@@ -1243,20 +1243,10 @@ pub fn read_cell_lite(raw_path: &Record, started: Option<Moment>) -> Result<Reco
     };
     let bytes = match open_target(CampaignField::Open(raw_path)) {
         Ok(OpenTarget::Path(path)) => {
-            let os = match os_string(&path) {
-                Ok(os) => os,
-                Err(error) => {
-                    let raised = error.into_failure();
-                    return if matches!(raised, Failure::Builtin(ErrorKind::ValueError, _))
-                        || matches!(raised, Failure::Builtin(ErrorKind::UnicodeEncodeError, _))
-                    {
-                        Ok(unreadable())
-                    } else {
-                        Err(raised)
-                    };
-                }
-            };
-            match std::fs::read(std::path::Path::new(&os)) {
+            if crate::pyfs::native::check_path(&path).is_err() {
+                return Ok(unreadable());
+            }
+            match std::fs::read(&path) {
                 Ok(bytes) => bytes,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(absent()),
                 Err(_) => return Ok(unreadable()),
@@ -1267,7 +1257,9 @@ pub fn read_cell_lite(raw_path: &Record, started: Option<Moment>) -> Result<Reco
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(absent()),
             Err(_) => return Ok(unreadable()),
         },
-        Err(Failure::Builtin(ErrorKind::ValueError, _)) => return Ok(unreadable()),
+        Err(Failure::Builtin(ErrorKind::ValueError | ErrorKind::UnicodeEncodeError, _)) => {
+            return Ok(unreadable())
+        }
         Err(error) => return Err(error),
     };
     let raw = match CampaignRecord::parse_file(&bytes) {
@@ -1535,10 +1527,10 @@ pub fn read_events(
         // `open(path, encoding="utf-8", errors="replace")`: a string is a path, an integer a descriptor. A failure is
         // kept as the `str(OSError)` the warning prints.
         let read: Result<Vec<u8>, String> = match open_target(CampaignField::Open(path))? {
-            OpenTarget::Path(text) => {
-                let os = os_string(&text).map_err(|error| error.into_failure())?;
-                std::fs::read(std::path::Path::new(&os))
-                    .map_err(|error| crate::cli::os_error_text(&error, &text))
+            OpenTarget::Path(path) => {
+                crate::pyfs::native::check_path(&path)
+                    .map_err(crate::pyfs::FsFailure::into_failure)?;
+                std::fs::read(&path).map_err(|error| crate::cli::os_path_error(&error, &path))
             }
             OpenTarget::Descriptor(descriptor) => {
                 read_descriptor(descriptor).map_err(|error| descriptor_error_text(&error))

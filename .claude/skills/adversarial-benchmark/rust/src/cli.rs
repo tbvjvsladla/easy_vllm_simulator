@@ -306,6 +306,21 @@ pub(crate) fn path_repr(path: &Path) -> String {
     )
 }
 
+/// Display a path in a diagnostic, escaping any bytes outside UTF-8.
+pub(crate) fn path_display(path: &Path) -> String {
+    use std::fmt::Write;
+    let bytes = path.as_os_str().as_encoded_bytes();
+    let mut shown = String::new();
+    for point in agent_runtime_support::encoding::surrogateescaped(bytes) {
+        if let Some(character) = char::from_u32(point) {
+            shown.push(character);
+        } else {
+            let _ = write!(shown, "\\u{point:04x}");
+        }
+    }
+    shown
+}
+
 // ── legacy interface ─────────────────────────────────────────────────────────────
 
 /// What the heavy part of a run hands back to the thread that owns the streams.

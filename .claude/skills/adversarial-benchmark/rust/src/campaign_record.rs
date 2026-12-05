@@ -105,7 +105,14 @@ impl CampaignRecord {
     }
 
     pub(crate) fn load_optional(path: &WireText) -> Result<Option<Self>, Failure> {
-        let Some(bytes) = crate::pyfs::read_optional_json_bytes(path) else {
+        let Ok(path) = crate::pyfs::native_path(path) else {
+            return Ok(None);
+        };
+        Self::load_path(&path)
+    }
+
+    pub(crate) fn load_path(path: &std::path::Path) -> Result<Option<Self>, Failure> {
+        let Some(bytes) = crate::pyfs::native::read_optional_json_bytes(path) else {
             return Ok(None);
         };
         crate::pyfs::optional_json(Self::parse_file(&bytes))

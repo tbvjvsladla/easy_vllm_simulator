@@ -135,7 +135,7 @@ fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, F
             let call = ACCEPT_LEN.bind_records(arguments)?;
             Ok(
                 match accept_len_from_bench(&call.get("bench"), &call.get("leg"))? {
-                    Some(accept) => pair(accept.value(), Record::from_text(accept.source)),
+                    Some(accept) => pair(accept.value(), Record::string(&accept.source)),
                     None => pair(Record::Null, Record::Null),
                 },
             )
@@ -159,7 +159,7 @@ fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, F
         }
         "render_single" => {
             let call = RENDER_SINGLE.bind_records(arguments)?;
-            Ok(Record::from_text(render_single(
+            Ok(Record::string(&render_single(
                 &call.get("gen"),
                 &call.get("cap"),
                 &call.get("ttft"),
@@ -169,7 +169,7 @@ fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, F
         }
         "render_multi" => {
             let call = RENDER_MULTI.bind_records(arguments)?;
-            Ok(Record::from_text(render_multi(
+            Ok(Record::string(&render_multi(
                 &call.get("gen"),
                 &call.get("ttft"),
                 &call.get("caps"),

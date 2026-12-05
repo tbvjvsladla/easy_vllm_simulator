@@ -18,31 +18,36 @@ use std::ffi::OsString;
 use crate::argv::{self, lite_args, Outcome, LITE_METRICS};
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{
-    on_large_stack, os_error_text, print_failed, write_stderr, Streams, TRACEBACK_HEADER,
+    on_large_stack, os_path_error, path_display, path_repr, print_failed, write_stderr, Streams,
+    TRACEBACK_HEADER,
 };
 use crate::guidellm::Failure;
 use crate::json_stream::render_indented;
 use crate::lite_metrics::{build_reading, judge_measurement};
-use crate::pyfs::{os_error_kind, os_string};
+use crate::pyfs::os_error_kind;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Record, Text};
 use std::io::Write;
 use std::path::Path;
 
 /// What the heavy part of a run hands back to the thread that owns the streams: the lines `print` is called with,
 /// in order, then the stderr text and the status.
+enum Output {
+    Lines(Vec<String>),
+    Json(Text<'static>),
+}
+
 struct Finished {
-    prints: Vec<WireText>,
-    stderr: WireText,
+    output: Output,
+    stderr: String,
     exit_code: i32,
 }
 
 impl Finished {
-    fn fail(exit_code: i32, stderr: WireText) -> Finished {
+    fn fail(exit_code: i32, stderr: String) -> Finished {
         Finished {
-            prints: Vec::new(),
+            output: Output::Lines(Vec::new()),
             stderr,
             exit_code,
         }
@@ -51,17 +56,14 @@ impl Finished {
     /// The program ends on an uncaught exception, `SystemExit(message)` apart.
     fn raised(failure: &Failure) -> Finished {
         if let Failure::Exit(status) = failure {
-            return Finished::fail(*status, WireText::default());
+            return Finished::fail(*status, String::new());
         }
         if let Failure::ExitReason(reason) = failure {
             let mut text = reason.clone();
             text.push('\n');
-            return Finished::fail(1, text.into());
+            return Finished::fail(1, text);
         }
-        let mut text = wire_text(TRACEBACK_HEADER);
-        text.push_text(&crate::wire_text::wire_text(&failure.line()));
-        text.push_str("\n");
-        Finished::fail(1, text)
+        Finished::fail(1, format!("{TRACEBACK_HEADER}{}\n", failure.line()))
     }
 }
 
@@ -92,29 +94,32 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     };
     let raw_path = matches
         .path(lite_args::RAW_JSON)
-        .map(crate::wire_text::path_text)
         .expect("argparse enforces --raw-json");
     let as_json = matches.flag(lite_args::JSON);
     let judge = matches.flag(lite_args::JUDGE);
-    let finished = on_large_stack(move || process(&raw_path, as_json, judge));
-    for line in &finished.prints {
-        if let Err(failure) = io.print_wire(line) {
-            let so_far = finished.stderr.to_utf8().unwrap_or_default();
-            return print_failed(io, &failure, &so_far);
-        }
+    let finished = on_large_stack(move || process(raw_path, as_json, judge));
+    let printed = match &finished.output {
+        Output::Lines(lines) => lines.iter().try_for_each(|line| io.print(line)),
+        Output::Json(text) => io.print_wire(text),
+    };
+    if let Err(failure) = printed {
+        return print_failed(io, &failure, &finished.stderr);
     }
-    crate::cli::write_stderr_wire(io, &finished.stderr);
+    write_stderr(io, &finished.stderr);
     finished.exit_code
 }
 
-fn process(raw_path: &WireText, as_json: bool, judge: bool) -> Finished {
-    let raw = match CampaignRecord::load_optional(raw_path) {
+fn process(raw_path: &Path, as_json: bool, judge: bool) -> Finished {
+    let raw = match CampaignRecord::load_path(raw_path) {
         Ok(Some(raw)) => raw,
         Ok(None) => {
-            let mut text = wire_text("[lite_metrics] raw JSON 로드 실패: ");
-            text.push_text(raw_path);
-            text.push_str("\n");
-            return Finished::fail(2, text);
+            return Finished::fail(
+                2,
+                format!(
+                    "[lite_metrics] raw JSON 로드 실패: {}\n",
+                    path_display(raw_path)
+                ),
+            );
         }
         Err(failure) => return Finished::raised(&failure),
     };
@@ -122,9 +127,9 @@ fn process(raw_path: &WireText, as_json: bool, judge: bool) -> Finished {
         Ok(metrics) => metrics,
         Err(failure) => return Finished::raised(&failure),
     };
-    let ok = |prints: Vec<WireText>| Finished {
-        prints,
-        stderr: WireText::default(),
+    let ok = |output| Finished {
+        output,
+        stderr: String::new(),
         exit_code: 0,
     };
     if judge {
@@ -146,26 +151,27 @@ fn process(raw_path: &WireText, as_json: bool, judge: bool) -> Finished {
         if let Err(failure) = rewrite_raw_reading(raw_path, &raw) {
             return Finished::raised(&failure);
         }
-        let mut prints = vec![metrics.table.clone(), WireText::default()];
-        prints.push(wire_text(&format!(
+        let mut prints = vec![metrics.table.clone(), String::new()];
+        prints.push(format!(
             "lite_verdict: {} (exit {})",
             judgement.verdict.label(),
             judgement.verdict.exit_code()
-        )));
-        for reason in &judgement.reasons {
-            let mut line = wire_text("  - ");
-            line.push_text(reason);
-            prints.push(line);
-        }
-        return ok(prints);
+        ));
+        prints.extend(
+            judgement
+                .reasons
+                .iter()
+                .map(|reason| format!("  - {reason}")),
+        );
+        return ok(Output::Lines(prints));
     }
     if as_json {
         return match render_indented(&metrics.to_value(), 2) {
-            Ok(text) => ok(vec![text]),
+            Ok(text) => ok(Output::Json(text)),
             Err(failure) => Finished::raised(&with_class_in_message(failure)),
         };
     }
-    ok(vec![metrics.table])
+    ok(Output::Lines(vec![metrics.table]))
 }
 
 fn with_class_in_message(failure: Failure) -> Failure {
@@ -173,8 +179,8 @@ fn with_class_in_message(failure: Failure) -> Failure {
     failure.with_diagnostic(line)
 }
 
-fn os_failure(error: &std::io::Error, path: &WireText) -> Failure {
-    Failure::builtin(os_error_kind(error), &os_error_text(error, path))
+fn os_failure(error: &std::io::Error, path: &Path) -> Failure {
+    Failure::Builtin(os_error_kind(error), os_path_error(error, path))
 }
 
 fn is_surrogate(code_point: u32) -> bool {
@@ -225,41 +231,41 @@ pub(crate) fn unencodable_chunk(points: &[u32]) -> Option<(usize, EncodeFailure)
 /// The file is opened (created or truncated, following a symlink) before anything is encoded; the document is
 /// written chunk by chunk, so a string that cannot be encoded leaves the text before it in the temporary file and
 /// no replacement happens. `os.replace` moves the temporary name itself (a symlink moves as a symlink).
-fn rewrite_raw_reading(raw_path: &WireText, raw: &Record) -> Result<(), Failure> {
-    let mut temporary = raw_path.clone();
-    temporary.push_str(".tmp");
-    let to_failure = |error: crate::pyfs::FsFailure| error.into_failure();
-    let temporary_os = os_string(&temporary).map_err(to_failure)?;
+fn rewrite_raw_reading(raw_path: &Path, raw: &Record) -> Result<(), Failure> {
+    let mut temporary = raw_path.as_os_str().to_os_string();
+    temporary.push(".tmp");
+    let temporary = Path::new(&temporary);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .open(Path::new(&temporary_os))
-        .map_err(|error| os_failure(&error, &temporary))?;
+        .open(temporary)
+        .map_err(|error| os_failure(&error, temporary))?;
     let text = render_indented(raw, 1).map_err(with_class_in_message)?;
     let points = text.code_points().collect::<Vec<_>>();
     let (writable, encoding_failure) = match unencodable_chunk(&points) {
         Some((chunk_start, failure)) => (&points[..chunk_start], Some(failure)),
         None => (points.as_slice(), None),
     };
-    let bytes = WireText::from_code_points(writable.to_vec())
-        .to_utf8()
-        .expect("text before the first surrogate is UTF-8");
+    let bytes: String = writable
+        .iter()
+        .map(|&point| char::from_u32(point).expect("text before the first surrogate is UTF-8"))
+        .collect();
     let written = file.write_all(bytes.as_bytes());
     drop(file);
-    written.map_err(|error| os_failure(&error, &temporary))?;
+    written.map_err(|error| os_failure(&error, temporary))?;
     if let Some(failure) = encoding_failure {
         return Err(Failure::builtin(
             ErrorKind::UnicodeEncodeError,
             &failure.to_string(),
         ));
     }
-    let raw_os = os_string(raw_path).map_err(to_failure)?;
-    std::fs::rename(Path::new(&temporary_os), Path::new(&raw_os)).map_err(|error| {
-        let single = os_error_text(&error, &temporary);
-        let mut message = single;
-        message.push_str(" -> ");
-        message.push_str(&raw_path.repr());
-        Failure::builtin(os_error_kind(&error), &message)
+    std::fs::rename(temporary, raw_path).map_err(|error| {
+        let message = format!(
+            "{} -> {}",
+            os_path_error(&error, temporary),
+            path_repr(raw_path)
+        );
+        Failure::Builtin(os_error_kind(&error), message)
     })
 }
