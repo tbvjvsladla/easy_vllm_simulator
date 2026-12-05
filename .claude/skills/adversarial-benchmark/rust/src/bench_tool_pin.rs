@@ -10,19 +10,18 @@
 //! The public value functions also serve callers of the original Python-shaped API.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_int, record_points, CampaignField, CampaignRecord};
+use crate::campaign_record::{record_int, record_text, CampaignField, CampaignRecord};
 use crate::captured_process::{
     captured_text, run_captured_in_with_display, seconds_text, ChildSettings,
 };
-use crate::dataset_commands::exec_argument;
-use crate::dataset_prep::{is_os_or_value_error, read_text};
+use crate::dataset_prep::is_os_or_value_error;
 use crate::guidellm::Failure;
-use crate::repeat_text::cat;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// The tool that is resolved when none is named.
@@ -42,20 +41,11 @@ pub const PIN_PATH_ENV: &str = "BENCH_TOOL_PIN_PATH";
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Where the pin file is when the caller names none (`PIN_RELATIVE` of the original).
-pub fn default_pin_path() -> WireText {
+pub fn default_pin_path() -> PathBuf {
     match std::env::var_os(PIN_PATH_ENV) {
-        Some(path) if !path.is_empty() => {
-            os_text(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
-        }
-        _ => wire_text(&format!(
-            "{}/../bench_tool_pin.json",
-            env!("CARGO_MANIFEST_DIR")
-        )),
+        Some(path) if !path.is_empty() => path.into(),
+        _ => Path::new(env!("CARGO_MANIFEST_DIR")).join("../bench_tool_pin.json"),
     }
-}
-
-fn pin_error(message: WireText) -> Failure {
-    Failure::Pin(message.to_string())
 }
 
 /// `except PinError`: the failures [`load_pin`] raises for a record that cannot be judged.
@@ -163,9 +153,9 @@ fn pin_row(value: CampaignField<'_>) -> Result<Record, Failure> {
 
 /// `open(path)` accepts text paths here; any other type is the `TypeError` Python raises for a path. An integer
 /// would be a file descriptor, which is not modelled and is refused as such.
-fn pin_path_text(path: &Record) -> Result<WireText, Failure> {
+fn pin_path(path: &Record) -> Result<PathBuf, Failure> {
     match path {
-        Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
+        Record::String(_) => CampaignField::Open(path).path(),
         Record::Integer(_) | Record::Bool(_) => Err(Failure::builtin(
             ErrorKind::NotImplementedError,
             "an integer file descriptor as the pin path is not modelled",
@@ -181,17 +171,16 @@ fn pin_path_text(path: &Record) -> Result<WireText, Failure> {
 }
 
 /// An unreadable file, undecodable text or malformed JSON is a pin error.
-fn read_pin_document(path: &WireText) -> Result<CampaignRecord, Failure> {
-    let read = read_text(path).and_then(|text| {
-        CampaignRecord::parse_text(&text)
+fn read_pin_document(path: &Path) -> Result<CampaignRecord, Failure> {
+    let read = crate::pyfs::native::read_bytes(path).and_then(|bytes| {
+        CampaignRecord::parse_file(&bytes)
             .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
     });
     match read {
-        Err(failure) if is_os_or_value_error(&failure) => Err(pin_error(cat!(
-            "기록 파일을 읽을 수 없다(",
-            path,
-            "): ",
-            &failure.message(),
+        Err(failure) if is_os_or_value_error(&failure) => Err(Failure::Pin(format!(
+            "기록 파일을 읽을 수 없다({}): {}",
+            crate::cli::path_display(path),
+            failure.message(),
         ))),
         result => result,
     }
@@ -199,20 +188,12 @@ fn read_pin_document(path: &WireText) -> Result<CampaignRecord, Failure> {
 
 /// `sorted(mapping)` as `str(list)`: the keys in code point order, shown the way a list of strings is.
 fn sorted_keys_text(map: CampaignField<'_>) -> String {
-    let mut keys = Vec::new();
-    // This helper is called only with a selected object.
-    map.visit_items(|key| {
-        if let Some(text) = key.text_points() {
-            keys.push(text);
-        }
-        Ok(())
-    })
-    .expect("selected mapping");
-    keys.sort_by(|left, right| left.code_points().cmp(right.code_points()));
+    let mut keys: Vec<_> = map.members().map(|(key, _)| key.into_owned()).collect();
+    keys.sort();
     format!(
         "[{}]",
         keys.iter()
-            .map(WireText::repr)
+            .map(|key| repr_str(key))
             .collect::<Vec<_>>()
             .join(", ")
     )
@@ -235,7 +216,7 @@ fn member<'a>(
             .find(|(field, _)| field.code_points().eq(text.code_points()))
             .map(|(_, value)| CampaignField::Open(value)))
     } else {
-        Ok(text.to_utf8().and_then(|text| map.get(&text)))
+        Ok(text.as_str().and_then(|text| map.get(text)))
     }
 }
 
@@ -253,26 +234,18 @@ fn select_pin<'a>(
     };
     let Some(entry) = entry else {
         let listed = tools.map_or_else(|| "없음".to_string(), sorted_keys_text);
-        return Err(pin_error(cat!(
-            "기록에 도구 ",
-            &tool.repr(),
-            " 이 없다(있는 것: ",
-            &listed,
-            ")",
+        return Err(Failure::Pin(format!(
+            "기록에 도구 {} 이 없다(있는 것: {listed})",
+            tool.repr(),
         )));
     };
     let tool_name = tool.display_text();
     let versions = entry.checked_get("versions")?;
     let Some(versions) = versions.filter(|versions| versions.is_object() && versions.truthy())
     else {
-        return Err(pin_error(
-            cat!(
-                "기록 ",
-                &tool_name,
-                // plan_26111708 B L8: the remedy names the live `resolve_guidellm.sh` launcher.
-                ".versions 가 비었다 — 스테이징한 버전이 없다(resolve_guidellm.sh --record 로 먼저 해소·스테이징하라)",
-            ),
-        ));
+        return Err(Failure::Pin(format!(
+            "기록 {tool_name}.versions 가 비었다 — 스테이징한 버전이 없다(resolve_guidellm.sh --record 로 먼저 해소·스테이징하라)",
+        )));
     };
     let wanted = if version.truthy() {
         version
@@ -280,14 +253,10 @@ fn select_pin<'a>(
         entry.get("default_version").unwrap_or(CampaignField::NULL)
     };
     let Some(chosen) = member(versions, wanted)? else {
-        return Err(pin_error(cat!(
-            "기록에 ",
-            &tool_name,
-            " 버전 ",
-            &wanted.repr(),
-            " 이 없다(있는 것: ",
-            &sorted_keys_text(versions),
-            ") — 버전을 스테이징하라",
+        return Err(Failure::Pin(format!(
+            "기록에 {tool_name} 버전 {} 이 없다(있는 것: {}) — 버전을 스테이징하라",
+            wanted.repr(),
+            sorted_keys_text(versions),
         )));
     };
     Ok((chosen, wanted))
@@ -295,75 +264,62 @@ fn select_pin<'a>(
 
 fn pin_fields(
     row: CampaignField<'_>,
-    tool: &WireText,
-    version: &WireText,
-) -> Result<(WireText, Option<WireText>), Failure> {
-    let image_ref = row.get("image_ref").and_then(CampaignField::text_points);
-    let Some(image_ref) = image_ref.filter(|text| !text.is_blank()) else {
-        return Err(pin_error(cat!(
-            "기록 ",
-            tool,
-            ".",
-            version,
-            ".image_ref 가 비었다",
+    tool: &str,
+    version: &str,
+) -> Result<(String, Option<String>), Failure> {
+    let image_ref = row.get("image_ref").and_then(CampaignField::text);
+    let Some(image_ref) = image_ref.filter(|text| !text.trim().is_empty()) else {
+        return Err(Failure::Pin(format!(
+            "기록 {tool}.{version}.image_ref 가 비었다"
         )));
     };
     let index = row.get("index_digest").unwrap_or(CampaignField::NULL);
     if index.is_null() {
-        return Ok((image_ref, None));
+        return Ok((image_ref.into_owned(), None));
     }
-    if let Some(text) = index.text_points().filter(|text| {
-        text.code_points()
-            .collect::<Vec<_>>()
-            .starts_with(&[115, 104, 97, 50, 53, 54, 58])
-    }) {
-        return Ok((image_ref, Some(text)));
+    if let Some(text) = index.text().filter(|text| text.starts_with("sha256:")) {
+        return Ok((image_ref.into_owned(), Some(text.into_owned())));
     }
-    Err(pin_error(cat!(
-        "기록 ",
-        tool,
-        ".",
-        version,
-        ".index_digest 가 sha256: 로 시작하지 않는다(",
-        &index.repr(),
-        ")",
+    Err(Failure::Pin(format!(
+        "기록 {tool}.{version}.index_digest 가 sha256: 로 시작하지 않는다({})",
+        index.repr(),
     )))
 }
 
 /// The selected record's own fields, with `version` added. Any falsy version selects `default_version`.
 pub fn load_pin(path: &Record, tool: &Record, version: &Record) -> Result<Record, Failure> {
-    let document = read_pin_document(&pin_path_text(path)?)?;
+    let document = read_pin_document(&pin_path(path)?)?;
     let tool = CampaignField::Open(tool);
     let (chosen, wanted) = select_pin(document.value(), tool, CampaignField::Open(version))?;
     let mut row = pin_row(chosen)?;
     row.set("version", wanted.to_record().into_open());
     pin_fields(
         CampaignField::Open(&row),
-        &tool.display_text().into(),
-        &wanted.display_text().into(),
+        &tool.display_text(),
+        &wanted.display_text(),
     )?;
     Ok(row)
 }
 
 /// The fields used by the installed resolver. Version source is an open JSON field.
 pub(crate) struct Pin {
-    pub(crate) version: WireText,
-    pub(crate) image_ref: WireText,
-    pub(crate) index_digest: Option<WireText>,
+    pub(crate) version: String,
+    pub(crate) image_ref: String,
+    pub(crate) index_digest: Option<String>,
     pub(crate) version_source: CampaignRecord,
     digests: AcceptedDigests,
 }
 
 pub(crate) fn load_installed_pin(
-    path: &WireText,
-    tool: &WireText,
-    version: Option<&WireText>,
+    path: &Path,
+    tool: &str,
+    version: Option<&str>,
 ) -> Result<Pin, Failure> {
     let document = read_pin_document(path)?;
-    let tool_value = CampaignRecord::from_text(tool.clone());
-    let version = version
-        .cloned()
-        .map_or(CampaignRecord::NULL, CampaignRecord::from_text);
+    let tool_value = CampaignRecord::Native(tool.into());
+    let version = version.map_or(CampaignRecord::NULL, |text| {
+        CampaignRecord::Native(text.into())
+    });
     let (chosen, wanted) = select_pin(document.value(), tool_value.value(), version.value())?;
     let coerced;
     let row = if chosen.is_object() {
@@ -373,14 +329,14 @@ pub(crate) fn load_installed_pin(
         CampaignField::Open(&coerced)
     };
     let version = wanted.display_text();
-    let (image_ref, index_digest) = pin_fields(row, tool, &crate::wire_text::wire_text(&version))?;
+    let (image_ref, index_digest) = pin_fields(row, tool, &version)?;
     let mut digests = AcceptedDigests::default();
     if let Some(index) = &index_digest {
         digests.insert_text(index);
     }
     digests.add_platforms(row.get("platform_digests"));
     Ok(Pin {
-        version: version.into(),
+        version,
         image_ref,
         index_digest,
         version_source: row
@@ -399,7 +355,7 @@ pub(crate) fn load_installed_pin(
 #[derive(Debug, Default)]
 pub struct AcceptedDigests {
     /// The digests that are strings, in code point order (what `sorted()` of them gives).
-    texts: BTreeSet<Vec<u32>>,
+    texts: BTreeSet<String>,
     /// A truthy index digest that is not a string still makes the set non-empty, and can never match a digest.
     has_non_text_member: bool,
 }
@@ -410,24 +366,22 @@ impl AcceptedDigests {
         self.texts.is_empty() && !self.has_non_text_member
     }
 
-    pub fn contains(&self, digest: &[u32]) -> bool {
+    pub fn contains(&self, digest: &str) -> bool {
         self.texts.contains(digest)
     }
 
-    pub fn texts(&self) -> impl Iterator<Item = WireText> + '_ {
-        self.texts
-            .iter()
-            .map(|points| WireText::from_code_points(points.clone()))
+    pub fn texts(&self) -> impl Iterator<Item = &str> {
+        self.texts.iter().map(String::as_str)
     }
 
-    fn insert_text(&mut self, text: &WireText) {
-        self.texts.insert(text.code_points().collect());
+    fn insert_text(&mut self, text: &str) {
+        self.texts.insert(text.to_owned());
     }
 
     fn add_platforms(&mut self, platforms: Option<CampaignField<'_>>) {
         if let Some(platforms) = platforms {
             for (_, value) in platforms.members() {
-                if let Some(text) = value.text_points().filter(|text| !text.is_empty()) {
+                if let Some(text) = value.text().filter(|text| !text.is_empty()) {
                     self.insert_text(&text);
                 }
             }
@@ -445,7 +399,7 @@ fn accepted_digest_fields(entry: CampaignField<'_>) -> Result<AcceptedDigests, F
     let index = entry.checked_get("index_digest")?;
     let mut digests = AcceptedDigests::default();
     if let Some(index) = index.filter(|index| index.truthy()) {
-        if let Some(text) = index.text_points() {
+        if let Some(text) = index.text() {
             digests.insert_text(&text);
         } else {
             ensure_hashable(index)?;
@@ -484,7 +438,7 @@ impl Resolution {
 pub struct Classification {
     pub resolution: Resolution,
     /// The digest that was seen: the smallest observed one the record knows, else the smallest observed one.
-    pub observed_digest: Option<WireText>,
+    pub observed_digest: Option<String>,
     /// `Some(true)`: a known digest was observed; `Some(false)`: the record knows digests, none was observed;
     /// `None`: the comparison did not take place (nothing observable, or the record knows no digest).
     pub matches_record: Option<bool>,
@@ -504,27 +458,31 @@ impl Classification {
         Record::Array(vec![
             record_int(self.resolution.code()),
             self.observed_digest
-                .clone()
-                .map_or(Record::Null, record_points),
+                .as_deref()
+                .map_or(Record::Null, record_text),
             self.matches_record.map_or(Record::Null, Record::Bool),
         ])
     }
 }
 
-fn record_digest(observed: &mut BTreeSet<Vec<u32>>, text: &WireText) {
-    let points = text.code_points().collect::<Vec<_>>();
-    if let Some(at) = points.iter().position(|&point| point == u32::from('@')) {
-        observed.insert(points[at + 1..].to_vec());
+fn record_digest(observed: &mut BTreeSet<String>, text: &str) {
+    if let Some((_, digest)) = text.split_once('@') {
+        observed.insert(digest.to_owned());
     }
 }
 
 /// The digests (the part after the first `@`) of every item of a `RepoDigests` list that has one, in code point
 /// order and without repeats. Items follow Python's `"@" in item` and `item.split("@", 1)`.
-fn observed_digests(repo_digests: CampaignField<'_>) -> Result<BTreeSet<Vec<u32>>, Failure> {
+fn observed_digests(repo_digests: CampaignField<'_>) -> Result<BTreeSet<String>, Failure> {
     let mut observed = BTreeSet::new();
     repo_digests.visit_items(|item| {
-        if let Some(text) = item.text_points() {
+        if let Some(text) = item.text() {
             record_digest(&mut observed, &text);
+        } else if item.type_name() == "str" {
+            return Err(Failure::builtin(
+                ErrorKind::UnicodeEncodeError,
+                "RepoDigests entry is not valid UTF-8",
+            ));
         } else if matches!(item.type_name(), "list" | "tuple" | "dict") {
             let mut holds_at = false;
             item.visit_items(|member| {
@@ -568,32 +526,29 @@ pub(crate) fn classify_fields(
     Ok(classify_digests(observed, &known))
 }
 
-fn classify_digests(observed: BTreeSet<Vec<u32>>, known: &AcceptedDigests) -> Classification {
+fn classify_digests(observed: BTreeSet<String>, known: &AcceptedDigests) -> Classification {
     if let Some(hit) = observed.iter().find(|digest| known.contains(digest)) {
         return Classification {
             resolution: Resolution::Resolved,
-            observed_digest: Some(WireText::from_code_points(hit.clone())),
+            observed_digest: Some(hit.clone()),
             matches_record: Some(true),
         };
     }
     Classification {
         resolution: Resolution::Resolved,
-        observed_digest: observed
-            .iter()
-            .next()
-            .map(|digest| WireText::from_code_points(digest.clone())),
+        observed_digest: observed.into_iter().next(),
         matches_record: if known.is_empty() { None } else { Some(false) },
     }
 }
 
 // ── inspect ─────────────────────────────────────────────────────────────────────
 
-fn inspect_document(image_ref: &WireText, reference: OsString) -> Result<Option<String>, Failure> {
+fn inspect_document(image_ref: &str) -> Result<Option<String>, Failure> {
     let command = [
         OsString::from("docker"),
         OsString::from("image"),
         OsString::from("inspect"),
-        reference,
+        OsString::from(image_ref),
         OsString::from("--format"),
         OsString::from("{{json .RepoDigests}}"),
     ];
@@ -602,7 +557,7 @@ fn inspect_document(image_ref: &WireText, reference: OsString) -> Result<Option<
         || {
             format!(
                 "['docker', 'image', 'inspect', {}, '--format', '{{{{json .RepoDigests}}}}']",
-                image_ref.repr()
+                repr_str(image_ref)
             )
         },
         INSPECT_TIMEOUT,
@@ -630,28 +585,38 @@ fn decode_inspection(document: &str) -> Result<Option<Vec<Record>>, Failure> {
 
 /// Inspect the local image, decoding both streams even when Docker fails. This operation never pulls.
 pub fn inspect(image_ref: &Record) -> Result<Option<Vec<Record>>, Failure> {
-    let image = CampaignField::Open(image_ref);
-    let reference = exec_argument(image)?;
-    match inspect_document(
-        &crate::wire_text::wire_text(&image.display_text()),
-        reference,
-    )? {
+    let image_ref = CampaignField::Open(image_ref);
+    let image = image_ref.text().ok_or_else(|| {
+        if image_ref.type_name() == "str" {
+            Failure::builtin(
+                ErrorKind::UnicodeEncodeError,
+                "image reference is not valid UTF-8",
+            )
+        } else {
+            Failure::Builtin(
+                ErrorKind::TypeError,
+                format!(
+                    "expected str, bytes or os.PathLike object, not {}",
+                    image_ref.type_name(),
+                ),
+            )
+        }
+    })?;
+    match inspect_document(&image)? {
         Some(document) => decode_inspection(&document),
         None => Ok(None),
     }
 }
 
 pub(crate) fn resolve_installed_pin(pin: &Pin) -> Result<Classification, Failure> {
-    let reference =
-        crate::pyfs::os_string(&pin.image_ref).map_err(crate::pyfs::FsFailure::into_failure)?;
-    let Some(document) = inspect_document(&pin.image_ref, reference)? else {
+    let Some(document) = inspect_document(&pin.image_ref)? else {
         return Ok(Classification::absent());
     };
     let observed = match serde_json::from_str::<Vec<String>>(&document) {
         Ok(items) => {
             let mut observed = BTreeSet::new();
             for item in items {
-                record_digest(&mut observed, &wire_text(&item));
+                record_digest(&mut observed, &item);
             }
             observed
         }

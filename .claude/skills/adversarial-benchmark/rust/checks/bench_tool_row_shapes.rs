@@ -99,7 +99,7 @@ fn the_digest_set_holds_the_index_and_the_non_empty_platform_strings_only() {
     )
     .expect("json");
     let known = accepted_digests(&entry).expect("set");
-    let texts: Vec<String> = known.texts().filter_map(|t| t.into_utf8()).collect();
+    let texts: Vec<String> = known.texts().map(str::to_owned).collect();
     assert_eq!(texts, ["sha256:a", "sha256:b"]);
     assert!(!known.is_empty());
     let numeric = accepted_digests(&loads(r#"{"index_digest":123}"#).expect("json")).expect("set");

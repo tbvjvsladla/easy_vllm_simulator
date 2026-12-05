@@ -21,7 +21,7 @@ use crate::bench_tool_pin::{
     PIN_PATH_ENV, RC_ABSENT, RC_ARGS, RC_OK,
 };
 use crate::bench_tool_selftest::self_test;
-use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
+use crate::campaign_record::{record_int, record_path, record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
@@ -59,7 +59,7 @@ pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
 pub fn constants() -> Record {
     let mut map = Record::Object(Vec::new());
     map.set("DEFAULT_TOOL", record_text(DEFAULT_TOOL));
-    map.set("PIN_RELATIVE", record_points(default_pin_path()));
+    map.set("PIN_RELATIVE", record_path(&default_pin_path()));
     map.set("RC_OK", record_int(RC_OK));
     map.set("RC_ARGS", record_int(RC_ARGS));
     map.set("RC_ABSENT", record_int(RC_ABSENT));

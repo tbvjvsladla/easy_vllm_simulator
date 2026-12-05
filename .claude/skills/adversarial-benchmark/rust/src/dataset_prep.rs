@@ -18,7 +18,7 @@ use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_text::cat;
 use crate::report_support::{json_text, JsonText, ReportValue};
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
-use agent_runtime_support::encoding::{decode_file_utf8, decode_utf8};
+use agent_runtime_support::encoding::decode_utf8;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -140,14 +140,6 @@ pub(crate) fn pretty_document(value: &JsonRecord) -> Result<WireText, Failure> {
     let mut text = value.dumps_pretty().map_err(dump_failure)?;
     text.push_str("\n");
     Ok(text)
-}
-
-/// `Path.read_text(encoding="utf-8")`.
-pub(crate) fn read_text(path: &WireText) -> Result<WireText, Failure> {
-    let bytes = pyfs::read_bytes(path)?;
-    decode_file_utf8(&bytes)
-        .map(|text| wire_text(&text))
-        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))
 }
 
 /// A named UTF-8 JSON file.

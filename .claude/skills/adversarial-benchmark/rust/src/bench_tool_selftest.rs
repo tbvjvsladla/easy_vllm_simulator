@@ -6,12 +6,13 @@ use crate::bench_tool_pin::{
     classify, default_pin_path, is_pin_error, load_pin, Classification, DEFAULT_TOOL, RC_ABSENT,
     RC_OK,
 };
-use crate::campaign_record::{record_points, record_text};
+use crate::campaign_record::{record_path, record_text};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
+use std::path::PathBuf;
 
 fn text(value: &str) -> Record {
     record_text(value)
@@ -30,10 +31,7 @@ fn digests(items: &[&str]) -> Record {
 }
 
 fn is_digest(classification: &Classification, expected: &str) -> bool {
-    classification
-        .observed_digest
-        .as_ref()
-        .is_some_and(|seen| seen.matches_text(expected))
+    classification.observed_digest.as_deref() == Some(expected)
 }
 
 struct Report<'a> {
@@ -59,16 +57,9 @@ fn classified(entry: &Record, observed: &Record) -> Result<Classification, Failu
 }
 
 /// The scratch file of the P7 checks: `$TMPDIR` (or `/tmp`) and `_pin_selftest.json`.
-fn scratch_pin_path() -> WireText {
-    let folder = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
-    let folder = os_text(std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str()));
-    // `os.path.join`: an empty folder leaves the bare name; nothing is normalised.
-    let mut path = folder.clone();
-    if !path.is_empty() && !path.ends_with_code_point(u32::from('/')) {
-        path.push_str("/");
-    }
-    path.push_str("_pin_selftest.json");
-    path
+fn scratch_pin_path() -> PathBuf {
+    PathBuf::from(std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into()))
+        .join("_pin_selftest.json")
 }
 
 /// `_self_test()`: the exit status, 0 when every check passed.
@@ -180,8 +171,8 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let path = scratch_pin_path();
         let name = format!("P7 불량 핀 거부({fragment})");
         let document = crate::repeat_api_cli::ascii_record(broken)?;
-        pyfs::write_text(&path, &wire_text(&document))?;
-        match load_pin(&record_points(path.clone()), &text("t"), &Record::Null) {
+        pyfs::native::write_text(&path, &document)?;
+        match load_pin(&record_path(&path), &text("t"), &Record::Null) {
             Err(failure) if is_pin_error(&failure) => {
                 let shown = failure.message();
                 report.check(
@@ -193,10 +184,10 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             Err(failure) => return Err(failure),
             Ok(_) => report.check(&name, false, "(예외가 나지 않았다)")?,
         }
-        pyfs::unlink(&path)?;
+        pyfs::native::unlink(&path)?;
     }
 
-    let shipped = record_points(default_pin_path());
+    let shipped = record_path(&default_pin_path());
     match load_pin(&shipped, &text(DEFAULT_TOOL), &Record::Null) {
         Ok(real) => {
             let image_is_ghcr = matches!(
