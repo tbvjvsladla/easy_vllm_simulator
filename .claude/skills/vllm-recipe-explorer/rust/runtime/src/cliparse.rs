@@ -17,8 +17,11 @@ pub enum Kind {
     Help,
     Flag,
     Text,
+    /// Text validated as UTF-8 before it reaches a command.
+    Utf8,
     /// A text option that may be given several times (`action="append"`): every value is kept, in order (`Value::Texts`).
     TextAppend,
+    Utf8Append,
     Int,
     Float,
     /// A text value that must be one of the listed strings (`choices=`): shown as `{a,b}`, refused with `invalid choice`.
@@ -253,6 +256,7 @@ fn classify<T: Argument>(
 /// Why a value was refused: the name of the type it does not read as, or that it is not one of the choices.
 enum Refusal {
     Type(&'static str),
+    Utf8,
     Choice,
 }
 
@@ -265,6 +269,7 @@ fn convert<T: Argument>(option: &Opt, source: &T) -> Result<Value<T>, Refusal> {
         Kind::Float => float_from_points(&source.wire().code_points().collect::<Vec<_>>())
             .map(Value::Float)
             .map_err(|_| Refusal::Type("float")),
+        Kind::Utf8 | Kind::Utf8Append if source.utf8().is_none() => Err(Refusal::Utf8),
         Kind::Choice(choices)
             if !source
                 .utf8()
@@ -393,7 +398,13 @@ pub(crate) fn parse_arguments<T: Argument>(
         let option = &spec.options[index];
         let takes_value = matches!(
             option.kind,
-            Kind::Text | Kind::TextAppend | Kind::Int | Kind::Float | Kind::Choice(_)
+            Kind::Text
+                | Kind::Utf8
+                | Kind::TextAppend
+                | Kind::Utf8Append
+                | Kind::Int
+                | Kind::Float
+                | Kind::Choice(_)
         );
         let value_text: Option<T> = if let Some(explicit) = &hit.explicit {
             if takes_value {
@@ -447,6 +458,9 @@ pub(crate) fn parse_arguments<T: Argument>(
                         &format!("invalid {name} value: {}", text.wire().repr()),
                     );
                 }
+                Err(Refusal::Utf8) => {
+                    return argument_error(spec, width, option, "expected UTF-8 text");
+                }
                 Err(Refusal::Choice) => {
                     let Kind::Choice(choices) = option.kind else {
                         unreachable!("only a choice option refuses a choice")
@@ -484,7 +498,7 @@ pub(crate) fn parse_arguments<T: Argument>(
             }
         }
         seen.push(index);
-        if let (Kind::TextAppend, Value::Text(given)) = (option.kind, &value) {
+        if let (Kind::TextAppend | Kind::Utf8Append, Value::Text(given)) = (option.kind, &value) {
             match values.get_mut(option.dest) {
                 Some(Value::Texts(list)) => list.push(given.clone()),
                 _ => {
@@ -559,7 +573,13 @@ fn metavar(option: &Opt) -> String {
 fn invocation(option: &Opt) -> String {
     let takes_value = matches!(
         option.kind,
-        Kind::Text | Kind::TextAppend | Kind::Int | Kind::Float | Kind::Choice(_)
+        Kind::Text
+            | Kind::Utf8
+            | Kind::TextAppend
+            | Kind::Utf8Append
+            | Kind::Int
+            | Kind::Float
+            | Kind::Choice(_)
     );
     option
         .flags
@@ -579,7 +599,13 @@ fn usage_item(option: &Opt) -> String {
     let flag = option.flags[0];
     let takes_value = matches!(
         option.kind,
-        Kind::Text | Kind::TextAppend | Kind::Int | Kind::Float | Kind::Choice(_)
+        Kind::Text
+            | Kind::Utf8
+            | Kind::TextAppend
+            | Kind::Utf8Append
+            | Kind::Int
+            | Kind::Float
+            | Kind::Choice(_)
     );
     let body = if takes_value {
         format!("{flag} {}", metavar(option))
@@ -608,7 +634,9 @@ fn optionals_usage(spec: &Spec) -> String {
                         let takes_value = matches!(
                             o.kind,
                             Kind::Text
+                                | Kind::Utf8
                                 | Kind::TextAppend
+                                | Kind::Utf8Append
                                 | Kind::Int
                                 | Kind::Float
                                 | Kind::Choice(_)

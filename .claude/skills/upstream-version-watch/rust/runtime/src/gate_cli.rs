@@ -175,9 +175,14 @@ pub fn float(values: &Values, key: &str) -> Option<f64> {
 
 pub fn text(values: &Values, key: &str) -> Option<String> {
     match values.get(key) {
-        Some(Value::Text(text)) => Some(
-            agent_runtime_support::json::wire::Text::from_os_bytes(text.as_bytes()).to_string(),
-        ),
+        Some(Value::Text(text)) => text.to_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
+pub(crate) fn path(values: &Values, key: &str) -> Option<std::path::PathBuf> {
+    match values.get(key) {
+        Some(Value::Text(path)) => Some(std::path::PathBuf::from(path)),
         _ => None,
     }
 }
@@ -191,9 +196,12 @@ pub fn float_repr(number: f64) -> String {
 /// `<scripts>/<name>.sh` (its own launcher path), otherwise from the executable's own place (`<skill>/rust/runtime/target/release/<bin>`).
 pub fn scripts_dir(script: Option<&OsStr>, name: &str) -> std::path::PathBuf {
     use std::path::PathBuf;
-    if let Some(path) = script.and_then(OsStr::to_str) {
+    if let Some(path) = script {
         let candidate = PathBuf::from(path);
-        if candidate.file_name().and_then(|n| n.to_str()) == Some(&format!("{name}.sh")) {
+        if candidate
+            .file_name()
+            .is_some_and(|file| file == OsStr::new(&format!("{name}.sh")))
+        {
             if let Some(parent) = candidate.parent() {
                 let parent = if parent.as_os_str().is_empty() {
                     PathBuf::from(".")

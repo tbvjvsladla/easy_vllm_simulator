@@ -1,7 +1,6 @@
 //! `main()` and `_self_test()` of `resolve_build_track.py`.
 
 use crate::wire_text;
-use recipe_runtime::operation_record::{render, Layout};
 
 use crate::business::{
     map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, TrackProposal,
@@ -10,10 +9,11 @@ use crate::manifest::{is_file, load_manifest_value, World};
 use crate::tagged::Argument;
 use crate::thrown::{Done, Thrown};
 use crate::WireText;
+use agent_runtime_support::json;
 use agent_runtime_support::serde_json::json;
-use agent_runtime_support::{json, json::wire::Record};
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use recipe_runtime::escalation::Raised;
+use std::path::PathBuf;
 
 /// The program name of `sys.argv[0]` in the command line (every usage and error text says `resolve_build_track.py`).
 pub const PROGRAM: &str = "resolve_build_track.sh";
@@ -46,13 +46,13 @@ pub fn spec(prog: &str) -> Spec {
             option(
                 &["--torch-pin"],
                 "torch_pin",
-                Kind::Text,
+                Kind::Utf8,
                 Some("resolve_torch_pin.sh 의 torch_pin (예: 2.11.0)"),
             ),
             option(
                 &["--sm-arch"],
                 "sm_arch",
-                Kind::Text,
+                Kind::Utf8,
                 Some("GPU compute-capability (예: sm_121a | 121a | 12.1a). manifest 보다 우선"),
             ),
             option(
@@ -122,16 +122,6 @@ pub(crate) fn argument_error(message: &WireText) -> Option<Raised> {
     detail
         .starts_with("argument ")
         .then(|| Raised::new("ArgumentError", "argparse", wire_text(detail)))
-}
-
-fn text_value<'a>(
-    values: &'a std::collections::BTreeMap<&'static str, Value>,
-    key: &str,
-) -> Option<WireText> {
-    match values.get(key) {
-        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
-        _ => None,
-    }
 }
 
 /// `ap.parse_args()` over `sys.argv[1:]`: the values, or the `SystemExit` of help and of a usage error, with what argparse wrote.
@@ -282,105 +272,57 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
         self_test(world)?;
         return Ok(Argument::None);
     }
-    let Some(torch_pin) = text_value(&values, "torch_pin").filter(|pin| !pin.is_empty()) else {
+    let Some(torch_pin) = crate::gate_cli::text(&values, "torch_pin").filter(|pin| !pin.is_empty())
+    else {
         let line =
             wire_text("{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}");
         world.host.err(&line)?;
         world.host.err(&wire_text("\n"))?;
         return Err(exit_with(2));
     };
-    let (sm_arch, sm_source) =
-        if let Some(arch) = text_value(&values, "sm_arch").filter(|arch| !arch.is_empty()) {
-            (Some(arch.clone()), Some("--sm-arch".to_owned()))
+    let (sm_arch, sm_source) = if let Some(arch) =
+        crate::gate_cli::text(&values, "sm_arch").filter(|arch| !arch.is_empty())
+    {
+        (Some(arch), Some("--sm-arch".to_owned()))
+    } else {
+        let mpath = if let Some(manifest) =
+            crate::gate_cli::path(&values, "manifest").filter(|path| !path.as_os_str().is_empty())
+        {
+            manifest
+        } else if let Some(topology) = crate::gate_cli::text(&values, "topology") {
+            PathBuf::from("output").join(topology).join("manifest.yaml")
         } else {
-            let mpath = if let Some(manifest) =
-                text_value(&values, "manifest").filter(|manifest| !manifest.is_empty())
-            {
-                manifest.clone()
-            } else if let Some(Value::Text(topology)) = values.get("topology") {
-                let mut path = wire_text("output/");
-                path.push_text(&crate::gate_cli::option_text(topology));
-                path.push_str("/manifest.yaml");
-                path
-            } else {
-                wire_text("manifest.yaml")
-            };
-            let manifest = if is_file(world, &mpath) {
-                load_manifest_value(world, &mpath)?
-            } else {
-                json!({})
-            };
-            match native_manifest_arch(&manifest)? {
-                Some((arch, key)) => (Some(arch), Some(format!("manifest[{key}]"))),
-                None => (None, None),
-            }
+            PathBuf::from("manifest.yaml")
         };
-    let (track, arch) = resolve_text(&torch_pin, sm_arch.as_ref())?;
-    let shown = format_proposal(track, arch, sm_arch, sm_source)?;
-    print(world, &shown)?;
+        let manifest = if is_file(world, &mpath) {
+            load_manifest_value(world, &mpath)?
+        } else {
+            json!({})
+        };
+        match native_manifest_arch(&manifest)? {
+            Some((arch, key)) => (Some(arch), Some(format!("manifest[{key}]"))),
+            None => (None, None),
+        }
+    };
+    let (track, arch) = resolve_text(&torch_pin, sm_arch.as_deref())?;
+    let shown = format_proposal(track, arch, sm_arch, sm_source);
+    print(world, &wire_text(&shown))?;
     Ok(Argument::None)
 }
 
 fn format_proposal(
     track: TrackProposal,
-    arch: Option<WireText>,
-    input: Option<WireText>,
+    arch: Option<String>,
+    input: Option<String>,
     source: Option<String>,
-) -> Done<WireText> {
+) -> String {
+    let missing_arch = arch.is_none();
     let mut report = json!({
-        "build_track": {"decision": track.decision, "rationale": null, "arbiter": "smoke"},
-        "source_build": {"torch_cuda_arch": null, "sm_arch_input": null, "sm_arch_source": source},
+        "build_track": {"decision": track.decision, "rationale": track.rationale, "arbiter": "smoke"},
+        "source_build": {"torch_cuda_arch": arch, "sm_arch_input": input, "sm_arch_source": source},
     });
-    if arch.is_none() {
+    if missing_arch {
         report["source_build"]["note"] = json!("torch_cuda_arch 미해소 — --sm-arch 또는 manifest compute_capability 필요 (source-build 트랙이면 TORCH_CUDA_ARCH_LIST 빈값 → 렌더 fail-loud)");
     }
-    fn utf8(value: &Option<WireText>) -> Option<Option<String>> {
-        match value {
-            Some(text) => text.as_str().map(str::to_owned).map(Some),
-            None => Some(None),
-        }
-    }
-    if let (Some(rationale), Some(arch), Some(input)) = (
-        track.rationale.as_str().map(str::to_owned),
-        utf8(&arch),
-        utf8(&input),
-    ) {
-        report["build_track"]["rationale"] = json!(rationale);
-        report["source_build"]["torch_cuda_arch"] = json!(arch);
-        report["source_build"]["sm_arch_input"] = json!(input);
-        return Ok(wire_text(&json::pretty(&report)));
-    }
-    // Unix arguments can carry lone surrogates. Preserve them through to the
-    // existing stdout encoder, which decides their byte and error behavior.
-    let mut report = Record::from(report);
-    let mut fill = |section: &str, fields: Vec<(&str, Record)>| {
-        let Some(mut object @ Record::Object(_)) = report.get(section).cloned() else {
-            unreachable!("build-track report section")
-        };
-        for (key, value) in fields {
-            object.set(key, value);
-        }
-        report.set(section, object);
-    };
-    fill(
-        "build_track",
-        vec![("rationale", Record::String(track.rationale.clone()))],
-    );
-    fill(
-        "source_build",
-        vec![
-            (
-                "torch_cuda_arch",
-                arch.as_ref()
-                    .map_or(Record::Null, |value| Record::String(value.clone())),
-            ),
-            (
-                "sm_arch_input",
-                input
-                    .as_ref()
-                    .map_or(Record::Null, |value| Record::String(value.clone())),
-            ),
-        ],
-    );
-    render(&report, false, Layout::Pretty(2)).map_err(crate::thrown::from_failure)
+    json::pretty(&report)
 }

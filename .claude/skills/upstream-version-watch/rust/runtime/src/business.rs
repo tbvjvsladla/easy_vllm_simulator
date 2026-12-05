@@ -1,14 +1,12 @@
 //! `resolve_build_track.py`: the build-track proposal, the torch CUDA arch mapping and the module's small helpers, as the original computes them
 //! (Python truthiness, `str()`, tuple comparison, `str.isdigit`/`isalpha`/`strip`, `int()` of digit strings).
 
-use crate::wire_text;
 use recipe_runtime::escalation::Raised;
 
-use crate::pytext::{int_of_digits, is_alpha, is_digit, py_str, text_of};
+use crate::pytext::{argument_text, int_of_digits, is_alpha, is_digit, py_str};
 use crate::shell_json::Field;
+use crate::tagged::{Argument, ArgumentMap};
 use crate::thrown::{Done, Thrown};
-use crate::WireText;
-use crate::tagged::{ArgumentMap, Argument};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 
@@ -47,17 +45,17 @@ pub fn norm_release(v: &Argument) -> Done<Argument> {
         return Ok(Argument::None);
     }
     Ok(
-        release_parts(&py_str(v))?.map_or(Argument::None, |(major, minor)| {
+        release_parts(&argument_text(v)?)?.map_or(Argument::None, |(major, minor)| {
             Argument::Tuple(vec![Argument::Int(major), Argument::Int(minor)])
         }),
     )
 }
 
-fn release_parts(pin: &WireText) -> Done<Option<(BigInt, BigInt)>> {
-    let head = crate::trim_wire(pin);
+fn release_parts(pin: &str) -> Done<Option<(BigInt, BigInt)>> {
+    let head = pin.trim();
     let mut digits: Vec<BigInt> = Vec::new();
     let mut current: Vec<u32> = Vec::new();
-    for ch in head.code_points() {
+    for ch in head.chars().map(u32::from) {
         if is_digit(ch) {
             current.push(ch);
         } else if ch == u32::from('.') && !current.is_empty() {
@@ -89,7 +87,7 @@ fn dict(entries: Vec<(&str, Argument)>) -> ArgumentMap {
 
 /// `propose_track(torch_pin)`: `{"decision", "rationale"}` (a proposal; the smoke arbitrates).
 pub fn propose_track(torch_pin: &Argument) -> Done<Argument> {
-    let pin = py_str(torch_pin);
+    let pin = argument_text(torch_pin)?;
     let release = if torch_pin.is_truthy() {
         release_parts(&pin)?
     } else {
@@ -101,20 +99,20 @@ pub fn propose_track(torch_pin: &Argument) -> Done<Argument> {
     } = proposal(&pin, release);
     Ok(Argument::Dict(dict(vec![
         ("decision", text(decision)),
-        ("rationale", Argument::Str(rationale)),
+        ("rationale", Argument::str(&rationale)),
     ])))
 }
 
 pub(crate) struct TrackProposal {
     pub(crate) decision: &'static str,
-    pub(crate) rationale: WireText,
+    pub(crate) rationale: String,
 }
 
-fn proposal(pin: &WireText, release: Option<(BigInt, BigInt)>) -> TrackProposal {
+fn proposal(pin: &str, release: Option<(BigInt, BigInt)>) -> TrackProposal {
     let Some((major, minor)) = release else {
-        let mut rationale = wire_text("torch 핀 '");
-        rationale.push_text(pin);
-        rationale.push_str("' 파싱 실패 — 보수적으로 source-build 제안. 스모크가 최종 중재.");
+        let rationale = format!(
+            "torch 핀 '{pin}' 파싱 실패 — 보수적으로 source-build 제안. 스모크가 최종 중재."
+        );
         return TrackProposal {
             decision: "source-build",
             rationale,
@@ -144,7 +142,7 @@ fn proposal(pin: &WireText, release: Option<(BigInt, BigInt)>) -> TrackProposal 
     };
     TrackProposal {
         decision,
-        rationale: wire_text(&rationale),
+        rationale,
     }
 }
 
@@ -154,12 +152,12 @@ pub fn map_torch_cuda_arch(sm: &Argument) -> Done<Argument> {
     if !sm.is_truthy() {
         return Ok(Argument::None);
     }
-    cuda_arch(&py_str(sm)).map(Argument::Str)
+    cuda_arch(&argument_text(sm)?).map(|text| Argument::str(&text))
 }
 
-fn cuda_arch(sm: &WireText) -> Done<WireText> {
-    let original = crate::trim_wire(sm);
-    let mut s: Vec<u32> = original.code_points().collect();
+fn cuda_arch(sm: &str) -> Done<String> {
+    let original = sm.trim();
+    let mut s: Vec<u32> = original.chars().map(u32::from).collect();
     // `s.lower().startswith("sm_")`: only ASCII `S`/`M` lower to `s`/`m`
     if s.len() >= 3
         && matches!(s[0], 0x53 | 0x73)
@@ -175,7 +173,13 @@ fn cuda_arch(sm: &WireText) -> Done<WireText> {
             s.pop();
         }
     }
-    let join = |parts: &[&[u32]]| text_of(&parts.concat());
+    let join = |parts: &[&[u32]]| {
+        parts
+            .iter()
+            .flat_map(|part| part.iter().copied())
+            .filter_map(char::from_u32)
+            .collect::<String>()
+    };
     let dot = [u32::from('.')];
     if s.contains(&dot[0]) {
         return Ok(join(&[&s, &suffix]));
@@ -184,28 +188,23 @@ fn cuda_arch(sm: &WireText) -> Done<WireText> {
         if s.len() >= 2 {
             let (head, last) = (&s[..s.len() - 1], &s[s.len() - 1..]);
             let major = int_of_digits(head)?;
-            let mut out = wire_text(&format!("{major}."));
-            out.push_text(&join(&[last, &suffix]));
-            return Ok(out);
+            return Ok(format!("{major}.{}", join(&[last, &suffix])));
         }
         let mut out = join(&[&s]);
         out.push_str(".0");
-        out.push_text(&text_of(&suffix));
+        out.push_str(&join(&[&suffix]));
         return Ok(out);
     }
-    Ok(original)
+    Ok(original.to_owned())
 }
 
-pub(crate) fn resolve_text(
-    pin: &WireText,
-    sm: Option<&WireText>,
-) -> Done<(TrackProposal, Option<WireText>)> {
+pub(crate) fn resolve_text(pin: &str, sm: Option<&str>) -> Done<(TrackProposal, Option<String>)> {
     let track = proposal(pin, release_parts(pin)?);
     let arch = sm.filter(|sm| !sm.is_empty()).map(cuda_arch).transpose()?;
     Ok((track, arch))
 }
 
-pub(crate) fn native_manifest_arch(manifest: &Value) -> Done<Option<(WireText, &'static str)>> {
+pub(crate) fn native_manifest_arch(manifest: &Value) -> Done<Option<(String, &'static str)>> {
     let Some(fields) = manifest.as_object() else {
         return Err(Thrown::builtin(
             "AttributeError",
@@ -217,7 +216,7 @@ pub(crate) fn native_manifest_arch(manifest: &Value) -> Done<Option<(WireText, &
     };
     Ok(MANIFEST_SM_KEYS.iter().find_map(|&key| {
         let value = Field::Native(fields.get(key)?);
-        value.truthy().then(|| (wire_text(&value.display()), key))
+        value.truthy().then(|| (value.display(), key))
     }))
 }
 
@@ -233,7 +232,10 @@ pub fn sm_from_manifest(manifest: &Argument) -> Done<Argument> {
         };
         if let Some(value) = map.get(key) {
             if value.is_truthy() {
-                return Ok(Argument::Tuple(vec![Argument::Str(py_str(value)), text(key)]));
+                return Ok(Argument::Tuple(vec![
+                    Argument::Str(py_str(value)),
+                    text(key),
+                ]));
             }
         }
     }
@@ -273,7 +275,11 @@ pub fn strip_inline_comment(val: &Argument) -> Done<Argument> {
         Argument::Str(text) => Ok(
             text_comment_index(text.code_points().enumerate()).map_or_else(
                 || val.clone(),
-                |index| Argument::Str(text_of(&text.code_points().collect::<Vec<_>>()[..index])),
+                |index| {
+                    Argument::Str(agent_runtime_support::json::wire::Text::from_code_points(
+                        text.code_points().take(index).collect(),
+                    ))
+                },
             ),
         ),
         Argument::List(items) | Argument::Tuple(items) => {

@@ -4,15 +4,19 @@ use crate::wire_text;
 
 use crate::tagged::{Argument, SpecialKind};
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::decimal::int_from_points;
 use crate::WireText;
 use agent_runtime_support::decimal;
+use agent_runtime_support::decimal::int_from_points;
 use num_bigint::BigInt;
 use std::fmt::Write;
 
 /// Byte literal used in the diagnostics of ZIP filenames and integer parsing.
 pub(crate) fn bytes_repr(bytes: &[u8]) -> String {
-    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') { '"' } else { '\'' };
+    let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = format!("b{quote}");
     for &byte in bytes {
         match byte {
@@ -49,8 +53,7 @@ pub fn is_alpha(code_point: u32) -> bool {
 
 /// `int(text)` of a text of digits: Unicode decimal digits count, a digit that is not decimal (`²`) is the `ValueError` Python raises.
 pub fn int_of_digits(points: &[u32]) -> Done<BigInt> {
-    int_from_points(points)
-        .map_err(|error| Thrown::builtin(error.class, &error.message))
+    int_from_points(points).map_err(|error| Thrown::builtin(error.class, &error.message))
 }
 
 /// `str(value)`: a date prints its ISO date, a datetime its ISO form with a space, everything else as the common `str()` does.
@@ -63,6 +66,14 @@ pub fn py_str(value: &Argument) -> WireText {
         }
     }
     value.display_text()
+}
+
+/// Convert machine text from an open call argument after applying its display rules.
+pub(crate) fn argument_text(value: &Argument) -> Done<String> {
+    py_str(value)
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Thrown::builtin("ValueError", "expected UTF-8 text"))
 }
 
 /// `text` with its code points taken from a slice.
