@@ -362,12 +362,10 @@ fn compact_cuda(cuda: &str) -> String {
     }
 }
 
+type ContextResult = Result<Vec<(&'static str, String)>, Raised>;
+
 /// `build_context`: the ordered placeholder map.
-pub fn build_context(
-    manifest: &V,
-    resolved: &V,
-    allow_unvalidated: bool,
-) -> Result<Vec<(&'static str, String)>, Raised> {
+pub fn build_context(manifest: &V, resolved: &V, allow_unvalidated: bool) -> ContextResult {
     build_context_with(
         INHERITED_SOURCE_BUILD_KEYS,
         manifest,
@@ -381,7 +379,7 @@ fn build_context_with(
     manifest: &V,
     resolved: &V,
     allow_unvalidated: bool,
-) -> Result<Vec<(&'static str, String)>, Raised> {
+) -> ContextResult {
     if !matches!(resolved, V::Dict(_)) {
         return Err(Raised {
             kind: ErrorKind::Type,
