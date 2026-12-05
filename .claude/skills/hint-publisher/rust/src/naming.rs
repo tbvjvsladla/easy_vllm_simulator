@@ -2027,6 +2027,58 @@ fn jl_strs(v: &[&str]) -> J {
     J::List(v.iter().map(|s| J::from(*s)).collect())
 }
 
+fn check_benchmark_model_key(repo: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let producer = repo.join(".claude/skills/adversarial-benchmark/scripts/assemble_sweep_meta.sh");
+    let temp = core::TempDir::new("hint-model-key-");
+    let root = temp.path();
+    let config = root.join("config.yaml");
+    let manifest = root.join("manifest.yaml");
+    let serving_env = root.join("serving.env");
+    let knobs = root.join("knobs.json");
+    std::fs::write(&manifest, "gpu_model: NVIDIA GB10\ngpus_per_node: 1\n")?;
+    std::fs::write(&serving_env, "SERVING_MODEL_NAME=operating-name\n")?;
+    std::fs::write(&knobs, r#"{"preset":"fixture"}"#)?;
+
+    for (path, expected) in [
+        ("/models/acme/DeepSeek-V4-FLASH", "deepseek-v4-flash"),
+        ("/models/openai/GPT-OSS-20B///", "gpt-oss-20b"),
+    ] {
+        std::fs::write(&config, format!("model: {path}\n"))?;
+        let output = std::process::Command::new(&producer)
+            .env_clear()
+            .current_dir(root)
+            .env("CONFIG", "hint-selftest")
+            .env("TOPO", "single")
+            .env("SWEEPDIR", root)
+            .env("CFGYAML", &config)
+            .env("EF", &serving_env)
+            .env("MANIFEST", &manifest)
+            .env("KNOB_RECORD", &knobs)
+            .env("ILEN", "1024")
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "{path}: assemble_sweep_meta {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            )
+            .into());
+        }
+        let index = loads(&std::fs::read_to_string(root.join("sweep_index.json"))?)?;
+        let model = index
+            .get("meta")
+            .and_then(|m| m.get("model"))
+            .and_then(J::as_str);
+        let slug = derive_slug(None, Some(path)).map_err(|error| error.message)?;
+        if model != Some(expected) || slug != expected {
+            return Err(
+                format!("{path}: model={model:?}, slug={slug:?}, expected={expected:?}").into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// 실패 메시지 목록(빈 목록 = 통과).
 ///
 /// The original's last two checks spawn a fresh Python interpreter with an audit hook (`_IMPORT_PROBE`) to prove that
@@ -2469,30 +2521,13 @@ pub fn selftest() -> Vec<String> {
     ck!("★모델 슬러그 대문자 ✗", code(validate_new_name(&tag2_expected.replace("qwen3.8", "Qwen3.8"))).as_deref() == Some("HINT_MODEL_SLUG_SHAPE"));
     ck!("모델 슬러그 인덱스는 그대로 [2](레시피를 맨 뒤에 붙인 이유 · 2026-09-04)", tag2_expected.split('/').nth(2) == Some("qwen3.8-flash-next-nvfp4"));
 
-    // Require the certificate producer to keep deriving its model key from the lowercased basename.
     let skill = core::skill_dir();
-    let repo = skill.ancestors().nth(3).map(Path::to_path_buf).unwrap_or(skill.clone());
-    let producer = repo.join(".claude/skills/adversarial-benchmark/rust/src/assemble_sweep_meta.rs");
-    let ptext = std::fs::read_to_string(producer).unwrap_or_default();
-    let shared_rule = ptext
-        .split_once("let (model_key, model_source) = if !model_base.is_empty() {")
-        .and_then(|(before, after)| {
-            let (_, basename) = before.rsplit_once("let model_base =")?;
-            let (prefix, suffix) = basename.split_once("model_path.trim_end_matches('/')")?;
-            let (from_path, _) = after.split_once("} else {")?;
-            Some(
-                prefix.contains("basename(")
-                    && (suffix.contains(".strip()") || suffix.contains(".trim"))
-                    && (from_path.contains("lowercase(&model_base)")
-                        || from_path.contains("model_base.to_lowercase()"))
-                    && from_path.contains("derived(model_path basename · lowercased)"),
-            )
-        })
-        .unwrap_or(false);
-    ck!(
-        "인증서 model 키는 체크포인트 basename 소문자에서 파생된다",
-        shared_rule,
-    );
+    let repo = skill.ancestors().nth(3).unwrap_or(&skill);
+    if let Err(error) = check_benchmark_model_key(repo) {
+        bad.push(format!(
+            "naming: 인증서 model 키와 태그 슬러그 대조 실패: {error}"
+        ));
+    }
     let ds = |h: Option<&str>, m: Option<&str>| derive_slug(h, m);
     ck!("hf_repo 는 마지막 성분 소문자", ds(Some("Qwen/Qwen3.8-Flash-Next-NVFP4"), None).ok().as_deref() == Some("qwen3.8-flash-next-nvfp4"));
     ck!("hf_repo 가 model_path 보다 먼저(옛 우선순위)", ds(Some("org/Abc"), Some("/x/Def")).ok().as_deref() == Some("abc"));
@@ -2906,7 +2941,7 @@ pub fn selftest() -> Vec<String> {
     }
 
     // 추적 어휘표(배포물)
-    match load_vocab(&repo) {
+    match load_vocab(repo) {
         Err(e) => ck!(&format!("추적 어휘표 적재({}: {})", e.code, e.message), false),
         Ok(real) => {
             let observed = [

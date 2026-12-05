@@ -338,7 +338,7 @@
 | `up/render_dockerfile.rs` | `hp/core.rs:39` → `hp/artifacts/a1.rs:1834-1866`·`:2069-2076`, `hp/artifacts/selftest.rs:488-490`·`:1095-1103` | git 이력의 측정 시점 판과 작업 트리의 **파일 전체 바이트 동일**, 존재, `pub const RUNNER_SCRIPTS` 정규식 | 본문을 조금만 고쳐도 이전 측정의 재렌더가 거절된다(fail closed). 파일이 없으면 renderer_revision 행이 **조용히 빠진다** | 측정 재렌더는 W만, 자기시험은 예(hint `artifacts_cases :: artifacts_selftest_is_clean`) |
 | `ab/campaign_validator.rs:22-23` | `rx/recipe_cmd/simulate_body.rs:22`·`:119-140`, `rx/gmu_roles_selftest.rs:36-39`, `hp/artifacts/selftest.rs:1758-1795` | `pub const LOCKSET_PROVENANCE: [&str; 2] = [`·`pub const KNOB_SOURCES: [(&str, &[&str]); 3] = [` — **배열 길이까지 리터럴**, 행 모양 `("knob", &["a", …]),` | `recipe simulate` 종료 5("소유자가 없다"·"… 가 없다"), 자기시험 FAIL. 노브를 하나 더하면 recipe가 종료 5다 | 예(recipe `gmu_roles_checks`, hint `artifacts_selftest_is_clean`) |
 | `ab/bench_naming.rs` | `hp/core.rs:49` → `hp/lineage.rs:437-470`·`:557-610` | `pub const KIND_DEFAULT_EXTENSIONS` 블록, 그리고 `fn parse_conventional(` 바로 위 **문서 주석 줄**(`:344`)을 문법으로 읽는다 | `HINT_OWNER_MODULE_MISSING` / `HINT_LINEAGE_GRAMMAR_DRIFT` | 예(hint `lineage_cases :: lineage_selftest_passes`) |
-| `completion_gate.rs`, `tf/blackbox_session.rs:1747`, `ab/repeat_owner.rs:459-460`, `ab/assemble_sweep_meta.rs:1045-1056` | `hp/evidence/e1.rs:411-419`·`:653-683`(빌드 체크아웃의 `CARGO_MANIFEST_DIR`에서 읽는다), `hp/evidence/selftest.rs:1298-1304`·`:2275-2279`, `hp/naming.rs:238-243`·`:2484-2490` | 이름 10개(`parse_flat_certificate` … `CERTIFICATE_NON_ISSUING_AUTHORITIES`)의 정의 줄, `store(&["--mem-total-mib"]).int().required()`, 문구 두 줄, 여러 줄 리터럴 셋 | `HINT_GATE_API_MISSING` / 자기시험 FAIL | 예(hint evidence·naming cases) |
+| `completion_gate.rs`, `tf/blackbox_session.rs:1747`, `ab/repeat_owner.rs:459-460` | `hp/evidence/e1.rs:411-419`·`:653-683`(빌드 체크아웃의 `CARGO_MANIFEST_DIR`에서 읽는다), `hp/evidence/selftest.rs:1298-1304`·`:2275-2279`, `hp/naming.rs:238-243` | 이름 10개(`parse_flat_certificate` … `CERTIFICATE_NON_ISSUING_AUTHORITIES`)의 정의 줄, `store(&["--mem-total-mib"]).int().required()`, 문구 두 줄 | `HINT_GATE_API_MISSING` / 자기시험 FAIL | 예(hint evidence·naming cases) |
 | `rx/recipe_cmd/simulate_body.rs:797`·`:805`, `ab/{classify_cell,…,assemble_sweep_meta}.rs` | `ab/conformance_checks.rs:163-275` | `reconciliation`, `cap = cap_declared - lite_spent`, `reconciliation_cap 소진`, `read_lite_verdict` 등(없는 파일은 빈 문자열) | 보고 FAIL → 종료 1 | 예(adversarial `contract_checks :: self_test_conformance_full_superset_lite`) |
 | `rx/recipe_cmd.rs` | `ab/campaign_write.rs:5002-5007` `device_total_gib`(`--cell-materialize`) | 존재만 | **조용히** `미상(판정 소유자 부재: <경로>)` | W만(M 시험은 그 파일이 없는 임시 루트라 늘 미상 갈래) |
 | `rx/run_trial.rs`·`rx/run_trial_session.rs` | `rx/anchor.rs:49-58` → `rx/generation_cli.rs:172-196` | 후보 필드 이름 토큰 | 종료 2 "parity: run_trial 소스를 읽지 못했다" | 예(recipe `consumer_self_tests_pass`) |
@@ -354,6 +354,8 @@
 - `tf/provider_claude_code.rs`: `sync_branches.sh:179`, `policy-distribution checks.rs:52`, 실제 트리.
 - 정책 소스·`registry.yaml`·`claim_bindings.json`이 이름을 적은 스킬 `.rs`: 읽는 쪽 상수, `registry.yaml`, `claim_bindings.json`, `base_skill_edges.json`(tripwire ⑨의 "미등재"와 "사라진"이 함께 걸린다). 원장은 손대지 않는 것이므로(요청서 §1) 이 경우는 사람에게 넘긴다.
 - `tf/render_sub_env.rs`: `sub_runner.rs:119-120` 면제, PP 술어, `branch_sync_selftest`, Rust `sub_assembly_contract` 시험.
+
+Hint 이름 자체시험(`hp/naming.rs`의 `check_benchmark_model_key`)은 `assemble_sweep_meta.sh`로 실제 생산자를 실행한다. 임시 셀의 `sweep_index.json`에서 `meta.model`을 읽고 체크포인트 경로의 예상 소문자 basename과 hint 슬러그를 대조한다. `naming_cases::selftest_is_green`이 이 경로를 검사한다.
 
 ### 형제 실행체 (`current_exe` 옆의 다른 bin, L1)
 
