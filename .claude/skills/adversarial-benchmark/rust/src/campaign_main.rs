@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 /// Runs the program for the process arguments (without the program name); returns the exit status.
 pub fn main(args: &[std::ffi::OsString]) -> i32 {
     let environment = Environment::from_process();
-    let Some(owner) = environment.owner.clone() else {
+    let Some(owner) = environment.owner.as_deref() else {
         let _ = writeln!(
             stderr(),
             "[campaign_read] ERROR {} is not set; the launcher campaign_init.sh exports the program path beside it",
@@ -21,13 +21,13 @@ pub fn main(args: &[std::ffi::OsString]) -> i32 {
         );
         return campaign_read::EXIT_CONTROL_FAILURE;
     };
-    let site = match role_contract::campaign::module_site(&owner) {
+    let site = match role_contract::campaign::module_site(owner.as_os_str().as_bytes()) {
         Ok(site) => site,
         Err(_) => {
             let _ = writeln!(
                 stderr(),
                 "[campaign_read] ERROR the checkout root cannot be derived from {}",
-                String::from_utf8_lossy(&owner)
+                owner.display()
             );
             return campaign_read::EXIT_CONTROL_FAILURE;
         }

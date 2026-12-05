@@ -5,7 +5,7 @@ mod common;
 use role_contract::manifest_gate::BranchProbe;
 use role_contract::manifest_gate_cli::{execute, parse_exact};
 use role_contract::pyprofile::{with_profile, TextProfile};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use sweep_stop::manifest_contract::{choose_route, Environment, Route};
 
@@ -15,7 +15,7 @@ fn bytes(items: &[&str]) -> Vec<Vec<u8>> {
 
 fn environment(owner: Option<&Path>, variables: &[(&str, &str)]) -> Environment {
     Environment {
-        owner: owner.map(|path| path.as_os_str().as_bytes().to_vec()),
+        owner: owner.map(Path::to_path_buf),
         observer: None,
         text_variables: variables
             .iter()
@@ -145,7 +145,7 @@ fn an_attached_repo_option_preserves_native_path_bytes() {
         sweep_stop::stdout::StdoutProfile::default(),
     );
     sweep_stop::manifest_contract::run(
-        &[option, b"--json".to_vec()],
+        &[std::ffi::OsString::from_vec(option), "--json".into()],
         &environment(Some(&root.join("manifest_contract.sh")), &[]),
         &mut io,
         &mut probe,

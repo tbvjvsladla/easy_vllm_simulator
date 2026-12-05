@@ -18,13 +18,14 @@ use crate::cli_profile::encode_text;
 use agent_runtime_support::serde_json::json;
 use role_contract::manifest_gate::BranchProbe;
 use role_contract::manifest_gate_cli::{
-    execute, parse_exact, print_failure, print_write_failure, Answer, PrintSite, Unsupported,
+    execute, parse_exact, print_failure, print_write_failure, Answer, PrintSite, Request,
+    Unsupported,
 };
 use role_contract::pyprofile::{self, Errors, TextProfile};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Names of the program-path and observer variables.
 pub const OWNER_ENV: &str = "MANIFEST_CONTRACT_COMPAT_OWNER";
@@ -70,7 +71,7 @@ options:
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
     /// The owner program (`__file__` of the owner process); `None` when the launcher did not export it.
-    pub owner: Option<Vec<u8>>,
+    pub owner: Option<PathBuf>,
     pub observer: Option<OsString>,
     /// The text-profile variables as the environment holds them (name -> bytes).
     pub text_variables: Vec<(String, Vec<u8>)>,
@@ -89,7 +90,7 @@ impl Environment {
     pub fn from_process() -> Self {
         let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         Environment {
-            owner: non_empty(OWNER_ENV).map(OsString::into_vec),
+            owner: non_empty(OWNER_ENV).map(PathBuf::from),
             observer: non_empty(OBSERVER_ENV),
             text_variables: PROFILE_VARIABLES
                 .iter()
@@ -144,26 +145,24 @@ fn outcome(answer: &Answer) -> &'static str {
 fn observe(
     env: &Environment,
     route: &Route,
-    owner: Option<&[u8]>,
+    owner: Option<&Path>,
     native_outcome: Option<&str>,
-    args: &[Vec<u8>],
+    args: &[OsString],
 ) -> Result<(), String> {
     let Some(path) = &env.observer else {
         return Ok(());
     };
+    let owner_argv: Vec<_> = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
     let mut line = CampaignRecord::Native(json!({
         "route": route.name(),
         "legacy_reason": route.reason(),
         "native_outcome": native_outcome,
         "pid": std::process::id(),
         "owner_path": null,
-        "shape": parse_exact(args).is_some().then_some("gate"),
+        "shape": parse_exact(&owner_argv).is_some().then_some("gate"),
     }));
-    if let Some(bytes) = owner {
-        line.set_record(
-            "owner_path",
-            CampaignRecord::from_path(Path::new(std::ffi::OsStr::from_bytes(bytes))),
-        );
+    if let Some(owner) = owner {
+        line.set_record("owner_path", CampaignRecord::from_path(owner));
     }
     let text = line
         .dumps_ascii()
@@ -186,7 +185,7 @@ fn control_failure(io: &mut Streams<'_>, message: &str) -> i32 {
 /// Runs the program. `args` excludes the program name; the return value is the exit status. `probe` runs the original's one
 /// `git rev-parse`.
 pub fn run(
-    args: &[Vec<u8>],
+    args: &[OsString],
     env: &Environment,
     io: &mut Streams<'_>,
     probe: &mut dyn BranchProbe,
@@ -196,7 +195,7 @@ pub fn run(
 }
 
 fn dispatch(
-    args: &[Vec<u8>],
+    args: &[OsString],
     env: &Environment,
     io: &mut Streams<'_>,
     probe: &mut dyn BranchProbe,
@@ -208,11 +207,7 @@ fn dispatch(
         );
     };
     let profile = env.text_profile().unwrap_or_else(|_| TextProfile::utf8());
-    let argv: Vec<OsString> = args
-        .iter()
-        .map(|arg| OsString::from_vec(arg.clone()))
-        .collect();
-    let namespace = match crate::campaign_args::parse_table(&OPTIONS, &argv) {
+    let namespace = match crate::campaign_args::parse_table(&OPTIONS, args) {
         Ok(Some(namespace)) => namespace,
         Ok(None) => {
             let _ = io.stdout.write_all(HELP.as_bytes());
@@ -233,19 +228,26 @@ fn dispatch(
         let _ = io.stdout.write_all(&bytes);
         return status;
     }
-    let mut exact: Vec<Vec<u8>> = Vec::new();
-    if let Some(topology) = namespace.value("--topology") {
-        exact.push(b"--topology".to_vec());
-        exact.push(topology.as_bytes().to_vec());
-    }
-    let mut request = parse_exact(&exact).expect("a topology from the parser's choices");
-    if let Some(repo) = namespace.path("--repo") {
-        request.repo = repo.as_os_str().as_bytes().to_vec();
-    }
-    request.require_flag = namespace.flag("--require-flag");
-    request.json = namespace.flag("--json");
+    let topology = match namespace.value("--topology") {
+        Some("single") => Some("single"),
+        Some("multi") => Some("multi"),
+        _ => None,
+    };
+    let request = Request {
+        topology,
+        repo: namespace
+            .path("--repo")
+            .unwrap_or(Path::new("."))
+            .as_os_str()
+            .as_bytes()
+            .to_vec(),
+        require_flag: namespace.flag("--require-flag"),
+        json: namespace.flag("--json"),
+    };
     let route = Route::NativeCurrentSource;
-    let answered = pyprofile::with_profile(&profile, || execute(&request, owner, probe));
+    let answered = pyprofile::with_profile(&profile, || {
+        execute(&request, owner.as_os_str().as_bytes(), probe)
+    });
     let answer = match answered {
         Ok(answer) => answer,
         Err(Unsupported { boundary, detail }) => {
@@ -258,7 +260,7 @@ fn dispatch(
     if let Err(message) = observe(env, &route, Some(owner), Some(outcome(&answer)), args) {
         return control_failure(io, &message);
     }
-    emit(io, owner, &answer, &profile)
+    emit(io, owner.as_os_str().as_bytes(), &answer, &profile)
 }
 
 /// Writes the answer the way the owner's process does and returns the status.

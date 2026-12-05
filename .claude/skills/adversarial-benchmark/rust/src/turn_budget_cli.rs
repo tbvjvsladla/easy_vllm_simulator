@@ -33,6 +33,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 
 pub const OWNER_ENV: &str = "TURN_BUDGET_OWNER_PATH";
 pub const OBSERVER_ENV: &str = "TURN_BUDGET_ROUTE_OBSERVER";
@@ -55,7 +56,7 @@ const PROFILE_VARIABLES: [&str; 6] = [
 /// What the process environment holds that this program reads.
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
-    pub owner: Option<Vec<u8>>,
+    pub owner: Option<PathBuf>,
     pub observer: Option<OsString>,
     pub module_names: Option<Vec<Vec<u8>>>,
     pub text_variables: Vec<(String, Vec<u8>)>,
@@ -65,7 +66,7 @@ impl Environment {
     pub fn from_process() -> Self {
         let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         Environment {
-            owner: non_empty(OWNER_ENV).map(OsString::into_vec),
+            owner: non_empty(OWNER_ENV).map(PathBuf::from),
             observer: non_empty(OBSERVER_ENV),
             module_names: non_empty(MODULE_NAMES_ENV).map(|value| {
                 value
@@ -222,12 +223,12 @@ fn dump_write_frame(absent: bool) -> Frame {
 }
 
 /// The traceback text: `Traceback...`, each frame (owner frames get the owner path), then `Class: message`.
-fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &str) -> String {
+fn traceback(owner: &Path, frames: &[Frame], class: &str, message: &str) -> String {
     let mut out = String::from("Traceback (most recent call last):\n");
     for frame in std::iter::once(&module_frame()).chain(frames.iter()) {
         let mut shown = frame.clone();
         if shown.file.is_empty() {
-            shown.file = owner.to_vec();
+            shown.file = owner.as_os_str().as_bytes().to_vec();
         }
         push_frame(&mut out, &shown, pyprofile::current().filesystem);
     }
@@ -365,7 +366,7 @@ fn observe(
     env: &Environment,
     route: &str,
     reason: Option<&str>,
-    owner: Option<&[u8]>,
+    owner: Option<&Path>,
     shape: Option<&str>,
 ) -> Result<(), String> {
     observe_event(env, "start", route, reason, owner, shape, None)
@@ -380,7 +381,7 @@ pub fn observe_event(
     event: &str,
     route: &str,
     reason: Option<&str>,
-    owner: Option<&[u8]>,
+    owner: Option<&Path>,
     shape: Option<&str>,
     outcome: Option<&str>,
 ) -> Result<(), String> {
@@ -395,9 +396,10 @@ pub fn observe_event(
     line.set("ppid", std::os::unix::process::parent_id().into());
     line.set_record(
         "owner_path",
-        owner.map_or(CampaignRecord::Native(Value::Null), |bytes| {
-            CampaignRecord::from_path(std::path::Path::new(std::ffi::OsStr::from_bytes(bytes)))
-        }),
+        owner.map_or(
+            CampaignRecord::Native(Value::Null),
+            CampaignRecord::from_path,
+        ),
     );
     line.set("shape", shape.into());
     line.set("outcome", outcome.into());
@@ -426,7 +428,7 @@ fn control_failure(io: &mut Streams<'_>, message: &str) -> i32 {
 // ── the run ────────────────────────────────────────────────────
 
 /// Runs the program. `args` excludes the program name; the return value is the exit status.
-pub fn run(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], env: &Environment, io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, env, io);
     // the exit-120 notice names the codec the text layer really has
     let codec = env
@@ -456,7 +458,7 @@ pub fn run(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
     status
 }
 
-fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[OsString], env: &Environment, io: &mut Streams<'_>) -> i32 {
     let Some(owner) = env.owner.as_deref() else {
         let _ = observe(env, "ControlFailure", Some("owner path unset"), None, None);
         return control_failure(
@@ -482,19 +484,14 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
 }
 
 fn native(
-    args: &[Vec<u8>],
+    args: &[OsString],
     env: &Environment,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let decoded: Vec<_> = args
-        .iter()
-        .cloned()
-        .map(std::os::unix::ffi::OsStringExt::from_vec)
-        .collect();
     let columns = terminal::columns();
-    let matches = match argv::parse_with(&TURN_BUDGET, &decoded) {
+    let matches = match argv::parse_with(&TURN_BUDGET, args) {
         Outcome::Help => {
             if let Err(message) =
                 observe(env, "NativeCurrentSource", None, Some(owner), Some("help"))
@@ -550,7 +547,7 @@ fn native(
     if let Err(message) = observe(env, "NativeCurrentSource", None, Some(owner), Some(shape)) {
         return control_failure(io, &message);
     }
-    let repo = budget::repo_of(owner);
+    let repo = budget::repo_of(owner.as_os_str().as_bytes());
     let schema_bytes = budget::request_schema_of(&repo);
     let schema = std::path::Path::new(std::ffi::OsStr::from_bytes(&schema_bytes));
     match shape {
@@ -563,7 +560,7 @@ fn native(
 /// The owner dies with an uncaught exception: the traceback on stderr, status 1. A `SystemExit` with a message prints just the message.
 fn die(
     io: &mut Streams<'_>,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     caller: Vec<Frame>,
     raised: &Raised,
@@ -592,7 +589,7 @@ fn die(
 /// f-strings stay where reachable (`repr_checked`). Kept as a visible control failure so a future shape cannot pass unnoticed.
 fn dump_failed(
     io: &mut Streams<'_>,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     call: Frame,
     stop: DumpStop,
@@ -620,7 +617,7 @@ fn dump_failed(
 
 fn write_newline(
     io: &mut Streams<'_>,
-    owner: &[u8],
+    owner: &Path,
     profile: &TextProfile,
     line: u32,
 ) -> Option<i32> {
@@ -641,7 +638,7 @@ fn write_newline(
 }
 
 fn run_caps(
-    owner: &[u8],
+    owner: &Path,
     schema: &std::path::Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
@@ -671,7 +668,7 @@ fn run_caps(
 }
 
 fn run_declare(
-    owner: &[u8],
+    owner: &Path,
     matches: &argv::Matches,
     schema: &std::path::Path,
     profile: &TextProfile,
@@ -719,7 +716,7 @@ fn run_declare(
 }
 
 fn run_self_test(
-    owner: &[u8],
+    owner: &Path,
     env: &Environment,
     schema: &std::path::Path,
     profile: &TextProfile,

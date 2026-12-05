@@ -608,13 +608,13 @@ fn a_failing_stdout_is_a_native_status_and_no_python_retry() {
     let root = base.join("root");
     install_owner(&root, PLACEHOLDER_OWNER);
     let environment = Environment {
-        owner: Some(root.join(OWNER_REL).as_os_str().as_encoded_bytes().to_vec()),
+        owner: Some(root.join(OWNER_REL)),
         text_variables: vec![("LC_ALL".into(), b"C.UTF-8".to_vec())],
         ..Environment::default()
     };
     let (mut stdin, mut stdout, mut stderr) = (Cursor::new(Vec::new()), Broken, Vec::new());
     let status = run(
-        &bytes_of(&["--active"]),
+        &["--active".into()],
         &environment,
         &mut Streams::new(
             &mut stdin,

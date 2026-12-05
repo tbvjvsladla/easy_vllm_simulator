@@ -1,16 +1,11 @@
 use std::io::{stderr, stdin, stdout};
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::cli::Streams;
 use sweep_stop::manifest_contract::{run, Environment};
 use sweep_stop::stdout::StdoutProfile;
 
 fn main() -> ExitCode {
-    // The owner's argv is decoded with `surrogateescape`; the grammar sees the raw bytes.
-    let args: Vec<Vec<u8>> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.as_bytes().to_vec())
-        .collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let environment = Environment::from_process();
     let (mut input, mut output, mut errors) = (stdin().lock(), stdout().lock(), stderr().lock());
     let status = run(

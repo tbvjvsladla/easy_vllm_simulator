@@ -1,5 +1,4 @@
 use std::io::{stderr, stdin, stdout};
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::cli::{on_large_stack, Streams};
 use sweep_stop::stdout::StdoutProfile;
@@ -17,11 +16,7 @@ extern "C" fn record_at_load() {
 
 fn main() -> ExitCode {
     let environment = Environment::from_process();
-    // The owner's argv is decoded with the file-system codec; the grammar sees the raw bytes.
-    let args: Vec<Vec<u8>> = std::env::args_os()
-        .skip(1)
-        .map(|arg| arg.as_bytes().to_vec())
-        .collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let status = on_large_stack(move || {
         let (mut input, mut output, mut errors) =
             (stdin().lock(), stdout().lock(), stderr().lock());

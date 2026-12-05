@@ -15,6 +15,7 @@
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{PrintFailure, Streams};
 use crate::cli_profile::{encode_path, encode_text, push_frame};
+use crate::error::ErrorKind;
 use agent_runtime_support::serde_json::json;
 use role_contract::campaign::{self, Derived, OwnedModuleSite};
 use role_contract::pyprofile::{self, Errors, TextProfile};
@@ -22,7 +23,7 @@ use role_contract::topology::{Crash, Detail, Frame, Where};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Names of the interpreter, owner, compatibility interpreter and observer variables.
 pub const OWNER_ENV: &str = "CAMPAIGN_READ_COMPAT_OWNER";
@@ -145,38 +146,46 @@ pub enum Command {
     Derive(DeriveRequest),
 }
 
-fn plain_word(word: &[u8]) -> Option<&str> {
-    let ok = !word.is_empty()
-        && word[0] != b'-'
+fn plain_word(word: &str) -> bool {
+    !word.is_empty()
+        && !word.starts_with('-')
         && word
-            .iter()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
-    ok.then(|| std::str::from_utf8(word).expect("ASCII"))
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// `[--active]`, or `[--derive KIND]` followed by distinct `--cell|--sweep|--context|--campaign-id VALUE` pairs in any order;
 /// KIND and every value are non-empty ASCII words `[A-Za-z0-9._-]` that do not start with `-`. Abbreviations, `--x=y`,
 /// duplicates, other options and positionals are not handled.
 pub fn parse_exact(args: &[Vec<u8>]) -> Option<Command> {
+    let words: Vec<_> = args
+        .iter()
+        .map(|arg| std::str::from_utf8(arg))
+        .collect::<Result<_, _>>()
+        .ok()?;
+    parse_words(&words)
+}
+
+fn parse_words(args: &[&str]) -> Option<Command> {
     match args {
-        [only] if only == b"--active" => return Some(Command::Active),
-        [flag, kind, rest @ ..] if flag == b"--derive" && rest.len() % 2 == 0 => {
+        ["--active"] => return Some(Command::Active),
+        ["--derive", kind, rest @ ..] if plain_word(kind) && rest.len() % 2 == 0 => {
             let mut request = DeriveRequest {
-                kind: plain_word(kind)?.to_string(),
+                kind: (*kind).to_owned(),
                 ..DeriveRequest::default()
             };
             for pair in rest.chunks(2) {
-                let slot = match pair[0].as_slice() {
-                    b"--cell" => &mut request.cell,
-                    b"--sweep" => &mut request.sweep,
-                    b"--context" => &mut request.context,
-                    b"--campaign-id" => &mut request.campaign_id,
+                let slot = match pair[0] {
+                    "--cell" => &mut request.cell,
+                    "--sweep" => &mut request.sweep,
+                    "--context" => &mut request.context,
+                    "--campaign-id" => &mut request.campaign_id,
                     _ => return None,
                 };
-                if slot.is_some() {
+                if slot.is_some() || !plain_word(pair[1]) {
                     return None;
                 }
-                *slot = Some(plain_word(&pair[1])?.to_string());
+                *slot = Some(pair[1].to_owned());
             }
             return Some(Command::Derive(request));
         }
@@ -191,7 +200,7 @@ pub fn parse_exact(args: &[Vec<u8>]) -> Option<Command> {
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
     /// The owner program (`__file__` of the owner process); `None` when the launcher did not export it.
-    pub owner: Option<Vec<u8>>,
+    pub owner: Option<PathBuf>,
     pub observer: Option<OsString>,
     /// The text-profile variables as the environment holds them (name -> bytes).
     pub text_variables: Vec<(String, Vec<u8>)>,
@@ -210,7 +219,7 @@ impl Environment {
     pub fn from_process() -> Self {
         let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         Environment {
-            owner: non_empty(OWNER_ENV).map(OsString::into_vec),
+            owner: non_empty(OWNER_ENV).map(PathBuf::from),
             observer: non_empty(OBSERVER_ENV),
             text_variables: PROFILE_VARIABLES
                 .iter()
@@ -405,7 +414,9 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
     };
     let site = match campaign::module_site(owner) {
         Ok(site) => site,
-        Err(crash) if crash.class == "IndexError" => {
+        Err(crash)
+            if ErrorKind::from_external_class(crash.class) == Some(ErrorKind::IndexError) =>
+        {
             return Ok(Native::Traceback {
                 text: import_traceback(owner, &crash),
                 outcome: "crash",
@@ -480,34 +491,29 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
 fn observe(
     env: &Environment,
     route: &Route,
-    owner: Option<&[u8]>,
-    native_outcome: Option<&str>,
-    args: &[Vec<u8>],
+    owner: &Path,
+    native_outcome: &str,
+    command: &Command,
 ) -> Result<(), String> {
     let Some(path) = &env.observer else {
         return Ok(());
     };
-    let shape = match parse_exact(args) {
-        Some(Command::Active) => Some("active".to_owned()),
-        Some(Command::Derive(request)) => Some(format!("derive:{}", request.kind)),
-        None => None,
+    let shape = match command {
+        Command::Active => Some("active".to_owned()),
+        Command::Derive(request) if plain_word(&request.kind) => {
+            Some(format!("derive:{}", request.kind))
+        }
+        Command::Derive(_) => None,
     };
-    let owner_path = owner.and_then(|bytes| std::str::from_utf8(bytes).ok());
     let mut line = CampaignRecord::Native(json!({
         "route": route.name(),
         "legacy_reason": route.reason(),
         "native_outcome": native_outcome,
         "pid": std::process::id(),
-        "owner_path": owner_path,
+        "owner_path": null,
         "shape": shape,
     }));
-    if let (Some(bytes), None) = (owner, owner_path) {
-        // The observer carries a non-UTF-8 owner path via the historical ASCII surrogate escapes.
-        line.set_record(
-            "owner_path",
-            CampaignRecord::from_path(Path::new(std::ffi::OsStr::from_bytes(bytes))),
-        );
-    }
+    line.set_record("owner_path", CampaignRecord::from_path(owner));
     let text = line
         .dumps_ascii()
         .map_err(crate::campaign_record::encode_error_text)?;
@@ -530,9 +536,17 @@ fn control_failure(io: &mut Streams<'_>, message: &str) -> i32 {
 
 /// Runs a read shape. `args` excludes the program name; the return value is the exit status. A vector that is not an exact read
 /// shape is a control failure here (the public `campaign_init` program answers it through `campaign_write`).
-pub fn run(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
-    let status = match parse_exact(args) {
-        Some(command) => answer(&command, args, env, io),
+pub fn run(args: &[OsString], env: &Environment, io: &mut Streams<'_>) -> i32 {
+    let mut words = Vec::with_capacity(args.len());
+    for (index, arg) in args.iter().enumerate() {
+        let Some(word) = arg.to_str() else {
+            let status = control_failure(io, &format!("argument {} is not valid UTF-8", index + 1));
+            return io.finish(status);
+        };
+        words.push(word);
+    }
+    let status = match parse_words(&words) {
+        Some(command) => answer(&command, env, io),
         None => control_failure(
             io,
             "not a read shape (--active | --derive KIND ...): use campaign_init",
@@ -543,15 +557,11 @@ pub fn run(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
 
 /// Answers one read command natively (`--active`, `--derive ...`), whatever other options the command line carried.
 pub fn run_command(command: &Command, env: &Environment, io: &mut Streams<'_>) -> i32 {
-    let args = match command {
-        Command::Active => vec![b"--active".to_vec()],
-        Command::Derive(request) => vec![b"--derive".to_vec(), request.kind.as_bytes().to_vec()],
-    };
-    let status = answer(command, &args, env, io);
+    let status = answer(command, env, io);
     io.finish(status)
 }
 
-fn answer(command: &Command, args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>) -> i32 {
+fn answer(command: &Command, env: &Environment, io: &mut Streams<'_>) -> i32 {
     let Some(owner) = env.owner.as_deref() else {
         return control_failure(
             io,
@@ -560,17 +570,19 @@ fn answer(command: &Command, args: &[Vec<u8>], env: &Environment, io: &mut Strea
     };
     let route = Route::NativeCurrentSource;
     let profile = profile_of(env);
-    let native = match pyprofile::with_profile(&profile, || business(command, owner, &profile)) {
-        Ok(native) => native,
-        Err(message) => return control_failure(io, &message),
-    };
-    if let Err(message) = observe(env, &route, Some(owner), Some(native.outcome()), args) {
+    let owner_bytes = owner.as_os_str().as_bytes();
+    let native =
+        match pyprofile::with_profile(&profile, || business(command, owner_bytes, &profile)) {
+            Ok(native) => native,
+            Err(message) => return control_failure(io, &message),
+        };
+    if let Err(message) = observe(env, &route, owner, native.outcome(), command) {
         return control_failure(io, &message);
     }
     match native {
         Native::Line(bytes) => match io.print_encoded(&bytes) {
             Ok(()) => 0,
-            Err(failure) => write_failed(io, owner, command, &profile, &failure),
+            Err(failure) => write_failed(io, owner_bytes, command, &profile, &failure),
         },
         Native::Refusal(message) => {
             let mut text = String::from("[campaign_init] FAIL ");

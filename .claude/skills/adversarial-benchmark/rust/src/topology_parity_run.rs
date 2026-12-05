@@ -21,50 +21,45 @@ use crate::cli::{write_stderr, PrintFailure, Streams};
 use crate::repeat_api_cli::print_failed;
 use role_contract::pyprofile::TextProfile;
 use role_contract::topology_cli::{run as run_native, Environment};
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::OsString;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
-const DEFAULT_OWNER: &[u8] = b".claude/policies/runtime/topology_parity.py";
+const DEFAULT_OWNER: &str = ".claude/policies/runtime/topology_parity.py";
 /// Private flags of the retired compatibility route: refused by name.
-const RETIRED_FLAGS: [&[u8]; 3] = [
-    b"--compat-owner",
-    b"--compat-python",
-    b"--compat-deadline-ms",
-];
+const RETIRED_FLAGS: [&str; 3] = ["--compat-owner", "--compat-python", "--compat-deadline-ms"];
 
 #[derive(Default)]
 struct Private {
-    source_owner: Option<Vec<u8>>,
-    sidecar: Option<Vec<u8>>,
-    retired: Option<Vec<u8>>,
+    source_owner: Option<PathBuf>,
+    sidecar: Option<PathBuf>,
+    retired: Option<&'static str>,
 }
 
 /// Splits the private leading flags from the owner's command line.
-fn split_private(mut args: Vec<Vec<u8>>) -> (Private, Vec<Vec<u8>>) {
+fn split_private(mut args: Vec<OsString>) -> (Private, Vec<OsString>) {
     let mut private = Private::default();
-    loop {
-        let Some(first) = args.first().cloned() else {
-            break;
-        };
-        if RETIRED_FLAGS.contains(&first.as_slice()) {
-            private.retired = Some(first);
+    while let Some(first) = args.first().and_then(|arg| arg.to_str()) {
+        if let Some(retired) = RETIRED_FLAGS.into_iter().find(|flag| *flag == first) {
+            private.retired = Some(retired);
             break;
         }
-        let slot = match first.as_slice() {
-            b"--source-owner" => &mut private.source_owner,
-            b"--route-sidecar" => &mut private.sidecar,
+        let slot = match first {
+            "--source-owner" => &mut private.source_owner,
+            "--route-sidecar" => &mut private.sidecar,
             _ => break,
         };
         if args.len() < 2 {
             break;
         }
-        *slot = Some(args[1].clone());
+        *slot = Some(PathBuf::from(&args[1]));
         args.drain(..2);
     }
     (private, args)
 }
 
 /// The sidecar record (exclusive creation; a failure to create it is the helper's private error, not a business result).
-fn write_sidecar(path: &[u8], fields: &[(&str, String)]) -> Result<(), String> {
+fn write_sidecar(path: &Path, fields: &[(&str, String)]) -> Result<(), String> {
     use std::io::Write;
     let body: Vec<String> = fields
         .iter()
@@ -73,7 +68,7 @@ fn write_sidecar(path: &[u8], fields: &[(&str, String)]) -> Result<(), String> {
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(std::path::Path::new(std::ffi::OsStr::from_bytes(path)))
+        .open(path)
         .map_err(|error| format!("route sidecar cannot be created: {error}"))?;
     file.write_all(format!("{{{}}}\n", body.join(", ")).as_bytes())
         .map_err(|error| error.to_string())
@@ -100,18 +95,21 @@ fn deliver(io: &mut Streams<'_>, stdout: &[u8], stderr: &[u8], status: i32) -> i
 }
 
 /// Runs the helper: `args` excludes the program name; `env` reads one environment variable.
-pub fn run(args: Vec<Vec<u8>>, io: &mut Streams<'_>, env: &dyn Fn(&str) -> Option<Vec<u8>>) -> i32 {
+pub fn run(
+    args: Vec<OsString>,
+    io: &mut Streams<'_>,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> i32 {
     let (private, args) = split_private(args);
     if let Some(flag) = private.retired {
         return private_error(
             io,
             &format!(
-                "{} belongs to the retired source-version compatibility route (plan_26111615): the native predicate is the only judge",
-                String::from_utf8_lossy(&flag)
+                "{flag} belongs to the retired source-version compatibility route (plan_26111615): the native predicate is the only judge",
             ),
         );
     }
-    let profile = match TextProfile::from_environment(env) {
+    let profile = match TextProfile::from_environment(&|name| env(name).map(OsString::into_vec)) {
         Ok(profile) => profile,
         Err(why) => return private_error(io, &format!("unsupported text profile: {why}")),
     };
@@ -119,9 +117,12 @@ pub fn run(args: Vec<Vec<u8>>, io: &mut Streams<'_>, env: &dyn Fn(&str) -> Optio
         profile,
         source_owner: private
             .source_owner
-            .clone()
-            .unwrap_or_else(|| DEFAULT_OWNER.to_vec()),
-        tmpdir: env("TMPDIR"),
+            .as_deref()
+            .unwrap_or_else(|| Path::new(DEFAULT_OWNER))
+            .as_os_str()
+            .as_bytes()
+            .to_vec(),
+        tmpdir: env("TMPDIR").map(OsString::into_vec),
     };
     if let Some(path) = &private.sidecar {
         if let Err(why) = write_sidecar(
@@ -135,6 +136,7 @@ pub fn run(args: Vec<Vec<u8>>, io: &mut Streams<'_>, env: &dyn Fn(&str) -> Optio
             return private_error(io, &why);
         }
     }
-    let out = run_native(&args, &environment);
+    let owner_argv: Vec<_> = args.into_iter().map(OsString::into_vec).collect();
+    let out = run_native(&owner_argv, &environment);
     deliver(io, &out.stdout, &out.stderr, out.status)
 }
