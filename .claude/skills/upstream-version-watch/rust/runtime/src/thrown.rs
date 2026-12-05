@@ -1,13 +1,12 @@
 //! An exception of a call with the constructor fields of each row of its chain, and the ancestry the caller reported for it.
 
+use crate::WireText;
+use crate::tagged::Argument;
 use crate::dto::encode_hex;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::Argument;
+use recipe_runtime::error::Error as OperationError;
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::operation_record::{integer, object, string};
-use crate::protocol_record::text;
 
 pub(crate) fn exit_with_code(code: i64) -> Raised {
     let row = object([
@@ -35,16 +34,20 @@ pub enum Ctor {
     /// `UnicodeEncodeError(encoding, object, start, end, reason)`.
     Encode {
         encoding: String,
-        object: PyStr,
+        object: WireText,
         start: usize,
         end: usize,
         reason: String,
     },
     /// `json.decoder.JSONDecodeError(msg, doc, pos)`.
-    Json { msg: String, doc: PyStr, pos: usize },
+    Json {
+        msg: String,
+        doc: WireText,
+        pos: usize,
+    },
     /// `yaml.reader.ReaderError(name, position, character, encoding, reason)`.
     Reader {
-        name: PyStr,
+        name: WireText,
         position: usize,
         character: u32,
         encoding: String,
@@ -64,8 +67,8 @@ pub struct Thrown {
 
 pub type Done<T> = Result<T, Box<Thrown>>;
 
-pub(crate) fn from_failure(failure: Failure) -> Box<Thrown> {
-    Thrown::plain(crate::protocol_record::raised_from_failure(failure))
+pub(crate) fn from_failure(failure: OperationError) -> Box<Thrown> {
+    Thrown::plain(Raised::from(failure))
 }
 
 impl Thrown {
@@ -129,14 +132,14 @@ impl Thrown {
                         reason,
                     } => {
                         fields.set("encoding", string(encoding));
-                        fields.set("object", Record::String(text(object)));
+                        fields.set("object", Record::String(object.clone()));
                         fields.set("start", integer(*start));
                         fields.set("end", integer(*end));
                         fields.set("reason", string(reason));
                     }
                     Ctor::Json { msg, doc, pos } => {
                         fields.set("msg", string(msg));
-                        fields.set("doc", Record::String(text(doc)));
+                        fields.set("doc", Record::String(doc.clone()));
                         fields.set("pos", integer(*pos));
                     }
                     Ctor::Reader {
@@ -146,7 +149,7 @@ impl Thrown {
                         encoding,
                         reason,
                     } => {
-                        fields.set("name", Record::String(text(name)));
+                        fields.set("name", Record::String(name.clone()));
                         fields.set("position", integer(*position));
                         fields.set("character", integer(*character));
                         fields.set("encoding", string(encoding));
@@ -202,11 +205,11 @@ pub(crate) fn is_os_error_name(class: &str) -> bool {
 /// The `UnicodeEncodeError` of encoding `object` as UTF-8 (`surrogateescape`): the class and message of the common encoder's failure and
 /// its five constructor fields, taken from the failure itself.
 pub fn encode_thrown(
-    object: &PyStr,
-    failure: &agent_runtime_support::text::EncodeFailure,
+    object: &WireText,
+    failure: &agent_runtime_support::encoding::EncodeError,
 ) -> Box<Thrown> {
     Box::new(Thrown {
-        raised: Raised::plain("UnicodeEncodeError", &failure.message()),
+        raised: Raised::plain("UnicodeEncodeError", &failure.to_string()),
         ctors: vec![Some(Ctor::Encode {
             encoding: "utf-8".to_string(),
             object: object.clone(),

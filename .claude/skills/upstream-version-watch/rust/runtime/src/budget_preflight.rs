@@ -5,8 +5,9 @@
 //! One extension over the original command line: `--render {summary,gmu,reasons}` reads the `--json` report on standard input and prints the lines
 //! the callers formerly produced with an inline `python3 -c`.
 
+use crate::os_text;
+
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::{integer, string, Layout};
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
@@ -462,7 +463,7 @@ fn render(mode: &str) -> i32 {
     if std::io::Read::read_to_end(&mut std::io::stdin(), &mut raw).is_err() {
         return 1;
     }
-    let text = PyStr::from_surrogateescape(&raw);
+    let text = os_text(&raw);
     let Ok(d @ Record::Object(_)) = crate::protocol_record::read_points(&text) else {
         gate_cli::write_err("[budget-preflight] FAIL: --render 입력이 JSON 보고서가 아니다\n");
         return 1;
@@ -523,7 +524,7 @@ fn normpath(path: &Path) -> PathBuf {
     out
 }
 
-pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
     let values: Values = match gate_cli::parse_args(&spec(), args) {
         Ok(v) => v,
         Err(status) => return status,
@@ -620,7 +621,7 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
     }
 }
 
-fn self_test(script: Option<&PyStr>) -> i32 {
+fn self_test(script: Option<&std::ffi::OsStr>) -> i32 {
     let mut failures: Vec<String> = Vec::new();
     let mut ck = |name: &str, cond: bool, detail: &str| {
         let mark = if cond { "  [PASS] " } else { "  [FAIL] " };

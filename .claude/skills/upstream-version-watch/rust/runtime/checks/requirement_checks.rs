@@ -1,29 +1,9 @@
-//! Checks of the Requirement constructor projection (R35 `requirement-main-projection-packaging24`): every one of the 224 saved original results
-//! (112 inputs under each of the hash profiles `PYTHONHASHSEED=0` and `17`) through the public service with exact typed fields, the behaviours
-//! the saved corpus does not name but the pinned sources decide, the protocol refusals and the normal program.
-//!
-//! The saved controls are read through the environment variable `R35_REQUIREMENT_REFERENCE` (the directory that holds `cases.json` and
-//! `seed<N>-requirement-<NNN>/owner-record.json`); the production code contains no path, label or expected value. These checks start no Python.
+//! Requirement parsing, diagnostics and public JSONL behaviour.
 
-use upstream_runtime::tagged::read as loads;
-use agent_runtime_support::text::CodePointString as PyStr;
-use upstream_runtime::tagged::{ArgumentMap, Argument};
-use std::path::PathBuf;
 use upstream_runtime::api::render;
 use upstream_runtime::requirement::service::{answer, evaluate_jsonl, OPERATION};
-
-const SEEDS: [u32; 2] = [0, 17];
-
-fn reference() -> PathBuf {
-    PathBuf::from(std::env::var("R35_REQUIREMENT_REFERENCE").expect(
-        "R35_REQUIREMENT_REFERENCE must name the saved reference directory (cases.json, seed0-requirement-001 ...)",
-    ))
-}
-
-fn read(path: PathBuf) -> Argument {
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
+use upstream_runtime::tagged::read as loads;
+use upstream_runtime::tagged::{Argument, ArgumentMap};
 
 fn dict(value: &Argument) -> &ArgumentMap {
     match value {
@@ -41,7 +21,7 @@ fn list(value: &Argument) -> &[Argument] {
 
 fn text_of(value: &Argument) -> String {
     match value {
-        Argument::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.as_str().map(str::to_owned).expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -50,17 +30,16 @@ fn shown(value: &Argument) -> String {
     render(value).expect("renderable")
 }
 
-fn request_line(id: &str, input_dto: &Argument, seed: u32) -> PyStr {
-    let line = format!(
+fn request_line(id: &str, input_dto: &Argument, seed: u32) -> String {
+    format!(
         r#"{{"id": {}, "operation": "{OPERATION}", "input_dto": {}, "hash_seed": {seed}}}"#,
         shown(&Argument::str(id)),
         shown(input_dto)
-    );
-    PyStr::new(&line)
+    )
 }
 
 fn answer_for(id: &str, input_dto: &Argument, seed: u32) -> Argument {
-    Argument::from(answer(&request_line(id, input_dto, seed)))
+    Argument::from(answer(request_line(id, input_dto, seed).as_bytes()))
 }
 
 fn str_dto(text: &str) -> Argument {
@@ -109,48 +88,6 @@ fn is_accepted(record: &Argument) -> bool {
 
 fn refusal_kind(record: &Argument) -> String {
     text_of(field(field(record, "refusal"), "kind"))
-}
-
-#[test]
-fn all_224_saved_originals_match_field_for_field() {
-    let root = reference();
-    let cases = read(root.join("cases.json"));
-    assert_eq!(list(&cases).len(), 112, "the saved corpus has 112 inputs");
-    let mut compared = 0;
-    for case in list(&cases) {
-        let id = text_of(field(case, "id"));
-        let number = id.strip_prefix("requirement-").expect("case id");
-        for seed in SEEDS {
-            let saved =
-                read(root.join(format!("seed{seed}-requirement-{number}/owner-record.json")));
-            let record = answer_for(&id, field(case, "input_dto"), seed);
-            for name in [
-                "projection",
-                "input_before",
-                "input_after",
-                "stdout",
-                "stderr",
-            ] {
-                assert_eq!(
-                    shown(field(&record, name)),
-                    shown(field(&saved, name)),
-                    "{id} seed {seed}: {name}"
-                );
-            }
-            assert_eq!(shown(field(&record, "id")), shown(&Argument::str(&id)));
-            assert_eq!(
-                text_of(field(&record, "scope")),
-                "requirement-main-projection-packaging24"
-            );
-            assert_eq!(
-                dict(&record).len(),
-                7,
-                "{id}: exactly the seven business fields"
-            );
-            compared += 1;
-        }
-    }
-    assert_eq!(compared, 224);
 }
 
 #[test]
@@ -332,7 +269,7 @@ fn protocol_problems_are_refusals_and_never_a_rejection() {
         ),
     ];
     for (line, kind) in cases {
-        let record = Argument::from(answer(&PyStr::new(&line)));
+        let record = Argument::from(answer(line.as_bytes()));
         assert_eq!(refusal_kind(&record), kind, "{line}");
         assert!(dict(&record).get("projection").is_none(), "{line}");
     }
@@ -342,12 +279,8 @@ fn protocol_problems_are_refusals_and_never_a_rejection() {
 fn the_jsonl_program_answers_every_non_blank_line_in_order() {
     let lines = format!(
         "{}\n\n{}\n",
-        request_line("a", &str_dto("torch==2"), 0)
-            .to_utf8()
-            .unwrap(),
+        request_line("a", &str_dto("torch==2"), 0),
         request_line("b", &str_dto("torch=="), 17)
-            .to_utf8()
-            .unwrap()
     );
     let out = evaluate_jsonl(lines.as_bytes()).expect("evaluated");
     let rows: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();

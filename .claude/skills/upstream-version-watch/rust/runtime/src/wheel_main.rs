@@ -12,6 +12,9 @@
 //! Outcomes this port does not decide are named, never disguised (status 70, [`Refusal`]): a fetch outside the scope of [`crate::wheel_fetch`], a
 //! non-ASCII error report on a strict ASCII standard error, and what the other CLI modules of this package already refuse.
 
+use crate::os_text;
+use crate::wire_text;
+
 use crate::host::Sink;
 use crate::http_direct::PyException;
 use crate::main_cmd::{argument_error, basename, intern, split_usage};
@@ -26,9 +29,8 @@ use crate::wheel_traceback::{
     MAIN_ITERATE, MAIN_MATCH, MAIN_NAME, MAIN_NEAREST, MAIN_PRINT_NO_ASSETS, MAIN_PRINT_NO_CUDA,
     MAIN_PRINT_RESULT, MAIN_REQUESTED_MAJOR, MAIN_REQUESTED_MINOR, NEAREST_GENERATOR,
 };
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::json::wire::Record;
-use crate::gate_cli::parse;
 use recipe_runtime::cliparse::{
     format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
@@ -43,16 +45,16 @@ const NO_WHEEL_ASSETS: &str = "arch 매칭 wheel 자산 없음(+cu/무접미어 
 const FORWARD_COMPAT_NOTE: &str = "CUDA minor 전방호환으로 동작하는 경우 많음 — 사전 기각 금지, 설치 시도 후 스모크/classify_failure 가 중재";
 
 /// The release lookup of one run: `fetch_json(url)`.
-pub type ReleaseFetcher<'a> = &'a dyn Fn(&PyStr) -> Result<Record, FetchError>;
+pub type ReleaseFetcher<'a> = &'a dyn Fn(&WireText) -> Result<Record, FetchError>;
 
 /// What a run is on: the console, `sys.argv`, the terminal width, the stream profile, `platform.machine()` and the release lookup.
 pub struct WheelWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: crate::gate_cli::Argv<'a>,
     pub columns: Option<&'a str>,
     pub profile: StdioProfile,
     /// `platform.machine()` (`uname -m`).
-    pub machine: PyStr,
+    pub machine: WireText,
     pub fetch: ReleaseFetcher<'a>,
 }
 
@@ -86,13 +88,13 @@ pub enum Stop {
         trace: Trace,
     },
     /// A report already in its final text: a failed write of a `print` or of argparse's output.
-    Rendered(PyStr),
+    Rendered(WireText),
     Refused(Refusal),
 }
 
 impl Stop {
     /// The text the interpreter writes to standard error for an uncaught exception (`script` is the path the frames name).
-    pub fn report(&self, script: &PyStr) -> Option<PyStr> {
+    pub fn report(&self, script: &WireText) -> Option<WireText> {
         match self {
             Stop::Raised {
                 error,
@@ -147,19 +149,19 @@ pub fn spec(prog: &str) -> Spec {
 
 /// The parsed command line.
 struct Arguments {
-    vllm_version: PyStr,
-    arch: PyStr,
-    cuda: Option<PyStr>,
+    vllm_version: WireText,
+    arch: WireText,
+    cuda: Option<WireText>,
 }
 
-fn text_of(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<PyStr> {
+fn text_of(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<WireText> {
     match values.get(dest) {
         Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     }
 }
 
-fn arguments_of(values: &BTreeMap<&'static str, Value>, machine: &PyStr) -> Option<Arguments> {
+fn arguments_of(values: &BTreeMap<&'static str, Value>, machine: &WireText) -> Option<Arguments> {
     Some(Arguments {
         vllm_version: text_of(values, "vllm_version")?,
         arch: text_of(values, "arch").unwrap_or_else(|| machine.clone()),
@@ -169,10 +171,10 @@ fn arguments_of(values: &BTreeMap<&'static str, Value>, machine: &PyStr) -> Opti
 
 /// The usage and help name the required positional `vllm_version`; the recipe package's `cliparse` can only model an optional one
 /// (`[vllm_version]`), whose brackets are removed from every text it formats (the adaptation `ngc_main` makes for its positional).
-fn requiring_positional(text: &PyStr) -> PyStr {
+fn requiring_positional(text: &WireText) -> WireText {
     let from: Vec<u32> = "[vllm_version]".chars().map(u32::from).collect();
     let to: Vec<u32> = "vllm_version".chars().map(u32::from).collect();
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let mut fixed = Vec::with_capacity(points.len());
     let mut at = 0;
     while at < points.len() {
@@ -184,54 +186,38 @@ fn requiring_positional(text: &PyStr) -> PyStr {
             at += 1;
         }
     }
-    PyStr::from_code_points(fixed)
+    WireText::from_code_points(fixed)
 }
 
-/// The common help formatter puts a description paragraph after the usage; this parser has none: the four line breaks after the usage are two.
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    let points = help.code_points();
-    let quadruple: Vec<u32> = "\n\n\n\n".chars().map(u32::from).collect();
-    match points
-        .windows(4)
-        .position(|window| window == quadruple.as_slice())
-    {
-        Some(at) => {
-            let mut fixed = points[..at + 2].to_vec();
-            fixed.extend_from_slice(&points[at + 4..]);
-            PyStr::from_code_points(fixed)
-        }
-        None => help.clone(),
-    }
-}
 
 /// The arguments the parser's own `unrecognized arguments:` message lists (argparse reports a missing required argument before them).
-fn unrecognized_in(message: &PyStr) -> Vec<PyStr> {
-    let text = message.to_utf8().unwrap_or_default();
+fn unrecognized_in(message: &WireText) -> Vec<&str> {
+    let text = message.as_str().unwrap_or_default();
     text.split_once("unrecognized arguments: ")
-        .map(|(_, list)| list.trim_end().split(' ').map(PyStr::new).collect())
+        .map(|(_, list)| list.trim_end().split(' ').collect())
         .unwrap_or_default()
 }
 
 fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
     let program = world
         .argv
-        .first()
-        .map_or_else(|| PROGRAM.to_string(), basename);
+        .program_name()
+        .unwrap_or_else(|| PROGRAM.to_owned());
     let spec = spec(&program);
     let width = terminal_width(world.columns);
-    let usage = requiring_positional(&PyStr::new(&format_usage(&spec, width)));
+    let usage = requiring_positional(&wire_text(&format_usage(&spec, width)));
     let required_error = || {
-        PyStr::new(&format!(
+        wire_text(&format!(
             "{program}: error: the following arguments are required: vllm_version\n"
         ))
     };
-    let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[1..], world.columns) {
+    let (status, stdout, stderr, head, rest) = match world.argv.parse(&spec, world.columns) {
         Outcome::Values(values) => match arguments_of(&values, &world.machine) {
             Some(arguments) => return Ok(arguments),
             None => (
                 2,
-                PyStr::default(),
-                PyStr::default(),
+                WireText::default(),
+                WireText::default(),
                 usage.clone(),
                 required_error(),
             ),
@@ -241,23 +227,18 @@ fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
-            let stdout = PyStr::new(&stdout);
-            let stderr = PyStr::from(stderr);
+            let stdout = WireText::from(crate::gate_cli::compact_help(&stdout));
+            let stderr = WireText::from(stderr);
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             let unrecognized = unrecognized_in(&rest);
-            let remaining: Vec<PyStr> = world.argv[1..]
-                .iter()
-                .filter(|argument| !unrecognized.contains(argument))
-                .cloned()
-                .collect();
             let missing = !unrecognized.is_empty()
-                && matches!(parse(&spec, &remaining, world.columns),
+                && matches!(world.argv.parse_excluding(&spec, world.columns, &unrecognized),
                     Outcome::Values(values) if arguments_of(&values, &world.machine).is_none());
             if missing {
                 (
                     2,
-                    PyStr::default(),
-                    PyStr::default(),
+                    WireText::default(),
+                    WireText::default(),
                     usage.clone(),
                     required_error(),
                 )
@@ -268,7 +249,7 @@ fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
     };
     let mut message = None;
     if !stdout.is_empty() {
-        world.host.parser_help(&without_extra_blank_line(&stdout));
+        world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() || !rest.is_empty() {
         world.host.parser_error(&head, &rest);
@@ -281,26 +262,26 @@ fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Rendered(PyStr::from(failure.raised.report())));
+        return Err(Stop::Rendered(WireText::from(failure.raised.report())));
     }
     Err(Stop::Exit(status))
 }
 
 /// The path the traceback frames name for the script: `argv[0]` when it ends in the script's name (made absolute against the working
 /// directory when it is relative and has a directory part), else the canonical name.
-pub fn script_file(argv0: Option<&PyStr>) -> PyStr {
+pub fn script_file(argv0: Option<&WireText>) -> WireText {
     let Some(path) = argv0.filter(|path| basename(path) == PROGRAM) else {
-        return PyStr::new(PROGRAM);
+        return wire_text(PROGRAM);
     };
-    let points = path.code_points();
+    let points = path.code_points().collect::<Vec<_>>();
     let is_relative = points.first() != Some(&u32::from('/'));
     let has_directory = points.contains(&u32::from('/'));
     match std::env::current_dir() {
         Ok(cwd) if is_relative && has_directory => {
             use std::os::unix::ffi::OsStrExt;
-            let mut absolute = PyStr::from_surrogateescape(cwd.as_os_str().as_bytes());
+            let mut absolute = os_text(cwd.as_os_str().as_bytes());
             absolute.push_str("/");
-            absolute.push_py(path);
+            absolute.push_text(path);
             absolute
         }
         _ => path.clone(),
@@ -308,8 +289,8 @@ pub fn script_file(argv0: Option<&PyStr>) -> PyStr {
 }
 
 /// The position and characters of the first non-ASCII run in `text` as `UnicodeEncodeError('ascii', ...)` words them.
-pub(crate) fn ascii_encode_error(text: &PyStr) -> Option<PyStr> {
-    let points = text.code_points();
+pub(crate) fn ascii_encode_error(text: &WireText) -> Option<WireText> {
+    let points = text.code_points().collect::<Vec<_>>();
     let start = points.iter().position(|point| *point > 127)?;
     let end = start
         + points[start..]
@@ -326,7 +307,7 @@ pub(crate) fn ascii_encode_error(text: &PyStr) -> Option<PyStr> {
     } else {
         format!("characters in position {start}-{}", end - 1)
     };
-    Some(PyStr::new(&format!(
+    Some(wire_text(&format!(
         "UnicodeEncodeError: 'ascii' codec can't encode {subject}: ordinal not in range(128)\n"
     )))
 }
@@ -352,14 +333,14 @@ fn raise_frames(site: RaiseSite) -> Vec<Frame> {
     }
 }
 
-fn dumps(report: Report) -> Flow<PyStr> {
+fn dumps(report: Report) -> Flow<WireText> {
     report
         .pretty()
         .map_err(|failure| refusal("json_dumps", format!("{failure:?}")))
 }
 
 /// `print(text)` on standard output at line 89: the text, then the line end.
-fn print_result(world: &mut WheelWorld<'_>, text: &PyStr, script: &PyStr) -> Flow<()> {
+fn print_result(world: &mut WheelWorld<'_>, text: &WireText, script: &WireText) -> Flow<()> {
     if world.profile == StdioProfile::AsciiStrict {
         if let Some(block) = ascii_encode_error(text) {
             return Err(Stop::Rendered(print_report(
@@ -372,18 +353,23 @@ fn print_result(world: &mut WheelWorld<'_>, text: &PyStr, script: &PyStr) -> Flo
     let written: Done<()> = world
         .host
         .out(text)
-        .and_then(|()| world.host.out(&PyStr::new("\n")));
+        .and_then(|()| world.host.out(&wire_text("\n")));
     written.map_err(|failure| {
         Stop::Rendered(print_report(
             MAIN_PRINT_RESULT,
-            &PyStr::from(failure.raised.report()),
+            &WireText::from(failure.raised.report()),
             script,
         ))
     })
 }
 
 /// `print(..., file=sys.stderr)` of an error report, from the `print` at `frame`.
-fn print_error(world: &mut WheelWorld<'_>, text: &PyStr, frame: Frame, script: &PyStr) -> Flow<()> {
+fn print_error(
+    world: &mut WheelWorld<'_>,
+    text: &WireText,
+    frame: Frame,
+    script: &WireText,
+) -> Flow<()> {
     if world.profile == StdioProfile::AsciiStrict && ascii_encode_error(text).is_some() {
         return Err(refusal(
             "ascii_stream_message",
@@ -393,11 +379,11 @@ fn print_error(world: &mut WheelWorld<'_>, text: &PyStr, frame: Frame, script: &
     world
         .host
         .err(text)
-        .and_then(|()| world.host.err(&PyStr::new("\n")))
+        .and_then(|()| world.host.err(&wire_text("\n")))
         .map_err(|failure| {
             Stop::Rendered(print_report(
                 frame,
-                &PyStr::from(failure.raised.report()),
+                &WireText::from(failure.raised.report()),
                 script,
             ))
         })
@@ -435,10 +421,10 @@ fn fetch_failure(error: FetchError) -> Stop {
 }
 
 pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
-    let script = script_file(world.argv.first());
+    let script = script_file(world.argv.program_text().as_ref());
     let arguments = parse_arguments(world)?;
-    let mut url = PyStr::new(API);
-    url.push_py(&arguments.vllm_version);
+    let mut url = wire_text(API);
+    url.push_text(&arguments.vllm_version);
     let release = (world.fetch)(&url).map_err(fetch_failure)?;
     let selection = select(
         &release,
@@ -467,8 +453,8 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
             default_variants,
             nearest,
         } => {
-            let mut error = PyStr::new("cu");
-            error.push_py(&requested);
+            let mut error = wire_text("cu");
+            error.push_text(&requested);
             error.push_str(" 정확일치 자산 없음");
             let report = Report::Object(vec![
                 ("error", Report::Text(error)),
@@ -491,10 +477,10 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
             candidates,
             default_variants,
         } => {
-            let mut wheel_url = PyStr::new(DOWNLOAD_BASE);
-            wheel_url.push_py(&arguments.vllm_version);
+            let mut wheel_url = wire_text(DOWNLOAD_BASE);
+            wheel_url.push_text(&arguments.vllm_version);
             wheel_url.push_str("/");
-            wheel_url.push_py(&chosen.name);
+            wheel_url.push_text(&chosen.name);
             let report = Report::Object(vec![
                 ("vllm_version", Report::Text(arguments.vllm_version)),
                 ("arch", Report::Text(arguments.arch)),

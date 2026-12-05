@@ -3,7 +3,8 @@
 //! record (the HTTP trace, the module constants before and after, the streams, the arguments after) in the original collector's format,
 //! without the Python import routing, to the new file `--control`.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use upstream_runtime::os_text;
+
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
@@ -37,10 +38,10 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = PyStr::from_surrogateescape(root.as_bytes());
-    let case = match Case::parse(&PyStr::from_surrogateescape(&text)) {
+    let root = os_text(root.as_bytes());
+    let case = match Case::parse(&os_text(&text)) {
         Ok(case) => case,
-        Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
     };
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());

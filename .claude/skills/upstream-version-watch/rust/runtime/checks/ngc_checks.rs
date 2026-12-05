@@ -393,11 +393,9 @@ struct Ran {
 fn command(dir: &Path, args: &[&str], envs: &[(&str, &str)]) -> Ran {
     let program = dir.join("resolve_ngc_tag.sh");
     if !program.exists() {
-        // a hard link, not a copy: a copy holds a writable descriptor that a parallel test's fork can inherit (`ETXTBSY` on exec)
+        // Preserve the CLI name in argv[0] without opening a writable executable.
         let built = env!("CARGO_BIN_EXE_resolve_ngc_tag");
-        std::fs::hard_link(built, &program)
-            .or_else(|_| std::fs::copy(built, &program).map(|_| ()))
-            .unwrap();
+        std::os::unix::fs::symlink(built, &program).unwrap();
     }
     let mut child = Command::new(&program);
     child

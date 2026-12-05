@@ -10,6 +10,10 @@
 //! The record and request handling is shared with the HTTPS fetch service (`crate::fetch_https::jsonl`): a [`Service`] names the operation,
 //! the function of the argument-count message and the scope, and the caller supplies the fetch.
 
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::string;
+use crate::wire_text;
+
 use super::failure::ErrorValue;
 use super::wire::Dial;
 use super::{
@@ -17,15 +21,11 @@ use super::{
     SCOPE,
 };
 use crate::dto::encode_record;
-use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{string};
-use crate::protocol_record::text;
 use crate::dto_decode::bind_required;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use crate::torch_pin::Raised;
 use crate::version_api::{parse_request, record as refusal_record, Request};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
+use recipe_runtime::error::Error as OperationError;
 use crate::tagged::Argument;
 
 /// The one operation of this service.
@@ -91,7 +91,7 @@ fn exception_value(error: &PyException) -> Record {
     let mut row = Record::Object(Vec::new());
     row.set("type", string(error.class));
     row.set("module", string(error.module));
-    row.set("message", Record::String(text(&error.message)));
+    row.set("message", Record::String(error.message.clone()));
     row.set(
         "args",
         Record::Array(error.args.iter().map(error_value).collect()),
@@ -201,7 +201,7 @@ impl FetchRequest {
 
 /// Answers one request line of `service` with `fetch` as the one function it serves.
 pub(crate) fn answer_request(
-    line: &PyStr,
+    line: &[u8],
     service: &Service,
     fetch: &dyn Fn(&str) -> Result<String, FetchFailure>,
 ) -> Record {
@@ -221,7 +221,7 @@ pub(crate) fn answer_request(
         return refuse(&format!(
             "operation must be '{}', not {}",
             service.operation,
-            PyStr::new(&request.operation).repr()
+            wire_text(&request.operation).repr()
         ));
     }
     let bound = match FetchRequest::bind(&request, service.function) {
@@ -239,7 +239,7 @@ pub(crate) fn answer_request(
 
 fn plain_url(argument: &Argument) -> Result<String, FetchFailure> {
     match argument {
-        Argument::Str(text) => text.to_utf8().ok_or_else(|| {
+        Argument::Str(text) => text.as_str().map(str::to_owned).ok_or_else(|| {
             super::failure::out_of_scope(
                 "non_str_url",
                 "a str with lone surrogates cannot be sent as a URL by this component",
@@ -256,20 +256,22 @@ fn plain_url(argument: &Argument) -> Result<String, FetchFailure> {
 }
 
 /// Answers one request line with the proxy environment and dialer given.
-pub fn answer_with(line: &PyStr, proxies: &ProxyEnvironment, dialer: &dyn Dial) -> Record {
+pub fn answer_with(line: &[u8], proxies: &ProxyEnvironment, dialer: &dyn Dial) -> Record {
     answer_request(line, &HTTP_DIRECT, &|url| {
         fetch_http_direct_text_with(url, proxies, dialer)
     })
 }
 
 /// Answers one request line in this process's environment over real connections.
-pub fn answer(line: &PyStr) -> Record {
+pub fn answer(line: &[u8]) -> Record {
     answer_with(line, &ProxyEnvironment::from_process(), &UreqDialer::new())
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
     let dialer = UreqDialer::new();
     let proxies = ProxyEnvironment::from_process();
-    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, &proxies, &dialer))
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| {
+        answer_with(line, &proxies, &dialer)
+    })
 }

@@ -1,22 +1,24 @@
 //! Ordered JSON reports from the Torch, NGC and wheel resolvers.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::wire_text;
+
+use crate::WireText;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::Failure;
+use recipe_runtime::error::Error as OperationError;
 use recipe_runtime::operation_record::{string, Layout};
-use crate::protocol_record::{render, text};
+use recipe_runtime::operation_record::render;
 use agent_runtime_support::{json, serde_json};
 
 pub(crate) enum Report {
     Null,
     Utf8(&'static str),
-    Text(PyStr),
+    Text(WireText),
     Array(Vec<Self>),
     Object(Vec<(&'static str, Self)>),
 }
 
 impl Report {
-    pub(crate) fn optional(text: Option<PyStr>) -> Self {
+    pub(crate) fn optional(text: Option<WireText>) -> Self {
         text.map_or(Self::Null, Self::Text)
     }
 
@@ -26,7 +28,7 @@ impl Report {
         match self {
             Self::Null => Some(Value::Null),
             Self::Utf8(text) => Some(Value::String((*text).to_owned())),
-            Self::Text(text) => text.to_utf8().map(Value::String),
+            Self::Text(text) => text.as_str().map(str::to_owned).map(Value::String),
             Self::Array(items) => items
                 .iter()
                 .map(Self::native)
@@ -44,7 +46,7 @@ impl Report {
         match self {
             Self::Null => Record::Null,
             Self::Utf8(value) => string(value),
-            Self::Text(value) => Record::String(text(&value)),
+            Self::Text(value) => Record::String(value.clone()),
             Self::Array(items) => Record::Array(items.into_iter().map(Self::wire).collect()),
             Self::Object(fields) => Record::Object(
                 fields.into_iter().map(|(name, value)| (name.to_owned().into(), value.wire())).collect(),
@@ -52,9 +54,9 @@ impl Report {
         }
     }
 
-    pub(crate) fn pretty(self) -> Result<PyStr, Failure> {
+    pub(crate) fn pretty(self) -> Result<WireText, OperationError> {
         if let Some(value) = self.native() {
-            return Ok(PyStr::new(&json::pretty(&value)));
+            return Ok(wire_text(&json::pretty(&value)));
         }
         // Keep lone surrogates for the console's existing stream encoding.
         render(&self.wire(), false, Layout::Pretty(2))

@@ -4,6 +4,10 @@
 //! A case is `{id, owner: "check_spec_layout", kind, function, args_dto, kwargs_dto, argv?, files?, label?}`; `@CASE@` in any text of the DTOs or `argv`
 //! becomes the case root. `files` describes what the CALLER prepared and is never read. The program reads real files under the root.
 
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::error::Error as OperationError;
+use crate::protocol_record::read_points;
+use recipe_runtime::operation_record::{integer, string};
 use crate::api::Capture;
 use crate::cli::{exit_status, End};
 use crate::dto::{encode_record, wire_tag};
@@ -16,12 +20,7 @@ use crate::layout_files::LayoutWorld;
 use crate::layout_main::PROGRAM;
 use crate::live::LiveConsole;
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::text::Failure;
-use crate::protocol_record::{points, read_points};
-use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{integer, string};
-use crate::protocol_record::text;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::escalation::Raised;
 
@@ -30,7 +29,7 @@ pub const OWNER: &str = "check_spec_layout";
 /// A case read from its JSON text.
 pub struct Case {
     pub id: Record,
-    function: Option<PyStr>,
+    function: Option<WireText>,
     args: Record,
     kwargs: Record,
     argv: Vec<Record>,
@@ -38,7 +37,7 @@ pub struct Case {
 }
 
 impl Case {
-    pub fn parse(text: &PyStr) -> Result<Case, Failure> {
+    pub fn parse(text: &WireText) -> Result<Case, OperationError> {
         let members @ Record::Object(_) = read_points(text)
             .map_err(|error| spec_error(&format!("the spec is not JSON: {error}")))?
         else {
@@ -48,7 +47,7 @@ impl Case {
             return Err(spec_error("the owner is check_spec_layout"));
         }
         let function = match members.get("function") {
-            Some(Record::String(name)) => Some(points(name)),
+            Some(Record::String(name)) => Some(name.clone()),
             _ => None,
         };
         let argv = match members.get("argv") {
@@ -74,18 +73,22 @@ impl Case {
         self.cli
     }
 
-    fn argv(&self, root: &PyStr) -> Result<Vec<PyStr>, Failure> {
+    fn argv(&self, root: &WireText) -> Result<Vec<WireText>, OperationError> {
         self.argv
             .iter()
             .map(|item| match rebase(item, root) {
-                Record::String(text) => Ok(points(&text)),
+                Record::String(text) => Ok(text.clone()),
                 _ => Err(spec_error("argv holds text only")),
             })
             .collect()
     }
 
     fn function(&self) -> Result<Function, Raised> {
-        match self.function.as_ref().and_then(|name| name.to_utf8()) {
+        match self
+            .function
+            .as_ref()
+            .and_then(|name| name.as_str().map(str::to_owned))
+        {
             Some(name) => resolve_operation(&format!("{MODULE}.{name}")),
             None => Err(Raised::plain(
                 "AttributeError",
@@ -93,13 +96,13 @@ impl Case {
                     "module '{MODULE}' has no attribute {}",
                     self.function
                         .as_ref()
-                        .map_or_else(|| "None".to_string(), PyStr::repr)
+                        .map_or_else(|| "None".to_string(), WireText::repr)
                 ),
             )),
         }
     }
 
-    fn arguments(&self, root: &PyStr) -> Result<(Vec<Argument>, ArgumentMap), String> {
+    fn arguments(&self, root: &WireText) -> Result<(Vec<Argument>, ArgumentMap), String> {
         Ok((
             decode_args_record(&rebase(&self.args, root))?,
             decode_kwargs_record(&rebase(&self.kwargs, root))?,
@@ -112,13 +115,13 @@ fn globals_of() -> Record {
 }
 
 /// Runs one API case: the control record in the original collector's format.
-pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record {
+pub fn run_api_case(case: &Case, root: &WireText, columns: Option<&str>) -> Record {
     let mut row = Record::Object(Vec::new());
     row.set("id", case.id.clone());
     row.set("owner", string(OWNER));
     let prepared = case
         .argv(root)
-        .map_err(|failure| failure.line().to_utf8().unwrap_or_default())
+        .map_err(|failure| failure.line().into_utf8().unwrap_or_default())
         .and_then(|argv| {
             case.arguments(root)
                 .map(|(args, kwargs)| (argv, args, kwargs))
@@ -139,7 +142,7 @@ pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record 
         Err(raised) => Err(Thrown::plain(raised)),
         Ok(function) => call(
             function,
-            &mut LayoutWorld::new(&mut capture, &argv, columns),
+            &mut LayoutWorld::new(&mut capture, crate::gate_cli::Argv::Record(&argv), columns),
             &args,
             &kwargs,
         ),
@@ -157,26 +160,20 @@ pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record 
         encode_record(&Argument::Dict(kwargs)).unwrap_or(Record::Null),
     );
     row.set("argv_after", argv_value(&argv));
-    row.set("stdout", Record::String(text(&capture.stdout)));
-    row.set("stderr", Record::String(text(&capture.stderr)));
+    row.set("stdout", Record::String(capture.stdout.clone()));
+    row.set("stderr", Record::String(capture.stderr.clone()));
     row
 }
 
 /// Runs one command-line case (the standard streams are the real ones): the exit status and the control record.
-pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, Record) {
+pub fn run_cli_case(case: &Case, root: &WireText, columns: Option<&str>) -> (i32, Record) {
     let mut row = Record::Object(Vec::new());
     row.set("id", case.id.clone());
     row.set("owner", string(OWNER));
     let argv = match case.argv(root) {
         Ok(argv) => argv,
         Err(failure) => {
-            put_outcome(
-                &mut row,
-                true,
-                &Err(Thrown::plain(crate::protocol_record::raised_from_failure(
-                    failure,
-                ))),
-            );
+            put_outcome(&mut row, true, &Err(Thrown::plain(Raised::from(failure))));
             row.set("status", integer(1));
             return (1, row);
         }
@@ -185,7 +182,7 @@ pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, R
         live: LiveConsole::for_streams(),
         trace: Vec::new(),
     };
-    let ran = run(&mut console, &argv, columns);
+    let ran = run(&mut console, crate::gate_cli::Argv::Record(&argv), columns);
     let status = match &ran.end {
         End::Returned => {
             put_outcome(&mut row, true, &Ok(Argument::None));

@@ -5,13 +5,15 @@
 //! writes them) plus the order a `for x in the_set` loop yields them, which is an input fact of the caller's live set (the iteration order of a
 //! Python `set` depends on hashes this program does not compute). `order` is a permutation of the member indexes or the string `"sorted"`.
 
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
+use crate::WireText;
 use crate::dto::decode_hex;
 use crate::tagged::key_for;
 use crate::tagged::{Key, SpecialValue, ArgumentMap, Argument, SpecialKind};
 use agent_runtime_support::json::call::{Signature, Source};
-use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::{CodePointString, Failure};
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Distinguishes the NaN objects of one process (a NaN key equals only itself).
@@ -74,7 +76,7 @@ fn decode_set(parts: &[Record]) -> Result<Argument, String> {
     for member in canonical {
         texts.push(
             crate::protocol_record::ascii(member, recipe_runtime::operation_record::Layout::Tight)
-                .map_err(|error| bad(&error.message.to_utf8().unwrap_or_default()))?,
+                .map_err(|error| bad(&error.message()))?,
         );
     }
     if texts.windows(2).any(|pair| pair[0] >= pair[1]) {
@@ -173,7 +175,7 @@ pub(crate) fn decode_record(dto: &Record) -> Result<Argument, String> {
         ("float", Record::String(text)) => {
             float_of(text.as_str().unwrap_or_default()).map(Argument::Float)
         }
-        ("str", Record::String(text)) => Ok(Argument::Str(CodePointString::from_code_points(text.code_points().collect()))),
+        ("str", Record::String(text)) => Ok(Argument::Str(text.clone())),
         ("bytes", Record::String(hex)) => decode_hex(hex.as_str().unwrap_or_default())
             .map(Argument::Bytes)
             .ok_or_else(|| bad("bytes are an even number of hex digits")),
@@ -203,12 +205,12 @@ pub(crate) fn decode_record(dto: &Record) -> Result<Argument, String> {
 
 /// Reads a tagged value held by the fixture helpers.
 pub fn decode(dto: &Argument) -> Result<Argument, String> {
-    decode_record(&dto.wire().map_err(|error| error.message.to_utf8().unwrap_or_default())?)
+    decode_record(&dto.wire().map_err(|error| error.message().into_owned())?)
 }
 
 /// The arguments of a call: `["list", [...]]` of DTOs.
 pub fn decode_args(dto: &Argument) -> Result<Vec<Argument>, String> {
-    decode_args_record(&dto.wire().map_err(|error| error.message.to_utf8().unwrap_or_default())?)
+    decode_args_record(&dto.wire().map_err(|error| error.message().into_owned())?)
 }
 
 pub(crate) fn decode_args_record(dto: &Record) -> Result<Vec<Argument>, String> {
@@ -220,7 +222,7 @@ pub(crate) fn decode_args_record(dto: &Record) -> Result<Vec<Argument>, String> 
 
 /// The keyword arguments of a call: `["dict", [...]]` of DTOs.
 pub fn decode_kwargs(dto: &Argument) -> Result<ArgumentMap, String> {
-    decode_kwargs_record(&dto.wire().map_err(|error| error.message.to_utf8().unwrap_or_default())?)
+    decode_kwargs_record(&dto.wire().map_err(|error| error.message().into_owned())?)
 }
 
 pub(crate) fn decode_kwargs_record(dto: &Record) -> Result<ArgumentMap, String> {
@@ -241,27 +243,54 @@ pub(crate) fn decode_optional_record_call(members: &Record) -> Result<(Vec<Argum
 
 /// Bind the names in a tagged call without re-encoding its values. The caller
 /// still needs the original DTO objects for identity and after-call records.
+pub(crate) fn bind_values<'a>(
+    signature: &Signature,
+    args: &'a [Argument],
+    kwargs: &'a ArgumentMap,
+) -> Result<Vec<Cow<'a, Argument>>, OperationError> {
+    let keywords: Vec<_> = kwargs.iter().collect();
+    let sources = signature
+        .sources(args.len(), keywords.iter().map(|(key, _)| key))
+        .map_err(|error| {
+            OperationError::from_wire(
+                ErrorKind::Type,
+                WireText::from_code_points(error.message_points()),
+            )
+        })?;
+    Ok(signature
+        .params
+        .iter()
+        .zip(sources)
+        .map(|(parameter, source)| match source {
+            Source::Positional(index) => Cow::Borrowed(&args[index]),
+            Source::Keyword(index) => Cow::Borrowed(&keywords[index].1),
+            Source::Default => {
+                Cow::Owned(Argument::from(parameter.default.expect("bound default")()))
+            }
+        })
+        .collect())
+}
+
 pub(crate) fn bind_required<'a, const N: usize>(
     signature: &Signature,
     args: &'a [Argument],
     kwargs: &'a ArgumentMap,
-) -> Result<[(&'a Argument, Source); N], Failure> {
-    let keywords: Vec<_> = kwargs
-        .iter()
-        .map(|(key, value)| (Text::from_code_points(key.code_points().to_vec()), value))
-        .collect();
+) -> Result<[(&'a Argument, Source); N], OperationError> {
+    let keywords: Vec<_> = kwargs.iter().collect();
     let sources: [Source; N] = signature
         .sources(args.len(), keywords.iter().map(|(key, _)| key))
-        .map_err(|error| Failure::with_message(
-            "TypeError",
-            CodePointString::from_code_points(error.message_points()),
-        ))?
+        .map_err(|error| {
+            OperationError::from_wire(
+                ErrorKind::Type,
+                WireText::from_code_points(error.message_points()),
+            )
+        })?
         .try_into()
         .expect("signature and required arguments have the same arity");
     Ok(sources.map(|source| {
         let value = match source {
             Source::Positional(index) => &args[index],
-            Source::Keyword(index) => keywords[index].1,
+            Source::Keyword(index) => &keywords[index].1,
             Source::Default => unreachable!("required parameters have no default"),
         };
         (value, source)

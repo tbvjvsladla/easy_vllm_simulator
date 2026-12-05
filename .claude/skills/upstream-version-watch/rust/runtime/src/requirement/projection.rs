@@ -5,7 +5,7 @@ use super::grammar::parse_requirement;
 use super::specifier::SpecifierSet;
 use super::{Rejection, UnsupportedDomain};
 use crate::pyhash::HashSecret;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use crate::tagged::{ArgumentMap, Argument};
 
 /// The scope string of every record this component writes.
@@ -19,9 +19,9 @@ pub struct AcceptedRequirement {
     /// `req.name`, as written.
     pub name: String,
     /// `str(req.specifier)`.
-    pub specifier_text: PyStr,
+    pub specifier_text: WireText,
     /// `[(s.operator, s.version) for s in req.specifier]`: in the iteration order of the specifier set.
-    pub specifiers: Vec<(String, PyStr)>,
+    pub specifiers: Vec<(String, WireText)>,
 }
 
 /// The projection of one constructor call.
@@ -38,8 +38,8 @@ pub struct Observation {
     pub stderr: String,
 }
 
-fn text(points: Vec<u32>) -> PyStr {
-    PyStr::from_code_points(points)
+fn text(points: Vec<u32>) -> WireText {
+    WireText::from_code_points(points)
 }
 
 /// The stack of the thread that runs the construction. The pattern matcher recurses once per iteration of a repeated group (`(\.[0-9]+)*`), so the
@@ -52,10 +52,10 @@ pub fn project_requirement(
     secret: &HashSecret,
 ) -> Result<Observation, UnsupportedDomain> {
     let source = match value.peel() {
-        Argument::Str(source) => Some(source.code_points()),
+        Argument::Str(source) => Some(source.code_points().collect::<Vec<_>>()),
         _ => None,
     };
-    project_input(source, secret)
+    project_input(source.as_deref(), secret)
 }
 
 /// The constructor is skipped when the request did not supply text.

@@ -15,6 +15,11 @@
 //! names in the original order; `relation` is `cause`, `context` or null and `next` carries the linked exception; `http_headers` is the ordered header
 //! list of an `HTTPError`. `frames` is always empty: interpreter stack frames inside the original's collector are auxiliary, not business values.
 
+use crate::tagged::{Argument, ArgumentMap};
+use crate::protocol_record::read_line;
+use recipe_runtime::error::Error as OperationError;
+use crate::wire_text;
+
 use crate::dto::{encode_record, wire_tag};
 use crate::dto_decode::{bind_required, decode_optional_record_call};
 use crate::http_direct::failure::ErrorValue;
@@ -24,15 +29,11 @@ use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::wheel_fetch::{fetch_json_process, url_text, FetchError};
 use crate::wheel_main::{main, ReleaseFetcher, Stop, WheelWorld, PROGRAM};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::json::wire::Record;
+use crate::WireText;
 use agent_runtime_support::json::call::{required, Param, Signature};
-use crate::protocol_record::{points, read_points};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use recipe_runtime::operation_record::{object, string};
-use crate::protocol_record::text;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::{ArgumentMap, Argument};
 
 pub const SCHEMA: &str = "resolve_wheel-api/1";
 pub const MODULE: &str = "resolve_wheel";
@@ -239,7 +240,7 @@ pub fn exception_row(error: &PyException, from_none: bool) -> Record {
     let mut row = Record::Object(Vec::new());
     row.set("type", string(error.class));
     row.set("module", string(error.module));
-    row.set("message", Record::String(text(&error.message)));
+    row.set("message", Record::String(error.message.clone()));
     row.set(
         "args",
         Record::Array(
@@ -285,7 +286,7 @@ fn system_exit(code: i32) -> PyException {
     PyException {
         class: "SystemExit",
         module: "builtins",
-        message: PyStr::new(&code.to_string()),
+        message: wire_text(&code.to_string()),
         args: vec![ErrorValue::integer(code)],
         attributes: vec![("code", ErrorValue::integer(code))],
         http_headers: None,
@@ -331,8 +332,8 @@ impl From<FetchError> for Ended {
 
 /// What `main` wrote and how it ended.
 struct Streams {
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: WireText,
+    stderr: WireText,
 }
 
 /// A console that keeps what `main` writes; no write of it fails.
@@ -341,34 +342,34 @@ struct Capture {
 }
 
 impl crate::host::Sink for Capture {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
-        self.streams.stdout.push_py(text);
+    fn out(&mut self, text: &WireText) -> Done<()> {
+        self.streams.stdout.push_text(text);
         Ok(())
     }
 
-    fn err(&mut self, text: &PyStr) -> Done<()> {
-        self.streams.stderr.push_py(text);
+    fn err(&mut self, text: &WireText) -> Done<()> {
+        self.streams.stderr.push_text(text);
         Ok(())
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
-        self.streams.stdout.push_py(help);
+    fn parser_help(&mut self, help: &WireText) {
+        self.streams.stdout.push_text(help);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
-        self.streams.stderr.push_py(usage);
-        self.streams.stderr.push_py(message);
+    fn parser_error(&mut self, usage: &WireText, message: &WireText) {
+        self.streams.stderr.push_text(usage);
+        self.streams.stderr.push_text(message);
     }
 }
 
 /// `sys.argv` as a request declares it.
 struct Globals {
-    argv: Vec<PyStr>,
+    argv: Vec<WireText>,
 }
 
 fn read_globals(given: Option<&Record>) -> Result<Globals, String> {
     let mut globals = Globals {
-        argv: vec![PyStr::new(PROGRAM)],
+        argv: vec![wire_text(PROGRAM)],
     };
     let Some(given) = given else {
         return Ok(globals);
@@ -384,7 +385,7 @@ fn read_globals(given: Option<&Record>) -> Result<Globals, String> {
             globals.argv = items
                 .iter()
                 .map(|item| match item {
-                    Record::String(text) => Ok(points(text)),
+                    Record::String(text) => Ok(text.clone()),
                     _ => Err("argv must be an array of strings".to_string()),
                 })
                 .collect::<Result<_, _>>()?;
@@ -459,13 +460,19 @@ fn finish_record(
         object([
             (
                 "argv",
-                Record::Array(globals.argv.iter().map(|value| Record::String(text(value))).collect()),
+                Record::Array(
+                    globals
+                        .argv
+                        .iter()
+                        .map(|value| Record::String(value.clone()))
+                        .collect(),
+                ),
             ),
             ("API", wire_tag("str", string(API_TEMPLATE))),
         ]),
     );
-    row.set("stdout", Record::String(text(&streams.stdout)));
-    row.set("stderr", Record::String(text(&streams.stderr)));
+    row.set("stdout", Record::String(streams.stdout.clone()));
+    row.set("stderr", Record::String(streams.stderr.clone()));
     row
 }
 
@@ -476,14 +483,14 @@ fn run_main(
 ) -> (Ended, Streams) {
     let mut capture = Capture {
         streams: Streams {
-            stdout: PyStr::default(),
-            stderr: PyStr::default(),
+            stdout: WireText::default(),
+            stderr: WireText::default(),
         },
     };
     let ended = {
         let mut world = WheelWorld {
             host: &mut capture,
-            argv: &globals.argv,
+            argv: crate::gate_cli::Argv::Record(&globals.argv),
             columns,
             profile: StdioProfile::Default,
             machine: machine_name(),
@@ -501,7 +508,7 @@ fn run_main(
             },
             Err(Stop::Rendered(text)) => Ended::OutOfScope {
                 boundary: "rendered_report".to_string(),
-                detail: text.to_utf8().unwrap_or_default(),
+                detail: text.as_str().map(str::to_owned).unwrap_or_default(),
             },
             Err(Stop::Refused(refusal)) => Ended::OutOfScope {
                 boundary: refusal.boundary.to_string(),
@@ -530,8 +537,8 @@ const REQUEST_MEMBERS: [&str; 6] = [
 ];
 
 /// Reads one request line; `Err` is the finished record to answer with (the call is not made).
-fn parse_line(line: &PyStr) -> Result<Request, Record> {
-    let parsed = read_points(line)
+fn parse_line(line: &[u8]) -> Result<Request, Record> {
+    let parsed = read_line(line)
         .map_err(|error| request_error(Record::Null, &format!("not JSON: {error}")))?;
     let members @ Record::Object(_) = parsed else {
         return Err(request_error(Record::Null, "the request is not an object"));
@@ -563,12 +570,12 @@ fn parse_line(line: &PyStr) -> Result<Request, Record> {
 }
 
 enum BoundOperation {
-    FetchJson(PyStr),
+    FetchJson(WireText),
     Main,
 }
 
 /// Answers one request line with `fetch` as the release lookup.
-pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_>) -> Record {
+pub fn answer_with(line: &[u8], columns: Option<&str>, fetch: ReleaseFetcher<'_>) -> Record {
     let request = match parse_line(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -603,8 +610,8 @@ pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_
                 from_none: false,
             },
             Streams {
-                stdout: PyStr::default(),
-                stderr: PyStr::default(),
+                stdout: WireText::default(),
+                stderr: WireText::default(),
             },
         ),
         Ok(operation) => match operation {
@@ -616,8 +623,8 @@ pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_
                 (
                     ended,
                     Streams {
-                        stdout: PyStr::default(),
-                        stderr: PyStr::default(),
+                        stdout: WireText::default(),
+                        stderr: WireText::default(),
                     },
                 )
             }
@@ -635,7 +642,7 @@ pub fn answer_with(line: &PyStr, columns: Option<&str>, fetch: ReleaseFetcher<'_
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each, over real connections.
-pub fn evaluate_jsonl(input: &[u8], columns: Option<&str>) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8], columns: Option<&str>) -> Result<Vec<u8>, OperationError> {
     evaluate_with(input, columns, &fetch_json_process)
 }
 
@@ -644,8 +651,10 @@ pub fn evaluate_with(
     input: &[u8],
     columns: Option<&str>,
     fetch: ReleaseFetcher<'_>,
-) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, columns, fetch))
+) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| {
+        answer_with(line, columns, fetch)
+    })
 }
 
 #[cfg(test)]
@@ -654,7 +663,7 @@ mod tests {
     use crate::wheel_fetch::FetchError;
 
     fn answer_record(request: &str, fetch: ReleaseFetcher<'_>) -> Record {
-        match answer_with(&PyStr::new(request), Some("80"), fetch) {
+        match answer_with(request.as_bytes(), Some("80"), fetch) {
             record @ Record::Object(_) => record,
             other => panic!("a record object, not {other:?}"),
         }
@@ -681,7 +690,7 @@ mod tests {
         }
     }
 
-    fn unreachable_fetch(_: &PyStr) -> Result<Record, FetchError> {
+    fn unreachable_fetch(_: &WireText) -> Result<Record, FetchError> {
         panic!("no fetch expected")
     }
 
@@ -713,7 +722,7 @@ mod tests {
     #[test]
     fn a_keyword_url_reaches_the_fetch_and_the_value_comes_back_typed() {
         let seen = std::cell::RefCell::new(None);
-        let fetch = |url: &PyStr| -> Result<Record, FetchError> {
+        let fetch = |url: &WireText| -> Result<Record, FetchError> {
             *seen.borrow_mut() = Some(url.clone());
             Ok(Record::Object(vec![("x".to_owned().into(), Record::Integer("1".to_owned()))]))
         };
@@ -722,7 +731,7 @@ mod tests {
             &fetch,
         );
         assert_eq!(kind(&record), "value");
-        assert_eq!(seen.borrow().clone(), Some(PyStr::new("u")));
+        assert_eq!(seen.borrow().clone(), Some(wire_text("u")));
         assert_eq!(
             record.get("value"),
             Some(&plain_dto(&{
@@ -736,7 +745,7 @@ mod tests {
 
     #[test]
     fn main_runs_over_the_declared_argv_and_keeps_its_streams_apart() {
-        let release = |_: &PyStr| -> Result<Record, FetchError> {
+        let release = |_: &WireText| -> Result<Record, FetchError> {
             let name = "vllm-0.32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl";
             let asset = Record::Object(vec![("name".to_owned().into(), Record::String(name.to_owned().into()))]);
             Ok(Record::Object(vec![("assets".to_owned().into(), Record::Array(vec![asset]))]))
@@ -759,8 +768,7 @@ mod tests {
 
     #[test]
     fn sys_exit_is_a_system_exit_with_its_constructor_and_a_changed_api_constant_is_refused() {
-        let empty =
-            |_: &PyStr| -> Result<Record, FetchError> { Ok(Record::Object(Vec::new())) };
+        let empty = |_: &WireText| -> Result<Record, FetchError> { Ok(Record::Object(Vec::new())) };
         let line = r#"{"id":1,"operation":"resolve_wheel.main","globals":{"argv":["resolve_wheel.sh","0.32.0","--arch","aarch64"]}}"#;
         let record = answer_record(line, &empty);
         let row = exception_of(&record);
@@ -788,7 +796,7 @@ mod tests {
 
     #[test]
     fn a_json_error_raised_from_none_is_marked_suppressed_with_its_constructor_fields() {
-        let doc = PyStr::new("{\"x\":[");
+        let doc = wire_text("{\"x\":[");
         let error = crate::wheel_json::json_decode_error("Expecting value", &doc, 6, 1, 7);
         let row = exception_row(&error, true);
         assert_eq!(row.get("suppress_context"), Some(&Record::Bool(true)));
@@ -810,7 +818,7 @@ mod tests {
     }
 
     /// The release lookup of a run whose response body is `body`: the real byte decoding and scanning of `fetch_json`, failure mapping included.
-    fn lookup_of_body(body: &'static [u8]) -> impl Fn(&PyStr) -> Result<Record, FetchError> {
+    fn lookup_of_body(body: &'static [u8]) -> impl Fn(&WireText) -> Result<Record, FetchError> {
         move |_| crate::wheel_json::loads_bytes(body).map_err(FetchError::from)
     }
 

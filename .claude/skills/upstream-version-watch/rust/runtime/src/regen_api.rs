@@ -16,6 +16,10 @@
 //! temporary directories this call really made (`kind` `temporary_directory`, the absolute `path`, `created`, `cleanup_complete`), and
 //! `metadata_read_attempts` the metadata files it really tried to read.
 
+use crate::tagged::{Argument, ArgumentMap, SpecialKind, SpecialValue};
+use crate::protocol_record::read_line;
+use crate::wire_text;
+
 use crate::dto::encode_record;
 use crate::dto_decode::decode_optional_record_call;
 use crate::fetch_https::FetchEnvironment;
@@ -25,15 +29,13 @@ use crate::regen_flow::{read_installed_metadata, read_wheel_metadata, FlowError}
 use crate::requirements_rules::{parse_requires, Metadata, BASE_PROVIDED, KNOWN_INCOMPAT};
 use crate::tempdir::{Provenance, TempBase};
 use crate::wheel_api::exception_row;
-use agent_runtime_support::text::Failure;
+use crate::WireText;
 use agent_runtime_support::json::call::{required, Param, Signature};
-use agent_runtime_support::serde_json::Value;
-use crate::protocol_record::read_points;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{string};
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::{SpecialValue, ArgumentMap, Argument, SpecialKind};
+use agent_runtime_support::serde_json::Value;
+use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::operation_record::string;
 use std::cell::RefCell;
 
 pub const SCHEMA: &str = "regen_requirements-api/1";
@@ -212,8 +214,8 @@ struct Request {
     kwargs: ArgumentMap,
 }
 
-fn parse_line(line: &PyStr) -> Result<Request, Record> {
-    let parsed = read_points(line)
+fn parse_line(line: &[u8]) -> Result<Request, Record> {
+    let parsed = read_line(line)
         .map_err(|error| request_error(Record::Null, &format!("not JSON: {error}")))?;
     let members @ Record::Object(_) = parsed else {
         return Err(request_error(Record::Null, "the request is not an object"));
@@ -256,7 +258,7 @@ fn parse_line(line: &PyStr) -> Result<Request, Record> {
     let Some(operation) = known else {
         return Err(request_error(
             id,
-            &format!("unknown operation {}", PyStr::new(operation).repr()),
+            &format!("unknown operation {}", wire_text(operation).repr()),
         ));
     };
     if let Some(globals) = members.get("globals") {
@@ -295,7 +297,7 @@ impl From<FlowError> for Ended {
     }
 }
 
-fn texts(items: Vec<PyStr>) -> Argument {
+fn texts(items: Vec<WireText>) -> Argument {
     Argument::List(items.into_iter().map(Argument::Str).collect())
 }
 
@@ -322,9 +324,14 @@ fn run(
             Ok(metadata) => metadata.into_pair(),
             Err(error) => return error.into(),
         };
-        let requirements = texts(requirements);
+        let requirements = Argument::List(
+            requirements
+                .into_iter()
+                .map(|line| Argument::Str(line.into()))
+                .collect(),
+        );
         let value = if include_version {
-            Argument::Tuple(vec![requirements, Argument::Str(version)])
+            Argument::Tuple(vec![requirements, Argument::Str(version.into())])
         } else {
             requirements
         };
@@ -405,17 +412,14 @@ fn record(request: &Request, ended: Ended, provenance: &Provenance) -> Record {
 }
 
 /// Answers one request line.
-pub fn answer_with(line: &PyStr, environment: &ApiEnvironment<'_>) -> Record {
+pub fn answer_with(line: &[u8], environment: &ApiEnvironment<'_>) -> Record {
     let request = match parse_line(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
     let mut provenance = Provenance::default();
     let signature = request.operation.signature();
-    let ended = match signature.bind_values(
-        &request.args,
-        request.kwargs.iter().map(|(key, value)| (key, value)),
-    ) {
+    let ended = match crate::dto_decode::bind_values(&signature, &request.args, &request.kwargs) {
         Err(failure) => Ended::Exception(Box::new(crate::py_errors::utf8_binding_error(failure))),
         Ok(bound) => run(request.operation, &bound, environment, &mut provenance),
     };
@@ -423,7 +427,7 @@ pub fn answer_with(line: &PyStr, environment: &ApiEnvironment<'_>) -> Record {
 }
 
 /// `evaluate-jsonl` over this process's environment: every non-blank line answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
     let fetch = FetchEnvironment::from_process();
     let dialer = UreqDialer::unbounded();
     let environment = ApiEnvironment::new(&fetch, &dialer, std::env::var_os("PYTHONPATH"), None);
@@ -431,8 +435,11 @@ pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
 }
 
 /// [`evaluate_jsonl`] on an explicit environment (the checks' owned one).
-pub fn evaluate_with(input: &[u8], environment: &ApiEnvironment<'_>) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, environment))
+pub fn evaluate_with(
+    input: &[u8],
+    environment: &ApiEnvironment<'_>,
+) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| answer_with(line, environment))
 }
 
 #[cfg(test)]
@@ -455,7 +462,7 @@ mod tests {
     }
 
     fn ask(request: &str, environment: &ApiEnvironment<'_>) -> Record {
-        match answer_with(&PyStr::new(request), environment) {
+        match answer_with(request.as_bytes(), environment) {
             row @ Record::Object(_) => row,
             other => panic!("a record object, not {other:?}"),
         }
@@ -502,8 +509,8 @@ mod tests {
         assert_eq!(
             member(&row, "value"),
             &encode_record(&Argument::Tuple(vec![
-                texts(vec![PyStr::new("fastapi>=1,<0.137.0")]),
-                texts(vec![PyStr::new("fastapi<0.137.0")])
+                texts(vec![wire_text("fastapi>=1,<0.137.0")]),
+                texts(vec![wire_text("fastapi<0.137.0")])
             ]))
             .unwrap()
         );
@@ -565,7 +572,7 @@ mod tests {
         assert_eq!(
             member(&row, "value"),
             &encode_record(&Argument::Tuple(vec![
-                texts(vec![PyStr::new("a")]),
+                texts(vec![wire_text("a")]),
                 Argument::str("0.32.0")
             ]))
             .unwrap()

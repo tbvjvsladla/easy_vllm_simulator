@@ -7,9 +7,11 @@
 //! Deviations on purpose: `check_smoke_model` / `budget_preflight` argv name their `.sh` launchers; the wheelhouse tool is the Rust
 //! `native_wheelhouse` (main: its launcher · sub: the main node's ELF put on the run root) — no `native_wheelhouse.py` on either node.
 
+use crate::wire_text;
+
 use crate::gate_cli::{self, Values};
 use crate::shell_json::{Field, ShellJson};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::json::wire::{Format, Record};
 use recipe_runtime::operation_record::{integer, string, Layout};
 use agent_runtime_support::serde_json::{json, Map, Value};
@@ -100,7 +102,13 @@ pub fn shlex_join(v: &[String]) -> String {
     v.iter().map(|s| shlex_quote(s)).collect::<Vec<_>>().join(" ")
 }
 fn py_list_repr(v: &[String]) -> String {
-    format!("[{}]", v.iter().map(|s| PyStr::new(s).repr()).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        v.iter()
+            .map(|s| wire_text(s).repr())
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 fn tail_chars(s: &str, n: usize) -> String {
     let c: Vec<char> = s.chars().collect();
@@ -133,7 +141,12 @@ fn dict(items: Vec<(&str, Record)>) -> Record {
     record
 }
 fn dumps_pretty(value: &Record) -> String {
-    value.encode(Format::PrettySorted).ok().and_then(|text| text.to_utf8()).unwrap_or_default() + "\n"
+    value
+        .encode_text(Format::PrettySorted)
+        .ok()
+        .and_then(WireText::into_utf8)
+        .unwrap_or_default()
+        + "\n"
 }
 
 fn dumps_tight(value: &Record) -> String {
@@ -1896,8 +1909,11 @@ fn resolve_up_method(repo: &Path, values: &Values) -> Result<BuildMethod, String
         .map_err(|error| error.to_string())
 }
 
-pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
-    let first = args.first().and_then(PyStr::to_utf8).unwrap_or_default();
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
+    let first = args
+        .first()
+        .and_then(|arg| arg.to_str())
+        .unwrap_or_default();
     if first == "--self-test" {
         return self_test::self_test(&gate_cli::scripts_dir(script, "native_multinode_serve"));
     }
@@ -1906,7 +1922,7 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
         gate_cli::write_out(include_str!("help/native_multinode_serve.txt"));
         return 0;
     }
-    let op: &'static str = match first.as_str() {
+    let op: &'static str = match first {
         "up" => "up",
         "down" => "down",
         "client" => "client",

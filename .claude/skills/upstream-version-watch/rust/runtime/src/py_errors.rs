@@ -5,18 +5,20 @@
 //! The errno table is the one of `OSError.__new__` on Linux (`errnomap`): the subclass depends on the number only, `strerror` is the C library's text,
 //! and the file name travels as the `filename` attribute (it is not an element of `args`), as the saved `FileNotFoundError`/`IsADirectoryError` show.
 
+use crate::WireText;
+use recipe_runtime::error::Error as OperationError;
+use crate::wire_text;
+
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::{Link, PyException};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
 
 /// An exception of `module` raised with only a message: `args == (message,)`, no captured attributes.
 pub fn with_message(class: &'static str, module: &'static str, message: &str) -> PyException {
-    message_exception(class, module, PyStr::new(message))
+    message_exception(class, module, wire_text(message))
 }
 
-fn message_exception(class: &'static str, module: &'static str, message: PyStr) -> PyException {
+fn message_exception(class: &'static str, module: &'static str, message: WireText) -> PyException {
     PyException {
         class,
         module,
@@ -28,16 +30,14 @@ fn message_exception(class: &'static str, module: &'static str, message: PyStr) 
     }
 }
 
-pub(crate) fn builtin_failure(failure: Failure) -> PyException {
-    message_exception(failure.class, "builtins", failure.message)
+pub(crate) fn builtin_failure(failure: OperationError) -> PyException {
+    message_exception(failure.class(), "builtins", failure.wire_message())
 }
 
 /// The requirements and classifier wires historically project binding messages through UTF-8.
-pub(crate) fn utf8_binding_error(failure: Failure) -> PyException {
-    builtin(
-        failure.class,
-        &failure.message.to_utf8().unwrap_or_default(),
-    )
+pub(crate) fn utf8_binding_error(failure: OperationError) -> PyException {
+    let message = failure.wire_message();
+    builtin(failure.class(), message.as_str().unwrap_or_default())
 }
 
 /// A builtin exception raised with only a message.
@@ -113,14 +113,14 @@ pub fn strerror(errno: i32) -> String {
 
 /// The `OSError` of an operating-system failure on the file `filename`: subclass by errno, `args == (errno, strerror)`, `filename` attribute, message
 /// `[Errno N] strerror: 'filename'`. `None` when the failure carries no errno (this component then refuses by name instead of inventing one).
-pub fn os_error_with_filename(error: &std::io::Error, filename: &PyStr) -> Option<PyException> {
+pub fn os_error_with_filename(error: &std::io::Error, filename: &WireText) -> Option<PyException> {
     let errno = error.raw_os_error()?;
     let text = strerror(errno);
     let message = format!("[Errno {errno}] {text}: {}", filename.repr());
     Some(PyException {
         class: os_class(errno),
         module: "builtins",
-        message: PyStr::new(&message),
+        message: wire_text(&message),
         args: vec![ErrorValue::integer(errno), ErrorValue::text(&text)],
         attributes: vec![
             ("errno", ErrorValue::integer(errno)),
@@ -141,7 +141,7 @@ pub fn os_error_without_filename(error: &std::io::Error) -> Option<PyException> 
     Some(PyException {
         class: os_class(errno),
         module: "builtins",
-        message: PyStr::new(&message),
+        message: wire_text(&message),
         args: vec![ErrorValue::integer(errno), ErrorValue::text(&text)],
         attributes: vec![
             ("errno", ErrorValue::integer(errno)),
@@ -169,52 +169,60 @@ mod tests {
     #[test]
     fn the_subclass_follows_the_errno_and_the_file_name_is_an_attribute_not_an_argument() {
         let missing = std::io::Error::from_raw_os_error(2);
-        let error = os_error_with_filename(&missing, &PyStr::new("a/b.txt")).unwrap();
+        let error = os_error_with_filename(&missing, &wire_text("a/b.txt")).unwrap();
         assert_eq!(error.class, "FileNotFoundError");
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.as_str().map(str::to_owned).unwrap(),
             "[Errno 2] No such file or directory: 'a/b.txt'"
         );
         assert_eq!(error.args.len(), 2);
         let directory = std::io::Error::from_raw_os_error(21);
         assert_eq!(
-            os_error_with_filename(&directory, &PyStr::new("d"))
+            os_error_with_filename(&directory, &wire_text("d"))
                 .unwrap()
                 .class,
             "IsADirectoryError"
         );
         let denied = std::io::Error::from_raw_os_error(13);
         assert_eq!(
-            os_error_with_filename(&denied, &PyStr::new("d"))
+            os_error_with_filename(&denied, &wire_text("d"))
                 .unwrap()
                 .class,
             "PermissionError"
         );
         let loop_ = std::io::Error::from_raw_os_error(40);
         assert_eq!(
-            os_error_with_filename(&loop_, &PyStr::new("d"))
+            os_error_with_filename(&loop_, &wire_text("d"))
                 .unwrap()
                 .class,
             "OSError"
         );
         assert!(
-            os_error_with_filename(&std::io::Error::other("no errno"), &PyStr::new("d")).is_none()
+            os_error_with_filename(&std::io::Error::other("no errno"), &wire_text("d")).is_none()
         );
     }
 
     #[test]
     fn container_and_iteration_errors_name_the_python_type() {
         assert_eq!(
-            not_a_container(&Argument::int(3)).message.to_utf8().unwrap(),
+            not_a_container(&Argument::int(3))
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .unwrap(),
             "argument of type 'int' is not iterable"
         );
         assert_eq!(
-            not_iterable(&Argument::None).message.to_utf8().unwrap(),
+            not_iterable(&Argument::None)
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .unwrap(),
             "'NoneType' object is not iterable"
         );
         let error = attribute_error(&Argument::List(Vec::new()), "split");
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.as_str().map(str::to_owned).unwrap(),
             "'list' object has no attribute 'split'"
         );
         assert_eq!(error.attributes.len(), 2);

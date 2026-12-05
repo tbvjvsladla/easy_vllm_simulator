@@ -9,7 +9,9 @@
 //!
 //! Position arithmetic follows the original: the tokenizer's `index` is the offset after the current token and `tell()` is `index - len(next)`.
 
-use agent_runtime_support::pystr::PyStr;
+use crate::wire_text;
+
+use agent_runtime_support::pystr::WireText;
 use std::collections::BTreeMap;
 
 pub const MAXREPEAT: u64 = 4_294_967_295;
@@ -105,7 +107,7 @@ pub enum Node {
 /// `re.error(msg, pattern, pos)`: `pos` is `None` only for the compile-time look-behind check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReError {
-    pub msg: PyStr,
+    pub msg: WireText,
     pub pattern: Option<Pattern>,
     pub pos: Option<i64>,
     /// How many `_parse_sub` frames the error passed out of (the traceback depth of the raise), counted while it propagates.
@@ -211,8 +213,8 @@ impl Token {
     }
 }
 
-fn text_of(points: &[u32]) -> PyStr {
-    PyStr::from_code_points(points.to_vec())
+fn text_of(points: &[u32]) -> WireText {
+    WireText::from_code_points(points.to_vec())
 }
 
 struct Source {
@@ -253,7 +255,7 @@ impl Source {
             index += 1;
             let Some(&follow) = self.chars.get(index) else {
                 return Err(ReError {
-                    msg: PyStr::new("bad escape (end of pattern)"),
+                    msg: wire_text("bad escape (end of pattern)"),
                     pattern: Some(self.pattern()),
                     pos: Some(self.chars.len() as i64 - 1),
                     sub_depth: 0,
@@ -306,15 +308,15 @@ impl Source {
     }
 
     fn error(&self, msg: &str, offset: i64) -> ParseFailure {
-        self.error_text(&PyStr::new(msg), offset)
+        self.error_text(&wire_text(msg), offset)
     }
 
-    fn error_text(&self, msg: &PyStr, offset: i64) -> ParseFailure {
+    fn error_text(&self, msg: &WireText, offset: i64) -> ParseFailure {
         let msg = if self.is_text {
             msg.clone()
         } else {
             // msg.encode('ascii', 'backslashreplace').decode('ascii')
-            PyStr::from_code_points(
+            WireText::from_code_points(
                 msg.to_backslashreplace_bytes()
                     .into_iter()
                     .map(u32::from)
@@ -363,7 +365,7 @@ impl Source {
             if !self.is_text {
                 let shown = name_ascii_repr(name);
                 return Err(self.error_text(
-                    &PyStr::new(&format!("bad character in group name {shown}")),
+                    &wire_text(&format!("bad character in group name {shown}")),
                     name.len() as i64 + offset,
                 ));
             }
@@ -379,7 +381,7 @@ impl Source {
         if !identifier {
             let shown = text_of(name).repr();
             return Err(self.error_text(
-                &PyStr::new(&format!("bad character in group name {shown}")),
+                &wire_text(&format!("bad character in group name {shown}")),
                 name.len() as i64 + offset,
             ));
         }
@@ -1173,7 +1175,7 @@ fn parse(
                         source.check_group_name(&n, 1)?;
                         let Some(gid) = state.group_named(&n) else {
                             return Err(source.error_text(
-                                &PyStr::new(&format!("unknown group name {}", text_of(&n).repr())),
+                                &wire_text(&format!("unknown group name {}", text_of(&n).repr())),
                                 n.len() as i64 + 1,
                             ));
                         };
@@ -1252,7 +1254,7 @@ fn parse(
                         source.check_group_name(&condname, 1)?;
                         let Some(found) = state.group_named(&condname) else {
                             return Err(source.error_text(
-                                &PyStr::new(&format!(
+                                &wire_text(&format!(
                                     "unknown group name {}",
                                     text_of(&condname).repr()
                                 )),
@@ -1336,7 +1338,7 @@ fn parse(
                 if let Some(name) = &name {
                     if let Some(old) = state.group_named(name) {
                         return Err(source.error_text(
-                            &PyStr::new(&format!(
+                            &wire_text(&format!(
                                 "redefinition of group name {} as group {gid}; was group {old}",
                                 text_of(name).repr()
                             )),
@@ -1386,7 +1388,7 @@ fn parse(
 
 fn range_error(source: &Source, this: Token, that: Token) -> ParseFailure {
     source.error_text(
-        &PyStr::new(&format!(
+        &wire_text(&format!(
             "bad character range {}-{}",
             escape_text(&this.points()),
             escape_text(&that.points())
@@ -1404,7 +1406,7 @@ fn check_lookbehind(seq: &[Node], widths: &[Option<(u128, u128)>]) -> Result<(),
                     let (lo, hi) = width_of(body, widths);
                     if lo != hi {
                         return Err(ReError {
-                            msg: PyStr::new("look-behind requires fixed-width pattern"),
+                            msg: wire_text("look-behind requires fixed-width pattern"),
                             pattern: None,
                             pos: None,
                             sub_depth: 0,
@@ -1481,7 +1483,7 @@ pub fn parse_pattern(chars: Vec<u32>, is_text: bool, flags: u32) -> Parsed<Parse
     for (group, pos) in &state.grouprefpos {
         if *group >= groups {
             return Err(ReError {
-                msg: PyStr::new(&format!("invalid group reference {group}")),
+                msg: wire_text(&format!("invalid group reference {group}")),
                 pattern: Some(source.pattern()),
                 pos: Some(*pos),
                 sub_depth: 0,
@@ -1517,7 +1519,10 @@ mod tests {
     #[test]
     fn an_unterminated_set_is_reported_at_the_set_start_as_python_does() {
         let error = failure("[");
-        assert_eq!(error.msg.to_utf8().unwrap(), "unterminated character set");
+        assert_eq!(
+            error.msg.as_str().map(str::to_owned).unwrap(),
+            "unterminated character set"
+        );
         assert_eq!(error.pos, Some(0));
         let error = failure("ab[cd");
         assert_eq!(error.pos, Some(2));
@@ -1527,49 +1532,65 @@ mod tests {
     fn quantifier_and_group_errors_carry_the_original_message_and_position() {
         let error = failure("*a");
         assert_eq!(
-            (error.msg.to_utf8().unwrap().as_str(), error.pos),
+            (
+                error.msg.as_str().map(str::to_owned).unwrap().as_str(),
+                error.pos
+            ),
             ("nothing to repeat", Some(0))
         );
         let error = failure("a**");
         assert_eq!(
-            (error.msg.to_utf8().unwrap().as_str(), error.pos),
+            (
+                error.msg.as_str().map(str::to_owned).unwrap().as_str(),
+                error.pos
+            ),
             ("multiple repeat", Some(2))
         );
         let error = failure("(ab");
         assert_eq!(
-            error.msg.to_utf8().unwrap(),
+            error.msg.as_str().map(str::to_owned).unwrap(),
             "missing ), unterminated subpattern"
         );
         assert_eq!(error.pos, Some(0));
         let error = failure("ab)");
         assert_eq!(
-            (error.msg.to_utf8().unwrap().as_str(), error.pos),
+            (
+                error.msg.as_str().map(str::to_owned).unwrap().as_str(),
+                error.pos
+            ),
             ("unbalanced parenthesis", Some(2))
         );
         let error = failure("a{3,2}");
         assert_eq!(
-            error.msg.to_utf8().unwrap(),
+            error.msg.as_str().map(str::to_owned).unwrap(),
             "min repeat greater than max repeat"
         );
         let error = failure("\\q");
         assert_eq!(
-            (error.msg.to_utf8().unwrap().as_str(), error.pos),
+            (
+                error.msg.as_str().map(str::to_owned).unwrap().as_str(),
+                error.pos
+            ),
             ("bad escape \\q", Some(0))
         );
         let error = failure("ab\\");
         assert_eq!(
-            (error.msg.to_utf8().unwrap().as_str(), error.pos),
+            (
+                error.msg.as_str().map(str::to_owned).unwrap().as_str(),
+                error.pos
+            ),
             ("bad escape (end of pattern)", Some(2))
         );
         let error = failure("(?P<n>a)(?P<n>b)");
         assert!(error
             .msg
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .unwrap()
             .starts_with("redefinition of group name 'n' as group 2; was group 1"));
         let error = failure("(?<=a+)b");
         assert_eq!(
-            error.msg.to_utf8().unwrap(),
+            error.msg.as_str().map(str::to_owned).unwrap(),
             "look-behind requires fixed-width pattern"
         );
         assert_eq!(error.pos, None);
@@ -1599,7 +1620,7 @@ mod tests {
         }
         assert!(matches!(
             parse_pattern(points("a(?i)"), true, 0),
-            Err(ParseFailure::Re(e)) if e.msg.to_utf8().unwrap() == "global flags not at the start of the expression"
+            Err(ParseFailure::Re(e)) if e.msg.as_str().map(str::to_owned).unwrap() == "global flags not at the start of the expression"
         ));
     }
 }

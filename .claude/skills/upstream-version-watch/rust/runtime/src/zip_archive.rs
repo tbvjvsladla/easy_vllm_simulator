@@ -109,7 +109,7 @@ pub struct ZipArchive<'a> {
 /// `bytes.decode("utf-8")` of a name or `cp437` when the entry does not say UTF-8.
 fn decode_name(raw: &[u8], flags: u16) -> Result<String, ZipError> {
     if flags & FLAG_UTF8_NAME != 0 {
-        return match agent_runtime_support::text::decode_utf8(raw) {
+        return match agent_runtime_support::encoding::decode_utf8(raw) {
             Ok(text) => Ok(text.to_owned()),
             Err(error) => Err(crate::http_direct::failure::utf8_decode_error(raw, &error).into()),
         };
@@ -423,7 +423,7 @@ mod tests {
 
     fn message(error: &ZipError) -> String {
         match error {
-            ZipError::Raised(error) => error.message.to_utf8().unwrap(),
+            ZipError::Raised(error) => error.message.as_str().map(str::to_owned).unwrap(),
             ZipError::OutOfScope { boundary, .. } => format!("out of scope: {boundary}"),
         }
     }

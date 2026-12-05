@@ -16,11 +16,14 @@
 //! beside the candidates under `default_variants`, while `all_arch_assets` holds only the `+cuNNN` candidates; `browser_download_url` is never
 //! read. Each failure of the original's Python code is returned as the exception it raises, with the place it was raised from.
 
+use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
+use crate::wire_text;
+
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
 use crate::resolver_json::Report;
 use agent_runtime_support::decimal::int_from_points;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use crate::WireText;
 use agent_runtime_support::json::wire::Record;
 use crate::tagged::{ArgumentMap, Argument};
 use num_bigint::BigInt;
@@ -57,10 +60,10 @@ pub struct Raised {
 /// A wheel asset the patterns matched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
-    pub name: PyStr,
+    pub name: WireText,
     /// The digits after `+cu` (any Unicode decimal digits, as text); `None` for a default-variant wheel.
-    pub cuda: Option<PyStr>,
-    pub manylinux: PyStr,
+    pub cuda: Option<WireText>,
+    pub manylinux: WireText,
     /// The fixed label of a default-variant wheel.
     pub variant: Option<&'static str>,
 }
@@ -97,10 +100,10 @@ impl Candidate {
 #[derive(Clone, Debug)]
 pub enum Selection {
     /// No `+cu` and no default wheel for the architecture: the error report of exit status 4.
-    NoWheelAssets { assets: Vec<PyStr> },
+    NoWheelAssets { assets: Vec<WireText> },
     /// An explicit CUDA text without an exact candidate: the report of exit status 5.
     NoExactCuda {
-        requested: PyStr,
+        requested: WireText,
         available: Vec<Candidate>,
         default_variants: Vec<Candidate>,
         nearest: Vec<Candidate>,
@@ -117,7 +120,7 @@ fn plain(class: &'static str, message: &str) -> PyException {
     PyException {
         class,
         module: "builtins",
-        message: PyStr::new(message),
+        message: wire_text(message),
         args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
@@ -310,8 +313,8 @@ impl WheelPatterns {
     }
 }
 
-fn slice_text(name: &[u32], range: &Range) -> PyStr {
-    PyStr::from_code_points(name[range.clone()].to_vec())
+fn slice_text(name: &[u32], range: &Range) -> WireText {
+    WireText::from_code_points(name[range.clone()].to_vec())
 }
 
 /// The loop of lines 44-52: the `+cu` candidates and the default-variant candidates, in the order of the names.
@@ -328,22 +331,22 @@ fn classify(
             );
             return Err(raised("TypeError", &message, RaiseSite::NameMatch));
         };
-        let name = PyStr::from_code_points(name.code_points().collect());
-        let text = name.code_points();
-        if let Some(found) = patterns.match_with_cuda(text) {
+        let name = name.clone();
+        let text = name.code_points().collect::<Vec<_>>();
+        if let Some(found) = patterns.match_with_cuda(&text) {
             candidates.push(Candidate {
                 name: name.clone(),
-                cuda: found.cuda.as_ref().map(|range| slice_text(text, range)),
-                manylinux: slice_text(text, &found.manylinux),
+                cuda: found.cuda.as_ref().map(|range| slice_text(&text, range)),
+                manylinux: slice_text(&text, &found.manylinux),
                 variant: None,
             });
             continue;
         }
-        if let Some(found) = patterns.match_default(text) {
+        if let Some(found) = patterns.match_default(&text) {
             defaults.push(Candidate {
                 name: name.clone(),
                 cuda: None,
-                manylinux: slice_text(text, &found.manylinux),
+                manylinux: slice_text(&text, &found.manylinux),
                 variant: Some(DEFAULT_VARIANT_LABEL),
             });
         }
@@ -354,29 +357,26 @@ fn classify(
 /// The wheel CLI accepts Unicode decimal digits and digit-only characters.
 pub use agent_runtime_support::text::is_digit_point as is_python_digit;
 
-fn is_digit_text(text: &PyStr) -> bool {
-    !text.is_empty()
-        && text
-            .code_points()
-            .iter()
-            .all(|&point| is_python_digit(point))
+fn is_digit_text(text: &WireText) -> bool {
+    !text.is_empty() && text.code_points().all(is_python_digit)
 }
 
 /// `int(text)` of a slice of a CUDA text: an unusable digit or too many digits is the `ValueError` of the call at `site`.
-fn int_of(text: &PyStr, site: RaiseSite) -> Result<BigInt, Raised> {
-    int_from_points(text.code_points()).map_err(|failure| raised("ValueError", &failure.message, site))
+fn int_of(text: &WireText, site: RaiseSite) -> Result<BigInt, Raised> {
+    int_from_points(&text.code_points().collect::<Vec<_>>())
+        .map_err(|failure| raised("ValueError", &failure.message, site))
 }
 
-fn text_part(text: &PyStr, range: std::ops::Range<usize>) -> PyStr {
-    PyStr::from_code_points(text.code_points()[range].to_vec())
+fn text_part(text: &WireText, range: std::ops::Range<usize>) -> WireText {
+    WireText::from_code_points(text.code_points().collect::<Vec<_>>()[range].to_vec())
 }
 
 /// The explicit request had no exact match: the stable list of same-major candidates by distance of the minor digit.
 fn nearest_candidates(
-    requested: &PyStr,
+    requested: &WireText,
     candidates: &[Candidate],
 ) -> Result<Vec<Candidate>, Raised> {
-    let length = requested.len();
+    let length = requested.code_points().count();
     if !(is_digit_text(requested) && length >= 2) {
         return Ok(Vec::new());
     }
@@ -395,9 +395,9 @@ fn nearest_candidates(
             .as_ref()
             .expect("a +cu candidate has its digits");
         if is_digit_text(cuda)
-            && cuda.len() >= 2
+            && cuda.code_points().count() >= 2
             && int_of(
-                &text_part(cuda, 0..cuda.len() - 1),
+                &text_part(cuda, 0..cuda.code_points().count() - 1),
                 RaiseSite::NearestGenerator,
             )? == requested_major
         {
@@ -412,7 +412,10 @@ fn nearest_candidates(
             .as_ref()
             .expect("a +cu candidate has its digits");
         let minor = int_of(
-            &text_part(cuda, cuda.len() - 1..cuda.len()),
+            &text_part(
+                cuda,
+                cuda.code_points().count() - 1..cuda.code_points().count(),
+            ),
             RaiseSite::NearestGenerator,
         )?;
         keyed.push(((minor - &requested_minor).abs(), candidate));
@@ -439,14 +442,14 @@ fn highest_cuda(candidates: &[Candidate]) -> Result<Candidate, Raised> {
 /// Lines 33-85 after `fetch_json`: `release` is the parsed release document, `cuda` the `--cuda` text (an empty text counts as not given).
 pub fn select(
     release: &Record,
-    version: &PyStr,
-    arch: &PyStr,
-    cuda: Option<&PyStr>,
+    version: &WireText,
+    arch: &WireText,
+    cuda: Option<&WireText>,
 ) -> Result<Selection, Raised> {
     let names = asset_name_refs(release)?;
     let patterns = WheelPatterns {
-        version: version.code_points().to_vec(),
-        arch: arch.code_points().to_vec(),
+        version: version.code_points().collect(),
+        arch: arch.code_points().collect(),
     };
     let (candidates, default_variants) = classify(&names, &patterns)?;
     if candidates.is_empty() && default_variants.is_empty() {
@@ -454,7 +457,7 @@ pub fn select(
             .iter()
             .map(|name| {
                 if let Record::String(text) = name {
-                    PyStr::from_code_points(text.code_points().collect())
+                    text.clone()
                 } else {
                     unreachable!("a non-text name already raised")
                 }
@@ -509,11 +512,11 @@ mod tests {
     }
 
     fn pick(names: &[&str], arch: &str, cuda: Option<&str>) -> Selection {
-        let cuda = cuda.map(PyStr::new);
+        let cuda = cuda.map(wire_text);
         select(
             &release(names),
-            &PyStr::new("0.32.0"),
-            &PyStr::new(arch),
+            &wire_text("0.32.0"),
+            &wire_text(arch),
             cuda.as_ref(),
         )
         .expect("selected")
@@ -521,7 +524,7 @@ mod tests {
 
     fn chosen_name(selection: &Selection) -> String {
         match selection {
-            Selection::Chosen { chosen, .. } => chosen.name.to_utf8().unwrap(),
+            Selection::Chosen { chosen, .. } => chosen.name.as_str().map(str::to_owned).unwrap(),
             other => panic!("not chosen: {other:?}"),
         }
     }
@@ -594,7 +597,14 @@ mod tests {
         };
         let order: Vec<String> = nearest
             .iter()
-            .map(|c| c.cuda.as_ref().unwrap().to_utf8().unwrap())
+            .map(|c| {
+                c.cuda
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap()
+            })
             .collect();
         // distance 1 (131), distance 1 (133), in input order, then the other major is absent
         assert_eq!(order, ["131", "133"]);
@@ -609,22 +619,22 @@ mod tests {
     fn isdigit_accepts_what_int_refuses() {
         let Err(raised) = select(
             &release(&[CU129]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
-            Some(&PyStr::new("²3")),
+            &wire_text("0.32.0"),
+            &wire_text("aarch64"),
+            Some(&wire_text("²3")),
         ) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::RequestedMajor);
         assert_eq!(
-            raised.error.message.to_utf8().unwrap(),
+            raised.error.message.as_str().map(str::to_owned).unwrap(),
             "invalid literal for int() with base 10: '²'"
         );
         let Err(raised) = select(
             &release(&[CU129]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
-            Some(&PyStr::new("1²")),
+            &wire_text("0.32.0"),
+            &wire_text("aarch64"),
+            Some(&wire_text("1²")),
         ) else {
             panic!("ValueError")
         };
@@ -643,8 +653,8 @@ mod tests {
         let Selection::Chosen { chosen, .. } = pick(&[arabic], "aarch64", None) else {
             panic!("chosen")
         };
-        assert_eq!(chosen.cuda, Some(PyStr::new("١٢٩")));
-        assert_eq!(chosen.manylinux, PyStr::new("manylinux_٢_٣٤"));
+        assert_eq!(chosen.cuda, Some(wire_text("١٢٩")));
+        assert_eq!(chosen.manylinux, wire_text("manylinux_٢_٣٤"));
         let with_feed = format!("{CU129}\n");
         assert_eq!(
             chosen_name(&pick(&[with_feed.as_str()], "aarch64", None)),
@@ -666,15 +676,15 @@ mod tests {
         let names = ["vllm-0.32.0+dev(1)+cu129-cp38-abi3-manylinux_2_34_arch.+().whl"];
         let selection = select(
             &release(&names),
-            &PyStr::new("0.32.0+dev(1)"),
-            &PyStr::new("arch.+()"),
+            &wire_text("0.32.0+dev(1)"),
+            &wire_text("arch.+()"),
             None,
         );
         assert!(matches!(selection, Ok(Selection::Chosen { .. })));
         let selection = select(
             &release(&["vllm-0X32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl"]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
+            &wire_text("0.32.0"),
+            &wire_text("aarch64"),
             None,
         );
         assert!(matches!(selection, Ok(Selection::NoWheelAssets { .. })));
@@ -701,7 +711,13 @@ mod tests {
             assert_eq!(
                 (
                     raised.site,
-                    raised.error.message.to_utf8().unwrap().as_str()
+                    raised
+                        .error
+                        .message
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap()
+                        .as_str()
                 ),
                 (site, message)
             );
@@ -710,7 +726,7 @@ mod tests {
             panic!("TypeError")
         };
         assert_eq!(
-            raised.error.message.to_utf8().unwrap(),
+            raised.error.message.as_str().map(str::to_owned).unwrap(),
             "string indices must be integers, not 'str'"
         );
         let Err(raised) = asset_names(&fixture(r#"{"assets":[{}]}"#)) else {
@@ -719,21 +735,27 @@ mod tests {
         assert_eq!(
             (
                 raised.error.class,
-                raised.error.message.to_utf8().unwrap().as_str()
+                raised
+                    .error
+                    .message
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap()
+                    .as_str()
             ),
             ("KeyError", "'name'")
         );
         let Err(raised) = select(
             &fixture(r#"{"assets":[{"name":7}]}"#),
-            &PyStr::new("1"),
-            &PyStr::new("a"),
+            &wire_text("1"),
+            &wire_text("a"),
             None,
         ) else {
             panic!("TypeError")
         };
         assert_eq!(raised.site, RaiseSite::NameMatch);
         assert_eq!(
-            raised.error.message.to_utf8().unwrap(),
+            raised.error.message.as_str().map(str::to_owned).unwrap(),
             "expected string or bytes-like object, got 'int'"
         );
     }
@@ -746,14 +768,20 @@ mod tests {
         );
         let Err(raised) = select(
             &release(&[long.as_str()]),
-            &PyStr::new("0.32.0"),
-            &PyStr::new("aarch64"),
+            &wire_text("0.32.0"),
+            &wire_text("aarch64"),
             None,
         ) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::HighestKey);
-        assert!(raised.error.message.to_utf8().unwrap().starts_with(
+        assert!(raised
+            .error
+            .message
+            .as_str()
+            .map(str::to_owned)
+            .unwrap()
+            .starts_with(
             "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits"
         ));
     }

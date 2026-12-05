@@ -60,7 +60,7 @@ pub(crate) fn decode_text(body: Vec<u8>) -> Result<String, FetchFailure> {
     String::from_utf8(body).map_err(|error| {
         FetchFailure::from(failure::utf8_decode_error(
             error.as_bytes(),
-            &agent_runtime_support::text::decode_utf8(error.as_bytes())
+            &agent_runtime_support::encoding::decode_utf8(error.as_bytes())
                 .expect_err("invalid UTF-8"),
         ))
     })

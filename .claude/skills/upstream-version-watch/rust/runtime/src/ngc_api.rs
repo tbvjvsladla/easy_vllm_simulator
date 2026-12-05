@@ -4,18 +4,18 @@
 //! original-input return), the two streams (always empty: the functions print nothing) and the arguments after the call (never modified).
 //! `inspect_env` runs the real `docker` found on this process's `PATH`; the timeout is the original's 90 seconds.
 
-use crate::dto::encode_record;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{string};
-use crate::protocol_record::text;
+use recipe_runtime::operation_record::string;
+use crate::wire_text;
+
+use crate::dto::encode_record;
 use crate::ngc_inspect::{Docker, ProcessDocker};
 use crate::ngc_tag::{
     gen_candidates_dto, inspect_env_dto, is_tuple_prefix, norm, release_tuple, Call, Raised, Where, MODULE,
 };
 use crate::torch_pin::Returned;
 use crate::version_api::{parse_request, typed_result};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
+use recipe_runtime::error::Error as OperationError;
 use crate::tagged::{ArgumentMap, Argument};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ fn chain_row(error: &Raised) -> Record {
         Raised::Limit(detail) => (
             "ResourceLimit".to_string(),
             "resolve_ngc_tag_port".to_string(),
-            PyStr::new(detail),
+            wire_text(detail),
             Argument::Tuple(vec![Argument::str(detail)]),
             Vec::new(),
         ),
@@ -93,7 +93,7 @@ fn chain_row(error: &Raised) -> Record {
     }
     out.set("type", string(&class));
     out.set("module", string(&module));
-    out.set("message", Record::String(text(&message)));
+    out.set("message", Record::String(message.clone()));
     out.set("suppress_context", Record::Bool(false));
     out.set("relation", Record::Null);
     out.set("args", encode_record(&args).unwrap_or(Record::Null));
@@ -139,7 +139,7 @@ pub fn record(id: Record, outcome: Call<Returned>, args: &[Argument], kwargs: &A
 }
 
 /// Answers one request line on `docker`.
-pub fn answer_with(line: &PyStr, docker: &dyn Docker) -> Record {
+pub fn answer_with(line: &[u8], docker: &dyn Docker) -> Record {
     let request = match parse_request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -150,11 +150,11 @@ pub fn answer_with(line: &PyStr, docker: &dyn Docker) -> Record {
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each, with the real Docker boundary.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
     evaluate_with(input, &ProcessDocker::default())
 }
 
 /// [`evaluate_jsonl`] on any Docker boundary (the checks' stand-in).
-pub fn evaluate_with(input: &[u8], docker: &dyn Docker) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, docker))
+pub fn evaluate_with(input: &[u8], docker: &dyn Docker) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| answer_with(line, docker))
 }

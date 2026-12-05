@@ -1,10 +1,9 @@
 //! The common request and response envelope of the requirement and TOML parser services.
 
-use crate::protocol_record::read_points;
+use crate::protocol_record::read_line;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use recipe_runtime::operation_record::{object, string};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 pub(crate) struct Request {
     id: Record,
@@ -22,14 +21,13 @@ fn refusal(id: Record, scope: &str, kind: &str, detail: &str) -> Record {
 
 impl Request {
     pub(crate) fn read(
-        line: &PyStr,
+        line: &[u8],
         scope: &'static str,
         operation: &str,
         extra_members: &[&str],
     ) -> Result<Self, Record> {
         let malformed = |detail: &str| refusal(Record::Null, scope, "malformed_request", detail);
-        let value =
-            read_points(line).map_err(|error| malformed(&format!("not JSON: {error}")))?;
+        let value = read_line(line).map_err(|error| malformed(&format!("not JSON: {error}")))?;
         let fields @ Record::Object(_) = value else {
             return Err(malformed("the request is not an object"));
         };

@@ -6,7 +6,9 @@
 //! here reads a Python file, runs Python or claims that it ran. An exception that escaped through a site this table does not hold (for example a
 //! `ValueError` raised inside `packaging.version`) is reported by its `Class: message` block alone.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::wire_text;
+
+use crate::WireText;
 
 pub const STDLIB_PREFIX: &str = "/usr/lib/python3.12";
 
@@ -144,7 +146,7 @@ fn width_of(text: &str) -> usize {
 }
 
 /// `    <source line stripped of leading whitespace>` and, when the span does not cover the whole stripped line, the caret line under it.
-fn source_lines(site: &Site, out: &mut PyStr) {
+fn source_lines(site: &Site, out: &mut WireText) {
     let stripped = site.text.trim_start_matches([' ', '\t', '\u{c}']);
     out.push_str("    ");
     out.push_str(stripped);
@@ -168,18 +170,18 @@ fn source_lines(site: &Site, out: &mut PyStr) {
 
 /// The report: the header, the frames outermost first (`stamps` are innermost first, as they were stamped while the exception propagated) and the
 /// exception's own text (`final_text`, its `Class: message` block with the line end).
-pub fn render(stamps: &[Site], script: &PyStr, final_text: &PyStr) -> PyStr {
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
+pub fn render(stamps: &[Site], script: &WireText, final_text: &WireText) -> WireText {
+    let mut out = wire_text("Traceback (most recent call last):\n");
     for site in stamps.iter().rev() {
         out.push_str("  File \"");
         match site.file {
-            SiteFile::Script => out.push_py(script),
+            SiteFile::Script => out.push_text(script),
             SiteFile::Stdlib(relative) => out.push_str(&format!("{STDLIB_PREFIX}/{relative}")),
         }
         out.push_str(&format!("\", line {}, in {}\n", site.line, site.function));
         source_lines(site, &mut out);
     }
-    out.push_py(final_text);
+    out.push_text(final_text);
     out
 }
 
@@ -191,10 +193,11 @@ mod tests {
     fn a_two_line_call_shows_carets_from_the_call_to_the_end_of_its_first_line() {
         let text = render(
             &json_encoder_frames()[3..],
-            &PyStr::new("/x/resolve_torch_pin.py"),
-            &PyStr::new("E: m\n"),
+            &wire_text("/x/resolve_torch_pin.py"),
+            &wire_text("E: m\n"),
         )
-        .to_utf8()
+        .as_str()
+        .map(str::to_owned)
         .expect("text");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(

@@ -218,5 +218,5 @@ impl Docker for ProcessDocker {
 /// `data.decode(locale encoding, strict)` of the UTF-8 locale and the universal-newline translation of `text=True` (`\r\n` and `\r` become
 /// `\n`). `None`: the bytes are not valid UTF-8 (the `UnicodeDecodeError` the original catches).
 pub fn decode_stream(bytes: &[u8]) -> Option<std::borrow::Cow<'_, str>> {
-    agent_runtime_support::text::decode_file_utf8(bytes).ok()
+    agent_runtime_support::encoding::decode_file_utf8(bytes).ok()
 }

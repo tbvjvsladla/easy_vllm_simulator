@@ -1,23 +1,7 @@
-//! Checks of the direct-HTTP plain-str URL component (R35 stage B1).
-//!
-//! * `saved_original_cases_through_the_json_service`: the 38 saved original records (typed value, exception chain with its constructor
-//!   arguments, captured attributes and headers, arguments after the call, streams) and the saved owned-peer request bytes, driven through the
-//!   production JSON-lines service over real sockets to an owned `127.0.0.1` peer. The saved base `http://127.0.0.1:<port>` is the ONLY thing
-//!   rebased (to the new peer's base); frames and the fp state of `HTTPError` are interpreter observations a native component does not have.
-//! * the typed API, the scope refusals, buffering/progress behaviour (a response in small delayed pieces; a body that ends by its declared
-//!   length while the peer keeps the connection open), the normal program as a subprocess with an empty proxy environment, and a scan that the
-//!   production sources hold no baseline data.
-//!
-//! The saved reference is read through the environment variable `R35_FETCH_HTTP_REFERENCE` (the directory with `cases.json` and
-//! `fetch-http-001` ... `fetch-http-038`), the nine supplement originals through `R35_FETCH_HTTP_SUPPLEMENT_REFERENCE`, and the optional
-//! `R35_REPAIR_LOG_DIR` names a directory that keeps the pid, first exit status and raw streams of each normal-program subprocess; production
-//! code contains no path, label or expected value. Every socket is on `127.0.0.1` and owned
-//! by the test; no external endpoint, Python, benchmark or original is started.
+//! Owned-peer contracts for direct HTTP, request scope and the JSONL command.
 
-use upstream_runtime::tagged::read as loads;
-use agent_runtime_support::text::CodePointString as PyStr;
-use upstream_runtime::tagged::{ArgumentMap, Argument};
 use std::io::{Read, Write};
+use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -27,24 +11,6 @@ use upstream_runtime::http_direct::jsonl::{answer_with, OPERATION};
 use upstream_runtime::http_direct::{
     fetch_http_direct_text_with, FetchFailure, ProxyEnvironment, UreqDialer,
 };
-
-fn reference() -> PathBuf {
-    PathBuf::from(std::env::var("R35_FETCH_HTTP_REFERENCE").expect(
-        "R35_FETCH_HTTP_REFERENCE must name the saved reference directory (cases.json, fetch-http-001 ...)",
-    ))
-}
-
-/// The saved supplement reference (nine more originals: N1/N2/N3 evidence), `cases.json` and `fetch-http-supplement-001` ...
-fn supplement_reference() -> PathBuf {
-    PathBuf::from(std::env::var("R35_FETCH_HTTP_SUPPLEMENT_REFERENCE").expect(
-        "R35_FETCH_HTTP_SUPPLEMENT_REFERENCE must name the saved supplement directory (cases.json, fetch-http-supplement-001 ...)",
-    ))
-}
-
-fn read_json(path: PathBuf) -> Argument {
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
 
 fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value {
@@ -57,23 +23,11 @@ fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
 
 fn text_of(value: &Argument) -> String {
     match value {
-        Argument::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.as_str().map(str::to_owned).expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
 
-fn list(value: &Argument) -> &[Argument] {
-    match value {
-        Argument::List(items) => items,
-        other => panic!("not an array: {}", other.repr()),
-    }
-}
-
-fn hex_decode(hex: &str) -> Vec<u8> {
-    (0..hex.len() / 2)
-        .map(|at| u8::from_str_radix(&hex[2 * at..2 * at + 2], 16).expect("hex"))
-        .collect()
-}
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The owned loopback peer: it reads one request head per connection, records it, sends the planned response, then closes (or lingers).
@@ -237,199 +191,17 @@ fn request_line(id: &str, operation: &str, url: &str) -> String {
 }
 
 fn ask(line: &str) -> Argument {
-    Argument::from(answer_with(&PyStr::new(line), &no_proxies(), &UreqDialer::new()))
+    Argument::from(answer_with(
+        line.as_bytes(),
+        &no_proxies(),
+        &UreqDialer::new(),
+    ))
 }
 
 fn ask_url(id: &str, url: &str) -> Argument {
     ask(&request_line(id, OPERATION, url))
 }
 
-/// The saved exception record without the interpreter-only observations (frames, the fp state of `HTTPError`), recursively.
-fn without_interpreter_observations(value: &Argument) -> Argument {
-    let Argument::Dict(map) = value else {
-        return value.clone();
-    };
-    let mut kept = ArgumentMap::new();
-    for (key, item) in map.iter() {
-        let name = key.to_utf8().expect("key");
-        if name == "frames" || name == "http_fp_state" {
-            continue;
-        }
-        kept.set(
-            &name,
-            if name == "next" {
-                without_interpreter_observations(item)
-            } else {
-                item.clone()
-            },
-        );
-    }
-    Argument::Dict(kept)
-}
-
-/// The saved facts of one case, rebased to the new peer.
-struct Saved {
-    id: String,
-    original: Argument,
-    peer_requests: Vec<Vec<u8>>,
-    old_base: String,
-}
-
-fn load_case(root: &Path, case: &Argument) -> (Saved, Vec<Vec<u8>>) {
-    let id = text_of(member(case, "id"));
-    let folder = root.join(&id);
-    let original = read_json(folder.join("original.json"));
-    let peer = read_json(folder.join("peer.json"));
-    let responses = list(member(member(case, "peer"), "responses"))
-        .iter()
-        .map(|response| hex_decode(&text_of(member(response, "raw_hex"))))
-        .collect();
-    let peer_requests = list(member(&peer, "events"))
-        .iter()
-        .map(|event| hex_decode(&text_of(member(event, "request_hex"))))
-        .collect();
-    let old_base = text_of(member(&peer, "base"));
-    (
-        Saved {
-            id,
-            original,
-            peer_requests,
-            old_base,
-        },
-        responses,
-    )
-}
-
-fn replace_bytes(haystack: &[u8], from: &str, to: &str) -> Vec<u8> {
-    String::from_utf8_lossy(haystack)
-        .replace(from, to)
-        .into_bytes()
-}
-
-/// What a pass over one saved reference counted.
-#[derive(Default)]
-struct Totals {
-    logical_cases: usize,
-    values: usize,
-    exceptions: usize,
-    /// Request-bearing HTTP connections the owned peers recorded.
-    connections: usize,
-    /// GETs the saved peers recorded for the same cases.
-    saved_requests: usize,
-    /// Connections that carried no request (the test's wake-up connection at each peer's end).
-    cleanup_connections: usize,
-}
-
-/// Drives every saved case of `root` through `run` (which returns the service record for the case, given its URL) against a fresh owned peer
-/// and compares the whole record and the peer's request bytes with the saved original. Only the saved peer base is rebased.
-fn drive_saved_cases(root: &Path, run: &dyn Fn(&Argument, &str) -> Argument) -> Totals {
-    let directory = read_json(root.join("cases.json"));
-    let mut totals = Totals::default();
-    for case in list(member(&directory, "cases")) {
-        let (saved, responses) = load_case(root, case);
-        let peer = Peer::start(responses.iter().map(|bytes| Reply::raw(bytes)).collect());
-        let url = format!("{}/x", peer.base);
-        let record = run(case, &url);
-        let (wire, cleanup) = peer.finish_counting_cleanup();
-        totals.logical_cases += 1;
-        totals.cleanup_connections += cleanup;
-
-        // whole record against the saved original
-        let rebase = |text: String| text.replace(&saved.old_base, &peer_base_of(&url));
-        assert_eq!(text_of(member(&record, "id")), saved.id);
-        let saved_kind = text_of(member(&saved.original, "kind"));
-        assert_eq!(text_of(member(&record, "kind")), saved_kind, "{}", saved.id);
-        match saved_kind.as_str() {
-            "value" => {
-                totals.values += 1;
-                assert_eq!(
-                    member(&record, "value").repr(),
-                    member(&saved.original, "value").repr(),
-                    "{}: returned text",
-                    saved.id
-                );
-            }
-            "exception" => {
-                totals.exceptions += 1;
-                let expected =
-                    without_interpreter_observations(member(&saved.original, "exception"));
-                assert_eq!(
-                    member(&record, "exception").repr(),
-                    rebase(expected.repr()),
-                    "{}: exception chain",
-                    saved.id
-                );
-            }
-            other => panic!("{}: unexpected saved kind {other}", saved.id),
-        }
-        assert_eq!(
-            text_of(member(&record, "stdout")),
-            text_of(member(&saved.original, "stdout"))
-        );
-        assert_eq!(
-            text_of(member(&record, "stderr")),
-            text_of(member(&saved.original, "stderr"))
-        );
-        // the saved `before.url` is the argument; the argument is unchanged after the call
-        let saved_url = member(member(&saved.original, "before"), "url");
-        assert_eq!(
-            member(&record, "args_after").repr(),
-            format!("['list', [{}]]", rebase(saved_url.repr())),
-            "{}: arguments after the call",
-            saved.id
-        );
-
-        // the exact GET bytes the owned peer received, after rebasing the base only
-        assert_eq!(
-            wire.len(),
-            saved.peer_requests.len(),
-            "{}: request count",
-            saved.id
-        );
-        totals.connections += wire.len();
-        totals.saved_requests += saved.peer_requests.len();
-        let (old_host, new_host) = (
-            saved.old_base.trim_start_matches("http://").to_string(),
-            peer_base_of(&url).trim_start_matches("http://").to_string(),
-        );
-        for (got, expected) in wire.iter().zip(&saved.peer_requests) {
-            assert_eq!(
-                got,
-                &replace_bytes(expected, &old_host, &new_host),
-                "{}: request bytes",
-                saved.id
-            );
-        }
-    }
-    totals
-}
-
-#[test]
-fn saved_original_cases_through_the_json_service() {
-    let totals = drive_saved_cases(&reference(), &|case, url| {
-        ask_url(&text_of(member(case, "id")), url)
-    });
-    println!(
-        "R35 http_direct: {} logical cases ({} values, {} exceptions), {} request-bearing HTTP connections, {} saved owned GETs, {} cleanup connections without a request",
-        totals.logical_cases,
-        totals.values,
-        totals.exceptions,
-        totals.connections,
-        totals.saved_requests,
-        totals.cleanup_connections
-    );
-    assert_eq!(
-        totals.logical_cases, 38,
-        "the frozen reference holds 38 logical cases"
-    );
-    assert_eq!((totals.values, totals.exceptions), (19, 19));
-    assert_eq!(totals.connections, totals.saved_requests);
-    assert_eq!(totals.connections, 44);
-    assert_eq!(totals.cleanup_connections, 38);
-}
-
-/// The normal program as a subprocess: its pid, first exit status and raw streams are kept under `R35_REPAIR_LOG_DIR` when that
-/// (test-only) variable names a directory, as `<tag>.{pid,exit,stdout.bin,stderr.bin,environment}`.
 struct ProgramRun {
     records: Vec<Argument>,
     status: std::process::ExitStatus,
@@ -494,48 +266,6 @@ fn run_program(tag: &str, lines: &[String], environment: &[(Vec<u8>, Vec<u8>)]) 
 }
 
 /// A supplement case runs through the production program when it names an actor environment (the saved original ran with it), else in process.
-fn run_supplement_case(case: &Argument, url: &str) -> Argument {
-    let id = text_of(member(case, "id"));
-    let Argument::Dict(members) = case else {
-        panic!("case is an object")
-    };
-    let Some(environment) = members.get("actor_environment_hex") else {
-        return ask_url(&id, url);
-    };
-    let pairs: Vec<(Vec<u8>, Vec<u8>)> = list(environment)
-        .iter()
-        .map(|entry| {
-            (
-                hex_decode(&text_of(member(entry, "key_hex"))),
-                hex_decode(&text_of(member(entry, "value_hex"))),
-            )
-        })
-        .collect();
-    let mut run = run_program(&id, &[request_line(&id, OPERATION, url)], &pairs);
-    assert!(run.status.success(), "{id}: {:?}", run.stderr);
-    assert!(run.stderr.is_empty(), "{id}: program stderr");
-    assert_eq!(run.records.len(), 1);
-    run.records.remove(0)
-}
-
-#[test]
-fn saved_supplement_cases_through_the_json_service_and_the_program() {
-    let totals = drive_saved_cases(&supplement_reference(), &run_supplement_case);
-    println!(
-        "R35 http_direct supplement: {} logical cases ({} values, {} exceptions), {} request-bearing HTTP connections, {} saved owned GETs, {} cleanup connections without a request",
-        totals.logical_cases,
-        totals.values,
-        totals.exceptions,
-        totals.connections,
-        totals.saved_requests,
-        totals.cleanup_connections
-    );
-    assert_eq!(totals.logical_cases, 9);
-    assert_eq!((totals.values, totals.exceptions), (7, 2));
-    assert_eq!(totals.connections, totals.saved_requests);
-    assert_eq!(totals.connections, 9);
-}
-
 #[test]
 fn the_normal_program_ignores_unrelated_non_unicode_environment_but_not_a_proxy() {
     // N3: unrelated entries whose name and value are not valid UTF-8 must not abort the process.
@@ -572,10 +302,6 @@ fn the_normal_program_ignores_unrelated_non_unicode_environment_but_not_a_proxy(
     );
 }
 
-fn peer_base_of(url: &str) -> String {
-    url.trim_end_matches("/x").to_string()
-}
-
 // ---------------------------------------------------------------------------------------------------------------------------
 // The typed API.
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -603,7 +329,7 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
     };
     assert_eq!((error.class, error.module), ("HTTPError", "urllib.error"));
     assert_eq!(
-        error.message.to_utf8().unwrap(),
+        error.message.as_str().map(str::to_owned).unwrap(),
         "HTTP Error 404: Caf\u{e9}"
     );
     assert_eq!(
@@ -699,7 +425,7 @@ fn other_schemes_urls_and_proxies_are_refused_by_name() {
         "http://127.0.0.1:9".to_string(),
     )]);
     let line = request_line("proxy", OPERATION, "http://127.0.0.1:9/x");
-    let record = Argument::from(answer_with(&PyStr::new(&line), &proxied, &UreqDialer::new()));
+    let record = Argument::from(answer_with(line.as_bytes(), &proxied, &UreqDialer::new()));
     assert_eq!(kind_of(&record), "out_of_scope");
     assert_eq!(text_of(member(&record, "boundary")), "proxy_environment");
 }

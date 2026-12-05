@@ -8,7 +8,6 @@
 use crate::gate_cli::{self, Values};
 use crate::shell_json::{Field, ShellJson};
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
 use recipe_runtime::operation_record::{self, Layout, Members, ObjectFields};
 use ring::digest::{digest, SHA256};
@@ -1195,7 +1194,7 @@ fn print_json(value: &Record) {
     gate_cli::write_out(&format!("{}\n", pretty(value)));
 }
 
-pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
     let values: Values = match gate_cli::parse_args(&spec(), args) {
         Ok(v) => v,
         Err(status) => return status,
@@ -1209,7 +1208,7 @@ pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
     }
 }
 
-fn run_inner(script: Option<&PyStr>, values: &Values) -> Result<i32, Fail> {
+fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, Fail> {
     let not_ported = |what: &str| {
         Err(Fail(2, format!("[judge] {what} 는 Rust 로 이식되지 않았다 — judge_version_delta.sh 를 사용한다")))
     };

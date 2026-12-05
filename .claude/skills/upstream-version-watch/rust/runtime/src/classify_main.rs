@@ -10,11 +10,14 @@
 //! The default registry path is the source's `os.path.join(os.path.dirname(__file__), "..", "failure_patterns.yaml")` computed from this process's
 //! `argv[0]` (the script path the legacy entry hands over), so the `scripts/..` segment stays literal.
 
+use crate::os_text;
+use crate::wire_text;
+
 use crate::classify_source::{evidence_lines, load_registry, SourceFailure};
 use crate::http_direct::ErrorValue;
 use crate::classify_traceback::{block_report, report, Site};
 use crate::host::Sink;
-use crate::main_cmd::{argument_error, basename, intern, split_usage};
+use crate::main_cmd::{argument_error, intern, split_usage};
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::runtime_patch::StdioProfile;
 use crate::shell_json::strip;
@@ -22,10 +25,10 @@ use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use agent_runtime_support::json;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use fancy_regex::Regex;
-use crate::gate_cli::parse;
+use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStringExt;
@@ -37,7 +40,7 @@ const UNKNOWN_NOTE: &str =
 /// What a run is on.
 pub struct ClassifyWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: &'a [std::ffi::OsString],
     pub columns: Option<&'a str>,
     pub profile: StdioProfile,
     /// All bytes of standard input (read only when `--log` is absent or empty).
@@ -47,7 +50,7 @@ pub struct ClassifyWorld<'a> {
 pub enum Stop {
     Exit(i32),
     /// A report already in its final text (an uncaught exception's traceback, a failed argparse write).
-    Rendered(PyStr),
+    Rendered(WireText),
     Refused(Refusal),
 }
 
@@ -62,26 +65,13 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> Stop {
 
 /// The path the traceback frames name for the script: `argv[0]` when it ends in the script's name (made absolute against the working directory when
 /// relative, without normalising), else the canonical name.
-pub fn script_file(argv0: Option<&PyStr>) -> PyStr {
-    let Some(path) = argv0.filter(|path| basename(path) == PROGRAM) else {
-        return PyStr::new(PROGRAM);
-    };
-    let is_relative = path.code_points().first() != Some(&u32::from('/'));
-    match std::env::current_dir() {
-        Ok(cwd) if is_relative => {
-            use std::os::unix::ffi::OsStrExt;
-            let mut absolute = PyStr::from_surrogateescape(cwd.as_os_str().as_bytes());
-            absolute.push_str("/");
-            absolute.push_py(path);
-            absolute
-        }
-        _ => path.clone(),
-    }
+pub(crate) fn script_file(argv0: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
+    crate::gate_cli::script_path(argv0, PROGRAM, true)
 }
 
 /// `os.path.join(os.path.dirname(script), "..", "failure_patterns.yaml")`.
-pub fn default_patterns_path(script: &PyStr) -> PyStr {
-    let points = script.code_points();
+pub fn default_patterns_path(script: &WireText) -> WireText {
+    let points = script.code_points().collect::<Vec<_>>();
     let slash = u32::from('/');
     let head = match points.iter().rposition(|&c| c == slash) {
         Some(at) => {
@@ -96,7 +86,7 @@ pub fn default_patterns_path(script: &PyStr) -> PyStr {
         }
         None => Vec::new(),
     };
-    let mut path = PyStr::from_code_points(head.clone());
+    let mut path = WireText::from_code_points(head.clone());
     if !head.is_empty() && head.last() != Some(&slash) {
         path.push_str("/");
     }
@@ -104,7 +94,7 @@ pub fn default_patterns_path(script: &PyStr) -> PyStr {
     path
 }
 
-fn spec(prog: &str, default_patterns: &PyStr) -> Spec {
+fn spec(prog: &str, default_patterns: &WireText) -> Spec {
     let _ = default_patterns;
     let option = |flags: &'static [&'static str], dest, kind, help| Opt {
         flags,
@@ -133,33 +123,18 @@ fn spec(prog: &str, default_patterns: &PyStr) -> Spec {
 }
 
 struct Arguments {
-    log: Option<PyStr>,
-    patterns: PyStr,
+    log: Option<WireText>,
+    patterns: WireText,
 }
 
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    let points = help.code_points();
-    let quadruple: Vec<u32> = "\n\n\n\n".chars().map(u32::from).collect();
-    match points
-        .windows(4)
-        .position(|window| window == quadruple.as_slice())
-    {
-        Some(at) => {
-            let mut fixed = points[..at + 2].to_vec();
-            fixed.extend_from_slice(&points[at + 4..]);
-            PyStr::from_code_points(fixed)
-        }
-        None => help.clone(),
-    }
-}
 
-fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &PyStr) -> Flow<Arguments> {
-    let program = world
-        .argv
-        .first()
-        .map_or_else(|| PROGRAM.to_string(), basename);
+fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &WireText) -> Flow<Arguments> {
+    let program = world.argv.first().map_or_else(
+        || PROGRAM.to_string(),
+        |path| crate::gate_cli::program_name(path),
+    );
     let spec = spec(&program, default_patterns);
-    let usage = PyStr::new(&format_usage(&spec, terminal_width(world.columns)));
+    let usage = wire_text(&format_usage(&spec, terminal_width(world.columns)));
     let values: BTreeMap<&'static str, Value>;
     let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[1..], world.columns) {
         Outcome::Values(found) => {
@@ -178,15 +153,15 @@ fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &PyStr) -> F
             stdout,
             stderr,
         } => {
-            let stdout = PyStr::new(&stdout);
-            let stderr = PyStr::from(stderr);
+            let stdout = WireText::from(crate::gate_cli::compact_help(&stdout));
+            let stderr = WireText::from(stderr);
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
         }
     };
     let mut message = None;
     if !stdout.is_empty() {
-        world.host.parser_help(&without_extra_blank_line(&stdout));
+        world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() || !rest.is_empty() {
         world.host.parser_error(&head, &rest);
@@ -199,13 +174,13 @@ fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &PyStr) -> F
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Rendered(PyStr::from(failure.raised.report())));
+        return Err(Stop::Rendered(WireText::from(failure.raised.report())));
     }
     Err(Stop::Exit(status))
 }
 
 /// Universal newlines: `\r\n` and `\r` become `\n`.
-fn universal_newlines(points: &[u32]) -> PyStr {
+fn universal_newlines(points: &[u32]) -> WireText {
     let mut out = Vec::with_capacity(points.len());
     let mut index = 0;
     while index < points.len() {
@@ -219,23 +194,23 @@ fn universal_newlines(points: &[u32]) -> PyStr {
         }
         index += 1;
     }
-    PyStr::from_code_points(out)
+    WireText::from_code_points(out)
 }
 
-fn path_bytes(name: &PyStr) -> Flow<std::path::PathBuf> {
-    let bytes = name.to_surrogateescape_bytes().map_err(|_| {
+fn path_bytes(name: &WireText) -> Flow<std::path::PathBuf> {
+    let bytes = name.to_os_bytes().map_err(|_| {
         refusal(
             "path_encoding",
             "the path cannot be encoded for the file system",
         )
     })?;
     Ok(std::path::PathBuf::from(std::ffi::OsString::from_vec(
-        bytes,
+        bytes.into_owned(),
     )))
 }
 
 /// `open(a.log, encoding="utf-8", errors="replace").read()`.
-fn read_log(name: &PyStr, script_path: &PyStr) -> Flow<PyStr> {
+fn read_log(name: &WireText, script_path: &WireText) -> Flow<WireText> {
     let path = path_bytes(name)?;
     let failed = |error: &std::io::Error| match os_error_with_filename(error, name) {
         Some(exception) => Stop::Rendered(report(&exception, Site::OpenLog, script_path)),
@@ -262,7 +237,7 @@ fn read_log(name: &PyStr, script_path: &PyStr) -> Flow<PyStr> {
 }
 
 /// `sys.stdin.read()`.
-fn read_stdin(world: &ClassifyWorld<'_>) -> Flow<PyStr> {
+fn read_stdin(world: &ClassifyWorld<'_>) -> Flow<WireText> {
     let bytes = (world.read_stdin)().map_err(|error| refusal("stdin_read", error.to_string()))?;
     if world.profile == StdioProfile::AsciiStrict && bytes.iter().any(|&b| b > 127) {
         return Err(refusal(
@@ -270,18 +245,18 @@ fn read_stdin(world: &ClassifyWorld<'_>) -> Flow<PyStr> {
             "a non-ASCII byte on standard input under PYTHONIOENCODING=ascii:strict raises a UnicodeDecodeError whose traceback was not captured",
         ));
     }
-    let text = PyStr::from_surrogateescape(&bytes);
-    Ok(universal_newlines(text.code_points()))
+    let text = os_text(&bytes);
+    Ok(universal_newlines(&text.code_points().collect::<Vec<_>>()))
 }
 
-fn refused_by_source(failure: SourceFailure, site: Site, script_path: &PyStr) -> Stop {
+fn refused_by_source(failure: SourceFailure, site: Site, script_path: &WireText) -> Stop {
     match failure {
         SourceFailure::Raised(error) => {
             // only OSError sites of the registry open and the escape decode have captured or derived frames
             let known = matches!(error.class, "FileNotFoundError" | "IsADirectoryError" | "PermissionError" | "NotADirectoryError" | "OSError")
                 && site == Site::OpenPatterns
                 || error.class == "UnicodeDecodeError" && site == Site::EscapeDecode && error.attributes.iter().any(|(n, v)| {
-                    *n == "encoding" && matches!(v, crate::http_direct::ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(s)) if s.equals("unicodeescape"))
+                    *n == "encoding" && matches!(v, crate::http_direct::ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(s)) if s.as_str() == Some("unicodeescape"))
                 });
             if known {
                 Stop::Rendered(report(&error, site, script_path))
@@ -291,7 +266,7 @@ fn refused_by_source(failure: SourceFailure, site: Site, script_path: &PyStr) ->
                     format!(
                         "{}: {} raised while reading the registry; its traceback site was not captured",
                         error.class,
-                        error.message.to_utf8().unwrap_or_default()
+                        error.message.as_str().map(str::to_owned).unwrap_or_default()
                     ),
                 )
             }
@@ -310,9 +285,9 @@ fn is_line_break(ch: char) -> bool {
 /// `print(text)` of the report, with the text layer's encoding profile.
 fn print_report(
     world: &mut ClassifyWorld<'_>,
-    text: &PyStr,
+    text: &WireText,
     site: Site,
-    script_path: &PyStr,
+    script_path: &WireText,
 ) -> Flow<()> {
     if world.profile == StdioProfile::AsciiStrict {
         if let Some(block) = ascii_encode_error(text) {
@@ -322,26 +297,27 @@ fn print_report(
     let written: Done<()> = world
         .host
         .out(text)
-        .and_then(|()| world.host.out(&PyStr::new("\n")));
+        .and_then(|()| world.host.out(&wire_text("\n")));
     written.map_err(|failure| {
         Stop::Rendered(block_report(
-            &PyStr::from(failure.raised.report()),
+            &WireText::from(failure.raised.report()),
             site,
             script_path,
         ))
     })
 }
 
-fn object_text<const N: usize>(fields: [(&str, &str); N]) -> PyStr {
+fn object_text<const N: usize>(fields: [(&str, &str); N]) -> WireText {
     let fields: Map<_, _> = fields
         .into_iter()
         .map(|(key, value)| (key.to_owned(), JsonValue::String(value.to_owned())))
         .collect();
-    PyStr::new(&json::pretty(&JsonValue::Object(fields)))
+    wire_text(&json::pretty(&JsonValue::Object(fields)))
 }
 
 pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
-    let script_path = script_file(world.argv.first());
+    let script_path =
+        crate::gate_cli::option_text(&script_file(world.argv.first().map(|arg| arg.as_os_str())));
     let default_patterns = default_patterns_path(&script_path);
     let arguments = parse_arguments(world, &default_patterns)?;
     let text = match arguments.log.as_ref().filter(|log| !log.is_empty()) {
@@ -365,7 +341,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
             ),
         ));
     }
-    let subject = text.to_utf8().ok_or_else(|| {
+    let subject = text.as_str().map(str::to_owned).ok_or_else(|| {
         refusal(
             "surrogate_text",
             "a lone surrogate in the text cannot be searched",
@@ -374,7 +350,8 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
     for record in &loaded.patterns {
         let pattern = record
             .signature
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .ok_or_else(|| refusal("surrogate_signature", "a signature holds a lone surrogate"))?;
         let compiled = Regex::new(&pattern)
             .map_err(|error| refusal("signature_compile", format!("{pattern:?}: {error}")))?;
@@ -395,7 +372,11 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
                 format!(
                     "{}: {}",
                     error.class,
-                    error.message.to_utf8().unwrap_or_default()
+                    error
+                        .message
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_default()
                 ),
             ),
         })?;

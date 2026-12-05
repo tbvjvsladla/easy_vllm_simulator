@@ -9,9 +9,12 @@
 //! The public function takes typed Python values because the original is called with whatever the caller passes: the iteration of `reqs` and the
 //! membership and `split` calls on its elements fail with the exceptions CPython raises for that type, at the element where they happen.
 
+use crate::WireText;
+use agent_runtime_support::text::is_space_point as is_python_space;
+use crate::wire_text;
+
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
 use crate::tagged::{Argument, SpecialKind};
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
@@ -38,7 +41,7 @@ pub const IDENTITY_FAILURE: &str = "vLLM METADATA Name/Version missing, malforme
 
 /// The two lists `parse_requires` returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Parsed<Text = PyStr> {
+pub struct Parsed<Text = WireText> {
     /// `sorted(set(out))`: the requirement lines.
     pub lines: Vec<Text>,
     /// `sorted(set(applied))`: the ceilings that were appended, as `name + ceiling`.
@@ -51,14 +54,8 @@ pub(crate) struct Metadata {
 }
 
 impl Metadata {
-    pub(crate) fn into_pair(self) -> (Vec<PyStr>, PyStr) {
-        (
-            self.requirements
-                .into_iter()
-                .map(|line| PyStr::new(&line))
-                .collect(),
-            PyStr::new(&self.version),
-        )
+    pub(crate) fn into_pair(self) -> (Vec<String>, String) {
+        (self.requirements, self.version)
     }
 }
 
@@ -162,11 +159,11 @@ pub(crate) fn mentions_transformers(requirements: &[String]) -> bool {
 
 /// Filter a DTO string that contains a lone surrogate.
 fn filter_code_points(
-    requirement: &PyStr,
+    requirement: &WireText,
     exempt_transformers: bool,
     applied: &mut Vec<String>,
-) -> Option<PyStr> {
-    let points = requirement.code_points();
+) -> Option<WireText> {
+    let points = requirement.code_points().collect::<Vec<_>>();
     let semicolon = points.iter().position(|&code| code == point(';'));
     if let Some(at) = semicolon {
         if contains_sequence(&points[at + 1..], "extra") {
@@ -174,15 +171,17 @@ fn filter_code_points(
         }
     }
     let kept = &points[..semicolon.unwrap_or(points.len())];
-    let base = PyStr::from_code_points(kept.to_vec()).strip();
-    let base_points = base.code_points();
+    let base = crate::trim_wire(&WireText::from_code_points(kept.to_vec()));
+    let base_points = base.code_points().collect::<Vec<_>>();
     let name_end = base_points
         .iter()
         .position(|&code| NAME_END.chars().any(|ch| point(ch) == code))
         .unwrap_or(base_points.len());
-    let name = PyStr::from_code_points(base_points[..name_end].to_vec()).strip();
+    let name = crate::trim_wire(&WireText::from_code_points(
+        base_points[..name_end].to_vec(),
+    ));
     // A name with a lone surrogate can neither match a base package nor receive a ceiling.
-    let policy = match name.to_utf8() {
+    let policy = match name.as_str().map(str::to_owned) {
         Some(name) => requirement_policy(&name.to_lowercase(), exempt_transformers),
         None => RequirementPolicy::Keep,
     };
@@ -204,36 +203,37 @@ fn filter_code_points(
     }
 }
 
-fn sorted_unique(mut items: Vec<PyStr>) -> Vec<PyStr> {
+fn sorted_unique(mut items: Vec<WireText>) -> Vec<WireText> {
     items.sort_by(|left, right| left.code_points().cmp(right.code_points()));
     items.dedup();
     items
 }
 
 /// `parse_requires` over already-text requirements; `exempt_transformers` is `name == "transformers" and version == "0.32.0"`'s second half.
-pub fn parse_requirement_texts(requirements: &[PyStr], exempt_transformers: bool) -> Parsed {
+pub fn parse_requirement_texts(requirements: &[WireText], exempt_transformers: bool) -> Parsed {
     let mut applied = Vec::new();
     let lines = requirements
         .iter()
-        .filter_map(|requirement| match requirement.to_utf8() {
-            Some(text) => {
-                filter_utf8(&text, exempt_transformers, &mut applied).map(|line| PyStr::new(&line))
-            }
-            None => filter_code_points(requirement, exempt_transformers, &mut applied),
-        })
+        .filter_map(
+            |requirement| match requirement.as_str().map(str::to_owned) {
+                Some(text) => filter_utf8(&text, exempt_transformers, &mut applied)
+                    .map(|line| wire_text(&line)),
+                None => filter_code_points(requirement, exempt_transformers, &mut applied),
+            },
+        )
         .collect();
     Parsed {
         lines: sorted_unique(lines),
         applied: sorted_utf8(applied)
             .into_iter()
-            .map(|note| PyStr::new(&note))
+            .map(|note| wire_text(&note))
             .collect(),
     }
 }
 
 /// `version == "0.32.0"` for any Python value.
 pub fn is_exempt_version(version: &Argument) -> bool {
-    matches!(version.peel(), Argument::Str(text) if text.equals(EXEMPT_VERSION))
+    matches!(version.peel(), Argument::Str(text) if text.as_str() == Some(EXEMPT_VERSION))
 }
 
 /// The elements `for r in reqs` yields. A `str` yields its characters, a `dict` its keys, a `set` its members in the order the caller observed,
@@ -247,8 +247,7 @@ fn elements(reqs: &Argument) -> Result<Vec<Argument>, Box<PyException>> {
             .collect()),
         Argument::Str(text) => Ok(text
             .code_points()
-            .iter()
-            .map(|&code| Argument::Str(PyStr::from_code_points(vec![code])))
+            .map(|code| Argument::Str(WireText::from_code_points(vec![code])))
             .collect()),
         Argument::Bytes(bytes) => Ok(bytes.iter().map(|&byte| Argument::int(byte)).collect()),
         Argument::Special(opaque) => match &opaque.typed {
@@ -260,7 +259,7 @@ fn elements(reqs: &Argument) -> Result<Vec<Argument>, Box<PyException>> {
 }
 
 /// The text of one element, or the exception `";" in r` / `r.split(";")` raise for it.
-fn element_text(element: &Argument) -> Result<PyStr, Box<PyException>> {
+fn element_text(element: &Argument) -> Result<WireText, Box<PyException>> {
     match element.peel() {
         Argument::Str(text) => Ok(text.clone()),
         Argument::Bytes(_) => Err(Box::new(builtin(
@@ -288,15 +287,13 @@ pub fn parse_requires(reqs: &Argument, version: &Argument) -> Result<Parsed, Box
 }
 
 /// `re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.!+_-]*", text)`.
-fn is_version_text(text: &PyStr) -> bool {
-    let points = text.code_points();
-    let ascii_alnum = |code: u32| char::from_u32(code).is_some_and(|ch| ch.is_ascii_alphanumeric());
-    match points.split_first() {
+fn is_version_text(text: &str) -> bool {
+    match text.as_bytes().split_first() {
         Some((&first, rest)) => {
-            ascii_alnum(first)
-                && rest.iter().all(|&code| {
-                    ascii_alnum(code) || char::from_u32(code).is_some_and(|ch| ".!+_-".contains(ch))
-                })
+            first.is_ascii_alphanumeric()
+                && rest
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b".!+_-".contains(byte))
         }
         None => false,
     }
@@ -304,41 +301,18 @@ fn is_version_text(text: &PyStr) -> bool {
 
 /// The distribution identity of `_metadata_fields`: exactly one `Name` that is `vllm` after `strip().lower()`, exactly one `Version` of the ASCII
 /// grammar after `strip()`; the `Requires-Dist` values are returned in header order. Never inferred from a file or URL name.
-pub fn metadata_fields(
-    names: &[PyStr],
-    versions: &[PyStr],
-    requires: Vec<PyStr>,
-) -> Result<(Vec<PyStr>, PyStr), Box<PyException>> {
-    distribution_version(names, versions).map(|version| (requires, PyStr::new(&version)))
-}
-
 pub(crate) fn read_metadata_fields(
-    names: &[PyStr],
-    versions: &[PyStr],
-    requirements: Vec<PyStr>,
+    names: &[String],
+    versions: &[String],
+    requirements: Vec<String>,
 ) -> Result<Metadata, Box<PyException>> {
-    let version = distribution_version(names, versions)?;
-    // Wheel and installed header values are sliced from strictly decoded UTF-8 text.
-    let requirements = requirements
-        .into_iter()
-        .map(|line| line.to_utf8().expect("headers preserve UTF-8"))
-        .collect();
-    Ok(Metadata {
-        requirements,
-        version,
-    })
-}
-
-fn distribution_version(names: &[PyStr], versions: &[PyStr]) -> Result<String, Box<PyException>> {
     if let ([name], [version]) = (names, versions) {
-        let version = version.strip();
-        if name
-            .strip()
-            .to_utf8()
-            .is_some_and(|name| name.to_lowercase() == "vllm")
-            && is_version_text(&version)
-        {
-            return Ok(version.to_utf8().expect("validated ASCII version"));
+        let version = trim(version);
+        if trim(name).to_lowercase() == "vllm" && is_version_text(version) {
+            return Ok(Metadata {
+                requirements,
+                version: version.to_owned(),
+            });
         }
     }
     Err(Box::new(builtin("RuntimeError", IDENTITY_FAILURE)))
@@ -348,12 +322,15 @@ fn distribution_version(names: &[PyStr], versions: &[PyStr]) -> Result<String, B
 mod tests {
     use super::*;
 
-    fn texts(items: &[&str]) -> Vec<PyStr> {
-        items.iter().map(|item| PyStr::new(item)).collect()
+    fn texts(items: &[&str]) -> Vec<WireText> {
+        items.iter().map(|item| wire_text(item)).collect()
     }
 
-    fn shown(items: &[PyStr]) -> Vec<String> {
-        items.iter().map(|item| item.to_utf8().unwrap()).collect()
+    fn shown(items: &[WireText]) -> Vec<String> {
+        items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned).unwrap())
+            .collect()
     }
 
     fn parse(items: &[&str], exempt: bool) -> (Vec<String>, Vec<String>) {
@@ -441,25 +418,28 @@ mod tests {
     fn typed_arguments_fail_as_the_interpreter_does_at_the_element_that_fails() {
         let none = parse_requires(&Argument::None, &Argument::None).unwrap_err();
         assert_eq!(
-            none.message.to_utf8().unwrap(),
+            none.message.as_str().map(str::to_owned).unwrap(),
             "'NoneType' object is not iterable"
         );
         let integer_element = Argument::List(vec![Argument::str("a"), Argument::int(3)]);
         let error = parse_requires(&integer_element, &Argument::None).unwrap_err();
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.as_str().map(str::to_owned).unwrap(),
             "argument of type 'int' is not iterable"
         );
         let bytes_element = Argument::List(vec![Argument::Bytes(b"a".to_vec())]);
         let error = parse_requires(&bytes_element, &Argument::None).unwrap_err();
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.as_str().map(str::to_owned).unwrap(),
             "a bytes-like object is required, not 'str'"
         );
         let list_element = Argument::List(vec![Argument::List(Vec::new())]);
         let error = parse_requires(&list_element, &Argument::None).unwrap_err();
         assert_eq!(
-            (error.class, error.message.to_utf8().unwrap().as_str()),
+            (
+                error.class,
+                error.message.as_str().map(str::to_owned).unwrap().as_str()
+            ),
             ("AttributeError", "'list' object has no attribute 'split'")
         );
         // a string iterates its characters; a dict its keys; `bytes` its integers
@@ -467,7 +447,7 @@ mod tests {
         assert_eq!(shown(&parsed.lines), ["a", "b"]);
         let error = parse_requires(&Argument::Bytes(b"x".to_vec()), &Argument::None).unwrap_err();
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.as_str().map(str::to_owned).unwrap(),
             "argument of type 'int' is not iterable"
         );
         assert!(parse_requires(&Argument::Bytes(Vec::new()), &Argument::None)
@@ -478,14 +458,16 @@ mod tests {
 
     #[test]
     fn identity_needs_one_name_one_ascii_version_and_keeps_the_header_order() {
-        let ok = metadata_fields(
-            &texts(&[" VLLM "]),
-            &texts(&[" 0.32.0+cu130 "]),
-            texts(&["b", "a"]),
+        let strings = |items: &[&str]| items.iter().copied().map(str::to_owned).collect::<Vec<_>>();
+        let ok = read_metadata_fields(
+            &strings(&[" VLLM "]),
+            &strings(&[" 0.32.0+cu130 "]),
+            strings(&["b", "a"]),
         )
-        .unwrap();
+        .unwrap()
+        .into_pair();
         assert_eq!(
-            (shown(&ok.0), ok.1.to_utf8().unwrap()),
+            ok,
             (
                 vec!["b".to_string(), "a".to_string()],
                 "0.32.0+cu130".to_string()
@@ -501,8 +483,13 @@ mod tests {
             (vec!["vllm"], vec!["+1"]),
             (vec!["vllm"], vec![""]),
         ] {
-            let error = metadata_fields(&texts(&names), &texts(&versions), Vec::new()).unwrap_err();
-            assert_eq!(error.message.to_utf8().unwrap(), IDENTITY_FAILURE);
+            let error = read_metadata_fields(&strings(&names), &strings(&versions), Vec::new())
+                .err()
+                .expect("invalid metadata identity");
+            assert_eq!(
+                error.message.as_str().map(str::to_owned).unwrap(),
+                IDENTITY_FAILURE
+            );
         }
     }
 }

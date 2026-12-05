@@ -7,11 +7,10 @@
 //! three SSL attributes of a certificate failure), `out_of_scope` (a named boundary) or `transport_failure` (a socket or TLS failure whose
 //! Python spelling was not captured).
 
+use recipe_runtime::error::Error as OperationError;
 use super::{fetch_https_text_with, FetchEnvironment, SCOPE};
 use crate::http_direct::jsonl::{answer_request, Service};
 use crate::http_direct::{Dial, UreqDialer};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 
 /// The one operation of this service.
@@ -24,20 +23,22 @@ const SERVICE: Service = Service {
 };
 
 /// Answers one request line with the environment and dialer given.
-pub fn answer_with(line: &PyStr, environment: &FetchEnvironment, dialer: &dyn Dial) -> Record {
+pub fn answer_with(line: &[u8], environment: &FetchEnvironment, dialer: &dyn Dial) -> Record {
     answer_request(line, &SERVICE, &|url| {
         fetch_https_text_with(url, environment, dialer)
     })
 }
 
 /// Answers one request line in this process's environment over real connections.
-pub fn answer(line: &PyStr) -> Record {
+pub fn answer(line: &[u8]) -> Record {
     answer_with(line, &FetchEnvironment::from_process(), &UreqDialer::new())
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
     let environment = FetchEnvironment::from_process();
     let dialer = UreqDialer::new();
-    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, &environment, &dialer))
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| {
+        answer_with(line, &environment, &dialer)
+    })
 }

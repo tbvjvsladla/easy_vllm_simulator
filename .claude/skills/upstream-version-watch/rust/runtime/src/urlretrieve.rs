@@ -8,6 +8,8 @@
 //! through the shared file handler, whose bytes are written to the destination whole. Out of scope as in `fetch_json`: `ftp:`/`data:`, a `file:` URL
 //! with a host, other proxy forms.
 
+use crate::wire_text;
+
 use crate::fetch_https::{exchange_with, FetchEnvironment};
 use crate::http_direct::failure::{ErrorValue, ScopeRefusal};
 use crate::http_direct::opener::{open_response, PlainHttp};
@@ -18,7 +20,7 @@ use crate::http_direct::{Dial, PyException};
 use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filename};
 use crate::wheel_fetch::{open_url_text, FetchError, Origin};
 use agent_runtime_support::decimal::int_from_points;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use crate::tagged::Argument;
 use num_bigint::BigInt;
 use std::io::Write;
@@ -42,7 +44,7 @@ fn refusal(boundary: &'static str, detail: &str) -> FetchError {
 }
 
 /// `_splittype(url)`: a regular expression matched against the URL, so only text is accepted.
-fn url_text(url: &Argument) -> Result<&PyStr, FetchError> {
+fn url_text(url: &Argument) -> Result<&WireText, FetchError> {
     match url.peel() {
         Argument::Str(text) => Ok(text),
         Argument::Bytes(_) => Err(raised(builtin(
@@ -61,7 +63,7 @@ fn url_text(url: &Argument) -> Result<&PyStr, FetchError> {
 
 fn create_destination(destination: &Path) -> Result<std::fs::File, FetchError> {
     std::fs::File::create(destination).map_err(|error| {
-        let shown = PyStr::new(&destination.to_string_lossy());
+        let shown = wire_text(&destination.to_string_lossy());
         match os_error_with_filename(&error, &shown) {
             Some(error) => raised(error),
             None => refusal("destination", &error.to_string()),
@@ -87,7 +89,7 @@ fn content_too_short(
     PyException {
         class: "ContentTooShortError",
         module: "urllib.error",
-        message: PyStr::new(&format!("<urlopen error {reason}>")),
+        message: wire_text(&format!("<urlopen error {reason}>")),
         args: vec![ErrorValue::text(&reason)],
         attributes: vec![
             ("errno", ErrorValue::null()),
@@ -119,12 +121,13 @@ pub fn urlretrieve(
 }
 
 pub(crate) fn urlretrieve_text(
-    text: &PyStr,
+    text: &WireText,
     destination: &Path,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
 ) -> Result<(), FetchError> {
-    let Some((carried, carrier)) = SurrogateCarrier::carry(text.code_points()) else {
+    let Some((carried, carrier)) = SurrogateCarrier::carry(&text.code_points().collect::<Vec<_>>())
+    else {
         return Err(refusal(
             "url_text",
             "more lone surrogates than unused private-use characters",
@@ -293,7 +296,7 @@ mod tests {
         };
         assert_eq!(error.class, "ContentTooShortError");
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.as_str().map(str::to_owned).unwrap(),
             "<urlopen error retrieval incomplete: got only 7 out of 20 bytes>"
         );
         assert_eq!(std::fs::read(&destination).unwrap(), b"{\"x\":1}");
@@ -306,7 +309,7 @@ mod tests {
             panic!("tuple")
         };
         assert!(
-            matches!(&members[0], ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(path)) if path.to_utf8().unwrap() == destination.to_string_lossy())
+            matches!(&members[0], ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(path)) if path.as_str().map(str::to_owned).unwrap() == destination.to_string_lossy())
         );
         assert!(
             matches!(&members[1], ErrorValue::HttpMessage(items) if items == &[("Content-Length".to_string(), "20".to_string()), ("Connection".to_string(), "close".to_string())])
@@ -342,7 +345,7 @@ mod tests {
             let FetchError::Raised { error, .. } = outcome.unwrap_err() else {
                 panic!("an exception")
             };
-            assert_eq!(error.message.to_utf8().unwrap(), expected);
+            assert_eq!(error.message.as_str().map(str::to_owned).unwrap(), expected);
         }
         assert!(!destination.exists());
         std::fs::remove_dir_all(directory).unwrap();

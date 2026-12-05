@@ -5,9 +5,11 @@
 //! closed at start is `None`: a `print` to it is a no-op, and `print(..., file=sys.stderr)` without a standard error goes to standard
 //! output. The exit flush of standard output can still fail: the "Exception ignored" report and status 120.
 
+use crate::wire_text;
+
 use crate::host::{parser_write_failure, Host, Sink, YamlProfile};
 use crate::thrown::{encode_thrown, write_thrown, Done, Thrown};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory_cli::write_real_stderr;
 use recipe_runtime::memory_system::{startup_stdio, StdioAtStart};
@@ -55,9 +57,9 @@ impl LiveConsole {
     }
 
     /// The report of an exception nothing handled, on the real standard error (a failure to write it is ignored).
-    pub fn write_uncaught(&mut self, text: &PyStr) {
+    pub fn write_uncaught(&mut self, text: &WireText) {
         if self.start.stderr_open {
-            let _ = write_real_stderr(&crate::protocol_record::text(text));
+            let _ = write_real_stderr(&text.clone());
         }
     }
 
@@ -70,19 +72,19 @@ impl LiveConsole {
             Ok(()) => status,
             Err(error) => {
                 if self.start.stderr_open {
-                    let mut report = PyStr::new(
+                    let mut report = wire_text(
                         "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n",
                     );
-                    report.push_py(&os_failure(&error).line().into());
+                    report.push_text(&os_failure(&error).line());
                     report.push_str("\n");
-                    let _ = write_real_stderr(&crate::protocol_record::text(&report));
+                    let _ = write_real_stderr(&report.clone());
                 }
                 120
             }
         }
     }
 
-    fn parser_stdout(&mut self, text: &PyStr) {
+    fn parser_stdout(&mut self, text: &WireText) {
         let outcome = self.out(text);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);
@@ -91,12 +93,12 @@ impl LiveConsole {
 }
 
 impl Sink for LiveConsole {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
+    fn out(&mut self, text: &WireText) -> Done<()> {
         if !self.start.stdout_open {
             return Ok(());
         }
         let bytes = text
-            .to_surrogateescape_bytes()
+            .to_os_bytes()
             .map_err(|failure| encode_thrown(text, &failure))?;
         match (self.stdout.as_mut(), self.open_error.as_ref()) {
             (Some(stdout), _) => stdout.write(&bytes).map_err(|error| write_thrown(&error)),
@@ -105,27 +107,26 @@ impl Sink for LiveConsole {
         }
     }
 
-    fn err(&mut self, text: &PyStr) -> Done<()> {
+    fn err(&mut self, text: &WireText) -> Done<()> {
         if self.start.stderr_open {
-            write_real_stderr(&crate::protocol_record::text(text))
-                .map_err(|failure| Thrown::plain(Raised::from(failure)))
+            write_real_stderr(&text.clone()).map_err(|failure| Thrown::plain(Raised::from(failure)))
         } else {
             self.out(text)
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &WireText) {
         if self.start.stdout_open {
             self.parser_stdout(help);
         } else if self.start.stderr_open {
-            let _ = write_real_stderr(&crate::protocol_record::text(help));
+            let _ = write_real_stderr(&help.clone());
         }
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &WireText, message: &WireText) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
-                let _ = write_real_stderr(&crate::protocol_record::text(text));
+                let _ = write_real_stderr(&text.clone());
             }
         } else if self.start.stdout_open && !usage.is_empty() {
             self.parser_stdout(usage);

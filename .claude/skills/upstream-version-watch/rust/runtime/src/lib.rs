@@ -1,6 +1,37 @@
 //! Native upstream resolution, rendering, and verification commands.
-//! The shared runtime supplies ordered JSON records, YAML, code-point text and diagnostics.
+//! The shared runtime supplies ordered JSON records, YAML and diagnostics.
 //! The typed call protocol keeps its tuple, byte and key distinctions at the service boundary.
+
+use agent_runtime_support::json::wire::Text;
+
+/// Owned text for protocol fields that can also carry escaped OS bytes or lone surrogates.
+pub type WireText = Text<'static>;
+
+pub fn wire_text(text: &str) -> WireText {
+    WireText::from(text.to_owned())
+}
+
+pub fn os_text(bytes: &[u8]) -> WireText {
+    Text::from_os_bytes(bytes).into_owned()
+}
+
+fn trim_wire(text: &WireText) -> WireText {
+    use agent_runtime_support::text::{is_space, is_space_point};
+
+    if let Some(text) = text.as_str() {
+        return wire_text(text.trim_matches(is_space));
+    }
+    let points: Vec<_> = text.code_points().collect();
+    let start = points
+        .iter()
+        .position(|&point| !is_space_point(point))
+        .unwrap_or(points.len());
+    let end = points
+        .iter()
+        .rposition(|&point| !is_space_point(point))
+        .map_or(start, |index| index + 1);
+    Text::from_code_points(points[start..end].to_vec())
+}
 
 pub mod api;
 pub mod branch_sync_selftest;

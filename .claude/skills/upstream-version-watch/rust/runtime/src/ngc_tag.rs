@@ -18,15 +18,18 @@
 //! Limits named here (not Python's): the number of months a `range` may yield is capped at [`MONTHS_LIMIT`] (the original would run until memory
 //! ends); suggestions Python may print under an `AttributeError` in a traceback are not reproduced.
 
+use crate::WireText;
+use agent_runtime_support::decimal::{int_from_points, NumberError};
+use crate::tagged::{equal, same_or_equal};
+use recipe_runtime::operation_record::truthy;
+use crate::wire_text;
+
 use crate::dto_decode::bind_required;
 use crate::ngc_inspect::{decode_stream, Docker};
 use crate::torch_pin::Returned;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::{self, Record};
-use recipe_runtime::operation_record::truthy;
-use agent_runtime_support::decimal::{int_from_points, NumberError};
-use crate::tagged::{equal, same_or_equal};
-use agent_runtime_support::text::{is_decimal_point, is_space_point, CodePointString as PyStr};
+use agent_runtime_support::text::{is_decimal_point, is_space_point};
 use crate::tagged::{ArgumentMap, Argument, SpecialKind};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -71,7 +74,7 @@ pub enum Where {
 pub struct Row {
     pub class: &'static str,
     pub module: &'static str,
-    pub message: PyStr,
+    pub message: WireText,
     pub args: Vec<Argument>,
     pub attributes: Vec<(&'static str, Argument)>,
     pub at: Where,
@@ -88,7 +91,7 @@ pub enum Raised {
 
 impl Raised {
     pub fn builtin(class: &'static str, message: &str, at: Where) -> Raised {
-        let message = PyStr::new(message);
+        let message = wire_text(message);
         Raised::Exception(Box::new(Row {
             class,
             module: "builtins",
@@ -111,10 +114,10 @@ impl Raised {
         error
     }
 
-    fn from_failure(failure: agent_runtime_support::text::Failure) -> Raised {
-        let message = failure.message;
+    fn from_failure(failure: recipe_runtime::error::Error) -> Raised {
+        let message = failure.wire_message();
         Raised::Exception(Box::new(Row {
-            class: failure.class,
+            class: failure.class(),
             module: "builtins",
             args: vec![Argument::Str(message.clone())],
             message,
@@ -149,8 +152,8 @@ fn conversion_error(error: NumberError, at: Where) -> Raised {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 
 /// The integers of the leading release of `text` (`None`: the pattern does not match).
-pub fn release_of_text(text: &PyStr) -> Call<Option<Vec<BigInt>>> {
-    let points = text.code_points();
+pub fn release_of_text(text: &WireText) -> Call<Option<Vec<BigInt>>> {
+    let points = text.code_points().collect::<Vec<_>>();
     let mut at = 0;
     while at < points.len() && is_space_point(points[at]) {
         at += 1;
@@ -203,9 +206,9 @@ pub fn release_text(release: &[BigInt]) -> String {
 }
 
 /// `norm(v)` of a text the caller holds (`v` is a `str` here).
-pub fn norm_text(text: &PyStr) -> Call<PyStr> {
+pub fn norm_text(text: &WireText) -> Call<WireText> {
     Ok(match release_of_text(text)? {
-        Some(release) => PyStr::new(&release_text(&release)),
+        Some(release) => wire_text(&release_text(&release)),
         None => text.clone(),
     })
 }
@@ -275,7 +278,7 @@ pub fn norm(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
 
 fn length_of(value: &Argument) -> Call<usize> {
     match value.peel() {
-        Argument::Str(text) => Ok(text.len()),
+        Argument::Str(text) => Ok(text.code_points().count()),
         Argument::Bytes(bytes) => Ok(bytes.len()),
         Argument::List(items) | Argument::Tuple(items) => Ok(items.len()),
         Argument::Dict(map) => Ok(map.len()),
@@ -298,8 +301,8 @@ fn no_len(value: &Argument) -> Raised {
 /// `value[:count]`.
 fn leading(value: &Argument, count: usize) -> Call<Argument> {
     Ok(match value.peel() {
-        Argument::Str(text) => Argument::Str(PyStr::from_code_points(
-            text.code_points()[..count].to_vec(),
+        Argument::Str(text) => Argument::Str(WireText::from_code_points(
+            text.code_points().collect::<Vec<_>>()[..count].to_vec(),
         )),
         Argument::Bytes(bytes) => Argument::Bytes(bytes[..count].to_vec()),
         Argument::List(items) => Argument::List(items[..count].to_vec()),
@@ -364,7 +367,7 @@ fn two_digits(number: &BigInt) -> Call<String> {
     ))
 }
 
-fn start_text(start: &Argument) -> Call<&PyStr> {
+fn start_text(start: &Argument) -> Call<&WireText> {
     match start.peel() {
         Argument::Str(text) => Ok(text),
         Argument::Bytes(_) => Err(Raised::builtin(
@@ -377,12 +380,14 @@ fn start_text(start: &Argument) -> Call<&PyStr> {
 }
 
 /// `yy, mm = (int(x) for x in start.split("."))`.
-fn year_and_month(start: &PyStr) -> Call<(BigInt, BigInt)> {
-    let parts = start.code_points().split(|&point| point == u32::from('.'));
+fn year_and_month(start: &WireText) -> Call<(BigInt, BigInt)> {
+    let points: Vec<_> = start.code_points().collect();
+    let parts = points.split(|&point| point == u32::from('.'));
     let mut numbers = Vec::with_capacity(2);
     for (at, part) in parts.enumerate() {
-        let part = PyStr::from_code_points(part.to_vec());
-        let number = int_from_points(part.code_points()).map_err(|error| conversion_error(error, Where::GenInt))?;
+        let part = WireText::from_code_points(part.to_vec());
+        let number = int_from_points(&part.code_points().collect::<Vec<_>>())
+            .map_err(|error| conversion_error(error, Where::GenInt))?;
         if at == 2 {
             return Err(Raised::builtin(
                 "ValueError",
@@ -440,7 +445,7 @@ fn candidates_of(start: &Argument, months: &Argument) -> Call<Vec<String>> {
 }
 
 pub struct CandidateRequest<'a> {
-    pub start: &'a PyStr,
+    pub start: &'a WireText,
     pub months: &'a BigInt,
 }
 
@@ -484,44 +489,44 @@ pub(crate) fn gen_candidates_dto(args: &[Argument], kwargs: &ArgumentMap) -> Cal
 
 /// `["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"]` as the bytes the child receives (`None`: the argument
 /// cannot be encoded or holds a NUL, which `subprocess` refuses before it starts anything).
-fn docker_argv(tag: &PyStr) -> Option<Vec<Vec<u8>>> {
-    let mut reference = PyStr::new(&format!("{IMAGE}:"));
-    reference.push_py(tag);
+fn docker_argv(tag: &WireText) -> Option<Vec<Vec<u8>>> {
+    let mut reference = wire_text(&format!("{IMAGE}:"));
+    reference.push_text(tag);
     let mut argv = Vec::new();
     for word in [
-        PyStr::new("docker"),
-        PyStr::new("buildx"),
-        PyStr::new("imagetools"),
-        PyStr::new("inspect"),
+        wire_text("docker"),
+        wire_text("buildx"),
+        wire_text("imagetools"),
+        wire_text("inspect"),
         reference,
-        PyStr::new("--format"),
-        PyStr::new("{{json .Image}}"),
+        wire_text("--format"),
+        wire_text("{{json .Image}}"),
     ] {
-        let bytes = word.to_surrogateescape_bytes().ok()?;
+        let bytes = word.to_os_bytes().ok()?;
         if bytes.contains(&0) {
             return None;
         }
-        argv.push(bytes);
+        argv.push(bytes.into_owned());
     }
     Some(argv)
 }
 
 /// The environment variables of the image: everything after the successful JSON parse (unprotected in the original).
 #[derive(Default)]
-pub struct ImageEnvironment(Vec<(PyStr, PyStr)>);
+pub struct ImageEnvironment(Vec<(WireText, WireText)>);
 
 impl ImageEnvironment {
-    fn insert(&mut self, key: PyStr, value: PyStr) {
+    fn insert(&mut self, key: WireText, value: WireText) {
         match self.0.iter_mut().find(|(existing, _)| *existing == key) {
             Some((_, existing)) => *existing = value,
             None => self.0.push((key, value)),
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<&PyStr> {
+    pub fn get(&self, key: &str) -> Option<&WireText> {
         self.0
             .iter()
-            .find(|(name, _)| name.equals(key))
+            .find(|(name, _)| name.as_str() == Some(key))
             .map(|(_, value)| value)
     }
 
@@ -538,11 +543,11 @@ fn record_attribute_error(object: &Record, name: &'static str, at: Where) -> Rai
     Raised::missing_attribute(&crate::dto::json_value(object), name, at)
 }
 
-fn environment_of(image: &Record, arch: &PyStr) -> Call<ImageEnvironment> {
+fn environment_of(image: &Record, arch: &WireText) -> Call<ImageEnvironment> {
     let Record::Object(root) = image else {
         return Err(record_attribute_error(image, "get", Where::ImgGet));
     };
-    let selector = "linux/".chars().map(u32::from).chain(arch.code_points().iter().copied());
+    let selector = "linux/".chars().map(u32::from).chain(arch.code_points());
     let holder = root.iter()
         .find(|(key, _)| key.code_points().eq(selector.clone()))
         .map(|(_, value)| value)
@@ -610,8 +615,8 @@ fn equals_sign(value: &Record) -> bool {
 
 fn insert_environment(variables: &mut ImageEnvironment, mut points: impl Iterator<Item = u32> + Clone) {
     if let Some(split) = points.clone().position(|point| point == u32::from('=')) {
-        let key = PyStr::from_code_points(points.by_ref().take(split).collect());
-        variables.insert(key, PyStr::from_code_points(points.skip(1).collect()));
+        let key = WireText::from_code_points(points.by_ref().take(split).collect());
+        variables.insert(key, WireText::from_code_points(points.skip(1).collect()));
     }
 }
 
@@ -622,8 +627,8 @@ fn inspect_dto(docker: &dyn Docker, tag: &Argument, arch: &Argument) -> Call<Opt
 }
 
 pub struct InspectRequest<'a> {
-    pub tag: &'a PyStr,
-    pub arch: &'a PyStr,
+    pub tag: &'a WireText,
+    pub arch: &'a WireText,
 }
 
 pub fn inspect_env(docker: &dyn Docker, request: InspectRequest<'_>) -> Call<Option<ImageEnvironment>> {
@@ -700,7 +705,8 @@ mod tests {
         assert_eq!(row.class, "ValueError");
         assert!(row
             .message
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .unwrap()
             .starts_with("Exceeds the limit (4300 digits)"));
     }
@@ -708,7 +714,10 @@ mod tests {
     #[test]
     fn months_count_down_with_a_year_rollover_and_unvalidated_months() {
         let list = |start: &str, count: i64| {
-            gen_candidates(CandidateRequest { start: &PyStr::new(start), months: &BigInt::from(count) })
+            gen_candidates(CandidateRequest {
+                start: &wire_text(start),
+                months: &BigInt::from(count),
+            })
         };
         assert_eq!(
             list("26.01", 3).unwrap(),
@@ -723,7 +732,7 @@ mod tests {
     #[test]
     fn unpack_errors_follow_the_generator_order() {
         let message = |start: &str| match candidates_of(&text(start), &Argument::int(0)) {
-            Err(Raised::Exception(row)) => row.message.to_utf8().unwrap(),
+            Err(Raised::Exception(row)) => row.message.as_str().map(str::to_owned).unwrap(),
             other => panic!("{other:?}"),
         };
         assert_eq!(
@@ -759,7 +768,7 @@ mod tests {
             panic!("len")
         };
         assert_eq!(
-            row.message.to_utf8().unwrap(),
+            row.message.as_str().map(str::to_owned).unwrap(),
             "object of type 'int' has no len()"
         );
     }

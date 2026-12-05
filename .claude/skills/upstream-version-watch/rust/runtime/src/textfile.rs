@@ -6,7 +6,7 @@
 //! reader that is read only when the decoder needs another chunk ([`ReadSource`]: one `read(8192)` per fill, as `BufferedReader.read1(8192)` is
 //! asked by `TextIOWrapper`, so a pipe or FIFO gives short chunks and a line is delivered without waiting for the end of the stream).
 
-use agent_runtime_support::text::{decode_utf8, DecodeReason};
+use agent_runtime_support::encoding::{decode_utf8, DecodeReason};
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::io::Read;

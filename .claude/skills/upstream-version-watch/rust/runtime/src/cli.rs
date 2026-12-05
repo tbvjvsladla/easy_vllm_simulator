@@ -1,12 +1,15 @@
 //! The command line `resolve_build_track.py`: `main()` over `sys.argv`, the status the interpreter would end with, and the report of an exception
 //! nothing handles. Standard output is written live through CPython's finite checked buffering ([`LiveConsole`]).
 
+use crate::gate_cli::Argv;
+use std::ffi::OsString;
+
 use crate::host::{Host, YamlProfile};
 use crate::live::LiveConsole;
 use crate::main_cmd::{main, PROGRAM};
 use crate::manifest::World;
 use crate::thrown::Thrown;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::json::wire::Record;
 
 /// How a run of the command line ended.
@@ -29,7 +32,7 @@ pub fn exit_status(exit: &Thrown) -> i32 {
 }
 
 /// Runs `main()` over `argv` (the whole `sys.argv`).
-pub fn run(host: &mut dyn Host, argv: &[PyStr], columns: Option<&str>) -> End {
+pub fn run(host: &mut dyn Host, argv: Argv<'_>, columns: Option<&str>) -> End {
     match main(&mut World {
         host,
         argv,
@@ -48,7 +51,7 @@ pub fn conclude(console: &mut LiveConsole, end: End) -> i32 {
         End::Returned => 0,
         End::Exited(exit) => exit_status(&exit),
         End::Raised(thrown) => {
-            console.write_uncaught(&PyStr::from(thrown.raised.report()));
+            console.write_uncaught(&WireText::from(thrown.raised.report()));
             1
         }
     };
@@ -56,10 +59,10 @@ pub fn conclude(console: &mut LiveConsole, end: End) -> i32 {
 }
 
 /// The program as a process: `args` are the arguments after the program name, which is `resolve_build_track.py` whatever the executable is called.
-pub fn run_process(args: &[PyStr], columns: Option<&str>, profile: YamlProfile) -> i32 {
+pub fn run_process(args: &[OsString], columns: Option<&str>, profile: YamlProfile) -> i32 {
     let mut console = LiveConsole::new(profile);
-    let mut argv = vec![PyStr::new(PROGRAM)];
+    let mut argv = vec![OsString::from(PROGRAM)];
     argv.extend(args.iter().cloned());
-    let end = run(&mut console, &argv, columns);
+    let end = run(&mut console, Argv::Process(&argv), columns);
     conclude(&mut console, end)
 }

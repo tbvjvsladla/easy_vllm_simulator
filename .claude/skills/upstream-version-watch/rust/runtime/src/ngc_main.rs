@@ -10,8 +10,10 @@
 //! Outcomes this port does not decide are named, never disguised (status 70, [`Refusal`]): a month count above [`crate::ngc_tag::MONTHS_LIMIT`] (of a valid start), a non-ASCII
 //! message on a strict ASCII standard error, and what the other CLI modules of this package already refuse.
 
+use crate::wire_text;
+
 use crate::host::Sink;
-use crate::main_cmd::{argument_error, basename, intern, split_usage};
+use crate::main_cmd::{argument_error, intern, split_usage};
 use crate::ngc_inspect::Docker;
 use crate::ngc_tag::{
     gen_candidates, inspect_env, norm_text, release_of_text, CandidateRequest, InspectRequest, Raised, IMAGE,
@@ -22,10 +24,10 @@ use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::torch_traceback::Site;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::{json, serde_json};
 use num_bigint::BigInt;
-use crate::gate_cli::parse;
+use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{
     format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
@@ -39,12 +41,12 @@ const NO_MATCH: &str = "매칭 NGC 태그 없음(완전일치) — 매칭 베이
 /// What a run is on: the console, `sys.argv`, the terminal width, the stream profile, the Docker boundary and `platform.machine()`.
 pub struct NgcWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: &'a [std::ffi::OsString],
     pub columns: Option<&'a str>,
     pub profile: StdioProfile,
     pub docker: &'a dyn Docker,
     /// `platform.machine()` (`uname -m`).
-    pub machine: PyStr,
+    pub machine: WireText,
     /// The frames an uncaught exception shows, innermost first.
     pub frames: Vec<Site>,
 }
@@ -54,15 +56,15 @@ pub enum Stop {
     /// `sys.exit(code)` or the `SystemExit` of argparse.
     Exit(i32),
     /// An exception nothing handles, as its `Class: message` block.
-    Uncaught(PyStr),
+    Uncaught(WireText),
     Refused(Refusal),
 }
 
 type Flow<T> = Result<T, Stop>;
 
 /// The architecture `platform.machine()` selects by default (`None`: no entry for it).
-pub fn host_architecture(machine: &PyStr) -> Option<&'static str> {
-    let text = machine.to_utf8()?;
+pub fn host_architecture(machine: &WireText) -> Option<&'static str> {
+    let text = machine.as_str().map(str::to_owned)?;
     Some(match text.as_str() {
         "aarch64" | "arm64" => "arm64",
         "x86_64" | "amd64" => "amd64",
@@ -117,14 +119,17 @@ pub fn spec(prog: &str, host: Option<&str>) -> Spec {
 
 /// The parsed command line.
 struct Arguments {
-    torch_pin: PyStr,
-    arch: Option<PyStr>,
-    start: Option<PyStr>,
+    torch_pin: WireText,
+    arch: Option<WireText>,
+    start: Option<WireText>,
     months: BigInt,
-    candidates: Option<PyStr>,
+    candidates: Option<WireText>,
 }
 
-fn text_of(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> Option<PyStr> {
+fn text_of(
+    values: &std::collections::BTreeMap<&'static str, Value>,
+    dest: &str,
+) -> Option<WireText> {
     match values.get(dest) {
         Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
@@ -141,7 +146,7 @@ fn arguments_of(
     };
     Some(Arguments {
         torch_pin: text_of(values, "torch_pin")?,
-        arch: text_of(values, "arch").or_else(|| host.map(PyStr::new)),
+        arch: text_of(values, "arch").or_else(|| host.map(wire_text)),
         start: text_of(values, "start"),
         months,
         candidates: text_of(values, "candidates"),
@@ -150,10 +155,10 @@ fn arguments_of(
 
 /// The usage and help name the required positional `torch_pin`; the recipe package's `cliparse` can only model an optional one (`[torch_pin]`),
 /// whose brackets are removed from every text it formats (the same adaptation the `resolve_torch_pin` command makes).
-fn requiring_positional(text: &PyStr) -> PyStr {
+fn requiring_positional(text: &WireText) -> WireText {
     let from: Vec<u32> = "[torch_pin]".chars().map(u32::from).collect();
     let to: Vec<u32> = "torch_pin".chars().map(u32::from).collect();
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let mut fixed = Vec::with_capacity(points.len());
     let mut at = 0;
     while at < points.len() {
@@ -165,45 +170,29 @@ fn requiring_positional(text: &PyStr) -> PyStr {
             at += 1;
         }
     }
-    PyStr::from_code_points(fixed)
+    WireText::from_code_points(fixed)
 }
 
-/// The common help formatter puts a description paragraph after the usage; this parser has none: the four line breaks after the usage are two.
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    let points = help.code_points();
-    let quadruple: Vec<u32> = "\n\n\n\n".chars().map(u32::from).collect();
-    match points
-        .windows(4)
-        .position(|window| window == quadruple.as_slice())
-    {
-        Some(at) => {
-            let mut fixed = points[..at + 2].to_vec();
-            fixed.extend_from_slice(&points[at + 4..]);
-            PyStr::from_code_points(fixed)
-        }
-        None => help.clone(),
-    }
-}
 
 /// The arguments the parser's own `unrecognized arguments:` message lists (argparse reports a missing required argument before them).
-fn unrecognized_in(message: &PyStr) -> Vec<PyStr> {
-    let text = message.to_utf8().unwrap_or_default();
+fn unrecognized_in(message: &WireText) -> Vec<WireText> {
+    let text = message.as_str().map(str::to_owned).unwrap_or_default();
     text.split_once("unrecognized arguments: ")
-        .map(|(_, list)| list.trim_end().split(' ').map(PyStr::new).collect())
+        .map(|(_, list)| list.trim_end().split(' ').map(wire_text).collect())
         .unwrap_or_default()
 }
 
 fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
-    let program = world
-        .argv
-        .first()
-        .map_or_else(|| PROGRAM.to_string(), basename);
+    let program = world.argv.first().map_or_else(
+        || PROGRAM.to_string(),
+        |path| crate::gate_cli::program_name(path),
+    );
     let host = host_architecture(&world.machine);
     let spec = spec(&program, host);
     let width = terminal_width(world.columns);
-    let usage = requiring_positional(&PyStr::new(&format_usage(&spec, width)));
+    let usage = requiring_positional(&wire_text(&format_usage(&spec, width)));
     let required_error = || {
-        PyStr::new(&format!(
+        wire_text(&format!(
             "{program}: error: the following arguments are required: torch_pin\n"
         ))
     };
@@ -212,8 +201,8 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
             Some(arguments) => return Ok(arguments),
             None => (
                 2,
-                PyStr::default(),
-                PyStr::default(),
+                WireText::default(),
+                WireText::default(),
                 usage.clone(),
                 required_error(),
             ),
@@ -223,13 +212,17 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
-            let stdout = PyStr::new(&stdout);
-            let stderr = PyStr::from(stderr);
+            let stdout = WireText::from(crate::gate_cli::compact_help(&stdout));
+            let stderr = WireText::from(stderr);
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             let unrecognized = unrecognized_in(&rest);
-            let remaining: Vec<PyStr> = world.argv[1..]
+            let remaining: Vec<std::ffi::OsString> = world.argv[1..]
                 .iter()
-                .filter(|argument| !unrecognized.contains(argument))
+                .filter(|argument| {
+                    !unrecognized
+                        .iter()
+                        .any(|word| word.as_str().is_some_and(|text| *argument == text))
+                })
                 .cloned()
                 .collect();
             let missing = !unrecognized.is_empty()
@@ -238,8 +231,8 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
             if missing {
                 (
                     2,
-                    PyStr::default(),
-                    PyStr::default(),
+                    WireText::default(),
+                    WireText::default(),
                     usage.clone(),
                     required_error(),
                 )
@@ -250,7 +243,7 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
     };
     let mut message = None;
     if !stdout.is_empty() {
-        world.host.parser_help(&without_extra_blank_line(&stdout));
+        world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() || !rest.is_empty() {
         world.host.parser_error(&head, &rest);
@@ -263,14 +256,14 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Uncaught(PyStr::from(failure.raised.report())));
+        return Err(Stop::Uncaught(WireText::from(failure.raised.report())));
     }
     Err(Stop::Exit(status))
 }
 
 /// The position and characters of the first non-ASCII run in `text` as `UnicodeEncodeError('ascii', ...)` words them.
-fn ascii_encode_error(text: &PyStr) -> Option<PyStr> {
-    let points = text.code_points();
+fn ascii_encode_error(text: &WireText) -> Option<WireText> {
+    let points = text.code_points().collect::<Vec<_>>();
     let start = points.iter().position(|point| *point > 127)?;
     let end = start
         + points[start..]
@@ -287,7 +280,7 @@ fn ascii_encode_error(text: &PyStr) -> Option<PyStr> {
     } else {
         format!("characters in position {start}-{}", end - 1)
     };
-    Some(PyStr::new(&format!(
+    Some(wire_text(&format!(
         "UnicodeEncodeError: 'ascii' codec can't encode {subject}: ordinal not in range(128)\n"
     )))
 }
@@ -296,8 +289,8 @@ fn exception_report(error: Raised, entry: Entry, world: &mut NgcWorld<'_>) -> St
     match error {
         Raised::Exception(row) => {
             world.frames = frames(entry, row.at);
-            let mut report = PyStr::new(&format!("{}: ", row.class));
-            report.push_py(&row.message);
+            let mut report = wire_text(&format!("{}: ", row.class));
+            report.push_text(&row.message);
             report.push_str("\n");
             Stop::Uncaught(report)
         }
@@ -309,7 +302,7 @@ fn exception_report(error: Raised, entry: Entry, world: &mut NgcWorld<'_>) -> St
 }
 
 /// `print(text)` on standard output: the text, then the line end.
-fn print(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
+fn print(world: &mut NgcWorld<'_>, text: &WireText) -> Flow<()> {
     if world.profile == StdioProfile::AsciiStrict {
         if let Some(report) = ascii_encode_error(text) {
             world.frames = print_match();
@@ -319,15 +312,15 @@ fn print(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
     let written: Done<()> = world
         .host
         .out(text)
-        .and_then(|()| world.host.out(&PyStr::new("\n")));
+        .and_then(|()| world.host.out(&wire_text("\n")));
     written.map_err(|failure| {
         world.frames = print_match();
-        Stop::Uncaught(PyStr::from(failure.raised.report()))
+        Stop::Uncaught(WireText::from(failure.raised.report()))
     })
 }
 
 /// `print(..., file=sys.stderr)`.
-fn print_error(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
+fn print_error(world: &mut NgcWorld<'_>, text: &WireText) -> Flow<()> {
     if world.profile == StdioProfile::AsciiStrict && ascii_encode_error(text).is_some() {
         return Err(Stop::Refused(Refusal {
             boundary: "ascii_stream_message",
@@ -339,8 +332,8 @@ fn print_error(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
     world
         .host
         .err(text)
-        .and_then(|()| world.host.err(&PyStr::new("\n")))
-        .map_err(|failure| Stop::Uncaught(PyStr::from(failure.raised.report())))
+        .and_then(|()| world.host.err(&wire_text("\n")))
+        .map_err(|failure| Stop::Uncaught(WireText::from(failure.raised.report())))
 }
 
 fn tuple_is_prefix(a: Option<&[BigInt]>, b: Option<&[BigInt]>) -> bool {
@@ -359,11 +352,11 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     let architecture = arguments.arch.as_ref().and_then(|arch| {
         ARCHITECTURES
             .into_iter()
-            .find(|known| arch.equals(known))
+            .find(|known| arch.as_str() == Some(known))
             .map(|name| (arch, name))
     });
     let Some((architecture, architecture_name)) = architecture else {
-        let mut message = PyStr::new("[ngc] FAIL: --arch 를 정할 수 없다(호스트 ");
+        let mut message = wire_text("[ngc] FAIL: --arch 를 정할 수 없다(호스트 ");
         message.push_str(&world.machine.repr());
         message.push_str(") — arm64 | amd64 를 명시하라");
         print_error(world, &message)?;
@@ -371,25 +364,27 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     };
     let target = norm_text(&arguments.torch_pin)
         .map_err(|error| exception_report(error, Entry::Target, world))?;
-    let candidates: Vec<PyStr> = match (&arguments.candidates, &arguments.start) {
+    let candidates: Vec<WireText> = match (&arguments.candidates, &arguments.start) {
         (Some(list), _) if !list.is_empty() => list
             .code_points()
+            .collect::<Vec<_>>()
             .split(|&point| point == u32::from(','))
-            .map(|piece| PyStr::from_code_points(piece.to_vec()).strip())
+            .map(|piece| crate::trim_wire(&WireText::from_code_points(piece.to_vec())))
             .filter(|tag| !tag.is_empty())
             .collect(),
         // The candidate generator validates `start` (line 68 of the original) before it sizes `range(months)` (line 70) and only then names the month cap, so
         // a malformed start ends in the original's immediate `ValueError` however large `--months` is.
-        (_, Some(start)) if !start.is_empty() => {
-            gen_candidates(CandidateRequest { start, months: &arguments.months })
-                .map_err(|error| exception_report(error, Entry::Candidates, world))?
-                .into_iter()
-                .map(|tag| PyStr::new(&tag))
-                .collect()
-        }
+        (_, Some(start)) if !start.is_empty() => gen_candidates(CandidateRequest {
+            start,
+            months: &arguments.months,
+        })
+        .map_err(|error| exception_report(error, Entry::Candidates, world))?
+        .into_iter()
+        .map(|tag| wire_text(&tag))
+        .collect(),
         _ => {
             let report = serde_json::json!({ "error": NO_CANDIDATES });
-            print_error(world, &PyStr::new(&json::python_default(&report)))?;
+            print_error(world, &wire_text(&json::python_default(&report)))?;
             return Err(Stop::Exit(2));
         }
     };
@@ -424,8 +419,8 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
             ("prefix", Report::optional(prefix.clone())),
         ]));
         if prefix.as_ref() == Some(&target) {
-            let mut image = PyStr::new(&format!("{IMAGE}:"));
-            image.push_py(&tag);
+            let mut image = wire_text(&format!("{IMAGE}:"));
+            image.push_text(&tag);
             let report = Report::Object(vec![
                 ("torch_pin", Report::Text(arguments.torch_pin)),
                 ("torch_prefix", Report::Text(target)),

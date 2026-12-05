@@ -230,7 +230,7 @@ mod tests {
                 };
                 Some((
                     i64::try_from(code.clone()).expect("small"),
-                    exception.message.to_utf8().unwrap(),
+                    exception.message.as_str().map(str::to_owned).unwrap(),
                 ))
             }
             other => panic!("expected an exception, got {other:?}"),

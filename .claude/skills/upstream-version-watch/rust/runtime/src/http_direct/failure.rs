@@ -9,8 +9,10 @@
 //! The HTTPS fetch (`crate::fetch_https`) shares these types; the constructors at the end of the exceptions ([`url_error`], [`os_error`],
 //! [`ssl_cert_verification_error`]) are the ones it needs for the TLS and CONNECT failures it models.
 
-use agent_runtime_support::text::DecodeError;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
+use agent_runtime_support::encoding::DecodeError;
+use crate::wire_text;
+
 use crate::tagged::Argument;
 use num_bigint::BigInt;
 use agent_runtime_support::json::wire::Record;
@@ -48,7 +50,7 @@ pub enum ErrorValue {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ErrorScalar {
     Null,
-    Text(PyStr),
+    Text(WireText),
     Integer(BigInt),
     Bytes(Vec<u8>),
 }
@@ -58,7 +60,7 @@ impl ErrorScalar {
         use crate::dto::{encode_hex, wire_tag};
         match self {
             Self::Null => Record::Array(vec![string("none")]),
-            Self::Text(text) => wire_tag("str", Record::String(crate::protocol_record::text(text))),
+            Self::Text(text) => wire_tag("str", Record::String(text.clone())),
             Self::Integer(value) => wire_tag("int", string(&value.to_string())),
             Self::Bytes(bytes) => wire_tag("bytes", string(&encode_hex(bytes))),
         }
@@ -76,7 +78,7 @@ impl ErrorValue {
         ErrorScalar::Null.into()
     }
 
-    pub(crate) fn points(value: PyStr) -> Self {
+    pub(crate) fn points(value: WireText) -> Self {
         ErrorScalar::Text(value).into()
     }
 
@@ -85,7 +87,7 @@ impl ErrorValue {
     }
 
     pub(crate) fn text(value: &str) -> Self {
-        ErrorScalar::Text(PyStr::new(value)).into()
+        ErrorScalar::Text(wire_text(value)).into()
     }
 
     pub(crate) fn integer(value: impl Into<BigInt>) -> Self {
@@ -122,7 +124,7 @@ pub fn http_message_dto(raw_items: &[(String, String)]) -> Record {
 pub struct PyException {
     pub class: &'static str,
     pub module: &'static str,
-    pub message: PyStr,
+    pub message: WireText,
     pub args: Vec<ErrorValue>,
     /// Public attributes the contract captures, in any order (the record writes them in the contract's order).
     pub attributes: Vec<(&'static str, ErrorValue)>,
@@ -136,7 +138,7 @@ impl PyException {
         PyException {
             class,
             module,
-            message: PyStr::new(message),
+            message: wire_text(message),
             args: vec![ErrorValue::text(message)],
             attributes: Vec::new(),
             http_headers: None,
@@ -203,11 +205,11 @@ pub fn ascii_encode_error(object: &[u32], start: usize, end: usize) -> PyExcepti
             end - 1
         )
     };
-    let text = || ErrorScalar::Text(PyStr::from_code_points(object.to_vec()));
+    let text = || ErrorScalar::Text(WireText::from_code_points(object.to_vec()));
     PyException {
         class: "UnicodeEncodeError",
         module: "builtins",
-        message: PyStr::new(&message),
+        message: wire_text(&message),
         args: vec![
             ErrorValue::text("ascii"),
             text().into(),
@@ -278,7 +280,7 @@ pub fn incomplete_read(partial: Vec<u8>, expected: Option<BigInt>) -> PyExceptio
     PyException {
         class: "IncompleteRead",
         module: HTTP_CLIENT_MODULE,
-        message: PyStr::new(&message),
+        message: wire_text(&message),
         args: vec![ErrorScalar::Bytes(partial.clone()).into()],
         attributes: vec![
             ("partial", ErrorScalar::Bytes(partial).into()),
@@ -304,7 +306,7 @@ pub fn utf8_decode_error(object: &[u8], failure: &DecodeError) -> PyException {
     PyException {
         class: "UnicodeDecodeError",
         module: "builtins",
-        message: PyStr::new(&failure.to_string()),
+        message: wire_text(&failure.to_string()),
         args: vec![
             ErrorValue::text("utf-8"),
             ErrorScalar::Bytes(object.to_vec()).into(),
@@ -338,7 +340,7 @@ pub fn http_error(url: &str, code: u16, reason: &str, headers: &[(String, String
     PyException {
         class: "HTTPError",
         module: "urllib.error",
-        message: PyStr::new(&format!("HTTP Error {code}: {reason}")),
+        message: wire_text(&format!("HTTP Error {code}: {reason}")),
         args: Vec::new(),
         attributes,
         http_headers: Some(headers.to_vec()),
@@ -358,7 +360,7 @@ pub fn ssl_cert_verification_error(verify_code: i64, verify_message: &str) -> Py
     PyException {
         class: "SSLCertVerificationError",
         module: "ssl",
-        message: PyStr::new(&text),
+        message: wire_text(&text),
         args: vec![ErrorValue::integer(1), ErrorValue::text(&text)],
         attributes: Vec::new(),
         http_headers: None,
@@ -384,13 +386,14 @@ pub fn os_error(message: &str) -> PyException {
 pub fn url_error(reason: PyException) -> PyException {
     let shown = reason
         .message
-        .to_utf8()
+        .as_str()
+        .map(str::to_owned)
         .expect("the messages this component builds are valid UTF-8");
     let message = format!("<urlopen error {shown}>");
     let mut error = PyException {
         class: "URLError",
         module: "urllib.error",
-        message: PyStr::new(&message),
+        message: wire_text(&message),
         args: vec![ErrorValue::Exception(Box::new(reason.clone()))],
         attributes: Vec::new(),
         http_headers: None,

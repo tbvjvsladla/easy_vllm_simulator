@@ -6,24 +6,24 @@
 //!   exception_chain, stdout, stderr, args_after, kwargs_after}`. The value is a typed DTO. `globals` is a member of its own: `argv`, and the
 //!   two source constants only when they equal the source's.
 
+use agent_runtime_support::json::call::{required, Param, Signature};
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{object, string};
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
+use agent_runtime_support::repr_text::exact::repr_code_points;
+use crate::wire_text;
+
 use crate::business::{
     manifest_sm_keys, map_torch_cuda_arch, norm_release, propose_track, require, resolve,
     sm_from_manifest, source_build_min, strip_inline_comment,
 };
 use crate::dto::encode_record;
-use crate::protocol_record::points;
-use agent_runtime_support::repr_text::exact::repr_code_points;
-use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{object, string};
-use crate::protocol_record::text;
 use crate::dto_decode::bind_required;
 use crate::host::{Host, Sink, YamlProfile};
 use crate::main_cmd::{main, self_test, PROGRAM};
 use crate::manifest::{load_manifest, load_yaml_flat, World};
 use crate::thrown::{from_failure, Done, Thrown};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::json::call::{required, Param, Signature};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::observe::same_record;
@@ -107,13 +107,13 @@ pub fn constants() -> Result<Record, String> {
 /// The module values a call can read: `sys.argv`.
 #[derive(Clone)]
 pub struct Globals {
-    pub argv: Vec<PyStr>,
+    pub argv: Vec<WireText>,
 }
 
 impl Globals {
     pub fn defaults() -> Globals {
         Globals {
-            argv: vec![PyStr::new(PROGRAM)],
+            argv: vec![wire_text(PROGRAM)],
         }
     }
 
@@ -156,7 +156,7 @@ impl Globals {
                 let Record::String(text) = item else {
                     return Err("argv must be an array of strings".to_string());
                 };
-                strings.push(points(text));
+                strings.push(text.clone());
             }
             self.argv = strings;
         }
@@ -183,8 +183,8 @@ pub fn resolve_operation(operation: &str) -> Result<Function, Raised> {
 
 /// What an API call printed (and, in a check, the ordered record of its file steps).
 pub struct Capture {
-    pub stdout: PyStr,
-    pub stderr: PyStr,
+    pub stdout: WireText,
+    pub stderr: WireText,
     pub tracing: bool,
     pub trace: Vec<Record>,
     profile: YamlProfile,
@@ -193,8 +193,8 @@ pub struct Capture {
 impl Capture {
     pub fn new(profile: YamlProfile, tracing: bool) -> Capture {
         Capture {
-            stdout: PyStr::default(),
-            stderr: PyStr::default(),
+            stdout: WireText::default(),
+            stderr: WireText::default(),
             tracing,
             trace: Vec::new(),
             profile,
@@ -212,23 +212,23 @@ pub(crate) fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
 }
 
 impl Sink for Capture {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
-        self.stdout.push_py(text);
+    fn out(&mut self, text: &WireText) -> Done<()> {
+        self.stdout.push_text(text);
         Ok(())
     }
 
-    fn err(&mut self, text: &PyStr) -> Done<()> {
-        self.stderr.push_py(text);
+    fn err(&mut self, text: &WireText) -> Done<()> {
+        self.stderr.push_text(text);
         Ok(())
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
-        self.stdout.push_py(help);
+    fn parser_help(&mut self, help: &WireText) {
+        self.stdout.push_text(help);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
-        self.stderr.push_py(usage);
-        self.stderr.push_py(message);
+    fn parser_error(&mut self, usage: &WireText, message: &WireText) {
+        self.stderr.push_text(usage);
+        self.stderr.push_text(message);
     }
 
     fn tracing(&self) -> bool {
@@ -294,8 +294,8 @@ pub fn call(
 pub fn record(
     id: Record,
     outcome: Done<Argument>,
-    stdout: &PyStr,
-    stderr: &PyStr,
+    stdout: &WireText,
+    stderr: &WireText,
     args: Vec<Argument>,
     kwargs: ArgumentMap,
 ) -> Record {
@@ -316,8 +316,8 @@ pub fn record(
             row.set("exception_chain", thrown.chain_record());
         }
     }
-    row.set("stdout", Record::String(text(stdout)));
-    row.set("stderr", Record::String(text(stderr)));
+    row.set("stdout", Record::String(stdout.clone()));
+    row.set("stderr", Record::String(stderr.clone()));
     row.set(
         "args_after",
         encode_record(&Argument::List(args)).unwrap_or(Record::Null),
@@ -332,11 +332,12 @@ pub fn record(
 fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Thrown::plain(crate::protocol_record::raised_from_failure(
-            Failure::new("RequestError", message),
-        ))),
-        &PyStr::default(),
-        &PyStr::default(),
+        Err(Thrown::plain(Raised::from(OperationError::new(
+            ErrorKind::Request,
+            message,
+        )))),
+        &WireText::default(),
+        &WireText::default(),
         Vec::new(),
         ArgumentMap::new(),
     )
@@ -350,8 +351,8 @@ pub struct Defaults {
 
 /// Answers one request line on `host` (the files are read and every real write goes through `host`). The streams of the record are empty:
 /// what the call wrote is whatever `host` did with it.
-pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> Record {
-    let request = match crate::protocol_record::request(line) {
+pub fn answer_on(line: &[u8], defaults: &Defaults, host: &mut dyn Host) -> Record {
+    let request = match recipe_runtime::operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
@@ -369,7 +370,7 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> Reco
             function,
             &mut World {
                 host,
-                argv: &globals.argv,
+                argv: crate::gate_cli::Argv::Record(&globals.argv),
                 columns: defaults.columns.as_deref(),
             },
             &args,
@@ -379,30 +380,30 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> Reco
     record(
         request.id,
         outcome,
-        &PyStr::default(),
-        &PyStr::default(),
+        &WireText::default(),
+        &WireText::default(),
         args,
         kwargs,
     )
 }
 
 /// Answers one request line; what the call printed is in the record.
-pub fn answer(line: &PyStr, defaults: &Defaults) -> Record {
+pub fn answer(line: &[u8], defaults: &Defaults) -> Record {
     let mut capture = Capture::new(defaults.profile, false);
     let mut row = answer_on(line, defaults, &mut capture);
     if row.get("stdout").is_some() {
-        row.set("stdout", Record::String(text(&capture.stdout)));
-        row.set("stderr", Record::String(text(&capture.stderr)));
+        row.set("stdout", Record::String(capture.stdout.clone()));
+        row.set("stderr", Record::String(capture.stderr.clone()));
     }
     row
 }
 
 /// One output line of a record.
-pub fn render(row: &Argument) -> Result<String, Failure> {
+pub fn render(row: &Argument) -> Result<String, OperationError> {
     row.dumps_ascii()
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, |line| answer(line, defaults))
+pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| answer(line, defaults))
 }

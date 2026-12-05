@@ -1,12 +1,16 @@
 //! Borrowed views of ordered shell JSON and exact open-record values.
 
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
+use crate::wire_text;
+
+use crate::WireText;
 use agent_runtime_support::json::{
     self,
     wire::{self, Record, Text},
 };
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{self, Value};
-use agent_runtime_support::text::{self, CodePointString, Failure};
+use agent_runtime_support::text::{self};
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, ToPrimitive};
 use recipe_runtime::operation_record::{self, Layout};
@@ -106,11 +110,11 @@ impl ShellJson {
             .map_err(Into::into)
     }
 
-    pub(crate) fn point_text(text: &CodePointString) -> Result<Self, LoadError> {
-        if let Some(text) = text.to_utf8() {
+    pub(crate) fn point_text(text: &WireText) -> Result<Self, LoadError> {
+        if let Some(text) = text.as_str().map(str::to_owned) {
             return Self::text(&text);
         }
-        wire::from_code_points(text.code_points().iter().copied(), false)
+        wire::from_code_points(text.code_points(), false)
             .map(Self::Wire)
             .map_err(Into::into)
     }
@@ -194,27 +198,26 @@ impl ShellJson {
     }
 
     /// Render a default-layout ASCII transport record, optionally sorting object keys.
-    pub fn ascii(self, sorted: bool) -> Result<String, Failure> {
+    pub fn ascii(self, sorted: bool) -> Result<String, OperationError> {
         let mut record = self.into_record();
         if sorted {
             sort_fields(&mut record);
         }
         operation_record::render(&record, true, Layout::Compact)
             .map(|text| text.into_utf8().expect("ASCII record output"))
-            .map_err(crate::protocol_record::recipe_failure)
     }
 
     pub(crate) fn pretty(&self) -> String {
         match self {
             Self::Native(value) => json::pretty(value),
             Self::Wire(value) => match render(value, Layout::Pretty(2)) {
-                Ok(text) => text.to_utf8().unwrap_or_default(),
+                Ok(text) => text.as_str().map(str::to_owned).unwrap_or_default(),
                 Err(error) => error.to_string(),
             },
         }
     }
 
-    pub(crate) fn sorted_text(mut self, layout: Layout) -> Result<CodePointString, WriteError> {
+    pub(crate) fn sorted_text(mut self, layout: Layout) -> Result<WireText, WriteError> {
         match &mut self {
             Self::Native(value) => {
                 value.sort_all_objects();
@@ -223,7 +226,7 @@ impl ShellJson {
                     Layout::Compact => json::python_default(value),
                     Layout::Tight => json::tight(value),
                 };
-                Ok(CodePointString::new(&text))
+                Ok(wire_text(&text))
             }
             Self::Wire(value) => {
                 sort_fields(value);
@@ -242,7 +245,8 @@ impl ShellJson {
                 }
                 .to_owned()
             })?
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .ok_or_else(|| "UnicodeEncodeError: surrogates not allowed".into())
     }
 }
@@ -286,7 +290,7 @@ impl fmt::Display for WriteError {
     }
 }
 
-fn render(record: &Record, layout: Layout) -> Result<CodePointString, WriteError> {
+fn render(record: &Record, layout: Layout) -> Result<WireText, WriteError> {
     crate::protocol_record::render(record, false, layout).map_err(|error| {
         if error.is_value_error() {
             WriteError::IntegerTooLong
@@ -421,7 +425,7 @@ impl<'a> Field<'a> {
     pub fn stripped_len(self) -> Option<usize> {
         match self {
             Self::Native(Value::String(text)) => Some(strip(text).chars().count()),
-            Self::Wire(Record::String(text)) => Some(code_points(text).strip().len()),
+            Self::Wire(Record::String(text)) => Some(crate::trim_wire(text).code_points().count()),
             _ if !self.truthy() => Some(0),
             _ => None,
         }
@@ -592,7 +596,7 @@ impl<'a> Field<'a> {
         }
     }
 
-    pub(crate) fn less_than(self, other: Self) -> Result<bool, Failure> {
+    pub(crate) fn less_than(self, other: Self) -> Result<bool, OperationError> {
         if let Some(order) = numeric_order(
             self.whole_number().as_ref(),
             self.float(),
@@ -602,7 +606,7 @@ impl<'a> Field<'a> {
             return Ok(order == Some(Ordering::Less));
         }
         if let (Some(a), Some(b)) = (self.code_point_text(), other.code_point_text()) {
-            return Ok(a.code_points() < b.code_points());
+            return Ok(a.code_points().lt(b.code_points()));
         }
         if let (Some(a), Some(b)) = (self.array(), other.array()) {
             for (a, b) in a.zip(b) {
@@ -612,9 +616,9 @@ impl<'a> Field<'a> {
             }
             return Ok(self.item_count() < other.item_count());
         }
-        Err(Failure::new(
-            "TypeError",
-            &format!(
+        Err(OperationError::new(
+            ErrorKind::Type,
+            format!(
                 "'<' not supported between instances of '{}' and '{}'",
                 self.type_name(),
                 other.type_name()
@@ -622,9 +626,9 @@ impl<'a> Field<'a> {
         ))
     }
 
-    pub(crate) fn code_point_text(self) -> Option<CodePointString> {
+    pub(crate) fn code_point_text(self) -> Option<WireText> {
         match self {
-            Self::Native(Value::String(text)) => Some(CodePointString::new(text)),
+            Self::Native(Value::String(text)) => Some(wire_text(text)),
             Self::Wire(Record::String(text)) => Some(code_points(text)),
             _ => None,
         }
@@ -679,8 +683,8 @@ fn numeric_order(
     }
 }
 
-pub(crate) fn code_points(text: &Text<'_>) -> CodePointString {
-    CodePointString::from_code_points(text.code_points().collect())
+pub(crate) fn code_points(text: &Text<'_>) -> WireText {
+    text.clone().into_owned()
 }
 
 pub fn strip(text: &str) -> &str {

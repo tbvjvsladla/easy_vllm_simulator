@@ -3,8 +3,8 @@
 //! `--input-fd FD` only chooses the channel the requests are read from: a readable descriptor the caller passed to this process, above 2;
 //! standard input is then left alone. Nothing else selects a file, a program or a provider.
 
+use recipe_runtime::error::Error as OperationError;
 use crate::events::read_request;
-use agent_runtime_support::text::{CodePointString as PyStr, Failure};
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::render_line;
 use recipe_runtime::memory_system::{adopt_input_fd, input_fd_option};
@@ -17,7 +17,7 @@ const EVENT_USAGE: &str =
     "constants | evaluate-jsonl [--input-fd FD] | evaluate-events --input-fd FD";
 
 /// What a program turns the request bytes into: all its response lines, or the failure to render them.
-pub type Evaluate = fn(&[u8]) -> Result<Vec<u8>, Failure>;
+pub type Evaluate = fn(&[u8]) -> Result<Vec<u8>, OperationError>;
 
 fn deliver(program: &str, bytes: &[u8]) -> ExitCode {
     let mut out = std::io::stdout().lock();
@@ -55,7 +55,7 @@ pub fn run(program: &str, evaluate: Evaluate) -> ExitCode {
 /// Runs an evaluator whose recursive wire decoder needs a larger stack.
 pub fn run_with_stack<E>(program: &str, prepare: impl FnOnce() -> E) -> ExitCode
 where
-    E: FnOnce(&[u8]) -> Result<Vec<u8>, Failure> + Send + 'static,
+    E: FnOnce(&[u8]) -> Result<Vec<u8>, OperationError> + Send + 'static,
 {
     run_channel(program, |bytes| {
         let evaluate = prepare();
@@ -69,8 +69,8 @@ where
     })
 }
 
-fn failure_line(failure: Failure) -> String {
-    failure.line().to_utf8().unwrap_or_default()
+fn failure_line(failure: OperationError) -> String {
+    failure.line().into_utf8().unwrap_or_default()
 }
 
 fn run_channel(
@@ -122,8 +122,8 @@ fn evaluate_channel(
 pub fn run_with_events(
     program: &str,
     constants: impl FnOnce() -> Result<Record, String>,
-    evaluate: impl FnOnce(&[u8]) -> Result<Vec<u8>, Failure>,
-    run_events: impl FnOnce(&PyStr, &mut dyn Write, &mut dyn BufRead) -> Result<(), String>,
+    evaluate: impl FnOnce(&[u8]) -> Result<Vec<u8>, OperationError>,
+    run_events: impl FnOnce(&[u8], &mut dyn Write, &mut dyn BufRead) -> Result<(), String>,
 ) -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let Some((command, rest)) = arguments.split_first() else {

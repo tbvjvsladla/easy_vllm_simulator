@@ -7,19 +7,21 @@
 //! `PYTHONPATH` (the declared installed-distribution search path), `TMPDIR`/`TEMP`/`TMP`, the proxy variables and the trust variables are read from
 //! this process's environment; `PYTHONIOENCODING` may be unset or `ascii:strict`. `urlretrieve` runs without a socket timeout, as in the original.
 
+use crate::wire_text;
+
 use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::UreqDialer;
 use crate::live::LiveConsole;
 use crate::regen_main::{main, script_file, BaseChoice, RegenWorld, Stop, PROGRAM};
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> PyStr {
-    PyStr::new(&format!(
+pub fn refusal_report(refusal: &Refusal) -> WireText {
+    wire_text(&format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
     ))
@@ -28,11 +30,12 @@ pub fn refusal_report(refusal: &Refusal) -> PyStr {
 /// Runs the program over `argv` (the whole `sys.argv`) on `console` and ends the streams as the interpreter does.
 pub fn run(
     console: &mut LiveConsole,
-    argv: &[PyStr],
+    argv: &[std::ffi::OsString],
     columns: Option<&str>,
     profile: StdioProfile,
 ) -> i32 {
-    let script = script_file(argv.first());
+    let script =
+        crate::gate_cli::option_text(&script_file(argv.first().map(|arg| arg.as_os_str())));
     let environment = FetchEnvironment::from_process();
     let dialer = UreqDialer::unbounded();
     let pythonpath = std::env::var_os("PYTHONPATH");
@@ -78,11 +81,8 @@ pub fn run_process(argv: impl IntoIterator<Item = OsString>, columns: Option<&st
             return console.shutdown(REFUSAL_STATUS);
         }
     };
-    // The parser and traceback use surrogateescape for undecodable argument bytes.
-    let mut args = argv
-        .into_iter()
-        .map(|arg| PyStr::from_surrogateescape(arg.as_bytes()));
-    let first = script_file(args.next().as_ref());
+    let mut args = argv.into_iter();
+    let first = script_file(args.next().as_deref());
     let argv: Vec<_> = std::iter::once(first).chain(args).collect();
     run(&mut console, &argv, columns, profile)
 }

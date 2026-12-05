@@ -12,12 +12,11 @@
 //! The typed input DTO is the shared one (`crate::dto_decode`), with one widening: the captured two-part set form `["set", members]` (members strictly
 //! ascending by compact ASCII JSON, no stated iteration order; membership is all this component observes) is read as `["set", members, "sorted"]`.
 
+use recipe_runtime::error::Error as OperationError;
 use super::projection::{project_input, secret_for_seed, SCOPE};
 use crate::dto::encode_record;
 use crate::dto_decode::decode_record;
 use crate::parser_service::Request;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::string;
@@ -68,7 +67,7 @@ fn seed_of(value: &Record) -> Option<u32> {
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
+pub fn answer(line: &[u8]) -> Record {
     let request = match Request::read(line, SCOPE, OPERATION, &["hash_seed"]) {
         Ok(request) => request,
         Err(refusal) => return refusal,
@@ -98,10 +97,10 @@ pub fn answer(line: &PyStr) -> Record {
         );
     };
     let source = match input.peel() {
-        Argument::Str(source) => Some(source.code_points()),
+        Argument::Str(source) => Some(source.code_points().collect::<Vec<_>>()),
         _ => None,
     };
-    let observation = match project_input(source, &secret) {
+    let observation = match project_input(source.as_deref(), &secret) {
         Ok(observation) => observation,
         Err(domain) => return request.refuse(domain.name(), domain.detail()),
     };
@@ -121,6 +120,6 @@ pub fn answer(line: &PyStr) -> Record {
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, answer)
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, answer)
 }

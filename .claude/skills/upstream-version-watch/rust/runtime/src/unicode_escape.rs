@@ -7,7 +7,7 @@
 //! the first of them in [`Decoded::first_invalid_escape`] so the caller can decide whether the warning is visible. `\N{name}` needs the Unicode name
 //! database, which is not shipped: a well-formed one is [`EscapeFailure::NamedCharacter`].
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 
 /// The first escape the interpreter would warn about: its text as the warning prints it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,7 +20,7 @@ pub enum InvalidEscape {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Decoded {
-    pub text: PyStr,
+    pub text: WireText,
     pub first_invalid_escape: Option<InvalidEscape>,
 }
 
@@ -144,7 +144,7 @@ pub fn decode(input: &[u8]) -> Result<Decoded, EscapeFailure> {
         }
     }
     Ok(Decoded {
-        text: PyStr::from_code_points(out),
+        text: WireText::from_code_points(out),
         first_invalid_escape: first_invalid,
     })
 }
@@ -158,8 +158,7 @@ mod tests {
             .unwrap()
             .text
             .code_points()
-            .iter()
-            .map(|&c| char::from_u32(c).unwrap_or('\u{fffd}'))
+            .map(|c| char::from_u32(c).unwrap_or('\u{fffd}'))
             .collect()
     }
 
@@ -168,9 +167,20 @@ mod tests {
         assert_eq!(text("é".as_bytes()), "Ã©");
         assert_eq!(text(b"a\\nb\\\\c\\x41\\u0041\\101"), "a\nb\\cAAA");
         assert_eq!(text(b"x\\\ny"), "xy");
-        assert_eq!(decode(b"\\ud800").unwrap().text.code_points(), &[0xD800]);
         assert_eq!(
-            decode(b"\\U0001F600").unwrap().text.code_points(),
+            decode(b"\\ud800")
+                .unwrap()
+                .text
+                .code_points()
+                .collect::<Vec<_>>(),
+            [0xD800]
+        );
+        assert_eq!(
+            decode(b"\\U0001F600")
+                .unwrap()
+                .text
+                .code_points()
+                .collect::<Vec<_>>(),
             &[0x1F600]
         );
     }
@@ -178,7 +188,10 @@ mod tests {
     #[test]
     fn unknown_escapes_keep_the_backslash_and_report_the_first_warning() {
         let decoded = decode(b"\\q\\w").unwrap();
-        assert_eq!(decoded.text.code_points(), &[92, 113, 92, 119]);
+        assert_eq!(
+            decoded.text.code_points().collect::<Vec<_>>(),
+            [92, 113, 92, 119]
+        );
         assert_eq!(
             decoded.first_invalid_escape,
             Some(InvalidEscape::Unknown(b'q'))

@@ -6,13 +6,13 @@
 
 mod captured_json;
 
+use agent_runtime_support::sort_schedule::sort_indices;
+use recipe_runtime::error::Error as OperationError;
 use crate::shell_json::{Field, ShellJson};
 use crate::wheelhouse_util::sha256_hex;
 use agent_runtime_support::json;
 use agent_runtime_support::text;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::sort_schedule::sort_with;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::serde_json::{json, Value};
 use captured_json::{copy, object, sorted_preimage, sorted_pretty};
 use std::path::{Component, Path, PathBuf};
@@ -181,7 +181,7 @@ fn identity_patches(patches: Option<Field<'_>>) -> R<ShellJson> {
     // Missing and mixed-type columns can be incomparable. Keep the first error
     // from the original comparison schedule, including the type names it reports.
     let null = Value::Null;
-    let order = sort_with(keys.len(), &|a, b| {
+    let order = sort_indices(keys.len(), &|a, b| {
         for (left, right) in keys[a].into_iter().zip(keys[b]) {
             let left = left.unwrap_or(Field::Native(&null));
             let right = right.unwrap_or(Field::Native(&null));
@@ -190,12 +190,16 @@ fn identity_patches(patches: Option<Field<'_>>) -> R<ShellJson> {
             }
         }
         Ok(false)
-    }).map_err(|error: Failure| format!(
-        "{}: {}", error.class, error.message.to_utf8().unwrap_or_default()
-    ))?;
-    Ok(ShellJson::array(order.into_iter().map(|index| {
-        ShellJson::array(keys[index].into_iter().map(copy).collect())
-    }).collect()))
+    })
+    .map_err(|error: OperationError| {
+        format!("{}: {}", error.class(), error.message().into_owned())
+    })?;
+    Ok(ShellJson::array(
+        order
+            .into_iter()
+            .map(|index| ShellJson::array(keys[index].into_iter().map(copy).collect()))
+            .collect(),
+    ))
 }
 
 fn identity_preimage(ledger: Field<'_>, exempt: &[String]) -> R<Option<String>> {

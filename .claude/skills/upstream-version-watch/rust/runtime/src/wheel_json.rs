@@ -10,11 +10,13 @@
 //! UTF-8 failures (invalid start byte) were captured against the original; the UTF-16 and UTF-32 failure texts are derived from the CPython
 //! decoders' rules and have no saved original (see `ABI.md`, scope limits).
 
+use crate::wire_text;
+
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
+use crate::WireText;
+use agent_runtime_support::encoding::decode_utf8;
 use agent_runtime_support::json::wire::{self, Error, Record};
-use agent_runtime_support::text::decode_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 /// Where in the interpreter's `json` package a failure was raised, which decides the frames an uncaught report shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,7 +116,7 @@ pub fn unicode_decode_error(
     PyException {
         class: "UnicodeDecodeError",
         module: "builtins",
-        message: PyStr::new(&message),
+        message: wire_text(&message),
         args: vec![
             ErrorValue::text(encoding),
             ErrorValue::bytes(object.to_vec()),
@@ -254,19 +256,29 @@ fn byte_order_mark(bytes: &[u8], unit_width: usize) -> (bool, usize) {
 }
 
 /// `bytes.decode(encoding, "surrogatepass")` for the codecs `detect_encoding` returns.
-pub fn decode_with_codec(bytes: &[u8], encoding: &'static str) -> Result<PyStr, Box<PyException>> {
+pub fn decode_with_codec(
+    bytes: &[u8],
+    encoding: &'static str,
+) -> Result<WireText, Box<PyException>> {
     let fail = |run: UndecodableRun, object: &[u8], name: &'static str| {
         Box::new(unicode_decode_error(
             name, object, run.start, run.end, run.reason,
         ))
     };
-    let decoded = match encoding {
-        "utf-8" => decode_utf8_surrogatepass(bytes).map_err(|run| fail(run, bytes, "utf-8")),
-        "utf-8-sig" => {
-            // the codec drops the mark first, so the error object and positions belong to what follows it
-            let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF][..]).unwrap_or(bytes);
-            decode_utf8_surrogatepass(body).map_err(|run| fail(run, body, "utf-8"))
+    if matches!(encoding, "utf-8" | "utf-8-sig") {
+        let body = if encoding == "utf-8-sig" {
+            bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
+        } else {
+            bytes
+        };
+        if let Ok(text) = std::str::from_utf8(body) {
+            return Ok(text.to_owned().into());
         }
+        return decode_utf8_surrogatepass(body)
+            .map(WireText::from_code_points)
+            .map_err(|run| fail(run, body, "utf-8"));
+    }
+    let decoded = match encoding {
         "utf-16" | "utf-32" => {
             let width = if encoding == "utf-16" { 2 } else { 4 };
             let (little, mark) = byte_order_mark(bytes, width);
@@ -294,13 +306,13 @@ pub fn decode_with_codec(bytes: &[u8], encoding: &'static str) -> Result<PyStr, 
         _ => decode_utf32_surrogatepass(bytes, encoding == "utf-32-le")
             .map_err(|run| fail(run, bytes, encoding)),
     };
-    decoded.map(PyStr::from_code_points)
+    decoded.map(WireText::from_code_points)
 }
 
 /// `JSONDecodeError(msg, doc, pos)` with the `lineno` and `colno` the constructor derives from them.
 pub fn json_decode_error(
     msg: &str,
-    doc: &PyStr,
+    doc: &WireText,
     position: usize,
     line: usize,
     column: usize,
@@ -309,7 +321,7 @@ pub fn json_decode_error(
     PyException {
         class: "JSONDecodeError",
         module: "json.decoder",
-        message: PyStr::new(&message),
+        message: wire_text(&message),
         args: vec![ErrorValue::text(&message)],
         attributes: vec![
             ("msg", ErrorValue::text(msg)),
@@ -327,7 +339,7 @@ fn plain_error(class: &'static str, message: &str) -> PyException {
     PyException {
         class,
         module: "builtins",
-        message: PyStr::new(message),
+        message: wire_text(message),
         args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
@@ -336,7 +348,7 @@ fn plain_error(class: &'static str, message: &str) -> PyException {
 }
 
 /// The failure of the scanner on `document`, as the interpreter raises it.
-fn scan_failure(error: Error, document: &PyStr) -> JsonFailure {
+fn scan_failure(error: Error, document: &WireText) -> JsonFailure {
     match error {
         Error::Syntax { message, line, column, position, .. } => {
             let site = match message {
@@ -368,7 +380,7 @@ pub fn loads_bytes(body: &[u8]) -> Result<Record, JsonFailure> {
     })?;
     // The shared reader applies the `str` branch's mark check; a decoded `bytes` body skips it, so a leading U+FEFF reaches the scanner, which
     // cannot start a value with it and is not whitespace: "Expecting value" at position 0.
-    if text.code_points().first() == Some(&0xFEFF) {
+    if text.code_points().next() == Some(0xFEFF) {
         return Err(scan_failure(
             Error::Syntax {
                 message: "Expecting value",
@@ -380,7 +392,11 @@ pub fn loads_bytes(body: &[u8]) -> Result<Record, JsonFailure> {
             &text,
         ));
     }
-    wire::from_code_points(text.code_points().iter().copied(), false).map_err(|error| scan_failure(error, &text))
+    match text.as_str() {
+        Some(source) => wire::from_str(source).map(|document| Record::decode(document.root())),
+        None => wire::from_code_points(text.code_points(), false),
+    }
+    .map_err(|error| scan_failure(error, &text))
 }
 
 #[cfg(test)]
@@ -393,7 +409,7 @@ mod tests {
             Err(failure) => format!(
                 "{}: {}",
                 failure.error.class,
-                failure.error.message.to_utf8().unwrap()
+                failure.error.message.as_str().map(str::to_owned).unwrap()
             ),
         }
     }
@@ -465,7 +481,7 @@ mod tests {
         let failure = loads_bytes(b"\xff").unwrap_err();
         assert_eq!(failure.site, JsonSite::BytesDecode);
         assert_eq!(
-            failure.error.message.to_utf8().unwrap(),
+            failure.error.message.as_str().map(str::to_owned).unwrap(),
             "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
         );
         assert_eq!(text_of(b"\xe1\x80A"), "UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte");
@@ -479,7 +495,7 @@ mod tests {
         assert_eq!(failure.site, JsonSite::ExpectingValue);
         assert!(failure.from_none);
         assert_eq!(
-            failure.error.message.to_utf8().unwrap(),
+            failure.error.message.as_str().map(str::to_owned).unwrap(),
             "Expecting value: line 1 column 1 (char 0)"
         );
     }
@@ -488,13 +504,13 @@ mod tests {
     fn scanner_failures_keep_their_constructor_fields_and_the_from_none_mark_of_expecting_value() {
         let empty = loads_bytes(b"").unwrap_err();
         assert_eq!(
-            empty.error.message.to_utf8().unwrap(),
+            empty.error.message.as_str().map(str::to_owned).unwrap(),
             "Expecting value: line 1 column 1 (char 0)"
         );
         assert!(empty.from_none);
         let truncated = loads_bytes(b"{\"assets\":[").unwrap_err();
         assert_eq!(
-            truncated.error.message.to_utf8().unwrap(),
+            truncated.error.message.as_str().map(str::to_owned).unwrap(),
             "Expecting value: line 1 column 12 (char 11)"
         );
         let extra = loads_bytes(b"{} x").unwrap_err();
@@ -505,7 +521,7 @@ mod tests {
             (JsonSite::Scanner, false)
         );
         assert_eq!(
-            delimiter.error.message.to_utf8().unwrap(),
+            delimiter.error.message.as_str().map(str::to_owned).unwrap(),
             "Expecting ':' delimiter: line 1 column 6 (char 5)"
         );
     }

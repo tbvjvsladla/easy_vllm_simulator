@@ -498,7 +498,7 @@ fn json_load_error(error: &LoadError) -> Raised {
 
 fn read_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
-    agent_runtime_support::text::decode_file_utf8(&bytes)
+    agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(std::borrow::Cow::into_owned)
         .map_err(|error| Raised { class: "UnicodeDecodeError", message: error.to_string() })
 }
@@ -629,7 +629,7 @@ fn require_terraform_flag(manifest_path: &str) -> Result<Option<i32>, Raised> {
             if ev.flag() {
                 return Ok(None);
             }
-            let reason = ev.reason().to_utf8().unwrap_or_default();
+            let reason = ev.reason_text();
             gate_cli::write_err(&format!("[render] FAIL: manifest/Flag readiness 거부 — {reason}\n"));
             let code = ev.exit_code();
             Ok(Some(if code == 0 { 4 } else { code }))

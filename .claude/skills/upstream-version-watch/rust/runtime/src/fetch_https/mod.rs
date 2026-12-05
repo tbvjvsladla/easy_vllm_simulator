@@ -68,11 +68,12 @@ pub fn fetch_https_text(url: &str) -> Result<String, FetchFailure> {
 /// failure they cause is the original's (`'ascii' codec can't encode character '\udcff'`, raised before any connection). A genuine private-use
 /// character of the text is never taken for a surrogate. Refused by name only when no unused stand-in character is left.
 pub fn fetch_https_text_of(
-    url: &agent_runtime_support::text::CodePointString,
+    url: &crate::WireText,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
 ) -> Result<String, FetchFailure> {
-    let Some((carried, carrier)) = SurrogateCarrier::carry(url.code_points()) else {
+    let Some((carried, carrier)) = SurrogateCarrier::carry(&url.code_points().collect::<Vec<_>>())
+    else {
         return Err(crate::http_direct::failure::out_of_scope(
             "url_text",
             "the URL holds more lone surrogates than there are unused private-use characters to carry them",
@@ -84,12 +85,13 @@ pub fn fetch_https_text_of(
 /// The raw body of the final 2xx response for a URL written as Python text and a `Request` built with `headers`: no decoding is applied, so the
 /// caller decides what the bytes are (`json.load` reads them as bytes).
 pub fn fetch_https_body_of(
-    url: &agent_runtime_support::text::CodePointString,
+    url: &crate::WireText,
     headers: &RequestHeaders,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
 ) -> Result<Vec<u8>, FetchFailure> {
-    let Some((carried, carrier)) = SurrogateCarrier::carry(url.code_points()) else {
+    let Some((carried, carrier)) = SurrogateCarrier::carry(&url.code_points().collect::<Vec<_>>())
+    else {
         return Err(crate::http_direct::failure::out_of_scope(
             "url_text",
             "the URL holds more lone surrogates than there are unused private-use characters to carry them",

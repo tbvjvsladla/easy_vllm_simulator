@@ -13,13 +13,15 @@
 //! Not in scope (named): zip entries on `sys.path`, `.egg` roots, relative or empty `PYTHONPATH` entries, a directory entry that ends like a distribution directory but whose name is not UTF-8 (refused as `non_utf8_directory_entry`; other non-UTF-8 names cannot be filed and are skipped), and a
 //! decoding failure in a file larger than one text chunk (8 KiB), where the exception's `object` would be a chunk the product does not reproduce.
 
+use crate::wire_text;
+
 use crate::http_direct::failure::{utf8_decode_error, ErrorValue};
 use crate::http_direct::{Link, PyException};
 use crate::mail_headers::{parse_header_section, redent};
 use crate::py_errors::os_error_with_filename;
 use crate::requirements_rules::{read_metadata_fields, Metadata};
 use crate::tempdir::Provenance;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -112,7 +114,7 @@ fn normalize(name: &str) -> String {
 
 /// The distribution name a child of a `sys.path` entry is filed under, when it is a `.dist-info` / `.egg-info` entry.
 fn filed_name(child: &str) -> Option<String> {
-    let low = agent_runtime_support::text::lowercase(child);
+    let low = (child).to_lowercase();
     if !(low.ends_with(".dist-info") || low.ends_with(".egg-info")) {
         return None;
     }
@@ -183,14 +185,14 @@ fn read_text(path: &Path, provenance: &mut Provenance) -> Result<Option<String>,
             return Ok(None)
         }
         Err(error) => {
-            let shown = PyStr::new(&path.to_string_lossy());
+            let shown = wire_text(&path.to_string_lossy());
             return Err(match os_error_with_filename(&error, &shown) {
                 Some(raised) => raised.into(),
                 None => out_of_scope("read_error", error.to_string()),
             });
         }
     };
-    let text = match agent_runtime_support::text::decode_utf8(&bytes) {
+    let text = match agent_runtime_support::encoding::decode_utf8(&bytes) {
         Ok(text) => text,
         Err(error) if bytes.len() <= TEXT_CHUNK_BYTES => {
             return Err(utf8_decode_error(&bytes, &error).into());
@@ -223,7 +225,7 @@ fn package_not_found(name: &str) -> PyException {
     PyException {
         class: "PackageNotFoundError",
         module: "importlib.metadata",
-        message: PyStr::new(&format!("No package metadata was found for {name}")),
+        message: wire_text(&format!("No package metadata was found for {name}")),
         args: vec![ErrorValue::text(name)],
         attributes: vec![
             ("name", ErrorValue::text(name)),
@@ -234,7 +236,7 @@ fn package_not_found(name: &str) -> PyException {
         link: Some(Link::Context(Box::new(PyException {
             class: "StopIteration",
             module: "builtins",
-            message: PyStr::default(),
+            message: WireText::default(),
             args: Vec::new(),
             attributes: Vec::new(),
             http_headers: None,
@@ -247,7 +249,7 @@ fn package_not_found(name: &str) -> PyException {
 pub fn installed_metadata(
     profile: &InstalledProfile,
     provenance: &mut Provenance,
-) -> Result<(Vec<PyStr>, PyStr), InstalledError> {
+) -> Result<(Vec<String>, String), InstalledError> {
     read_installed_metadata(profile, provenance).map(Metadata::into_pair)
 }
 
@@ -273,7 +275,7 @@ pub(crate) fn read_installed_metadata(
         }
     }
     let section = text
-        .map(|text| parse_header_section(&PyStr::new(&text)).map_values(redent))
+        .map(|text| parse_header_section(&text).map_values(redent))
         .unwrap_or_default();
     read_metadata_fields(
         &section.get_all("Name"),
@@ -306,14 +308,10 @@ mod tests {
         }
     }
 
-    fn run(root: &Path) -> (Result<(Vec<PyStr>, PyStr), InstalledError>, Provenance) {
+    fn run(root: &Path) -> (Result<(Vec<String>, String), InstalledError>, Provenance) {
         let mut provenance = Provenance::default();
         let outcome = installed_metadata(&profile_of(root), &mut provenance);
         (outcome, provenance)
-    }
-
-    fn shown(items: &[PyStr]) -> Vec<String> {
-        items.iter().map(|item| item.to_utf8().unwrap()).collect()
     }
 
     #[test]
@@ -329,7 +327,7 @@ mod tests {
         let (outcome, provenance) = run(&root);
         let (requires, version) = outcome.unwrap();
         assert_eq!(
-            (shown(&requires), version.to_utf8().unwrap()),
+            (requires, version),
             (
                 vec!["b".to_string(), "a>=1".to_string()],
                 "0.32.0".to_string()
@@ -357,7 +355,7 @@ mod tests {
         let (requires, version) = outcome.unwrap();
         // the CRLF text is translated: no `\r` reaches a value
         assert_eq!(
-            (shown(&requires), version.to_utf8().unwrap()),
+            (requires, version),
             (vec!["z".to_string()], "1".to_string())
         );
         assert_eq!(provenance.metadata_read_attempts.len(), 2);
@@ -381,7 +379,7 @@ mod tests {
         std::fs::write(dist.join("METADATA"), "").unwrap();
         match run(&root).0 {
             Err(InstalledError::Raised(error)) => assert_eq!(
-                error.message.to_utf8().unwrap(),
+                error.message.as_str().map(str::to_owned).unwrap(),
                 crate::requirements_rules::IDENTITY_FAILURE
             ),
             other => panic!("RuntimeError expected: {other:?}"),
@@ -400,7 +398,7 @@ mod tests {
                     ("PackageNotFoundError", "importlib.metadata")
                 );
                 assert_eq!(
-                    error.message.to_utf8().unwrap(),
+                    error.message.as_str().map(str::to_owned).unwrap(),
                     "No package metadata was found for vllm"
                 );
                 let Some(Link::Context(context)) = &error.link else {
@@ -424,7 +422,7 @@ mod tests {
         )
         .unwrap();
         let (requires, _) = run(&root).0.unwrap();
-        assert_eq!(shown(&requires), ["a\nb"]);
+        assert_eq!(requires, ["a\nb"]);
         std::fs::write(
             dist.join("METADATA"),
             b"Name: vllm\nRequires-Dist: \xff\n\n",
@@ -433,7 +431,7 @@ mod tests {
         match run(&root).0 {
             Err(InstalledError::Raised(error)) => {
                 assert_eq!(
-                    error.message.to_utf8().unwrap(),
+                    error.message.as_str().map(str::to_owned).unwrap(),
                     "'utf-8' codec can't decode byte 0xff in position 26: invalid start byte"
                 );
             }
@@ -499,7 +497,7 @@ mod tests {
         .unwrap();
         let (requires, version) = run(&root).0.unwrap();
         assert_eq!(
-            (shown(&requires), version.to_utf8().unwrap()),
+            (requires, version),
             (vec!["z".to_string()], "1".to_string())
         );
         assert!(ends_like_distribution_directory(b"X\xff.DIST-INFO"));

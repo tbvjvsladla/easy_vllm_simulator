@@ -15,22 +15,23 @@
 //! or `[{"kind":"kwargs"},{"kind":"dict_value","index":N}]`), computed from the string operations of the source ([`crate::classify_source::Origin`]).
 //! The shared empty-string and one-character-Latin-1 objects of the interpreter are NOT claimed as aliases of an equal argument: such a value is `null`.
 
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::{integer, string};
+use crate::protocol_record::read_line;
+use recipe_runtime::error::Error as OperationError;
+use agent_runtime_support::repr_text::exact::repr_code_points;
+use crate::wire_text;
+
 use crate::classify_source::{
     load_patterns, matched_lines, Origin, PatternRecord, SourceFailure, DEFAULT_MAX_CHARS,
     DEFAULT_MAX_LINES,
 };
 use crate::dto::encode_record;
-use crate::protocol_record::read_points;
-use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{integer, string};
 use crate::dto_decode::{decode_args_record, decode_kwargs_record};
 use crate::http_direct::PyException;
 use crate::wheel_api::exception_row;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{ArgumentMap, Argument};
 
 pub const SCHEMA: &str = "classify_failure-api/1";
@@ -127,8 +128,8 @@ fn valid_globals(globals: &Record) -> bool {
     )
 }
 
-fn parse_line(line: &PyStr) -> Result<Request, Record> {
-    let parsed = read_points(line)
+fn parse_line(line: &[u8]) -> Result<Request, Record> {
+    let parsed = read_line(line)
         .map_err(|error| request_error(Record::Null, &format!("not JSON: {error}")))?;
     let members @ Record::Object(_) = parsed else {
         return Err(request_error(Record::Null, "the request is not an object"));
@@ -179,7 +180,7 @@ fn parse_line(line: &PyStr) -> Result<Request, Record> {
     let Some(operation) = known else {
         return Err(request_error(
             id,
-            &format!("unknown operation {}", PyStr::new(operation).repr()),
+            &format!("unknown operation {}", wire_text(operation).repr()),
         ));
     };
     let globals = members.get("globals").cloned().unwrap_or(Record::Null);
@@ -228,7 +229,7 @@ fn text_path(request: &Request) -> Record {
     let index = request
         .kwargs
         .iter()
-        .position(|(key, _)| key.equals("text"))
+        .position(|(key, _)| key.as_str() == Some("text"))
         .unwrap_or(0);
     Record::Array(vec![
         path_item("kwargs", None),
@@ -315,16 +316,13 @@ fn record(request: &Request, ended: Ended) -> Record {
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
+pub fn answer(line: &[u8]) -> Record {
     let request = match parse_line(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
     let signature = request.operation.signature();
-    let ended = match signature.bind_values(
-        &request.args,
-        request.kwargs.iter().map(|(key, value)| (key, value)),
-    ) {
+    let ended = match crate::dto_decode::bind_values(&signature, &request.args, &request.kwargs) {
         Err(failure) => Ended::Exception(Box::new(crate::py_errors::utf8_binding_error(failure))),
         Ok(bound) => {
             let values: Vec<Argument> = (0..signature.params.len())
@@ -337,8 +335,8 @@ pub fn answer(line: &PyStr) -> Record {
 }
 
 /// `evaluate-jsonl`: every non-blank line answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, answer)
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, answer)
 }
 
 #[cfg(test)]
@@ -349,7 +347,7 @@ mod tests {
         let line = format!(
             r#"{{"schema":"{SCHEMA}","id":"t","operation":"classify_failure.{operation}","args_dto":{args},"kwargs_dto":{kwargs},"globals":{{"PATTERNS_FILE":["str","/x/scripts/../failure_patterns.yaml"]}}}}"#
         );
-        match answer(&PyStr::new(&line)) {
+        match answer(line.as_bytes()) {
             row @ Record::Object(_) => row,
             other => panic!("{other:?}"),
         }
@@ -425,9 +423,7 @@ mod tests {
 
     #[test]
     fn the_request_shape_is_strict() {
-        let row = match answer(&PyStr::new(
-            r#"{"schema":"classify_failure-api/1","id":"t","operation":"classify_failure.load_patterns"}"#,
-        )) {
+        let row = match answer(r#"{"schema":"classify_failure-api/1","id":"t","operation":"classify_failure.load_patterns"}"#.as_bytes()) {
             row @ Record::Object(_) => row,
             other => panic!("{other:?}"),
         };

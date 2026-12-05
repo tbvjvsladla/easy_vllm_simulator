@@ -4,8 +4,10 @@
 //! These are COMPATIBILITY frames: the locations of the original script's code, stated as metadata. Nothing here reads a Python file, runs Python
 //! or claims that it ran; an exception that escaped through a site the table does not hold is reported without frames (see `ABI-r2.md`).
 
+use crate::wire_text;
+
 use crate::layout_sites::{Site, SiteFile, SiteId, SITES, STDLIB_PREFIX};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 
 /// The site record of an id.
 pub fn site(id: SiteId) -> &'static Site {
@@ -29,7 +31,7 @@ fn characters_before(text: &str, bytes: u32) -> usize {
 }
 
 /// `    <source line stripped of leading whitespace>` and, when the instruction does not cover the whole stripped line, the caret line under it.
-fn source_lines(site: &Site, text: &str, out: &mut PyStr) {
+fn source_lines(site: &Site, text: &str, out: &mut WireText) {
     let stripped = text.trim_start_matches([' ', '\t', '\u{c}']);
     out.push_str("    ");
     out.push_str(stripped);
@@ -65,28 +67,28 @@ fn source_lines(site: &Site, text: &str, out: &mut PyStr) {
 
 /// The file name a frame shows: the script is the caller's `script`, the standard library the reference interpreter's prefix, a frozen module its
 /// `<frozen name>`.
-fn file_name(site: &Site, script: &PyStr) -> PyStr {
+fn file_name(site: &Site, script: &WireText) -> WireText {
     match site.file {
         SiteFile::Owner => script.clone(),
-        SiteFile::Stdlib(relative) => PyStr::new(&format!("{STDLIB_PREFIX}/{relative}")),
-        SiteFile::Frozen(name) => PyStr::new(name),
+        SiteFile::Stdlib(relative) => wire_text(&format!("{STDLIB_PREFIX}/{relative}")),
+        SiteFile::Frozen(name) => wire_text(name),
     }
 }
 
 /// The report: the header, the frames outermost first (`stamps` are innermost first, as they were stamped while the exception propagated) and the
 /// exception's own text (`final_text`, the `Class: message` block with its line end).
-pub fn render(stamps: &[SiteId], script: &PyStr, final_text: &PyStr) -> PyStr {
-    let mut out = PyStr::new("Traceback (most recent call last):\n");
+pub fn render(stamps: &[SiteId], script: &WireText, final_text: &WireText) -> WireText {
+    let mut out = wire_text("Traceback (most recent call last):\n");
     for id in stamps.iter().rev() {
         let site = site(*id);
         out.push_str("  File \"");
-        out.push_py(&file_name(site, script));
+        out.push_text(&file_name(site, script));
         out.push_str(&format!("\", line {}, in {}\n", site.line, site.function));
         if let Some(text) = site.text {
             source_lines(site, text, &mut out);
         }
     }
-    out.push_py(final_text);
+    out.push_text(final_text);
     out
 }
 
@@ -97,10 +99,11 @@ mod tests {
     fn rendered(stamps: &[SiteId], last: &str) -> String {
         render(
             stamps,
-            &PyStr::new("/x/check_spec_layout.py"),
-            &PyStr::new(last),
+            &wire_text("/x/check_spec_layout.py"),
+            &wire_text(last),
         )
-        .to_utf8()
+        .as_str()
+        .map(str::to_owned)
         .expect("text")
     }
 

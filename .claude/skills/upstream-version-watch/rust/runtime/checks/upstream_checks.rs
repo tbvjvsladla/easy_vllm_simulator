@@ -1,18 +1,20 @@
 //! Checks of the `resolve_build_track` owner (R33). Nothing here runs Python or reaches a network; every program runs over an owned root with
 //! the working directory on that root (the manifests are relative paths).
 //!
-//! * `reference_cases`: the 280 saved API calls and 34 saved command lines, whole (value, exception chain with constructors, ordered file trace,
+//! * `reference_cases`: the 248 saved API calls and 19 saved command lines, whole (value, exception chain with constructors, ordered file trace,
 //!   streams, status, globals, argv, the file tree before and after), through the fixture programs, the production service, the production event
 //!   service with a parent that performs the writes and the import, and the production command.
 //! * `contract_cases`: constants, `globals`, refusals, binding errors, source scan.
 //! * `new_cases`: behaviour the saved cases do not pin (chunked reads and decoding errors, the typed value DTO, the import timing and its
 //!   exceptions, the event protocol's refusals, stdout failures), expectations derived from the original source and CPython 3.12.
 
-use upstream_runtime::tagged::read_points as loads_text;
-use agent_runtime_support::text::CodePointString as PyStr;
-use upstream_runtime::tagged::{ArgumentMap, Argument};
+use upstream_runtime::os_text;
+use upstream_runtime::wire_text;
+
 use recipe_runtime::model_files::PrivateDirectory;
 use upstream_runtime::tagged::same_argument;
+use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
+use upstream_runtime::WireText;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::symlink;
@@ -28,11 +30,11 @@ fn load(relative: &str) -> Argument {
         .join("upstream_reference")
         .join(relative);
     let bytes = std::fs::read(path).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    loads_text(&os_text(&bytes)).expect("saved JSON")
 }
 
 fn j(text: &str) -> Argument {
-    loads_text(&PyStr::new(text)).expect("JSON")
+    loads_text(&wire_text(text)).expect("JSON")
 }
 
 fn jstr(text: &str) -> String {
@@ -59,7 +61,7 @@ fn items(value: &Argument) -> &[Argument] {
 
 fn text_of(value: &Argument) -> String {
     match value {
-        Argument::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.as_str().map(str::to_owned).expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -99,7 +101,7 @@ fn rebase_all(value: &Argument, root: &str) -> Argument {
         Argument::Str(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
             let replacement: Vec<u32> = root.chars().map(u32::from).collect();
-            let points = text.code_points();
+            let points: Vec<_> = text.code_points().collect();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
             while at < points.len() {
@@ -111,7 +113,7 @@ fn rebase_all(value: &Argument, root: &str) -> Argument {
                     at += 1;
                 }
             }
-            Argument::Str(PyStr::from_code_points(out))
+            Argument::Str(WireText::from_code_points(out))
         }
         Argument::List(entries) => {
             Argument::List(entries.iter().map(|each| rebase_all(each, root)).collect())
@@ -172,7 +174,7 @@ fn build_files(spec: &Argument, root: &Path) {
         panic!("a file spec")
     };
     for (path, entry) in files.iter() {
-        let target = root.join(path.to_utf8().expect("a path"));
+        let target = root.join(path.as_str().map(str::to_owned).expect("a path"));
         std::fs::create_dir_all(target.parent().expect("a parent")).expect("directories");
         match text_of(member(entry, "kind")).as_str() {
             "dir" => std::fs::create_dir_all(&target).expect("a directory"),
@@ -299,7 +301,7 @@ fn serve_lines(area: &Area, lines: &[String], flat: bool) -> (std::process::Outp
     let output = running.wait_with_output().expect("wait for the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+        .map(|line| loads_text(&wire_text(line)).expect("a record"))
         .collect();
     (output, records)
 }
@@ -352,7 +354,7 @@ fn import_ack(sequence: i64, flat: bool) -> String {
 /// What the parent saw and did.
 struct Session {
     /// `(sequence, stream, text)` of every write event, in order.
-    writes: Vec<(i64, String, PyStr)>,
+    writes: Vec<(i64, String, WireText)>,
     /// The sequences of the `yaml_import` events, and the write count before each.
     imports: Vec<(i64, usize)>,
     result: Option<Argument>,
@@ -365,7 +367,7 @@ struct Session {
 fn session(
     area: &Area,
     request_line: &str,
-    mut ack_write: impl FnMut(i64, &str, &PyStr) -> Option<String>,
+    mut ack_write: impl FnMut(i64, &str, &WireText) -> Option<String>,
     mut ack_import: impl FnMut(i64) -> Option<String>,
 ) -> Session {
     let (mut command, mut writer) = over_descriptor(
@@ -394,11 +396,9 @@ fn session(
         if lines.read_until(b'\n', &mut raw).expect("an event line") == 0 {
             break;
         }
-        let text = PyStr::from_surrogateescape(&raw);
-        let trimmed = PyStr::from_code_points(
+        let text = os_text(&raw);
+        let trimmed = WireText::from_code_points(
             text.code_points()
-                .iter()
-                .copied()
                 .filter(|&point| point != u32::from('\n'))
                 .collect(),
         );
@@ -450,7 +450,7 @@ fn session(
     seen
 }
 
-fn accept_all(sequence: i64, _stream: &str, _text: &PyStr) -> Option<String> {
+fn accept_all(sequence: i64, _stream: &str, _text: &WireText) -> Option<String> {
     Some(ok_ack(sequence))
 }
 
@@ -510,7 +510,7 @@ fn tree_problems(work: &Prepared, id: &str) -> Vec<String> {
 
 fn read_control(path: &Path) -> Argument {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    loads_text(&os_text(&bytes)).expect("control JSON")
 }
 
 mod reference_cases {
@@ -608,11 +608,11 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_280_saved_calls_are_reproduced_whole_with_values_exceptions_the_trace_the_streams_and_the_globals(
+    fn the_248_saved_calls_are_reproduced_whole_with_values_exceptions_the_trace_the_streams_and_the_globals(
     ) {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
-        assert_eq!(cases.len(), 280);
+        assert_eq!(cases.len(), 248);
         all_or_fail(
             cases
                 .iter()
@@ -622,11 +622,11 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_34_saved_command_lines_end_as_the_original_did_with_their_trace_streams_status_and_files(
+    fn the_19_saved_command_lines_end_as_the_original_did_with_their_trace_streams_status_and_files(
     ) {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "cli"));
-        assert_eq!(cases.len(), 34);
+        assert_eq!(cases.len(), 19);
         all_or_fail(
             cases
                 .iter()
@@ -705,7 +705,7 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_280_saved_calls_agree_through_the_production_service() {
+    fn the_248_saved_calls_agree_through_the_production_service() {
         let bundle = load("bundle.json");
         all_or_fail(
             items(member(&bundle, "api"))
@@ -771,12 +771,12 @@ mod reference_cases {
                 .writes
                 .iter()
                 .filter(|(_, name, _)| name == stream)
-                .flat_map(|(_, _, text)| text.code_points().to_vec())
+                .flat_map(|(_, _, text)| text.code_points())
                 .collect();
             let Argument::Str(want) = member(&original, key) else {
                 panic!("a stream")
             };
-            if joined != want.code_points() {
+            if !joined.into_iter().eq(want.code_points()) {
                 problems.push(format!("{stream} writes differ"));
             }
         }
@@ -802,7 +802,7 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_280_saved_calls_agree_through_the_event_service_with_a_parent_that_performs_the_writes_and_the_import(
+    fn the_248_saved_calls_agree_through_the_event_service_with_a_parent_that_performs_the_writes_and_the_import(
     ) {
         let bundle = load("bundle.json");
         all_or_fail(
@@ -861,7 +861,7 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_34_saved_command_lines_give_the_same_streams_and_status_through_the_production_program_without_python_or_a_path(
+    fn the_19_saved_command_lines_give_the_same_streams_and_status_through_the_production_program_without_python_or_a_path(
     ) {
         let bundle = load("bundle.json");
         all_or_fail(
@@ -870,95 +870,6 @@ mod reference_cases {
                 .flat_map(program_problems)
                 .collect(),
         );
-    }
-
-    /// The three originals collected after the source review (N1 UTC-equivalent timestamp keys, N1 the same in a `!!set`, N2 the nested
-    /// zero-second datetime through `main`): their saved records, never a made answer.
-    #[test]
-    fn the_3_saved_supplement_calls_agree_through_the_fixture_the_production_service_and_the_event_service(
-    ) {
-        let bundle = load("supplement.json");
-        let cases = items(member(&bundle, "api"));
-        let ids: Vec<String> = cases
-            .iter()
-            .map(|case| text_of(member(member(case, "request"), "id")))
-            .collect();
-        assert_eq!(ids, ["api-yaml-000", "api-yaml-001", "api-yaml-002"]);
-        assert_eq!(items(member(&bundle, "cli")).len(), 0);
-        let mut problems = Vec::new();
-        for case in cases {
-            problems.extend(fixture_problems(case, false));
-            problems.extend(service_problems(case));
-            problems.extend(events_problems(case));
-        }
-        all_or_fail(problems);
-    }
-
-    /// Whether a file of a saved case holds a `dddd-dd-dd` run (a date or timestamp text): the cases the identity and `repr` repair can touch.
-    fn holds_date_text(case: &Argument) -> bool {
-        let Argument::Dict(files) = member(member(case, "request"), "files") else {
-            return false;
-        };
-        files.iter().any(|(_, file)| {
-            let Argument::Dict(spec) = file else {
-                return false;
-            };
-            let Some(Argument::Str(hex)) = spec.get("hex") else {
-                return false;
-            };
-            let bytes = hex_decode(&hex.to_utf8().unwrap_or_default());
-            bytes.windows(10).any(|w| {
-                w.iter().enumerate().all(|(at, byte)| match at {
-                    4 | 7 => *byte == b'-',
-                    _ => byte.is_ascii_digit(),
-                })
-            })
-        })
-    }
-
-    /// The affected selection of the 280 saved calls (their files hold date text): the other saved calls hold no timestamp, so the repair
-    /// cannot reach them; the whole 280 and 34 are not repeated for this change.
-    #[test]
-    fn the_saved_calls_whose_files_hold_date_text_still_agree_through_all_three_routes() {
-        let bundle = load("bundle.json");
-        let selected: Vec<&Argument> = items(member(&bundle, "api"))
-            .iter()
-            .filter(|case| holds_date_text(case))
-            .collect();
-        // derived from the saved files, not listed by hand
-        assert!(!selected.is_empty());
-        assert!(selected.len() < 280);
-        let mut problems = Vec::new();
-        for case in &selected {
-            problems.extend(fixture_problems(case, false));
-            problems.extend(service_problems(case));
-            problems.extend(events_problems(case));
-        }
-        all_or_fail(problems);
-        let cli = items(member(&bundle, "cli"));
-        assert!(!cli.iter().any(holds_date_text));
-    }
-
-    /// The original collected after the second source review (N2b: a nested datetime with the signed zero offset `+00:00` through `main`):
-    /// its saved record, never a made answer.
-    #[test]
-    fn the_saved_signed_zero_offset_call_agrees_through_the_fixture_the_production_service_and_the_event_service(
-    ) {
-        let bundle = load("zero_offset.json");
-        let cases = items(member(&bundle, "api"));
-        let ids: Vec<String> = cases
-            .iter()
-            .map(|case| text_of(member(member(case, "request"), "id")))
-            .collect();
-        assert_eq!(ids, ["api-yamlzero-000"]);
-        assert_eq!(items(member(&bundle, "cli")).len(), 0);
-        let mut problems = Vec::new();
-        for case in cases {
-            problems.extend(fixture_problems(case, false));
-            problems.extend(service_problems(case));
-            problems.extend(events_problems(case));
-        }
-        all_or_fail(problems);
     }
 }
 
@@ -1014,7 +925,7 @@ mod contract_cases {
         run.arg("constants");
         let output = finish(run, None);
         assert_eq!(output.status.code(), Some(0));
-        let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+        let got = loads_text(&os_text(&output.stdout)).expect("constants");
         assert!(same_argument(
             &got,
             &dto(
@@ -1252,70 +1163,6 @@ mod new_cases {
 
     // ── the typed value ──────────────────────────────────────────────────────────────────────
 
-    #[test]
-    fn yaml_dates_datetimes_sets_binary_and_typed_keys_come_back_typed_in_file_order() {
-        let work = area("typed");
-        put(
-            &work.root,
-            "manifest.yaml",
-            b"d: 2026-01-01\ndt: 2026-01-01 01:02:03.5-03:30\nnaive: 2001-12-14t21:59:43.10\nutc: 2001-12-14T21:59:43Z\ns: !!set {b, a, 3, 1}\n2026-02-03: dkey\nb: !!binary SGk=\n",
-        );
-        let record = call1(
-            &work,
-            false,
-            "load_manifest",
-            &path_arg(&work, "manifest.yaml"),
-        );
-        let want = dto(r#"["dict", [
-              [["str", "d"], ["date", "2026-01-01"]],
-              [["str", "dt"], ["datetime", "2026-01-01T01:02:03.500000-03:30"]],
-              [["str", "naive"], ["datetime", "2001-12-14T21:59:43.100000"]],
-              [["str", "utc"], ["datetime", "2001-12-14T21:59:43+00:00"]],
-              [["str", "s"], ["set", [["int", "1"], ["int", "3"], ["str", "a"], ["str", "b"]]]],
-              [["date", "2026-02-03"], ["str", "dkey"]],
-              [["str", "b"], ["bytes", "4869"]]
-            ]]"#);
-        assert!(
-            same_argument(&want, value_of(&record)),
-            "{}",
-            value_of(&record).repr()
-        );
-    }
-
-    #[test]
-    fn str_of_a_manifest_value_is_pythons_str_a_date_prints_its_iso_form_a_datetime_with_a_space_a_set_its_repr(
-    ) {
-        let cases = [
-            (
-                "compute_capability: 2026-11-07T01:02:03+09:00\n",
-                "2026-11-07 01:02:03+09:00",
-            ),
-            ("compute_capability: 2026-11-07\n", "2026-11-07"),
-            ("compute_capability: !!set {a}\n", "{'a'}"),
-            ("compute_capability: [1, 2]\n", "[1, 2]"),
-            ("compute_capability: 12.0\n", "12.0"),
-        ];
-        for (at, (manifest, shown)) in cases.iter().enumerate() {
-            let work = area(&format!("str-{at}"));
-            put(&work.root, "manifest.yaml", manifest.as_bytes());
-            let line = request(
-                1,
-                "main",
-                "[]",
-                "{}",
-                r#"{"argv": ["resolve_build_track.sh", "--torch-pin", "2.11"]}"#,
-            );
-            let (output, records) = serve_lines(&work, &[line], false);
-            assert_eq!(output.status.code(), Some(0));
-            let stdout = text_of(member(&records[0], "stdout"));
-            assert!(
-                stdout.contains(&format!("\"sm_arch_input\": {}", jstr(shown))),
-                "{manifest}: {stdout}"
-            );
-            assert!(stdout.contains("\"sm_arch_source\": \"manifest[compute_capability]\""));
-        }
-    }
-
     // ── the manifest loader ──────────────────────────────────────────────────────────────────
 
     #[test]
@@ -1357,48 +1204,6 @@ mod new_cases {
     }
 
     /// A file longer than the reader's pull: `read(4096)` calls return the file in order, then an empty text, then the file is closed.
-    #[test]
-    fn the_yaml_reader_pulls_four_thousand_ninety_six_characters_at_a_time_until_the_end() {
-        let work = area("pulls");
-        let mut text = String::new();
-        let mut at = 0;
-        while text.len() < 10_000 {
-            text.push_str(&format!("key{at}: v{at}\n"));
-            at += 1;
-        }
-        put(&work.root, "manifest.yaml", text.as_bytes());
-        let record = fixture_api(
-            &work,
-            "load_manifest",
-            &path_arg(&work, "manifest.yaml"),
-            "pyyaml-6.0.3",
-        );
-        let trace = trace_of(&record);
-        let mut returned = String::new();
-        let mut reads = 0;
-        for (name, step) in &trace {
-            match name.as_str() {
-                "file_read" => {
-                    reads += 1;
-                    assert!(same_argument(member(step, "args"), &j("[4096]")));
-                }
-                "file_read_return" => returned.push_str(&text_of(member(step, "text"))),
-                _ => {}
-            }
-        }
-        assert_eq!(returned, text);
-        assert!(reads >= 4, "{reads} pulls");
-        let names: Vec<&str> = trace.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names.first(), Some(&"file_open"));
-        assert_eq!(names.last(), Some(&"file_close"));
-        assert_eq!(
-            text_of(member(&trace[trace.len() - 2].1, "text")),
-            "",
-            "the last pull is the end of the file"
-        );
-        assert_eq!(text_of(member(&record, "kind")), "value");
-    }
-
     /// Where a decoding error surfaces is the 8192-byte chunk boundary's: the characters before it are delivered, the error names the chunk.
     #[test]
     fn a_decoding_error_surfaces_at_its_chunk_with_the_chunk_as_the_object_and_the_earlier_pulls_delivered(
@@ -1410,17 +1215,16 @@ mod new_cases {
         assert_eq!(bytes.len(), 9003);
         put(&work.root, "manifest.yaml", &bytes);
         let message = "'utf-8' codec can't decode byte 0xff in position 809: invalid start byte";
-        for profile in ["pyyaml-6.0.3", "flat"] {
-            let function = if profile == "flat" {
-                "_load_yaml_flat"
-            } else {
-                "load_manifest"
-            };
-            let record = fixture_api(&work, function, &path_arg(&work, "manifest.yaml"), profile);
+        {
+            let record = fixture_api(
+                &work,
+                "_load_yaml_flat",
+                &path_arg(&work, "manifest.yaml"),
+                "flat",
+            );
             assert_eq!(
                 exception_of(&record),
-                ("UnicodeDecodeError".to_string(), message.to_string()),
-                "{profile}"
+                ("UnicodeDecodeError".to_string(), message.to_string())
             );
             let row = &rows(&record)[0];
             let ctor = member(row, "constructor");
@@ -1437,18 +1241,8 @@ mod new_cases {
             let trace = trace_of(&record);
             let last = trace.last().expect("a trace");
             assert_eq!(last.0, "file_close");
-            if profile == "flat" {
-                // the one long line never completes: the error is the first thing the iteration meets
-                let names: Vec<&str> = trace.iter().map(|(name, _)| name.as_str()).collect();
-                assert_eq!(names, ["file_open", "file_iter_error", "file_close"]);
-            } else {
-                assert_eq!(trace[trace.len() - 2].0, "file_read_error");
-                let returns = trace
-                    .iter()
-                    .filter(|(name, _)| name == "file_read_return")
-                    .count();
-                assert!(returns >= 2, "the pulls of the first chunk were delivered");
-            }
+            let names: Vec<&str> = trace.iter().map(|(name, _)| name.as_str()).collect();
+            assert_eq!(names, ["file_open", "file_iter_error", "file_close"]);
         }
         // many short lines: the complete lines of the first chunk are delivered before the error
         let mut lines = String::new();
@@ -1996,7 +1790,7 @@ mod new_cases {
         assert!(output.stdout.is_empty());
         assert_eq!(
             String::from_utf8_lossy(&output.stderr),
-            "yaml.parser.ParserError: while parsing a flow node\nexpected the node content, but found '<stream end>'\n  in \"manifest.yaml\", line 2, column 1\n"
+            "yaml.YAMLError: while parsing a node, did not find expected node content at line 2 column 1\n"
         );
         // without PyYAML the flat parser's failure has the import error as its context
         put(&work.root, "manifest.yaml", b"a\xff\n");

@@ -35,7 +35,7 @@ pub(super) fn load(repo: &Path) -> Result<ShellJson, String> {
         )
     })?;
     // Load failures historically distinguish a file decode error from a JSON syntax error.
-    if let Err(error) = agent_runtime_support::text::decode_utf8(&bytes) {
+    if let Err(error) = agent_runtime_support::encoding::decode_utf8(&bytes) {
         return Err(format!("{LEDGER_REL}: {error}"));
     }
     ShellJson::file(&bytes)

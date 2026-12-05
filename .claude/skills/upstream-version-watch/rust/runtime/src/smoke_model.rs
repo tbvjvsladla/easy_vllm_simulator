@@ -7,12 +7,12 @@
 //! (a child that writes straight to the descriptor comes out before it).
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::cliparse::{exit_with_text, Kind, Opt, Positional, Spec};
 use recipe_runtime::memory::{self, GateArguments, Host, LogChoice, Provider};
 use recipe_runtime::memory_system::System;
 use recipe_runtime::operation_record::{integer, string, ObjectFields};
-use agent_runtime_support::json::wire::Record;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -594,14 +594,18 @@ fn rope_check(scripts: &Path, host_path: &str, cfg: &Path, mml: u64) -> Option<i
     None
 }
 
-pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
     let mut console = Console { buf: Vec::new() };
     let code = run_inner(&mut console, script, args);
     console.flush();
     code
 }
 
-fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i32 {
+fn run_inner(
+    console: &mut Console,
+    script: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+) -> i32 {
     let values: Values = match gate_cli::parse_args(&spec(), args) {
         Ok(v) => v,
         Err(status) => return status,
@@ -613,7 +617,7 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
             recipe_runtime::cliparse::terminal_width(Some(&columns)),
             &"the following arguments are required: config_name".into(),
         ) {
-            gate_gli_emit(&stderr.into());
+            gate_gli_emit(&stderr);
         }
         return 2;
     };
@@ -756,6 +760,6 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
     2
 }
 
-fn gate_gli_emit(text: &PyStr) {
-    gate_cli::write_err(&text.to_utf8().unwrap_or_default());
+fn gate_gli_emit(text: &WireText) {
+    gate_cli::write_err(&text.as_str().map(str::to_owned).unwrap_or_default());
 }

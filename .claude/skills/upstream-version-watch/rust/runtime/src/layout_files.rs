@@ -10,6 +10,10 @@
 //! Where an exception can escape the command uncaught, the failing function stamps the frames the interpreter's traceback would show (see
 //! [`crate::layout_traceback`]); stamping changes nothing else and an exception that is caught never leaves a stamp.
 
+use recipe_runtime::operation_record::{object, string};
+use crate::tagged::Argument;
+use crate::wire_text;
+
 use crate::host::Sink;
 use crate::layout_rules::{
     config_line_value, search_quoted_method, text_of, unquote_value, Method, Nextn,
@@ -18,14 +22,11 @@ use crate::layout_sites::SiteId;
 use crate::shell_json::{code_points, LoadError, ShellJson};
 use crate::textfile::{StreamFailure, TextStream};
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
-use agent_runtime_support::text::Failure;
+use crate::WireText;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::Argument;
-use recipe_runtime::operation_record::{object, string};
-use crate::protocol_record::text;
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::model_files::{is_dir, is_file, join, os_failure};
 use crate::tagged::fspath;
@@ -34,7 +35,7 @@ use std::io::Read;
 /// What a call runs on: the console and trace sink, `sys.argv` (the program name first) and the terminal width argparse formats for.
 pub struct LayoutWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: crate::gate_cli::Argv<'a>,
     pub columns: Option<&'a str>,
     /// The frames an uncaught exception would show, innermost first: stamped where it is raised and by each caller that lets it through.
     pub frames: Vec<SiteId>,
@@ -43,7 +44,7 @@ pub struct LayoutWorld<'a> {
 impl<'a> LayoutWorld<'a> {
     pub fn new(
         host: &'a mut dyn Sink,
-        argv: &'a [PyStr],
+        argv: crate::gate_cli::Argv<'a>,
         columns: Option<&'a str>,
     ) -> LayoutWorld<'a> {
         LayoutWorld {
@@ -55,12 +56,12 @@ impl<'a> LayoutWorld<'a> {
     }
 
     /// The file name the script's own frames show: the caller's `argv[0]` when it names the script, else the canonical logical name.
-    pub fn script_file(&self) -> PyStr {
-        match self.argv.first() {
-            Some(program) if crate::main_cmd::basename(program) == crate::layout_main::PROGRAM => {
-                program.clone()
+    pub fn script_file(&self) -> WireText {
+        match self.argv.program_text() {
+            Some(program) if crate::main_cmd::basename(&program) == crate::layout_main::PROGRAM => {
+                program
             }
-            _ => PyStr::new(crate::layout_main::PROGRAM),
+            _ => wire_text(crate::layout_main::PROGRAM),
         }
     }
 
@@ -81,13 +82,13 @@ enum Observation<'a> {
     IsFile(bool),
     IsDir(bool),
     Open,
-    OpenError(&'a str, &'a PyStr),
+    OpenError(&'a str, &'a WireText),
     Read,
-    ReadError(&'a str, &'a PyStr),
-    ReadReturn(&'a PyStr),
-    IterLine(&'a PyStr),
+    ReadError(&'a str, &'a WireText),
+    ReadReturn(&'a WireText),
+    IterLine(&'a WireText),
     IterEnd,
-    IterError(&'a str, &'a PyStr),
+    IterError(&'a str, &'a WireText),
     Close,
 }
 
@@ -99,13 +100,13 @@ impl Observation<'_> {
                 ("kwargs", keywords),
             ]
         };
-        let failure = |class: &str, message: &PyStr| {
+        let failure = |class: &str, message: &WireText| {
             vec![
                 ("type", string(class)),
-                ("message", Record::String(text(message))),
+                ("message", Record::String(message.clone())),
             ]
         };
-        let text_field = |value: &PyStr| vec![("text", Record::String(text(value)))];
+        let text_field = |value: &WireText| vec![("text", Record::String(value.clone()))];
         match self {
             Self::IsFile(found) => ("isfile", vec![("result", Record::Bool(found))]),
             Self::IsDir(found) => ("isdir", vec![("result", Record::Bool(found))]),
@@ -126,10 +127,10 @@ impl Observation<'_> {
 }
 
 impl LayoutWorld<'_> {
-    fn observe(&mut self, path: &PyStr, observation: Observation<'_>) {
+    fn observe(&mut self, path: &WireText, observation: Observation<'_>) {
         if self.host.tracing() {
             let (name, extra) = observation.wire_fields();
-            let mut fields = vec![("path", Record::String(text(path)))];
+            let mut fields = vec![("path", Record::String(path.clone()))];
             fields.extend(extra);
             self.host.trace(name, fields);
         }
@@ -142,26 +143,26 @@ const INDEX_FILES: [&str; 2] = [
 const NO_INDEX: &str = "index.json 부재(단일 샤드 체크포인트일 수 있음 — 검사 생략)";
 
 /// `os.path.isfile(path)`, told to the trace.
-pub fn isfile(world: &mut LayoutWorld<'_>, path: &PyStr) -> bool {
-    let found = is_file(&text(path));
+pub fn isfile(world: &mut LayoutWorld<'_>, path: &WireText) -> bool {
+    let found = is_file(&path.clone());
     world.observe(path, Observation::IsFile(found));
     found
 }
 
 /// `os.path.isdir(path)`, told to the trace.
-pub fn isdir(world: &mut LayoutWorld<'_>, path: &PyStr) -> bool {
-    let found = is_dir(&text(path));
+pub fn isdir(world: &mut LayoutWorld<'_>, path: &WireText) -> bool {
+    let found = is_dir(&path.clone());
     world.observe(path, Observation::IsDir(found));
     found
 }
 
-fn failure_thrown(failure: Failure) -> Box<Thrown> {
-    Thrown::plain(crate::protocol_record::raised_from_failure(failure))
+fn failure_thrown(failure: OperationError) -> Box<Thrown> {
+    Thrown::plain(Raised::from(failure))
 }
 
 /// A file that was opened: its path as `open()` took it and the open file, which is read only when a step asks for bytes.
 struct Opened {
-    name: PyStr,
+    name: WireText,
     file: std::fs::File,
 }
 
@@ -177,30 +178,27 @@ fn os_repr(class: &str, error: &std::io::Error) -> Option<String> {
     let strerror = detail.split(" (os error").next().unwrap_or(&detail);
     error
         .raw_os_error()
-        .map(|errno| format!("{class}({errno}, {})", PyStr::new(strerror).repr()))
+        .map(|errno| format!("{class}({errno}, {})", wire_text(strerror).repr()))
 }
 
-fn os_open_failure(error: &std::io::Error, path: &PyStr) -> OpenFailure {
-    let failure = crate::protocol_record::recipe_failure(os_failure(error, Some(&text(path))));
+fn os_open_failure(error: &std::io::Error, path: &WireText) -> OpenFailure {
+    let failure = os_failure(error, Some(&path.clone()));
     OpenFailure {
-        os_repr: os_repr(failure.class, error),
+        os_repr: os_repr(failure.class(), error),
         thrown: failure_thrown(failure),
     }
 }
 
 /// `open(path, encoding="utf-8")`: the file is opened and nothing is read. The steps are told as the collector sees them (`file_open`, and
 /// `file_open_error` when it fails).
-fn open_for_text(world: &mut LayoutWorld<'_>, name: &PyStr) -> Result<Opened, OpenFailure> {
+fn open_for_text(world: &mut LayoutWorld<'_>, name: &WireText) -> Result<Opened, OpenFailure> {
     world.observe(name, Observation::Open);
     let opened = open_file(name);
     if let Err(failure) = &opened {
         let raised = &failure.thrown.raised;
         world.observe(
             name,
-            Observation::OpenError(
-                &raised.class,
-                &crate::protocol_record::points(&raised.message),
-            ),
+            Observation::OpenError(&raised.class, &raised.message.clone()),
         );
     }
     opened.map(|file| Opened {
@@ -209,14 +207,12 @@ fn open_for_text(world: &mut LayoutWorld<'_>, name: &PyStr) -> Result<Opened, Op
     })
 }
 
-fn open_file(name: &PyStr) -> Result<std::fs::File, OpenFailure> {
+fn open_file(name: &WireText) -> Result<std::fs::File, OpenFailure> {
     use std::os::unix::ffi::OsStrExt;
-    let encoded = name
-        .to_surrogateescape_bytes()
-        .map_err(|failure| OpenFailure {
-            thrown: encode_thrown(name, &failure),
-            os_repr: None,
-        })?;
+    let encoded = name.to_os_bytes().map_err(|failure| OpenFailure {
+        thrown: encode_thrown(name, &failure),
+        os_repr: None,
+    })?;
     if encoded.contains(&0) {
         return Err(OpenFailure {
             thrown: Thrown::builtin("ValueError", "embedded null byte"),
@@ -258,10 +254,10 @@ fn decode_thrown(
 
 /// A failure of the common JSON reader as the Python exception it stands for: `JSONDecodeError` with its constructor fields, or the
 /// `ValueError` / `RecursionError` the decoder lets through.
-fn json_thrown(error: LoadError, document: &PyStr) -> Box<Thrown> {
+fn json_thrown(error: LoadError, document: &WireText) -> Box<Thrown> {
     match error {
         LoadError::Decode { message, position, .. } => Box::new(Thrown {
-            raised: crate::protocol_record::raised("JSONDecodeError", "json.decoder", PyStr::new(&error.to_string())),
+            raised: Raised::new("JSONDecodeError", "json.decoder", wire_text(&error.to_string())),
             ctors: vec![Some(Ctor::Json {
                 msg: message.to_string(),
                 doc: document.clone(),
@@ -312,13 +308,13 @@ fn json_load(world: &mut LayoutWorld<'_>, file: &mut Opened) -> Result<ShellJson
     world.observe(&file.name, Observation::Read);
     let mut bytes = Vec::new();
     if let Err(error) = file.file.read_to_end(&mut bytes) {
-        let failure = crate::protocol_record::recipe_failure(os_failure(&error, None));
+        let failure = os_failure(&error, None);
         world.observe(
             &file.name,
-            Observation::ReadError(failure.class, &failure.message),
+            Observation::ReadError(failure.class(), &failure.wire_message()),
         );
         return Err(JsonFailure {
-            os_repr: os_repr(failure.class, &error),
+            os_repr: os_repr(failure.class(), &error),
             thrown: failure_thrown(failure),
             step: Step::ReadSystem,
         });
@@ -334,7 +330,7 @@ fn json_load(world: &mut LayoutWorld<'_>, file: &mut Opened) -> Result<ShellJson
             let end = error.range.end;
             world.observe(
                 &file.name,
-                Observation::ReadError("UnicodeDecodeError", &PyStr::new(&message)),
+                Observation::ReadError("UnicodeDecodeError", &wire_text(&message)),
             );
             return Err(JsonFailure {
                 thrown: decode_thrown(&message, bytes, start, end, &reason),
@@ -343,7 +339,7 @@ fn json_load(world: &mut LayoutWorld<'_>, file: &mut Opened) -> Result<ShellJson
             });
         }
     };
-    let observed = PyStr::new(&text);
+    let observed = wire_text(&text);
     world.observe(&file.name, Observation::ReadReturn(&observed));
     ShellJson::text(&text).map_err(|error| JsonFailure {
         thrown: json_thrown(error, &observed),
@@ -369,7 +365,7 @@ fn json_member(
     outcome
 }
 
-fn take_json_member(mut document: ShellJson, key: &str) -> Result<ShellJson, Failure> {
+fn take_json_member(mut document: ShellJson, key: &str) -> Result<ShellJson, OperationError> {
     match &mut document {
         ShellJson::Native(Value::Object(fields)) => Ok(ShellJson::Native(
             fields.get_mut(key).map_or(Value::Null, std::mem::take),
@@ -378,9 +374,10 @@ fn take_json_member(mut document: ShellJson, key: &str) -> Result<ShellJson, Fai
             fields.iter_mut().find(|(name, _)| name.as_str() == Some(key))
                 .map_or(Record::Null, |(_, value)| std::mem::replace(value, Record::Null)),
         )),
-        _ => Err(Failure::new("AttributeError", &format!(
-            "'{}' object has no attribute 'get'", document.root().type_name()
-        ))),
+        _ => Err(OperationError::new(
+            ErrorKind::Attribute,
+            format!("'{}' object has no attribute 'get'", document.root().type_name()),
+        )),
     }
 }
 
@@ -417,9 +414,9 @@ fn first_method(
     loop {
         match stream.next_line_checked() {
             Ok(Some(line)) => {
-                let line = PyStr::new(&line);
+                let line = wire_text(&line);
                 world.observe(&file.name, Observation::IterLine(&line));
-                if let Some(group) = config_line_value(line.code_points()) {
+                if let Some(group) = config_line_value(&line.code_points().collect::<Vec<_>>()) {
                     return method_of(&unquote_value(&group));
                 }
             }
@@ -431,7 +428,7 @@ fn first_method(
                 let message = failure.message();
                 world.observe(
                     &file.name,
-                    Observation::IterError("UnicodeDecodeError", &PyStr::new(&message)),
+                    Observation::IterError("UnicodeDecodeError", &wire_text(&message)),
                 );
                 return Err((
                     decode_thrown(
@@ -445,10 +442,10 @@ fn first_method(
                 ));
             }
             Err(StreamFailure::Read(error)) => {
-                let failure = crate::protocol_record::recipe_failure(os_failure(&error, None));
+                let failure = os_failure(&error, None);
                 world.observe(
                     &file.name,
-                    Observation::IterError(failure.class, &failure.message),
+                    Observation::IterError(failure.class(), &failure.wire_message()),
                 );
                 return Err((failure_thrown(failure), Fault::Other));
             }
@@ -466,7 +463,7 @@ pub fn read_method_from_config(
     read_method(world, path).map(Method::into_value)
 }
 
-pub(crate) fn read_method(world: &mut LayoutWorld<'_>, path: &PyStr) -> Done<Method> {
+pub(crate) fn read_method(world: &mut LayoutWorld<'_>, path: &WireText) -> Done<Method> {
     let mut file = match open_for_text(world, path) {
         Ok(file) => file,
         Err(failure) if failure.thrown.is_a("OSError") => return Ok(Method::Absent),
@@ -491,12 +488,12 @@ pub(crate) fn read_method(world: &mut LayoutWorld<'_>, path: &PyStr) -> Done<Met
 }
 
 enum Index {
-    Keys(Vec<PyStr>),
+    Keys(Vec<WireText>),
     Caught(String),
     Raised(Box<Thrown>, Option<Step>),
 }
 
-fn read_index(world: &mut LayoutWorld<'_>, path: &PyStr) -> Index {
+fn read_index(world: &mut LayoutWorld<'_>, path: &WireText) -> Index {
     let mut file = match open_for_text(world, path) {
         Ok(file) => file,
         Err(failure) => {
@@ -521,16 +518,19 @@ fn read_index(world: &mut LayoutWorld<'_>, path: &PyStr) -> Index {
     }
 }
 
-fn weight_keys(weight_map: ShellJson) -> Done<Vec<PyStr>> {
+fn weight_keys(weight_map: ShellJson) -> Done<Vec<WireText>> {
     // The original uses `value or {}` before calling `.keys()`.
     if !weight_map.root().truthy() {
         return Ok(Vec::new());
     }
     match weight_map {
-        ShellJson::Native(Value::Object(fields)) =>
-            Ok(fields.into_iter().map(|(key, _)| PyStr::new(&key)).collect()),
-        ShellJson::Wire(Record::Object(fields)) =>
-            Ok(fields.into_iter().map(|(key, _)| code_points(&key)).collect()),
+        ShellJson::Native(Value::Object(fields)) => {
+            Ok(fields.into_iter().map(|(key, _)| wire_text(&key)).collect())
+        }
+        ShellJson::Wire(Record::Object(fields)) => Ok(fields
+            .into_iter()
+            .map(|(key, _)| code_points(&key))
+            .collect()),
         other => Err(Thrown::builtin(
             "AttributeError",
             &format!("'{}' object has no attribute 'keys'", other.root().type_name()),
@@ -554,22 +554,25 @@ pub fn load_index_keys(world: &mut LayoutWorld<'_>, model_dir: &Argument) -> Don
 
 pub(crate) enum IndexKeys {
     Loaded {
-        keys: Vec<PyStr>,
+        keys: Vec<WireText>,
         filename: &'static str,
     },
-    Unavailable(PyStr),
+    Unavailable(WireText),
 }
 
-pub(crate) fn read_index_keys(world: &mut LayoutWorld<'_>, directory: &PyStr) -> Done<IndexKeys> {
+pub(crate) fn read_index_keys(
+    world: &mut LayoutWorld<'_>,
+    directory: &WireText,
+) -> Done<IndexKeys> {
     for name in INDEX_FILES {
-        let path = PyStr::from(join(&text(directory), &name.into()));
+        let path = WireText::from(join(&directory.clone(), &name.into()));
         if !isfile(world, &path) {
             continue;
         }
         let keys = match read_index(world, &path) {
             Index::Keys(keys) => keys,
             Index::Caught(repr) => {
-                return Ok(IndexKeys::Unavailable(PyStr::new(&format!(
+                return Ok(IndexKeys::Unavailable(wire_text(&format!(
                     "{name} 파싱 실패: {repr}"
                 ))))
             }
@@ -592,7 +595,7 @@ pub(crate) fn read_index_keys(world: &mut LayoutWorld<'_>, directory: &PyStr) ->
             filename: name,
         });
     }
-    Ok(IndexKeys::Unavailable(PyStr::new(NO_INDEX)))
+    Ok(IndexKeys::Unavailable(wire_text(NO_INDEX)))
 }
 
 /// `read_num_nextn(model_dir)`: the `num_nextn_predict_layers` of `config.json` as the document holds it (no coercion), `None` when the file
@@ -602,8 +605,11 @@ pub fn read_num_nextn(world: &mut LayoutWorld<'_>, model_dir: &Argument) -> Done
     read_nextn(world, directory).map(Nextn::into_value)
 }
 
-pub(crate) fn read_nextn(world: &mut LayoutWorld<'_>, directory: &PyStr) -> Done<Nextn<'static>> {
-    let path = PyStr::from(join(&text(directory), &"config.json".into()));
+pub(crate) fn read_nextn(
+    world: &mut LayoutWorld<'_>,
+    directory: &WireText,
+) -> Done<Nextn<'static>> {
+    let path = WireText::from(join(&directory.clone(), &"config.json".into()));
     let mut file = match open_for_text(world, &path) {
         Ok(file) => file,
         Err(failure) if failure.thrown.is_a("OSError") => return Ok(Nextn::Absent),
@@ -642,14 +648,14 @@ mod tests {
     }
 
     impl Sink for Counting {
-        fn out(&mut self, _: &PyStr) -> Done<()> {
+        fn out(&mut self, _: &WireText) -> Done<()> {
             Ok(())
         }
-        fn err(&mut self, _: &PyStr) -> Done<()> {
+        fn err(&mut self, _: &WireText) -> Done<()> {
             Ok(())
         }
-        fn parser_help(&mut self, _: &PyStr) {}
-        fn parser_error(&mut self, _: &PyStr, _: &PyStr) {}
+        fn parser_help(&mut self, _: &WireText) {}
+        fn parser_error(&mut self, _: &WireText, _: &WireText) {}
         fn tracing(&self) -> bool {
             self.asked.set(self.asked.get() + 1);
             self.traces
@@ -669,10 +675,10 @@ mod tests {
             told: Vec::new(),
         };
         {
-            let argv = [PyStr::new("check_spec_layout.sh")];
-            let mut world = LayoutWorld::new(&mut host, &argv, None);
-            let path = PyStr::new("p");
-            world.observe(&path, Observation::ReadReturn(&PyStr::new("t")));
+            let argv = [wire_text("check_spec_layout.sh")];
+            let mut world = LayoutWorld::new(&mut host, crate::gate_cli::Argv::Record(&argv), None);
+            let path = wire_text("p");
+            world.observe(&path, Observation::ReadReturn(&wire_text("t")));
             world.observe(&path, Observation::IsFile(true));
         }
         (host.asked.get(), host.told)

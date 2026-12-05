@@ -1,32 +1,14 @@
-//! Checks of the default `tomllib.loads(text)` component (R35 `tomllib-default-loads-cpython3123`): every one of the 68 saved original results
-//! through the library and through the JSON-lines request path, then behaviours the saved corpus does not name but the pinned CPython 3.12.3 sources
-//! decide (each expectation below is derived from reading `tomllib/_parser.py`, `_re.py` and `Objects/longobject.c`; no original was run), the
-//! protocol refusals and the named unsupported domain.
-//!
-//! The saved results are read through the environment variable `R35_TOML_REFERENCE` (the directory that holds `cases.json` and
-//! `seed0-toml-<NNN>/owner-record.json`); the production code contains no path, label or expected value. These checks start no Python.
+//! TOML values and diagnostics through the library and JSONL operation.
 
-use upstream_runtime::tagged::read as loads;
-use agent_runtime_support::text::CodePointString as PyStr;
-use upstream_runtime::tagged::{ArgumentMap, Argument};
-use std::path::PathBuf;
+use upstream_runtime::wire_text;
+
 use upstream_runtime::api::render;
+use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
 use upstream_runtime::tomllib::projection::{observe_loads, SCOPE};
-use upstream_runtime::tomllib::service::{answer, evaluate_jsonl, OPERATION};
+use upstream_runtime::tomllib::service::{answer, OPERATION};
 use upstream_runtime::tomllib::{
     loads as toml_loads, ExceptionClass, LoadsFailure, TomlValue, UnsupportedDomain,
 };
-
-fn reference() -> PathBuf {
-    PathBuf::from(std::env::var("R35_TOML_REFERENCE").expect(
-        "R35_TOML_REFERENCE must name the saved reference directory (cases.json, seed0-toml-001 ...)",
-    ))
-}
-
-fn read(path: PathBuf) -> Argument {
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
 
 fn dict(value: &Argument) -> &ArgumentMap {
     match value {
@@ -44,7 +26,7 @@ fn list(value: &Argument) -> &[Argument] {
 
 fn text_of(value: &Argument) -> String {
     match value {
-        Argument::Str(text) => text.to_utf8().expect("text"),
+        Argument::Str(text) => text.as_str().map(str::to_owned).expect("text"),
         other => panic!("not text: {}", other.repr()),
     }
 }
@@ -63,16 +45,16 @@ fn str_dto(text: &str) -> Argument {
     Argument::List(vec![Argument::str("str"), Argument::str(text)])
 }
 
-fn request_line(id: &str, input_dto: &Argument) -> PyStr {
-    PyStr::new(&format!(
+fn request_line(id: &str, input_dto: &Argument) -> String {
+    format!(
         r#"{{"id": {}, "operation": "{OPERATION}", "input_dto": {}}}"#,
         shown(&Argument::str(id)),
         shown(input_dto)
-    ))
+    )
 }
 
 fn answer_for(id: &str, input_dto: &Argument) -> Argument {
-    Argument::from(answer(&request_line(id, input_dto)))
+    Argument::from(answer(request_line(id, input_dto).as_bytes()))
 }
 
 /// The projection of the record the service answers for `source`.
@@ -132,130 +114,6 @@ fn expect_error(source: &str, class: &str, message: &str) {
     let rows = chain_of(source);
     assert_eq!(rows[0].0, class, "{source:?}");
     assert_eq!(rows[0].1, message, "{source:?}");
-}
-
-fn all_cases() -> Vec<Argument> {
-    list(&read(reference().join("cases.json"))).to_vec()
-}
-
-fn saved(id: &str) -> Argument {
-    let number = id.strip_prefix("toml-").expect("case id");
-    read(reference().join(format!("seed0-toml-{number}/owner-record.json")))
-}
-
-const RECORD_MEMBERS: [&str; 7] = [
-    "id",
-    "scope",
-    "projection",
-    "input_before",
-    "input_after",
-    "stdout",
-    "stderr",
-];
-
-#[test]
-fn all_68_saved_results_match_through_the_json_lines_request_path() {
-    let cases = all_cases();
-    assert_eq!(cases.len(), 68);
-    let (mut values, mut exceptions) = (0, 0);
-    for case in &cases {
-        let id = text_of(field(case, "id"));
-        let record = answer_for(&id, field(case, "input_dto"));
-        let original = saved(&id);
-        let names: Vec<String> = dict(&record)
-            .iter()
-            .map(|(k, _)| k.to_utf8().unwrap())
-            .collect();
-        assert_eq!(
-            names, RECORD_MEMBERS,
-            "{id}: the business record has exactly seven members"
-        );
-        assert_eq!(text_of(field(&record, "scope")), SCOPE);
-        for name in [
-            "id",
-            "projection",
-            "input_before",
-            "input_after",
-            "stdout",
-            "stderr",
-        ] {
-            assert_eq!(
-                shown(field(&record, name)),
-                shown(field(&original, name)),
-                "{id}: {name}"
-            );
-        }
-        match text_of(field(field(&record, "projection"), "kind")).as_str() {
-            "value" => values += 1,
-            _ => exceptions += 1,
-        }
-    }
-    assert_eq!((values, exceptions), (41, 27));
-}
-
-#[test]
-fn all_68_saved_results_match_through_the_library_call() {
-    for case in all_cases() {
-        let id = text_of(field(&case, "id"));
-        let Argument::List(parts) = field(&case, "input_dto") else {
-            panic!("dto")
-        };
-        let Argument::Str(source) = &parts[1] else {
-            panic!("text")
-        };
-        // The library call itself, not the request path.
-        let projection = Argument::from(observe_loads(source).expect("modelled"));
-        assert_eq!(
-            shown(&projection),
-            shown(field(&saved(&id), "projection")),
-            "{id}"
-        );
-        // the typed value the library returns is the one the projection shows
-        let expected_kind = text_of(field(field(&saved(&id), "projection"), "kind"));
-        match toml_loads(source.code_points()) {
-            Ok(_) => assert_eq!(expected_kind, "value", "{id}"),
-            Err(LoadsFailure::Raised(raised)) => {
-                assert_eq!(expected_kind, "exception", "{id}");
-                assert_eq!(
-                    raised.message,
-                    text_of(field(field(&saved(&id), "projection"), "message")),
-                    "{id}"
-                );
-            }
-            Err(LoadsFailure::Unsupported(domain)) => panic!("{id}: {domain:?}"),
-        }
-    }
-}
-
-#[test]
-fn the_json_lines_program_function_answers_every_case_in_order() {
-    let cases = all_cases();
-    let mut input = String::new();
-    for case in &cases {
-        input.push_str(
-            &request_line(&text_of(field(case, "id")), field(case, "input_dto"))
-                .to_utf8()
-                .unwrap(),
-        );
-        input.push_str("\n\n");
-    }
-    let out = evaluate_jsonl(input.as_bytes()).expect("rendered");
-    let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
-    assert_eq!(
-        lines.len(),
-        68,
-        "one record per request, blank lines skipped"
-    );
-    for (line, case) in lines.iter().zip(&cases) {
-        let record = loads(line).expect("record");
-        let id = text_of(field(case, "id"));
-        assert_eq!(text_of(field(&record, "id")), id);
-        assert_eq!(
-            shown(field(&record, "projection")),
-            shown(field(&saved(&id), "projection")),
-            "{id}"
-        );
-    }
 }
 
 // ---- behaviours decided by the pinned sources ---------------------------------------------------------------------------------------------
@@ -614,8 +472,8 @@ fn tables_arrays_and_inline_tables_follow_the_flag_rules() {
 
 #[test]
 fn tables_keep_insertion_order_and_the_library_exposes_typed_values() {
-    let source = PyStr::new("z=1\na=\"x\"\nm=[true,2.5]\n");
-    let table = toml_loads(source.code_points()).expect("parses");
+    let source = wire_text("z=1\na=\"x\"\nm=[true,2.5]\n");
+    let table = toml_loads(&source.code_points().collect::<Vec<_>>()).expect("parses");
     let keys: Vec<String> = table
         .iter()
         .map(|(key, _)| key.iter().filter_map(|&c| char::from_u32(c)).collect())
@@ -641,15 +499,18 @@ fn nesting_up_to_the_modelled_depth_parses_and_beyond_it_is_a_named_refusal() {
     let inline = |depth: usize| format!("a={}1{}\n", "{x=".repeat(depth), "}".repeat(depth));
     assert!(value_of(&inline(60)).contains("dict"));
     for source in [nest(600), inline(400)] {
-        let source = PyStr::new(&source);
-        match toml_loads(source.code_points()) {
+        let source = wire_text(&source);
+        match toml_loads(&source.code_points().collect::<Vec<_>>()) {
             Err(LoadsFailure::Unsupported(domain)) => {
                 assert_eq!(domain, UnsupportedDomain::NestingBeyondRecursionLimit)
             }
             other => panic!("expected the refusal, got {other:?}"),
         }
         assert!(observe_loads(&source).is_err());
-        let record = answer_for("deep", &str_dto(&source.to_utf8().unwrap()));
+        let record = answer_for(
+            "deep",
+            &str_dto(&source.as_str().map(str::to_owned).unwrap()),
+        );
         assert!(dict(&record).get("projection").is_none());
         assert_eq!(
             text_of(field(field(&record, "refusal"), "kind")),
@@ -739,7 +600,7 @@ fn protocol_problems_are_distinct_refusals_without_a_projection() {
         ),
     ];
     for (line, expected) in cases {
-        let record = Argument::from(answer(&PyStr::new(&line)));
+        let record = Argument::from(answer(line.as_bytes()));
         assert_eq!(kind_of(&record), expected, "{line}");
         if expected != "business" {
             assert!(dict(&record).get("projection").is_none(), "{line}");

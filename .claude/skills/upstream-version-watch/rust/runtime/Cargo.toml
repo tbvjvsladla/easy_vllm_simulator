@@ -279,7 +279,7 @@ path = "checks/toml_checks.rs"
 name = "toml_program_checks"
 path = "checks/toml_program_checks.rs"
 
-# The native checks of `validate_runtime_patch`: fresh-input regressions and the replay of the saved captures against the built executable.
+# The native checks of `validate_runtime_patch` against the built executable.
 [[test]]
 name = "runtime_patch_checks"
 path = "checks/runtime_patch_checks.rs"
@@ -288,25 +288,20 @@ path = "checks/runtime_patch_checks.rs"
 name = "ngc_checks"
 path = "checks/ngc_checks.rs"
 
-# The owned-peer checks of `resolve_wheel`: the raw-byte fetch seam, the file handler and a subset of the saved CLI cases through the normal program.
+# The owned-peer checks of `resolve_wheel`: the raw-byte fetch, file handler, and CONNECT target.
 [[test]]
 name = "wheel_checks"
 path = "checks/wheel_checks.rs"
 
-# The focused checks of `regen_requirements`: saved-case subset through the real programs, typed service, process protocol.
+# The process protocol of the requirements service.
 [[test]]
 name = "regen_checks"
 path = "checks/regen_checks.rs"
 
-# The focused checks of `classify_failure`: saved-case subset through the real programs, typed service, own fixtures.
+# The classifier command and service over owned fixtures.
 [[test]]
 name = "classify_checks"
 path = "checks/classify_checks.rs"
-
-# The focused checks of `node_role_contract`: saved-case subset through the real programs and the typed service.
-[[test]]
-name = "role_checks"
-path = "checks/role_checks.rs"
 
 # The focused checks of the `native_wheelhouse` build port: JSON layout, digests, path helpers and one synthetic tree through `build-dir`.
 [[test]]

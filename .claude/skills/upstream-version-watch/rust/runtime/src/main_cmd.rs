@@ -1,17 +1,17 @@
 //! `main()` and `_self_test()` of `resolve_build_track.py`.
 
+use recipe_runtime::operation_record::{render, Layout};
+use crate::wire_text;
+
 use crate::business::{
     map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, TrackProposal,
 };
 use crate::manifest::{is_file, load_manifest_value, World};
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::{json, json::wire::Record};
-use recipe_runtime::operation_record::{Layout};
-use crate::protocol_record::{render, text};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use crate::tagged::Argument;
 use agent_runtime_support::serde_json::json;
-use crate::gate_cli::parse;
+use agent_runtime_support::{json, json::wire::Record};
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use recipe_runtime::escalation::Raised;
 
@@ -97,17 +97,17 @@ pub(crate) fn intern(name: &str) -> &'static str {
 }
 
 /// `os.path.basename(path)`: what follows the last `/`.
-pub(crate) fn basename(path: &PyStr) -> String {
-    let shown = path.to_utf8().unwrap_or_else(|| {
-        String::from_utf8_lossy(&path.to_surrogateescape_bytes().unwrap_or_default()).into_owned()
+pub(crate) fn basename(path: &WireText) -> String {
+    let shown = path.as_str().map(str::to_owned).unwrap_or_else(|| {
+        String::from_utf8_lossy(&path.to_os_bytes().unwrap_or_default()).into_owned()
     });
     shown.rsplit('/').next().unwrap_or("").to_string()
 }
 
 /// `print(text)`: the text and then its newline, two writes, each of which can fail before the next step.
-fn print(world: &mut World<'_>, text: &PyStr) -> Done<()> {
+fn print(world: &mut World<'_>, text: &WireText) -> Done<()> {
     world.host.out(text)?;
-    world.host.out(&PyStr::new("\n"))
+    world.host.out(&wire_text("\n"))
 }
 
 pub(crate) fn exit_with(code: i64) -> Box<Thrown> {
@@ -116,18 +116,18 @@ pub(crate) fn exit_with(code: i64) -> Box<Thrown> {
 
 /// The `ArgumentError` behind a usage error whose message names an argument; the errors `parse_args` itself reports (`unrecognized arguments`)
 /// are not raised from one.
-pub(crate) fn argument_error(message: &PyStr) -> Option<Raised> {
-    let shown = message.to_utf8()?;
+pub(crate) fn argument_error(message: &WireText) -> Option<Raised> {
+    let shown = message.as_str().map(str::to_owned)?;
     let detail = shown.trim_end_matches('\n').rsplit_once(": error: ")?.1;
     detail
         .starts_with("argument ")
-        .then(|| crate::protocol_record::raised("ArgumentError", "argparse", PyStr::new(detail)))
+        .then(|| Raised::new("ArgumentError", "argparse", wire_text(detail)))
 }
 
 fn text_value<'a>(
     values: &'a std::collections::BTreeMap<&'static str, Value>,
     key: &str,
-) -> Option<PyStr> {
+) -> Option<WireText> {
     match values.get(key) {
         Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
@@ -138,24 +138,24 @@ fn text_value<'a>(
 fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'static str, Value>> {
     let program = world
         .argv
-        .first()
+        .program_name()
         .ok_or_else(|| Thrown::builtin("IndexError", "list index out of range"))?;
-    let spec = spec(&basename(program));
-    let outcome = parse(&spec, &world.argv[1..], world.columns);
+    let spec = spec(&program);
+    let outcome = world.argv.parse(&spec, world.columns);
     let (status, stdout, stderr) = match outcome {
         Outcome::Values(values) => return Ok(values),
         Outcome::Exit {
             status,
             stdout,
             stderr,
-        } => (status, PyStr::new(&stdout), PyStr::from(stderr)),
+        } => (status, wire_text(&stdout), WireText::from(stderr)),
     };
     let mut message = None;
     if !stdout.is_empty() {
         world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() {
-        let usage = PyStr::new(&format_usage(&spec, terminal_width(world.columns)));
+        let usage = wire_text(&format_usage(&spec, terminal_width(world.columns)));
         let (head, rest) = split_usage(&usage, &stderr);
         world.host.parser_error(&head, &rest);
         message = Some(rest);
@@ -180,16 +180,23 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
 }
 
 /// The usage the parser put first in `report`, and the rest; no usage at the start means no usage part.
-pub(crate) fn split_usage(usage: &PyStr, report: &PyStr) -> (PyStr, PyStr) {
-    let (head, all) = (usage.code_points(), report.code_points());
-    if all.starts_with(head) {
-        (
-            usage.clone(),
-            PyStr::from_code_points(all[head.len()..].to_vec()),
-        )
-    } else {
-        (PyStr::default(), report.clone())
+pub(crate) fn split_usage(usage: &WireText, report: &WireText) -> (WireText, WireText) {
+    if let (Some(usage), Some(report)) = (usage.as_str(), report.as_str()) {
+        return match report.strip_prefix(usage) {
+            Some(rest) => (wire_text(usage), wire_text(rest)),
+            None => (WireText::default(), wire_text(report)),
+        };
     }
+    let mut report_points = report.code_points();
+    for point in usage.code_points() {
+        if report_points.next() != Some(point) {
+            return (WireText::default(), report.clone());
+        }
+    }
+    (
+        usage.clone(),
+        WireText::from_code_points(report_points.collect()),
+    )
 }
 
 /// `_self_test()`: the same assertions through the same functions, then the one line it prints.
@@ -204,7 +211,7 @@ pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
             unreachable!("a build_track")
         };
         Ok(match track.get("decision") {
-            Some(Argument::Str(text)) => text.to_utf8().unwrap_or_default(),
+            Some(Argument::Str(text)) => text.as_str().map(str::to_owned).unwrap_or_default(),
             _ => String::new(),
         })
     };
@@ -233,13 +240,13 @@ pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
         _ => None,
     };
     check(
-        matches!(arbiter, Some(Argument::Str(ref text)) if text.equals("smoke")),
+        matches!(arbiter, Some(Argument::Str(ref text)) if text.as_str() == Some("smoke")),
         "smoke arbiter",
     )?;
     let maps = |arg: Argument, want: Option<&str>, message: &str| -> Done<Argument> {
         let got = map_torch_cuda_arch(&arg)?;
         let same = match (&got, want) {
-            (Argument::Str(text), Some(want)) => text.equals(want),
+            (Argument::Str(text), Some(want)) => text.as_str() == Some(want),
             (Argument::None, None) => true,
             _ => false,
         };
@@ -262,7 +269,7 @@ pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
     )?;
     print(
         world,
-        &PyStr::new("[build_track] self-test OK — track 제안(wheel/source) + torch_cuda_arch 결정론 매핑 정상"),
+        &wire_text("[build_track] self-test OK — track 제안(wheel/source) + torch_cuda_arch 결정론 매핑 정상"),
     )?;
     Ok(Argument::None)
 }
@@ -276,9 +283,9 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
     }
     let Some(torch_pin) = text_value(&values, "torch_pin").filter(|pin| !pin.is_empty()) else {
         let line =
-            PyStr::new("{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}");
+            wire_text("{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}");
         world.host.err(&line)?;
-        world.host.err(&PyStr::new("\n"))?;
+        world.host.err(&wire_text("\n"))?;
         return Err(exit_with(2));
     };
     let (sm_arch, sm_source) =
@@ -290,12 +297,12 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
             {
                 manifest.clone()
             } else if let Some(Value::Text(topology)) = values.get("topology") {
-                let mut path = PyStr::new("output/");
-                path.push_py(&crate::gate_cli::option_text(topology));
+                let mut path = wire_text("output/");
+                path.push_text(&crate::gate_cli::option_text(topology));
                 path.push_str("/manifest.yaml");
                 path
             } else {
-                PyStr::new("manifest.yaml")
+                wire_text("manifest.yaml")
             };
             let manifest = if is_file(world, &mpath) {
                 load_manifest_value(world, &mpath)?
@@ -315,10 +322,10 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
 
 fn format_proposal(
     track: TrackProposal,
-    arch: Option<PyStr>,
-    input: Option<PyStr>,
+    arch: Option<WireText>,
+    input: Option<WireText>,
     source: Option<String>,
-) -> Done<PyStr> {
+) -> Done<WireText> {
     let mut report = json!({
         "build_track": {"decision": track.decision, "rationale": null, "arbiter": "smoke"},
         "source_build": {"torch_cuda_arch": null, "sm_arch_input": null, "sm_arch_source": source},
@@ -326,19 +333,21 @@ fn format_proposal(
     if arch.is_none() {
         report["source_build"]["note"] = json!("torch_cuda_arch 미해소 — --sm-arch 또는 manifest compute_capability 필요 (source-build 트랙이면 TORCH_CUDA_ARCH_LIST 빈값 → 렌더 fail-loud)");
     }
-    fn utf8(value: &Option<PyStr>) -> Option<Option<String>> {
+    fn utf8(value: &Option<WireText>) -> Option<Option<String>> {
         match value {
-            Some(text) => text.to_utf8().map(Some),
+            Some(text) => text.as_str().map(str::to_owned).map(Some),
             None => Some(None),
         }
     }
-    if let (Some(rationale), Some(arch), Some(input)) =
-        (track.rationale.to_utf8(), utf8(&arch), utf8(&input))
-    {
+    if let (Some(rationale), Some(arch), Some(input)) = (
+        track.rationale.as_str().map(str::to_owned),
+        utf8(&arch),
+        utf8(&input),
+    ) {
         report["build_track"]["rationale"] = json!(rationale);
         report["source_build"]["torch_cuda_arch"] = json!(arch);
         report["source_build"]["sm_arch_input"] = json!(input);
-        return Ok(PyStr::new(&json::pretty(&report)));
+        return Ok(wire_text(&json::pretty(&report)));
     }
     // Unix arguments can carry lone surrogates. Preserve them through to the
     // existing stdout encoder, which decides their byte and error behavior.
@@ -354,13 +363,22 @@ fn format_proposal(
     };
     fill(
         "build_track",
-        vec![("rationale", Record::String(text(&track.rationale)))],
+        vec![("rationale", Record::String(track.rationale.clone()))],
     );
     fill(
         "source_build",
         vec![
-            ("torch_cuda_arch", arch.as_ref().map_or(Record::Null, |value| Record::String(text(value)))),
-            ("sm_arch_input", input.as_ref().map_or(Record::Null, |value| Record::String(text(value)))),
+            (
+                "torch_cuda_arch",
+                arch.as_ref()
+                    .map_or(Record::Null, |value| Record::String(value.clone())),
+            ),
+            (
+                "sm_arch_input",
+                input
+                    .as_ref()
+                    .map_or(Record::Null, |value| Record::String(value.clone())),
+            ),
         ],
     );
     render(&report, false, Layout::Pretty(2))

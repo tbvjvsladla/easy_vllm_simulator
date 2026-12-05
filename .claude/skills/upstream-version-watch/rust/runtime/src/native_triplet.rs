@@ -700,7 +700,7 @@ pub fn spec() -> Spec {
     }
 }
 
-pub fn run(script: Option<&agent_runtime_support::text::CodePointString>, args: &[agent_runtime_support::text::CodePointString]) -> i32 {
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
     let values: Values = match gate_cli::parse_args(&spec(), args) {
         Ok(v) => v,
         Err(status) => return status,

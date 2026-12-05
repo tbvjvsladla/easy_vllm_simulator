@@ -2,7 +2,7 @@
 //! import. The business code knows nothing else of the world.
 
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::escalation::Raised;
 
@@ -65,13 +65,13 @@ impl YamlProfile {
 /// The streams and the trace of a call.
 pub trait Sink {
     /// One `sys.stdout.write(text)`. The failure is the exception of that write (a `print` propagates it into the business code).
-    fn out(&mut self, text: &PyStr) -> Done<()>;
+    fn out(&mut self, text: &WireText) -> Done<()>;
     /// One `sys.stderr.write(text)` of a `print(..., file=sys.stderr)`.
-    fn err(&mut self, text: &PyStr) -> Done<()>;
+    fn err(&mut self, text: &WireText) -> Done<()>;
     /// argparse's help write (`_print_message`): a failure it swallows is dropped here, any other stops the parser (see `take_parser_failure`).
-    fn parser_help(&mut self, help: &PyStr);
+    fn parser_help(&mut self, help: &WireText);
     /// argparse's usage and error-message writes, in that order, the second only when the first did not stop the parser.
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr);
+    fn parser_error(&mut self, usage: &WireText, message: &WireText);
     /// The exception an argparse output write raised that argparse does NOT swallow: the parser stopped at that write, so it, not the
     /// `SystemExit`, is the outcome of the parse. Taken once.
     fn take_parser_failure(&mut self) -> Option<Box<Thrown>> {

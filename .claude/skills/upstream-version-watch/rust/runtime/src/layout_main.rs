@@ -1,6 +1,8 @@
 //! `analyze(keys)` and `main()` of `check_spec_layout.py`: the early check of a checkpoint's speculative-decoder tensor names against the chosen
 //! method, and the command line around it. Exit status 0 (OK or SKIP), 8 (STOP), 3 (the model directory is missing), 2 (argparse).
 
+use crate::wire_text;
+
 use crate::layout_files::{
     isdir, read_index_keys, read_method, read_nextn, IndexKeys, LayoutWorld,
 };
@@ -8,11 +10,10 @@ use crate::layout_rules::{
     first_component, holds_dspark_marker, is_plain_component, match_spec_key, text_of, Method,
 };
 use crate::layout_sites::SiteId;
-use crate::main_cmd::{argument_error, basename, exit_with, intern, split_usage};
+use crate::main_cmd::{argument_error, exit_with, intern, split_usage};
+use crate::tagged::{Argument, ArgumentMap, SpecialKind, SpecialValue};
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::{SpecialValue, ArgumentMap, Argument, SpecialKind};
-use crate::gate_cli::parse;
+use crate::WireText;
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use std::collections::BTreeMap;
 
@@ -71,50 +72,54 @@ pub fn spec(prog: &str) -> Spec {
 }
 
 /// `print(text)`: the text and then its newline, two writes, each of which can fail before the next step.
-fn print(world: &mut LayoutWorld<'_>, text: &PyStr) -> Done<()> {
+fn print(world: &mut LayoutWorld<'_>, text: &WireText) -> Done<()> {
     world.host.out(text)?;
-    world.host.out(&PyStr::new("\n"))
+    world.host.out(&wire_text("\n"))
 }
 
 /// `print(text, file=sys.stderr)`.
-fn print_error(world: &mut LayoutWorld<'_>, text: &PyStr) -> Done<()> {
+fn print_error(world: &mut LayoutWorld<'_>, text: &WireText) -> Done<()> {
     world.host.err(text)?;
-    world.host.err(&PyStr::new("\n"))
+    world.host.err(&wire_text("\n"))
 }
 
-fn line(parts: &[&PyStr]) -> PyStr {
-    let mut text = PyStr::default();
+fn line(parts: &[&WireText]) -> WireText {
+    let mut text = WireText::default();
     for part in parts {
-        text.push_py(part);
+        text.push_text(part);
     }
     text
 }
 
-fn literal(text: &str) -> PyStr {
-    PyStr::new(text)
+fn literal(text: &str) -> WireText {
+    wire_text(text)
 }
 
 /// `ap.parse_args()` over `sys.argv[1:]`: the values, or the `SystemExit` of help and of a usage error, with what argparse wrote.
 fn parse_arguments(world: &mut LayoutWorld<'_>) -> Done<BTreeMap<&'static str, Value>> {
     let program = world
         .argv
-        .first()
+        .program_name()
         .ok_or_else(|| Thrown::builtin("IndexError", "list index out of range"))?;
-    let spec = spec(&basename(program));
-    let (status, stdout, stderr) = match parse(&spec, &world.argv[1..], world.columns) {
+    let spec = spec(&program);
+    let (status, stdout, stderr) = match world.argv.parse(&spec, world.columns) {
         Outcome::Values(values) => return Ok(values),
         Outcome::Exit {
             status,
             stdout,
             stderr,
-        } => (status, PyStr::new(&stdout), PyStr::from(stderr)),
+        } => (
+            status,
+            WireText::from(crate::gate_cli::compact_help(&stdout)),
+            stderr,
+        ),
     };
     let mut message = None;
     if !stdout.is_empty() {
-        world.host.parser_help(&without_extra_blank_line(&stdout));
+        world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() {
-        let usage = PyStr::new(&format_usage(&spec, terminal_width(world.columns)));
+        let usage = wire_text(&format_usage(&spec, terminal_width(world.columns)));
         let (head, rest) = split_usage(&usage, &stderr);
         world.host.parser_error(&head, &rest);
         message = Some(rest);
@@ -137,26 +142,8 @@ fn parse_arguments(world: &mut LayoutWorld<'_>) -> Done<BTreeMap<&'static str, V
     Err(Thrown::plain(raised))
 }
 
-/// The common help formatter always puts a description paragraph after the usage: the usage line break, one empty line break around the (empty)
-/// description paragraph and the blank line of the next section. This parser has no description, so argparse prints the usage, ONE blank line and
-/// the options: the four consecutive line breaks that follow the usage are two.
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    let points = help.code_points();
-    let quadruple: Vec<u32> = "\n\n\n\n".chars().map(u32::from).collect();
-    match points
-        .windows(4)
-        .position(|window| window == quadruple.as_slice())
-    {
-        Some(at) => {
-            let mut fixed = points[..at + 2].to_vec();
-            fixed.extend_from_slice(&points[at + 4..]);
-            PyStr::from_code_points(fixed)
-        }
-        None => help.clone(),
-    }
-}
 
-fn text_option(values: &BTreeMap<&'static str, Value>, key: &str) -> Option<PyStr> {
+fn text_option(values: &BTreeMap<&'static str, Value>, key: &str) -> Option<WireText> {
     match values.get(key) {
         Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
@@ -171,8 +158,8 @@ pub struct Layout {
 }
 
 impl Layout {
-    fn record_key(&mut self, text: &PyStr) {
-        let Some(found) = match_spec_key(text.code_points()) else {
+    fn record_key(&mut self, text: &WireText) {
+        let Some(found) = match_spec_key(&text.code_points().collect::<Vec<_>>()) else {
             return;
         };
         self.total += 1;
@@ -235,8 +222,7 @@ fn iterate_keys(keys: &Argument) -> Done<Vec<Argument>> {
             .collect(),
         Argument::Str(text) => Ok(text
             .code_points()
-            .iter()
-            .map(|&point| Argument::Str(PyStr::from_code_points(vec![point])))
+            .map(|point| Argument::Str(WireText::from_code_points(vec![point])))
             .collect()),
         Argument::Bytes(bytes) => Ok(bytes.iter().map(|&byte| Argument::int(byte)).collect()),
         // a set yields its members in the order its caller observed (an input fact of the live set)
@@ -315,9 +301,9 @@ pub fn analyze(keys: &Argument) -> Done<Argument> {
     ]))
 }
 
-fn list_text(points: &[Vec<u32>]) -> PyStr {
+fn list_text(points: &[Vec<u32>]) -> WireText {
     let values: Vec<String> = points.iter().map(|item| text_of(item).repr()).collect();
-    PyStr::new(&format!("[{}]", values.join(", ")))
+    wire_text(&format!("[{}]", values.join(", ")))
 }
 
 enum LayoutExit {

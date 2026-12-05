@@ -2,7 +2,9 @@
 //! recipe package (usage, help, error text and exit status 2 as argparse writes them) and the plain output of a command line that is a thin
 //! wrapper over a pure computation.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::os_text;
+
+use crate::WireText;
 use num_traits::ToPrimitive;
 use recipe_runtime::cliparse::{self, Outcome, Spec, Value};
 use std::collections::BTreeMap;
@@ -12,15 +14,105 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 pub type Values = BTreeMap<&'static str, Value>;
 
-/// The arguments after `argv[0]` as the interpreter sees them (undecodable bytes survive as surrogate escapes).
-pub fn process_args() -> (Option<PyStr>, Vec<PyStr>) {
-    let mut all = std::env::args_os().map(|arg| PyStr::from_surrogateescape(arg.as_bytes()));
+/// Arguments from a real process or a call record that can contain escaped surrogates.
+#[derive(Clone, Copy)]
+pub enum Argv<'a> {
+    Process(&'a [OsString]),
+    Record(&'a [WireText]),
+}
+
+impl Argv<'_> {
+    pub(crate) fn program_name(self) -> Option<String> {
+        match self {
+            Self::Process(args) => args.first().map(|path| program_name(path)),
+            Self::Record(args) => args.first().map(crate::main_cmd::basename),
+        }
+    }
+
+    pub(crate) fn program_text(self) -> Option<WireText> {
+        match self {
+            Self::Process(args) => args.first().map(|path| option_text(path)),
+            Self::Record(args) => args.first().cloned(),
+        }
+    }
+
+    pub(crate) fn parse(self, spec: &Spec, columns: Option<&str>) -> Outcome {
+        match self {
+            Self::Process(args) => cliparse::parse(spec, &args[1..], columns),
+            Self::Record(args) => parse_wire(spec, &args[1..], columns),
+        }
+    }
+
+    pub(crate) fn parse_excluding(
+        self,
+        spec: &Spec,
+        columns: Option<&str>,
+        ignored: &[&str],
+    ) -> Outcome {
+        match self {
+            Self::Process(args) => {
+                let remaining: Vec<_> = args[1..]
+                    .iter()
+                    .filter(|arg| !arg.to_str().is_some_and(|text| ignored.contains(&text)))
+                    .cloned()
+                    .collect();
+                cliparse::parse(spec, &remaining, columns)
+            }
+            Self::Record(args) => {
+                let remaining: Vec<_> = args[1..]
+                    .iter()
+                    .filter(|arg| !arg.as_str().is_some_and(|text| ignored.contains(&text)))
+                    .cloned()
+                    .collect();
+                parse_wire(spec, &remaining, columns)
+            }
+        }
+    }
+}
+
+/// The caller's program name and arguments as delivered by the operating system.
+pub fn process_args() -> (Option<OsString>, Vec<OsString>) {
+    let mut all = std::env::args_os();
     let script = all.next();
     (script, all.collect())
 }
 
 pub fn columns() -> String {
     recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref())
+}
+
+pub(crate) fn compact_help(help: &str) -> String {
+    help.replacen("\n\n\n\n", "\n\n", 1)
+}
+
+pub(crate) fn program_name(path: &OsStr) -> String {
+    let name = path
+        .as_bytes()
+        .rsplit(|byte| *byte == b'/')
+        .next()
+        .unwrap_or_default();
+    String::from_utf8_lossy(name).into_owned()
+}
+
+/// The logical shell entry path printed in process diagnostics.
+pub(crate) fn script_path(
+    argv0: Option<&OsStr>,
+    program: &str,
+    qualify_bare_name: bool,
+) -> OsString {
+    let Some(path) = argv0.filter(|path| program_name(path) == program) else {
+        return OsString::from(program);
+    };
+    let bytes = path.as_bytes();
+    if bytes.first() != Some(&b'/') && (qualify_bare_name || bytes.contains(&b'/')) {
+        if let Ok(cwd) = std::env::current_dir() {
+            let mut absolute = cwd.into_os_string();
+            absolute.push("/");
+            absolute.push(path);
+            return absolute;
+        }
+    }
+    path.to_owned()
 }
 
 pub fn write_out(text: &str) {
@@ -35,10 +127,10 @@ pub fn write_err(text: &str) {
     let _ = err.flush();
 }
 
-fn emit(text: &PyStr, stderr: bool) {
+fn emit(text: &WireText, stderr: bool) {
     let bytes = text
-        .to_surrogateescape_bytes()
-        .unwrap_or_else(|_| text.to_backslashreplace_bytes());
+        .to_os_bytes()
+        .unwrap_or_else(|_| text.to_string().into_bytes().into());
     if stderr {
         let _ = std::io::stderr().lock().write_all(&bytes);
     } else {
@@ -47,9 +139,9 @@ fn emit(text: &PyStr, stderr: bool) {
 }
 
 /// `ap.parse_args()`: the values, or the status argparse ends with after writing its help or its error.
-pub fn parse_args(spec: &Spec, args: &[PyStr]) -> Result<Values, i32> {
+pub fn parse_args(spec: &Spec, args: &[OsString]) -> Result<Values, i32> {
     let columns = columns();
-    match parse(spec, args, Some(&columns)) {
+    match cliparse::parse(spec, args, Some(&columns)) {
         Outcome::Values(values) => Ok(values),
         Outcome::Exit {
             status,
@@ -57,7 +149,7 @@ pub fn parse_args(spec: &Spec, args: &[PyStr]) -> Result<Values, i32> {
             stderr,
         } => {
             write_out(&stdout);
-            emit(&stderr.into(), true);
+            emit(&stderr, true);
             Err(status)
         }
     }
@@ -97,10 +189,10 @@ pub fn float_repr(number: f64) -> String {
 
 /// The directory of the skill's `scripts/` that this program stands in for: from the caller's `argv[0]` when a launcher executed it as
 /// `<scripts>/<name>.sh` (its own launcher path), otherwise from the executable's own place (`<skill>/rust/runtime/target/release/<bin>`).
-pub fn scripts_dir(script: Option<&PyStr>, name: &str) -> std::path::PathBuf {
+pub fn scripts_dir(script: Option<&OsStr>, name: &str) -> std::path::PathBuf {
     use std::path::PathBuf;
-    if let Some(path) = script.and_then(|s| s.to_utf8()) {
-        let candidate = PathBuf::from(&path);
+    if let Some(path) = script.and_then(OsStr::to_str) {
+        let candidate = PathBuf::from(path);
         if candidate.file_name().and_then(|n| n.to_str()) == Some(&format!("{name}.sh")) {
             if let Some(parent) = candidate.parent() {
                 let parent = if parent.as_os_str().is_empty() {
@@ -122,20 +214,23 @@ pub fn scripts_dir(script: Option<&PyStr>, name: &str) -> std::path::PathBuf {
     dir.join("scripts")
 }
 
-/// Feed recipe's native parser from the upstream command's current argv type.
-pub(crate) fn parse(spec: &Spec, arguments: &[PyStr], columns: Option<&str>) -> Outcome {
+fn parse_wire(spec: &Spec, arguments: &[WireText], columns: Option<&str>) -> Outcome {
     let argv = arguments
         .iter()
-        .map(|argument| argument.to_surrogateescape_bytes().map(OsString::from_vec))
+        .map(|argument| {
+            argument
+                .to_os_bytes()
+                .map(|bytes| OsString::from_vec(bytes.into_owned()))
+        })
         .collect::<Result<Vec<_>, _>>();
     match argv {
         Ok(argv) => cliparse::parse(spec, &argv, columns),
         Err(error) => {
-            cliparse::exit_with(spec, cliparse::terminal_width(columns), &error.message())
+            cliparse::exit_with(spec, cliparse::terminal_width(columns), &error.to_string())
         }
     }
 }
 
-pub(crate) fn option_text(text: &OsStr) -> PyStr {
-    PyStr::from_surrogateescape(text.as_bytes())
+pub(crate) fn option_text(text: &OsStr) -> WireText {
+    os_text(text.as_bytes())
 }

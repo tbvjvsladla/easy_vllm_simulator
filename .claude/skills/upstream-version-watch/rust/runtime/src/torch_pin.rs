@@ -11,14 +11,16 @@
 //!   first `InvalidVersion` ends it and gives `versions[0]` of the original container, anything else propagates), sorts them stably in PEP 440 order and
 //!   returns the RAW original element at the end (`newest` true) or the start of that order.
 
+use recipe_runtime::error::Error as OperationError;
+use crate::wire_text;
+
 use crate::dto_decode::bind_required;
 use crate::pep440::{Refusal, Version};
-use agent_runtime_support::text::Failure;
+use crate::tagged::{Argument, ArgumentMap, SpecialKind as PyTyped};
+use crate::WireText;
 use agent_runtime_support::json::call::{required, Param, Signature, Source};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::{integer, string};
-use crate::tagged::{ArgumentMap, Argument, SpecialKind as PyTyped};
 use std::borrow::Cow;
 
 pub const MODULE: &str = "resolve_torch_pin";
@@ -67,7 +69,7 @@ pub struct Returned {
 pub struct Row {
     pub class: String,
     pub module: String,
-    pub message: PyStr,
+    pub message: WireText,
     pub args: Vec<Argument>,
 }
 
@@ -78,7 +80,7 @@ pub struct Raised {
 }
 
 impl Raised {
-    fn builtin_text(class: &str, message: PyStr) -> Row {
+    fn builtin_text(class: &str, message: WireText) -> Row {
         Row {
             class: class.to_string(),
             module: "builtins".to_string(),
@@ -89,13 +91,16 @@ impl Raised {
 
     pub fn builtin(class: &str, message: &str) -> Raised {
         Raised {
-            rows: vec![Raised::builtin_text(class, PyStr::new(message))],
+            rows: vec![Raised::builtin_text(class, wire_text(message))],
         }
     }
 
-    fn from_failure(failure: Failure) -> Raised {
+    fn from_failure(failure: OperationError) -> Raised {
         Raised {
-            rows: vec![Raised::builtin_text(failure.class, failure.message)],
+            rows: vec![Raised::builtin_text(
+                failure.class(),
+                failure.wire_message(),
+            )],
         }
     }
 
@@ -109,7 +114,7 @@ fn invalid_version(text: &[u32]) -> Row {
     let mut message: Vec<u32> = "Invalid version: '".chars().map(u32::from).collect();
     message.extend_from_slice(text);
     message.push(u32::from('\''));
-    let message = PyStr::from_code_points(message);
+    let message = WireText::from_code_points(message);
     Row {
         class: "InvalidVersion".to_string(),
         module: "packaging.version".to_string(),
@@ -143,8 +148,8 @@ impl From<Source> for Origin {
 
 /// `Version(value)` for any Python value.
 /// `None` is `InvalidVersion`.
-fn version_text(text: &PyStr) -> Result<Option<Version>, Raised> {
-    match Version::parse(text.code_points()) {
+fn version_text(text: &WireText) -> Result<Option<Version>, Raised> {
+    match Version::parse(&text.code_points().collect::<Vec<_>>()) {
         Ok(version) => Ok(Some(version)),
         Err(Refusal::Invalid) => Ok(None),
         Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
@@ -177,9 +182,9 @@ fn version_of(value: &Argument) -> Result<Option<Version>, Raised> {
 }
 
 /// The normalized release for the CLI's string input, or the original invalid string.
-pub(crate) fn prefix_text(text: &PyStr) -> Result<PyStr, Raised> {
+pub(crate) fn prefix_text(text: &WireText) -> Result<WireText, Raised> {
     Ok(match version_text(text)? {
-        Some(version) => PyStr::new(&version.release_text()),
+        Some(version) => wire_text(&version.release_text()),
         None => text.clone(),
     })
 }
@@ -225,9 +230,8 @@ fn elements(versions: &Argument) -> Result<Vec<Element<'_>>, Raised> {
             .collect(),
         Argument::Str(text) => text
             .code_points()
-            .iter()
-            .map(|&point| Element {
-                value: Cow::Owned(Argument::Str(PyStr::from_code_points(vec![point]))),
+            .map(|point| Element {
+                value: Cow::Owned(Argument::Str(WireText::from_code_points(vec![point]))),
                 step: None,
             })
             .collect(),
@@ -267,7 +271,7 @@ fn elements(versions: &Argument) -> Result<Vec<Element<'_>>, Raised> {
 /// `versions[0]` of the original container, as the `except InvalidVersion` branch returns it; `bad` is the text of the failing element.
 fn first_of(versions: &Argument, base: &Origin, bad: &Argument) -> Result<Returned, Raised> {
     let text = |value: &Argument| match value.peel() {
-        Argument::Str(text) => text.code_points().to_vec(),
+        Argument::Str(text) => text.code_points().collect(),
         _ => Vec::new(),
     };
     let context = || invalid_version(&text(bad));
@@ -277,7 +281,9 @@ fn first_of(versions: &Argument, base: &Origin, bad: &Argument) -> Result<Return
             origin: Some(base.with("item", 0)),
         }),
         Argument::Str(characters) => Ok(Returned {
-            value: Argument::Str(PyStr::from_code_points(vec![characters.code_points()[0]])),
+            value: Argument::Str(WireText::from_code_points(vec![
+                characters.code_points().collect::<Vec<_>>()[0],
+            ])),
             origin: None,
         }),
         Argument::Bytes(bytes) => Ok(Returned {
@@ -346,7 +352,7 @@ pub fn pick_bound(args: &[Argument], kwargs: &ArgumentMap) -> Result<Returned, R
 }
 
 /// Picks from the CLI's string list. An invalid version returns the first input immediately.
-pub(crate) fn bound_text(versions: &[PyStr], newest: bool) -> Result<Option<&PyStr>, Raised> {
+pub(crate) fn bound_text(versions: &[WireText], newest: bool) -> Result<Option<&WireText>, Raised> {
     let mut keys = Vec::with_capacity(versions.len());
     for text in versions {
         match version_text(text)? {

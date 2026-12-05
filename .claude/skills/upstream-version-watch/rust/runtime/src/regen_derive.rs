@@ -10,7 +10,7 @@ use crate::regen_patches_src::{
     fail, log, provenance_text, sha256_bytes, verify, walk, Fail, Opts, Provenance,
 };
 use crate::shell_json::{Field, ShellJson};
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::{
     json,
     serde_json::{json, Map, Value},

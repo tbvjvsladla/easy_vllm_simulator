@@ -5,9 +5,9 @@
 //! The case file (`cases.json`) and the two observations (`seed-0.json`, `seed-17.json`) are test data under `checks/data/pyhash_reference/`;
 //! the production module holds no case, value or expected hash. These checks start no Python, process, socket or benchmark.
 
-use upstream_runtime::tagged::read as loads;
-use agent_runtime_support::text::CodePointString as PyStr;
-use upstream_runtime::tagged::{ArgumentMap, Argument};
+use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
+use upstream_runtime::{wire_text, WireText};
+
 use upstream_runtime::pyhash::{
     frozenset_iteration_order, hash_str, hash_tuple, HashSecret, PyHash,
 };
@@ -42,7 +42,8 @@ fn field<'a>(row: &'a ArgumentMap, name: &str) -> &'a Argument {
 fn text(value: &Argument) -> String {
     match value {
         Argument::Str(text) => text
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .unwrap_or_else(|| panic!("not UTF-8 text: {}", value.repr())),
         other => panic!("not text: {}", other.repr()),
     }
@@ -51,17 +52,17 @@ fn text(value: &Argument) -> String {
 /// A value the case file describes: `["str", text]` or `["tuple", [value, ...]]`.
 #[derive(Clone, Debug, PartialEq)]
 enum Described {
-    Str(PyStr),
+    Str(WireText),
     Tuple(Vec<Described>),
 }
 
 fn described(value: &Argument) -> Described {
     let parts = list(value);
     match (&parts[0], &parts[1]) {
-        (Argument::Str(kind), Argument::Str(payload)) if kind.equals("str") => {
+        (Argument::Str(kind), Argument::Str(payload)) if kind.as_str() == Some("str") => {
             Described::Str(payload.clone())
         }
-        (Argument::Str(kind), Argument::List(items)) if kind.equals("tuple") => {
+        (Argument::Str(kind), Argument::List(items)) if kind.as_str() == Some("tuple") => {
             Described::Tuple(items.iter().map(described).collect())
         }
         _ => panic!("unknown value description {}", value.repr()),
@@ -217,7 +218,7 @@ fn seed_zero_is_the_zero_secret_and_other_seeds_are_not() {
     assert_ne!(HashSecret::from_seed(0), HashSecret::from_seed(17));
     assert_ne!(HashSecret::from_seed(17), HashSecret::from_seed(18));
     assert_eq!(
-        hash_str(&PyStr::new(""), &HashSecret::from_seed(17)).value(),
+        hash_str(&wire_text(""), &HashSecret::from_seed(17)).value(),
         0
     );
 }
@@ -322,7 +323,7 @@ fn collision_cases_keep_all_forty_eight_distinct_keys() {
 }
 
 mod entropy_selection {
-    use agent_runtime_support::text::CodePointString as PyStr;
+    use upstream_runtime::wire_text;
     use upstream_runtime::pyhash::{
         hash_str, os_entropy, parse_hash_seed, HashSecret, HashSeedSetting,
     };
@@ -381,7 +382,7 @@ mod entropy_selection {
         assert_eq!(secret, HashSecret::from_secret_bytes(&bytes));
         // different entropy, different `str` hashes (a randomized interpreter orders its frozensets differently)
         let other = HashSecret::from_secret_bytes(&[9; 24]);
-        let text = PyStr::new("torch");
+        let text = wire_text("torch");
         assert_ne!(hash_str(&text, &secret), hash_str(&text, &other));
     }
 

@@ -5,7 +5,6 @@ use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::float_repr;
 use crate::tagged::{Argument, ArgumentMap, SpecialKind};
 use recipe_runtime::operation_record::{string, Layout};
-use crate::protocol_record::text;
 
 pub(crate) fn tag(name: &str, data: Argument) -> Argument {
     Argument::List(vec![Argument::str(name), data])
@@ -70,7 +69,7 @@ pub(crate) fn encode_record(value: &Argument) -> Result<Record, String> {
         Argument::Bool(flag) => wire_tag("bool", Record::Bool(*flag)),
         Argument::Int(number) => wire_tag("int", string(&number.to_string())),
         Argument::Float(number) => wire_tag("float", string(&float_repr(*number))),
-        Argument::Str(text) => wire_tag("str", Record::String(crate::protocol_record::text(text))),
+        Argument::Str(text) => wire_tag("str", Record::String(text.clone())),
         Argument::Bytes(bytes) => wire_tag("bytes", string(&encode_hex(bytes))),
         Argument::List(items) => wire_tag("list", wire_members(items)?),
         Argument::Tuple(items) => wire_tag("tuple", wire_members(items)?),
@@ -78,7 +77,7 @@ pub(crate) fn encode_record(value: &Argument) -> Result<Record, String> {
             let mut pairs = Vec::new();
             for (other, key, item) in map.keyed_entries() {
                 let key = match other {
-                    None => wire_tag("str", Record::String(text(key))),
+                    None => wire_tag("str", Record::String(key.clone())),
                     Some(other) => match &other.value {
                         Some(typed) => encode_record(typed)?,
                         None => {
@@ -100,7 +99,7 @@ pub(crate) fn encode_record(value: &Argument) -> Result<Record, String> {
                 for item in items {
                     let one = encode_record(item)?;
                     let key = crate::protocol_record::ascii(&one, Layout::Tight)
-                        .map_err(|error| refusal(&error.message.to_utf8().unwrap_or_default()))?;
+                        .map_err(|error| refusal(&error.message()))?;
                     encoded.push((key, one));
                 }
                 encoded.sort_by(|a, b| a.0.cmp(&b.0));

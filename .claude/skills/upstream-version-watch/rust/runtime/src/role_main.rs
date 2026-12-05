@@ -11,18 +11,21 @@
 //! (`output/{single,multi}/manifest.yaml`) instead of one manifest: status 0 with `shared`, `distinct` or `unknown` (an absent or unreadable
 //! manifest is `unknown`), never a path or a manifest value in the output; with `--manifest` or `--topology` it is a usage error (status 2).
 
+use crate::os_text;
+use crate::wire_text;
+
 use crate::host::Sink;
 use crate::main_cmd::{argument_error, split_usage};
 use crate::shell_json::{Field, ShellJson};
 use crate::torch_main::Refusal;
-use agent_runtime_support::json::{self, wire::{Record, Text}};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
+use agent_runtime_support::json::{self, wire::Record};
 use agent_runtime_support::serde_json::{json, Value as JsonValue};
-use crate::gate_cli::parse;
+use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use role_contract::load::{load_yaml_at, LoadFailure};
 use role_contract::{evaluate_manifest, manifest_path_for, EVALUATE_FIELDS, SUB_WORKSPACE_SHARED, TOPOLOGIES};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -33,7 +36,7 @@ const HELP: &str = "usage: node_role_contract.sh [-h] [--self-test] {evaluate} .
 /// What a run is on.
 pub struct RoleWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: &'a [std::ffi::OsString],
     pub columns: Option<&'a str>,
 }
 
@@ -86,27 +89,22 @@ fn spec() -> Spec {
 }
 
 fn say(host: &mut dyn Sink, text: &str) {
-    let _ = host.out(&PyStr::new(text));
+    let _ = host.out(&wire_text(text));
 }
 
-fn print_to(host: &mut dyn Sink, text: &PyStr) {
+fn print_to(host: &mut dyn Sink, text: &WireText) {
     let _ = host.out(text);
-    let _ = host.out(&PyStr::new("\n"));
+    let _ = host.out(&wire_text("\n"));
 }
 
-fn eprint(host: &mut dyn Sink, text: &PyStr) {
+fn eprint(host: &mut dyn Sink, text: &WireText) {
     let _ = host.err(text);
-    let _ = host.err(&PyStr::new("\n"));
+    let _ = host.err(&wire_text("\n"));
 }
 
 fn print_json(host: &mut dyn Sink, mut value: JsonValue) {
     value.sort_all_objects();
-    print_to(host, &PyStr::new(&json::python_default(&value)));
-}
-
-fn path_bytes(path: &PyStr) -> Result<Vec<u8>, Refusal> {
-    path.to_surrogateescape_bytes()
-        .map_err(|_| refusal("path_encoding", "the path cannot be encoded for the file system"))
+    print_to(host, &wire_text(&json::python_default(&value)));
 }
 
 fn load_doc(path: &Path) -> Result<Option<JsonValue>, LoadFailure<PathBuf>> {
@@ -116,32 +114,30 @@ fn load_doc(path: &Path) -> Result<Option<JsonValue>, LoadFailure<PathBuf>> {
     load_yaml_at(path).map(Some)
 }
 
-fn manifest_path(repo: &PyStr, topology: &OsStr) -> Result<PathBuf, Refusal> {
-    let bytes = path_bytes(repo)?;
-    Ok(manifest_path_for(Path::new(OsStr::from_bytes(&bytes)), topology))
-}
-
-fn failure_text(failure: LoadFailure<PathBuf>) -> Result<PyStr, Refusal> {
+fn failure_text(failure: LoadFailure<PathBuf>) -> Result<WireText, Refusal> {
     crate::role_errors::load_message(failure)
+        .map(WireText::from)
         .map_err(|(boundary, detail)| refusal(boundary, detail))
 }
 
 fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Refusal> {
     let spec = spec();
-    let usage = PyStr::new(&format_usage(&spec, terminal_width(world.columns)));
+    let usage = wire_text(&format_usage(&spec, terminal_width(world.columns)));
     let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[2..], world.columns) {
         Outcome::Values(values) => {
             let text = |dest: &str| match values.get(dest) {
-                Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
+                Some(Value::Text(text)) => Some(text.clone()),
                 _ => None,
             };
+            let choice =
+                |dest: &str| text(dest).map(|value| value.into_string().expect("validated choice"));
             return Ok(Ok(Evaluate {
-                manifest: text("manifest"),
-                repo: text("repo").unwrap_or_else(|| PyStr::new(".")),
-                topology: text("topology"),
-                role: text("role").unwrap_or_else(|| PyStr::new("sub")),
-                field: text("field"),
-                format: text("format").unwrap_or_else(|| PyStr::new("json")),
+                manifest: text("manifest").map(PathBuf::from),
+                repo: text("repo").map_or_else(|| PathBuf::from("."), PathBuf::from),
+                topology: choice("topology"),
+                role: text("role").unwrap_or_else(|| "sub".into()),
+                field: choice("field"),
+                format: choice("format").unwrap_or_else(|| "json".into()),
             }));
         }
         Outcome::Exit {
@@ -149,8 +145,8 @@ fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Re
             stdout,
             stderr,
         } => {
-            let stdout = PyStr::new(&stdout);
-            let stderr = PyStr::from(stderr);
+            let stdout = wire_text(&stdout);
+            let stderr = WireText::from(stderr);
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
         }
@@ -174,16 +170,16 @@ fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Re
 }
 
 struct Evaluate {
-    manifest: Option<PyStr>,
-    repo: PyStr,
-    topology: Option<PyStr>,
-    role: PyStr,
-    field: Option<PyStr>,
-    format: PyStr,
+    manifest: Option<PathBuf>,
+    repo: PathBuf,
+    topology: Option<String>,
+    role: OsString,
+    field: Option<String>,
+    format: String,
 }
 
 fn violation_line(host: &mut dyn Sink, violation: &role_contract::ContractViolation) {
-    let mut text = PyStr::new(&format!("[node-role] VIOLATION {}: ", violation.code));
+    let mut text = wire_text(&format!("[node-role] VIOLATION {}: ", violation.code));
     text.push_str(&violation.message);
     eprint(host, &text);
 }
@@ -207,15 +203,21 @@ fn cmd_sub_workspace_shared(world: &mut RoleWorld<'_>, args: &Evaluate) -> Resul
     if args.manifest.is_some() || args.topology.is_some() {
         eprint(
             world.host,
-            &PyStr::new("[node-role] FAIL: --field sub_workspace_shared 는 --repo 의 두 토폴로지 manifest 쌍을 읽는다 — --manifest·--topology 와 함께 쓰지 않는다."),
+            &wire_text("[node-role] FAIL: --field sub_workspace_shared 는 --repo 의 두 토폴로지 manifest 쌍을 읽는다 — --manifest·--topology 와 함께 쓰지 않는다."),
         );
         return Ok(2);
     }
-    let docs = TOPOLOGIES.map(|topology| manifest_path(&args.repo, OsStr::new(topology))
-        .ok().and_then(|path| load_doc(&path).ok().flatten()));
+    let docs = TOPOLOGIES.map(|topology| {
+        load_doc(&manifest_path_for(&args.repo, OsStr::new(topology)))
+            .ok()
+            .flatten()
+    });
     let verdict = role_contract::sub_workspace_shared(docs[0].as_ref(), docs[1].as_ref());
-    if args.format.equals("value") {
-        print_to(world.host, &PyStr::new(verdict.value_text().unwrap_or_default()));
+    if args.format == "value" {
+        print_to(
+            world.host,
+            &wire_text(verdict.value_text().unwrap_or_default()),
+        );
         return Ok(0);
     }
     print_json(
@@ -228,24 +230,25 @@ fn cmd_sub_workspace_shared(world: &mut RoleWorld<'_>, args: &Evaluate) -> Resul
 fn print_evaluation(
     host: &mut dyn Sink,
     mut value: JsonValue,
-    path: &PyStr,
+    path: &WireText,
 ) -> Result<(), Refusal> {
     // An invalid topology can be arbitrary YAML, including nested floats whose
     // historical formatting differs from serde_json. A path may hold raw Unix bytes.
     if let Some(path) = path
-        .to_utf8()
+        .as_str()
+        .map(str::to_owned)
         .filter(|_| value["topology"].is_string() || value["topology"].is_null())
     {
         value["manifest_path"] = JsonValue::String(path);
         value.sort_all_objects();
-        print_to(host, &PyStr::new(&json::pretty(&value)));
+        print_to(host, &wire_text(&json::pretty(&value)));
         return Ok(());
     }
     value["manifest_path"] = JsonValue::Null;
     let mut report = ShellJson::Native(value);
     report.insert(
         "manifest_path",
-        ShellJson::Wire(Record::String(Text::from_code_points(path.code_points().to_vec()))),
+        ShellJson::Wire(Record::String(path.clone())),
     );
     let text = report.sorted_text(recipe_runtime::operation_record::Layout::Pretty(2)).map_err(|error| {
         refusal("json_dump", format!("json.dumps would raise ({error}); its traceback was not captured"))
@@ -255,77 +258,75 @@ fn print_evaluation(
 }
 
 fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusal> {
-    if args.field.as_ref().is_some_and(|field| field.equals(SUB_WORKSPACE_SHARED)) {
+    if args.field.as_deref() == Some(SUB_WORKSPACE_SHARED) {
         return cmd_sub_workspace_shared(world, &args);
     }
-    let path = match args.manifest.as_ref().filter(|m| !m.is_empty()) {
-        Some(path) => {
-            use std::os::unix::ffi::OsStringExt;
-            PathBuf::from(std::ffi::OsString::from_vec(path_bytes(path)?))
-        }
+    let path = match args.manifest.filter(|path| !path.as_os_str().is_empty()) {
+        Some(path) => path,
         None => {
-            let Some(topology) = args.topology.clone().filter(|t| !t.is_empty()) else {
+            let Some(topology) = args.topology.as_deref() else {
                 eprint(
                     world.host,
-                    &PyStr::new(
+                    &wire_text(
                         "[node-role] FAIL: --manifest 또는 --topology 중 하나는 있어야 한다.",
                     ),
                 );
                 return Ok(2);
             };
-            let topology = path_bytes(&topology)?;
-            manifest_path(&args.repo, OsStr::from_bytes(&topology))?
+            manifest_path_for(&args.repo, OsStr::new(topology))
         }
     };
-    let path_text = PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+    let path_text = os_text(path.as_os_str().as_bytes());
     let doc = match load_doc(&path) {
         Ok(Some(doc)) => doc,
         Ok(None) => {
-            let mut text = PyStr::new("[node-role] FAIL: manifest 부재: ");
-            text.push_py(&path_text);
+            let mut text = wire_text("[node-role] FAIL: manifest 부재: ");
+            text.push_text(&path_text);
             eprint(world.host, &text);
             return Ok(2);
         }
         Err(failure) => {
             let message = failure_text(failure)?;
-            let mut text = PyStr::new("[node-role] FAIL: manifest 파싱 실패(");
-            text.push_py(&path_text);
+            let mut text = wire_text("[node-role] FAIL: manifest 파싱 실패(");
+            text.push_text(&path_text);
             text.push_str("): ");
-            text.push_py(&message);
+            text.push_text(&message);
             eprint(world.host, &text);
             return Ok(2);
         }
     };
-    let topology = JsonValue::from(args.topology.as_ref().and_then(PyStr::to_utf8));
-    let Some(role) = args.role.to_utf8() else {
-        eprint(world.host, &PyStr::new("[node-role] FAIL: --role 인자가 UTF-8 이 아니다."));
+    let topology = JsonValue::from(args.topology);
+    let Some(role) = args.role.to_str() else {
+        eprint(
+            world.host,
+            &wire_text("[node-role] FAIL: --role 인자가 UTF-8 이 아니다."),
+        );
         return Ok(2);
     };
     let result = evaluate_manifest(&doc, &topology, &JsonValue::from(role));
-    let json_whole = args.format.equals("json") && args.field.is_none();
+    let json_whole = args.format == "json" && args.field.is_none();
     if json_whole {
         print_evaluation(world.host, result.to_value(), &path_text)?;
-    } else if let Some(field) = &args.field {
-        let name = field.to_utf8().unwrap_or_default();
+    } else if let Some(name) = args.field.as_deref() {
         if !result.violations().is_empty() {
             for violation in result.violations() {
                 violation_line(world.host, violation);
             }
-        } else if args.format.equals("value") {
-            let value = field_value(&result, &name);
+        } else if args.format == "value" {
+            let value = field_value(&result, name);
             let text = match value {
-                JsonValue::Null if name != "topology" => PyStr::default(),
-                JsonValue::String(text) => PyStr::new(text),
-                JsonValue::Number(number) if !number.is_f64() => PyStr::new(&number.to_string()),
-                other => PyStr::new(&Field::Native(other).display()),
+                JsonValue::Null if name != "topology" => WireText::default(),
+                JsonValue::String(text) => wire_text(text),
+                JsonValue::Number(number) if !number.is_f64() => wire_text(&number.to_string()),
+                other => wire_text(&Field::Native(other).display()),
             };
             print_to(world.host, &text);
         } else {
-            print_json(world.host, json!({(&name): result.to_value()[&name]}));
+            print_json(world.host, json!({(name): result.to_value()[name]}));
         }
     }
     for note in result.notes() {
-        let mut text = PyStr::new("[node-role] note: ");
+        let mut text = wire_text("[node-role] note: ");
         text.push_str(note);
         eprint(world.host, &text);
     }
@@ -342,11 +343,7 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
 
 /// The program over `argv`: the status it ends with.
 pub fn main(world: &mut RoleWorld<'_>) -> Result<i32, Refusal> {
-    let args: Vec<String> = world.argv[1..]
-        .iter()
-        .map(|a| a.to_utf8().unwrap_or_default())
-        .collect();
-    match args.as_slice() {
+    match &world.argv[1..] {
         [] => {
             say(world.host, HELP);
             Ok(2)
@@ -358,7 +355,7 @@ pub fn main(world: &mut RoleWorld<'_>) -> Result<i32, Refusal> {
         [one] if one == "--self-test" => {
             let run = role_contract::self_test::run();
             for line in &run.lines {
-                print_to(world.host, &PyStr::new(line));
+                print_to(world.host, &wire_text(line));
             }
             Ok(if run.failures == 0 { 0 } else { 1 })
         }

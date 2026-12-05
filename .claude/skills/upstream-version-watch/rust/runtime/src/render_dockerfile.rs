@@ -8,7 +8,6 @@
 //! the traceback frames are not reproduced.
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
@@ -686,7 +685,7 @@ fn write_envfile(values: &Values, label: &str, text: &str) -> i32 {
     0
 }
 
-pub fn run(script: Option<&PyStr>, args: &[PyStr]) -> i32 {
+pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32 {
     let values: Values = match gate_cli::parse_args(&spec(), args) {
         Ok(v) => v,
         Err(status) => return status,

@@ -1,10 +1,13 @@
 //! `resolve_build_track.py`: the build-track proposal, the torch CUDA arch mapping and the module's small helpers, as the original computes them
 //! (Python truthiness, `str()`, tuple comparison, `str.isdigit`/`isalpha`/`strip`, `int()` of digit strings).
 
+use crate::wire_text;
+use recipe_runtime::escalation::Raised;
+
 use crate::pytext::{int_of_digits, is_alpha, is_digit, py_str, text_of};
 use crate::shell_json::Field;
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use crate::tagged::{ArgumentMap, Argument};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -50,11 +53,11 @@ pub fn norm_release(v: &Argument) -> Done<Argument> {
     )
 }
 
-fn release_parts(pin: &PyStr) -> Done<Option<(BigInt, BigInt)>> {
-    let head = pin.strip();
+fn release_parts(pin: &WireText) -> Done<Option<(BigInt, BigInt)>> {
+    let head = crate::trim_wire(pin);
     let mut digits: Vec<BigInt> = Vec::new();
     let mut current: Vec<u32> = Vec::new();
-    for &ch in head.code_points() {
+    for ch in head.code_points() {
         if is_digit(ch) {
             current.push(ch);
         } else if ch == u32::from('.') && !current.is_empty() {
@@ -104,13 +107,13 @@ pub fn propose_track(torch_pin: &Argument) -> Done<Argument> {
 
 pub(crate) struct TrackProposal {
     pub(crate) decision: &'static str,
-    pub(crate) rationale: PyStr,
+    pub(crate) rationale: WireText,
 }
 
-fn proposal(pin: &PyStr, release: Option<(BigInt, BigInt)>) -> TrackProposal {
+fn proposal(pin: &WireText, release: Option<(BigInt, BigInt)>) -> TrackProposal {
     let Some((major, minor)) = release else {
-        let mut rationale = PyStr::new("torch 핀 '");
-        rationale.push_py(pin);
+        let mut rationale = wire_text("torch 핀 '");
+        rationale.push_text(pin);
         rationale.push_str("' 파싱 실패 — 보수적으로 source-build 제안. 스모크가 최종 중재.");
         return TrackProposal {
             decision: "source-build",
@@ -141,7 +144,7 @@ fn proposal(pin: &PyStr, release: Option<(BigInt, BigInt)>) -> TrackProposal {
     };
     TrackProposal {
         decision,
-        rationale: PyStr::new(&rationale),
+        rationale: wire_text(&rationale),
     }
 }
 
@@ -154,9 +157,9 @@ pub fn map_torch_cuda_arch(sm: &Argument) -> Done<Argument> {
     cuda_arch(&py_str(sm)).map(Argument::Str)
 }
 
-fn cuda_arch(sm: &PyStr) -> Done<PyStr> {
-    let original = sm.strip();
-    let mut s: Vec<u32> = original.code_points().to_vec();
+fn cuda_arch(sm: &WireText) -> Done<WireText> {
+    let original = crate::trim_wire(sm);
+    let mut s: Vec<u32> = original.code_points().collect();
     // `s.lower().startswith("sm_")`: only ASCII `S`/`M` lower to `s`/`m`
     if s.len() >= 3
         && matches!(s[0], 0x53 | 0x73)
@@ -181,28 +184,28 @@ fn cuda_arch(sm: &PyStr) -> Done<PyStr> {
         if s.len() >= 2 {
             let (head, last) = (&s[..s.len() - 1], &s[s.len() - 1..]);
             let major = int_of_digits(head)?;
-            let mut out = PyStr::new(&format!("{major}."));
-            out.push_py(&join(&[last, &suffix]));
+            let mut out = wire_text(&format!("{major}."));
+            out.push_text(&join(&[last, &suffix]));
             return Ok(out);
         }
         let mut out = join(&[&s]);
         out.push_str(".0");
-        out.push_py(&text_of(&suffix));
+        out.push_text(&text_of(&suffix));
         return Ok(out);
     }
     Ok(original)
 }
 
 pub(crate) fn resolve_text(
-    pin: &PyStr,
-    sm: Option<&PyStr>,
-) -> Done<(TrackProposal, Option<PyStr>)> {
+    pin: &WireText,
+    sm: Option<&WireText>,
+) -> Done<(TrackProposal, Option<WireText>)> {
     let track = proposal(pin, release_parts(pin)?);
     let arch = sm.filter(|sm| !sm.is_empty()).map(cuda_arch).transpose()?;
     Ok((track, arch))
 }
 
-pub(crate) fn native_manifest_arch(manifest: &Value) -> Done<Option<(PyStr, &'static str)>> {
+pub(crate) fn native_manifest_arch(manifest: &Value) -> Done<Option<(WireText, &'static str)>> {
     let Some(fields) = manifest.as_object() else {
         return Err(Thrown::builtin(
             "AttributeError",
@@ -214,7 +217,7 @@ pub(crate) fn native_manifest_arch(manifest: &Value) -> Done<Option<(PyStr, &'st
     };
     Ok(MANIFEST_SM_KEYS.iter().find_map(|&key| {
         let value = Field::Native(fields.get(key)?);
-        value.truthy().then(|| (PyStr::new(&value.display()), key))
+        value.truthy().then(|| (wire_text(&value.display()), key))
     }))
 }
 
@@ -258,7 +261,7 @@ pub fn require(condition: &Argument, message: &Argument) -> Done<Argument> {
     if condition.is_truthy() {
         return Ok(Argument::None);
     }
-    let mut raised = crate::protocol_record::raised("AssertionError", "builtins", py_str(message));
+    let mut raised = Raised::new("AssertionError", "builtins", py_str(message));
     raised.module = "builtins".to_string();
     Err(Thrown::plain(raised))
 }
@@ -267,12 +270,14 @@ pub fn require(condition: &Argument, message: &Argument) -> Done<Argument> {
 /// the same quote character and opens on either; there is no escape.
 pub fn strip_inline_comment(val: &Argument) -> Done<Argument> {
     match val.peel() {
-        Argument::Str(text) => Ok(text_comment_index(text.code_points()).map_or_else(
-            || val.clone(),
-            |index| Argument::Str(text_of(&text.code_points()[..index])),
-        )),
+        Argument::Str(text) => Ok(
+            text_comment_index(text.code_points().enumerate()).map_or_else(
+                || val.clone(),
+                |index| Argument::Str(text_of(&text.code_points().collect::<Vec<_>>()[..index])),
+            ),
+        ),
         Argument::List(items) | Argument::Tuple(items) => {
-            let is_text = |item: &Argument, wanted: &str| matches!(item.peel(), Argument::Str(text) if text.equals(wanted));
+            let is_text = |item: &Argument, wanted: &str| matches!(item.peel(), Argument::Str(text) if text.as_str() == Some(wanted));
             let mut quote: Option<Argument> = None;
             for (index, item) in items.iter().enumerate() {
                 if is_text(item, "'") || is_text(item, "\"") {
@@ -304,7 +309,7 @@ pub fn strip_inline_comment(val: &Argument) -> Done<Argument> {
                 .collect();
             let mut quote: Option<Argument> = None;
             for (index, key) in keys.iter().enumerate() {
-                let is = |wanted: &str| matches!(key, Argument::Str(text) if text.equals(wanted));
+                let is = |wanted: &str| matches!(key, Argument::Str(text) if text.as_str() == Some(wanted));
                 if is("'") || is("\"") {
                     quote = match &quote {
                         Some(open) if open == key => None,
@@ -324,22 +329,20 @@ pub fn strip_inline_comment(val: &Argument) -> Done<Argument> {
     }
 }
 
-pub(crate) fn text_comment_index(points: &[u32]) -> Option<usize> {
+pub(crate) fn text_comment_index(points: impl Iterator<Item = (usize, u32)>) -> Option<usize> {
     let mut quote = None;
-    for (index, &ch) in points.iter().enumerate() {
+    let mut previous = None;
+    for (index, ch) in points {
         if ch == u32::from('\'') || ch == u32::from('"') {
             quote = if quote == Some(ch) {
                 None
             } else {
                 quote.or(Some(ch))
             };
-        } else if ch == u32::from('#')
-            && quote.is_none()
-            && index > 0
-            && points[index - 1] == u32::from(' ')
-        {
+        } else if ch == u32::from('#') && quote.is_none() && previous == Some(u32::from(' ')) {
             return Some(index);
         }
+        previous = Some(ch);
     }
     None
 }

@@ -3,14 +3,13 @@
 
 use crate::events::EventHost;
 use crate::layout_api::{answer_on, Defaults};
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::io::{BufRead, Write};
 
 pub use crate::events::read_request;
 
 /// One event run: the request, the call with its synchronous writes, the result event. `Err` is a transport failure (no result was sent).
 pub fn run_events(
-    request: &PyStr,
+    request: &[u8],
     defaults: &Defaults,
     events: &mut dyn Write,
     acks: &mut dyn BufRead,

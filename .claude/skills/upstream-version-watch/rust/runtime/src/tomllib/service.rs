@@ -11,20 +11,19 @@
 //!   `unsupported_operation`, `malformed_input_dto`, `non_text_input` or the name of an [`super::UnsupportedDomain`]. A refusal is never the business
 //!   result of a parse.
 
+use recipe_runtime::error::Error as OperationError;
 use super::projection::{observe_loads_points, SCOPE};
 use crate::dto::encode_record;
 use agent_runtime_support::json::wire::Record;
 use crate::dto_decode::decode_record;
 use crate::parser_service::Request;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
 
 /// The one operation of this service.
 pub const OPERATION: &str = "tomllib.loads.default";
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
+pub fn answer(line: &[u8]) -> Record {
     let request = match Request::read(line, SCOPE, OPERATION, &[]) {
         Ok(request) => request,
         Err(refusal) => return refusal,
@@ -50,7 +49,7 @@ pub fn answer(line: &PyStr) -> Record {
             "input_dto is outside the typed profile",
         );
     };
-    let projection = match observe_loads_points(text.code_points()) {
+    let projection = match observe_loads_points(&text.code_points().collect::<Vec<_>>()) {
         Ok(projection) => projection,
         Err(domain) => return request.refuse(domain.name(), domain.detail()),
     };
@@ -64,6 +63,6 @@ pub fn answer(line: &PyStr) -> Record {
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, answer)
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, answer)
 }

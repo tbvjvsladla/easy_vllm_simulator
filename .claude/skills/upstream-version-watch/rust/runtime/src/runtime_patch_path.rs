@@ -12,7 +12,9 @@
 //! The recursion of `_joinrealpath` through link targets is bounded ([`MAX_LINK_DEPTH`]); the interpreter's own limit is a stack depth, so a
 //! chain beyond the bound is named ([`PathFailure::TooDeep`]) and not decided.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::os_text;
+
+use crate::WireText;
 use recipe_runtime::stdio::os_failure;
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -54,11 +56,11 @@ impl OsFault {
     }
 
     /// `str(exc)`.
-    pub fn message(&self) -> PyStr {
-        let mut text = PyStr::from(os_failure(&self.error).wire_message());
+    pub fn message(&self) -> WireText {
+        let mut text = WireText::from(os_failure(&self.error).wire_message());
         for (index, file) in self.files.iter().enumerate() {
             text.push_str(if index == 0 { ": " } else { " -> " });
-            text.push_str(&PyStr::from_surrogateescape(file).repr());
+            text.push_str(&os_text(file).repr());
         }
         text
     }

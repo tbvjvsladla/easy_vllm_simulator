@@ -5,15 +5,13 @@
 
 use crate::dto::encode_record;
 use crate::dto_decode::decode_optional_record_call;
+use crate::protocol_record::read_line;
+use crate::tagged::{Argument, ArgumentMap};
 use crate::torch_pin::{norm_prefix, pick_bound, Raised, Returned, MODULE};
-use agent_runtime_support::text::Failure;
-use crate::protocol_record::read_points;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{string};
-use crate::protocol_record::text;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::{ArgumentMap, Argument};
+use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::operation_record::string;
 
 /// The two functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,8 +73,8 @@ fn refused(id: Record, message: &str) -> Record {
 }
 
 /// Reads one request line. `Err` is the finished record to answer with.
-pub fn parse_request(line: &PyStr) -> Result<Request, Record> {
-    let request = match read_points(line) {
+pub fn parse_request(line: &[u8]) -> Result<Request, Record> {
+    let request = match read_line(line) {
         Ok(request) => request,
         Err(error) => return Err(refused(Record::Null, &format!("not JSON: {error}"))),
     };
@@ -135,7 +133,7 @@ fn chain_value(error: &Raised) -> Record {
                 let mut out = Record::Object(Vec::new());
                 out.set("type", string(&row.class));
                 out.set("module", string(&row.module));
-                out.set("message", Record::String(text(&row.message)));
+                out.set("message", Record::String(row.message.clone()));
                 out.set("suppress_context", Record::Bool(false));
                 out.set(
                     "relation",
@@ -177,7 +175,7 @@ pub fn record(
             row.set("kind", string("exception"));
             row.set("type", string(&error.rows[0].class));
             row.set("module", string(&error.rows[0].module));
-            row.set("message", Record::String(text(&error.rows[0].message)));
+            row.set("message", Record::String(error.rows[0].message.clone()));
             row.set("exception_chain", chain_value(&error));
         }
     }
@@ -195,7 +193,7 @@ pub fn record(
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
+pub fn answer(line: &[u8]) -> Record {
     let request = match parse_request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -208,6 +206,6 @@ pub fn answer(line: &PyStr) -> Record {
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, answer)
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, answer)
 }

@@ -4,11 +4,14 @@
 //! Nothing here reads a file or prints. Python's `re` semantics that matter: `\s` is `str.isspace`, `\d` is `str.isdecimal` (Unicode `Nd`), `.`
 //! is every character but `\n`, and `$` matches at the end or just before a final `\n`.
 
+use agent_runtime_support::text::is_space_point as is_python_space;
+use crate::wire_text;
+
 use crate::pytext::{is_decimal, py_str};
 use crate::shell_json::{code_points, ShellJson};
 use agent_runtime_support::json::wire::Record;
 use crate::thrown::{Done, Thrown};
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
+use crate::WireText;
 use agent_runtime_support::repr_text::exact::float_repr;
 use crate::tagged::{Argument};
 use num_bigint::BigInt;
@@ -57,8 +60,8 @@ fn points_of(text: &str) -> Vec<u32> {
 }
 
 /// `text` with its code points taken from a slice.
-pub fn text_of(points: &[u32]) -> PyStr {
-    PyStr::from_code_points(points.to_vec())
+pub fn text_of(points: &[u32]) -> WireText {
+    WireText::from_code_points(points.to_vec())
 }
 
 fn literal_at(points: &[u32], at: usize, literal: &str) -> Option<usize> {
@@ -155,8 +158,8 @@ pub fn config_line_value(line: &[u32]) -> Option<Vec<u32>> {
 
 /// `group.strip().strip("'\"")`: surrounding whitespace, then any run of quote characters (single or double) at both ends.
 pub fn unquote_value(group: &[u32]) -> Vec<u32> {
-    let stripped = text_of(group).strip();
-    let points = stripped.code_points();
+    let stripped = crate::trim_wire(&text_of(group));
+    let points: Vec<_> = stripped.code_points().collect();
     let is_quote = |c: &u32| *c == u32::from('\'') || *c == u32::from('"');
     let start = points
         .iter()
@@ -216,7 +219,7 @@ pub fn is_plain_component(component: &[u32]) -> bool {
 
 pub(crate) enum Method {
     Absent,
-    Text(PyStr),
+    Text(WireText),
     Other(ShellJson),
 }
 
@@ -247,16 +250,16 @@ impl Method {
         }
     }
 
-    pub(crate) fn display(&self) -> PyStr {
+    pub(crate) fn display(&self) -> WireText {
         match self {
-            Self::Absent => PyStr::new("None"),
+            Self::Absent => wire_text("None"),
             Self::Text(text) => text.clone(),
-            Self::Other(value) => PyStr::new(&value.root().display()),
+            Self::Other(value) => wire_text(&value.root().display()),
         }
     }
 
     pub(crate) fn is(&self, name: &str) -> bool {
-        matches!(self, Self::Text(text) if text.equals(name))
+        matches!(self, Self::Text(text) if text.as_str() == Some(name))
     }
 }
 
@@ -303,18 +306,20 @@ impl<'a> Nextn<'a> {
         }
     }
 
-    pub(crate) fn display(&self) -> PyStr {
-        PyStr::new(&match self {
+    pub(crate) fn display(&self) -> WireText {
+        wire_text(&match self {
             Self::Absent => "None".into(),
             Self::Integer(number) => number.to_string(),
             Self::Boolean(true) => "True".into(),
             Self::Boolean(false) => "False".into(),
             Self::Float(number) => float_repr(*number),
             Self::Other(value) => return py_str(value),
-            Self::Open(value) => return match value {
-                Record::String(text) => code_points(text),
-                _ => PyStr::new(&value.repr()),
-            },
+            Self::Open(value) => {
+                return match value {
+                    Record::String(text) => code_points(text),
+                    _ => wire_text(&value.repr()),
+                }
+            }
         })
     }
 
@@ -392,8 +397,11 @@ mod tests {
             (
                 found
                     .index
-                    .map(|digits| text_of(&digits).to_utf8().unwrap()),
-                text_of(&first_component(&found.rest)).to_utf8().unwrap(),
+                    .map(|digits| text_of(&digits).as_str().map(str::to_owned).unwrap()),
+                text_of(&first_component(&found.rest))
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap(),
             )
         })
     }
@@ -444,8 +452,9 @@ mod tests {
 
     #[test]
     fn a_config_line_gives_back_whitespace_until_the_group_can_match() {
-        let group =
-            |text: &str| config_line_value(&key(text)).map(|g| text_of(&g).to_utf8().unwrap());
+        let group = |text: &str| {
+            config_line_value(&key(text)).map(|g| text_of(&g).as_str().map(str::to_owned).unwrap())
+        };
         assert_eq!(
             group("speculative-config: {\"method\":\"mtp\"}\n"),
             Some("{\"method\":\"mtp\"}".into())
@@ -466,12 +475,19 @@ mod tests {
     #[test]
     fn values_are_stripped_of_whitespace_then_quote_runs_and_the_method_is_searched_by_the_source_pattern(
     ) {
-        let clean = |text: &str| text_of(&unquote_value(&key(text))).to_utf8().unwrap();
+        let clean = |text: &str| {
+            text_of(&unquote_value(&key(text)))
+                .as_str()
+                .map(str::to_owned)
+                .unwrap()
+        };
         assert_eq!(clean(" '\"{x}\"' \n"), "{x}");
         assert_eq!(clean("''''"), "");
         assert_eq!(clean("a'b"), "a'b");
-        let found =
-            |text: &str| search_quoted_method(&key(text)).map(|g| text_of(&g).to_utf8().unwrap());
+        let found = |text: &str| {
+            search_quoted_method(&key(text))
+                .map(|g| text_of(&g).as_str().map(str::to_owned).unwrap())
+        };
         assert_eq!(
             found("{\"method\" : \"mtp\", \"a\": 1}"),
             Some("mtp".into())

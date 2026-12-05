@@ -11,9 +11,12 @@
 //! Outcomes the original has no counterpart for in this port are never disguised as one of those: a transport failure whose Python spelling was not
 //! captured, a request outside a modelled domain and an invalid `PYTHONHASHSEED` end with status 70 and a named report ([`Refusal`]).
 
+use crate::wire_text;
+use recipe_runtime::escalation::Raised;
+
 use crate::host::Sink;
 use crate::http_direct::FetchFailure;
-use crate::main_cmd::{argument_error, basename, intern, split_usage};
+use crate::main_cmd::{argument_error, intern, split_usage};
 use crate::pyhash::HashSecret;
 use crate::requirement::projection::{project_text, AcceptedRequirement, Projection};
 use crate::resolver_json::Report;
@@ -24,9 +27,9 @@ use crate::torch_traceback::{
     json_default_frames, json_encoder_frames, Site, MAIN_BUILD_SYSTEM_GET, MAIN_REQUIRES_LOOP,
     MODULE_ENTRY,
 };
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::repr_text::exact::float_repr;
-use crate::gate_cli::parse;
+use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{
     format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
@@ -43,12 +46,12 @@ const URL_SUFFIX: &str = "/pyproject.toml";
 pub const REFUSAL_STATUS: i32 = 70;
 
 /// The source of the fetched text: `fetch(url)` of the original.
-pub type Fetcher<'a> = &'a dyn Fn(&PyStr) -> Result<String, FetchFailure>;
+pub type Fetcher<'a> = &'a dyn Fn(&WireText) -> Result<String, FetchFailure>;
 
 /// What a call runs on: the console, `sys.argv`, the terminal width, the hash profile of the interpreter and the fetch.
 pub struct TorchWorld<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: &'a [std::ffi::OsString],
     pub columns: Option<&'a str>,
     pub secret: &'a HashSecret,
     pub fetch: Fetcher<'a>,
@@ -100,40 +103,23 @@ pub fn spec(prog: &str) -> Spec {
     }
 }
 
-fn print(world: &mut TorchWorld<'_>, text: &PyStr) -> Done<()> {
+fn print(world: &mut TorchWorld<'_>, text: &WireText) -> Done<()> {
     world.host.out(text)?;
-    world.host.out(&PyStr::new("\n"))
+    world.host.out(&wire_text("\n"))
 }
 
-fn print_error(world: &mut TorchWorld<'_>, text: &PyStr) -> Done<()> {
+fn print_error(world: &mut TorchWorld<'_>, text: &WireText) -> Done<()> {
     world.host.err(text)?;
-    world.host.err(&PyStr::new("\n"))
+    world.host.err(&wire_text("\n"))
 }
 
-/// The common help formatter puts a description paragraph after the usage; this parser has none, so argparse prints the usage, one blank line and
-/// the arguments: the four consecutive line breaks after the usage are two.
-fn without_extra_blank_line(help: &PyStr) -> PyStr {
-    let points = help.code_points();
-    let quadruple: Vec<u32> = "\n\n\n\n".chars().map(u32::from).collect();
-    match points
-        .windows(4)
-        .position(|window| window == quadruple.as_slice())
-    {
-        Some(at) => {
-            let mut fixed = points[..at + 2].to_vec();
-            fixed.extend_from_slice(&points[at + 4..]);
-            PyStr::from_code_points(fixed)
-        }
-        None => help.clone(),
-    }
-}
 
 /// The usage and the help of this parser name the required positional `vllm_version`; the recipe package's `cliparse` can only model an optional one
 /// (`[vllm_version]`). The brackets are removed from every text it formats; the required-argument error is written here (see [`parse_arguments`]).
-fn requiring_positional(text: &PyStr) -> PyStr {
+fn requiring_positional(text: &WireText) -> WireText {
     let from: Vec<u32> = "[vllm_version]".chars().map(u32::from).collect();
     let to: Vec<u32> = "vllm_version".chars().map(u32::from).collect();
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let mut fixed = Vec::with_capacity(points.len());
     let mut at = 0;
     while at < points.len() {
@@ -145,34 +131,34 @@ fn requiring_positional(text: &PyStr) -> PyStr {
             at += 1;
         }
     }
-    PyStr::from_code_points(fixed)
+    WireText::from_code_points(fixed)
 }
 
 /// The arguments the parser's own `unrecognized arguments:` message lists (argparse reports a missing required argument before them).
-fn unrecognized_in(message: &PyStr) -> Vec<PyStr> {
-    let text = message.to_utf8().unwrap_or_default();
+fn unrecognized_in(message: &WireText) -> Vec<WireText> {
+    let text = message.as_str().map(str::to_owned).unwrap_or_default();
     text.split_once("unrecognized arguments: ")
         .map(|(_, list)| {
             list.trim_end()
                 .split(' ')
-                .map(PyStr::new)
-                .collect::<Vec<PyStr>>()
+                .map(wire_text)
+                .collect::<Vec<WireText>>()
         })
         .unwrap_or_default()
 }
 
 /// `ap.parse_args()` over `sys.argv[1:]`: the version, or the stop of help and of a usage error with what argparse wrote.
-fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
+fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<WireText> {
     let program = world
         .argv
         .first()
         .ok_or_else(|| Thrown::builtin("IndexError", "list index out of range"))?;
-    let program = basename(program);
+    let program = crate::gate_cli::program_name(program);
     let spec = spec(&program);
     let width = terminal_width(world.columns);
-    let usage = requiring_positional(&PyStr::new(&format_usage(&spec, width)));
+    let usage = requiring_positional(&wire_text(&format_usage(&spec, width)));
     let required_error = || {
-        PyStr::new(&format!(
+        wire_text(&format!(
             "{program}: error: the following arguments are required: vllm_version\n"
         ))
     };
@@ -181,8 +167,8 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
             Some(version) => return Ok(version),
             None => (
                 2,
-                PyStr::default(),
-                PyStr::default(),
+                WireText::default(),
+                WireText::default(),
                 usage.clone(),
                 required_error(),
             ),
@@ -192,14 +178,18 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
             stdout,
             stderr,
         } => {
-            let stdout = PyStr::new(&stdout);
-            let stderr = PyStr::from(stderr);
+            let stdout = WireText::from(crate::gate_cli::compact_help(&stdout));
+            let stderr = WireText::from(stderr);
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             // the same arguments without the unrecognized ones: when no version is left, the required-argument error comes first
             let unrecognized = unrecognized_in(&rest);
-            let remaining: Vec<PyStr> = world.argv[1..]
+            let remaining: Vec<std::ffi::OsString> = world.argv[1..]
                 .iter()
-                .filter(|argument| !unrecognized.contains(argument))
+                .filter(|argument| {
+                    !unrecognized
+                        .iter()
+                        .any(|word| word.as_str().is_some_and(|text| *argument == text))
+                })
                 .cloned()
                 .collect();
             let missing = !unrecognized.is_empty()
@@ -208,8 +198,8 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
             if missing {
                 (
                     2,
-                    PyStr::default(),
-                    PyStr::default(),
+                    WireText::default(),
+                    WireText::default(),
                     usage.clone(),
                     required_error(),
                 )
@@ -220,7 +210,7 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
     };
     let mut message = None;
     if !stdout.is_empty() {
-        world.host.parser_help(&without_extra_blank_line(&stdout));
+        world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() || !rest.is_empty() {
         world.host.parser_error(&head, &rest);
@@ -239,7 +229,7 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
     Err(Stop::Exit(status))
 }
 
-fn version_of(values: &BTreeMap<&'static str, Value>) -> Option<PyStr> {
+fn version_of(values: &BTreeMap<&'static str, Value>) -> Option<WireText> {
     match values.get("vllm_version") {
         Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
@@ -247,11 +237,11 @@ fn version_of(values: &BTreeMap<&'static str, Value>) -> Option<PyStr> {
 }
 
 /// `f"https://raw.githubusercontent.com/vllm-project/vllm/{ref.format(v=version)}/pyproject.toml"`.
-fn candidate_url(template: &str, version: &PyStr) -> PyStr {
-    let mut url = PyStr::new(URL_PREFIX);
+fn candidate_url(template: &str, version: &WireText) -> WireText {
+    let mut url = wire_text(URL_PREFIX);
     let (before, after) = template.split_once("{v}").expect("every ref names {v}");
     url.push_str(before);
-    url.push_py(version);
+    url.push_text(version);
     url.push_str(after);
     url.push_str(URL_SUFFIX);
     url
@@ -259,8 +249,8 @@ fn candidate_url(template: &str, version: &PyStr) -> PyStr {
 
 /// The `{"url": ..., "error": str(e)}` of the last failed ref.
 struct LastError {
-    url: PyStr,
-    error: PyStr,
+    url: WireText,
+    error: WireText,
 }
 
 fn refusal(boundary: &'static str, detail: impl Into<String>) -> Stop {
@@ -273,12 +263,12 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> Stop {
 /// The `for ref in REFS` loop: the first ref whose text is fetched and parsed. `Err(Ok(last))` is "no ref worked" (`data is None`).
 fn fetch_pyproject(
     world: &mut TorchWorld<'_>,
-    version: &PyStr,
-) -> Flow<Result<(Table, PyStr), LastError>> {
+    version: &WireText,
+) -> Flow<Result<(Table, WireText), LastError>> {
     let mut last = None;
     for template in REFS {
         let url = candidate_url(template, version);
-        let failed = |error: PyStr, url: &PyStr| LastError {
+        let failed = |error: WireText, url: &WireText| LastError {
             url: url.clone(),
             error,
         };
@@ -288,7 +278,7 @@ fn fetch_pyproject(
                 match loads(&points) {
                     Ok(table) => return Ok(Ok((table, url))),
                     Err(LoadsFailure::Raised(raised)) => {
-                        last = Some(failed(PyStr::new(&raised.message), &url));
+                        last = Some(failed(wire_text(&raised.message), &url));
                     }
                     Err(LoadsFailure::Unsupported(domain)) => {
                         return Err(refusal("tomllib", domain.detail()));
@@ -397,12 +387,12 @@ fn first_text_requirement<'a>(
         let observation = project_text(points, world.secret)
             .map_err(|domain| refusal("requirement", domain.detail()))?;
         if !observation.stderr.is_empty() {
-            world.host.err(&PyStr::new(&observation.stderr))?;
+            world.host.err(&wire_text(&observation.stderr))?;
         }
         let Projection::Accepted(accepted) = observation.projection else {
             continue;
         };
-        if agent_runtime_support::text::lowercase(&accepted.name) == "torch" {
+        if accepted.name.to_lowercase() == "torch" {
             return Ok(Some(accepted));
         }
     }
@@ -415,9 +405,9 @@ const DIGIT_LIMIT: usize = 4300;
 const DIGIT_LIMIT_MESSAGE: &str = "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit";
 
 /// `ensure_ascii=False` string: `"`, `\`, the named escapes and the other controls as `\u00XX`; everything else (a lone surrogate too) is kept.
-fn json_string(text: &PyStr, out: &mut PyStr) {
+fn json_string(text: &WireText, out: &mut WireText) {
     let mut points: Vec<u32> = vec![u32::from('"')];
-    for &point in text.code_points() {
+    for point in text.code_points() {
         match char::from_u32(point) {
             Some('"') => points.extend("\\\"".chars().map(u32::from)),
             Some('\\') => points.extend("\\\\".chars().map(u32::from)),
@@ -431,7 +421,7 @@ fn json_string(text: &PyStr, out: &mut PyStr) {
         }
     }
     points.push(u32::from('"'));
-    out.push_py(&PyStr::from_code_points(points));
+    out.push_text(&WireText::from_code_points(points));
 }
 
 enum DumpFailure {
@@ -442,7 +432,7 @@ enum DumpFailure {
 }
 
 /// The compact (`", "` and `": "`) serialization of a parsed value, left to right: the first value that cannot be written is the failure.
-fn dump_value(value: &TomlValue, out: &mut PyStr) -> Result<(), DumpFailure> {
+fn dump_value(value: &TomlValue, out: &mut WireText) -> Result<(), DumpFailure> {
     match value {
         TomlValue::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
         TomlValue::Int(number) => {
@@ -464,7 +454,7 @@ fn dump_value(value: &TomlValue, out: &mut PyStr) -> Result<(), DumpFailure> {
         } else {
             float_repr(*number)
         }),
-        TomlValue::Str(points) => json_string(&PyStr::from_code_points(points.clone()), out),
+        TomlValue::Str(points) => json_string(&WireText::from_code_points(points.clone()), out),
         TomlValue::Date(_) => return Err(DumpFailure::Unserializable("date")),
         TomlValue::Time(_) => return Err(DumpFailure::Unserializable("time")),
         TomlValue::DateTime(_) => return Err(DumpFailure::Unserializable("datetime")),
@@ -484,7 +474,7 @@ fn dump_value(value: &TomlValue, out: &mut PyStr) -> Result<(), DumpFailure> {
                 if position > 0 {
                     out.push_str(", ");
                 }
-                json_string(&PyStr::from_code_points(name.clone()), out);
+                json_string(&WireText::from_code_points(name.clone()), out);
                 out.push_str(": ");
                 dump_value(item, out)?;
             }
@@ -495,9 +485,9 @@ fn dump_value(value: &TomlValue, out: &mut PyStr) -> Result<(), DumpFailure> {
 }
 
 /// `{"url": ..., "error": ...}` and the `{"error": "pyproject.toml fetch/parse 실패", "detail": ...}` around it.
-fn fetch_failure_report(last: &LastError) -> PyStr {
+fn fetch_failure_report(last: &LastError) -> WireText {
     let mut text =
-        PyStr::new("{\"error\": \"pyproject.toml fetch/parse 실패\", \"detail\": {\"url\": ");
+        wire_text("{\"error\": \"pyproject.toml fetch/parse 실패\", \"detail\": {\"url\": ");
     json_string(&last.url, &mut text);
     text.push_str(", \"error\": ");
     json_string(&last.error, &mut text);
@@ -505,9 +495,8 @@ fn fetch_failure_report(last: &LastError) -> PyStr {
     text
 }
 
-fn no_torch_report(world: &mut TorchWorld<'_>, requires: &TomlValue) -> Flow<PyStr> {
-    let mut text =
-        PyStr::new("{\"error\": \"build-system.requires 에 torch 없음\", \"requires\": ");
+fn no_torch_report(world: &mut TorchWorld<'_>, requires: &TomlValue) -> Flow<WireText> {
+    let mut text = wire_text("{\"error\": \"build-system.requires 에 torch 없음\", \"requires\": ");
     match dump_value(requires, &mut text) {
         Ok(()) => {
             text.push_str("}");
@@ -534,15 +523,19 @@ fn thrown_from_pin(raised: PinRaised) -> Stop {
         .into_iter()
         .next()
         .expect("a raised exception has a row");
-    let mut error = crate::protocol_record::raised(&row.class, &row.module, row.message);
+    let mut error = Raised::new(&row.class, &row.module, row.message);
     error.code = None;
     // an exception raised inside `packaging.version` passes through frames this port has no metadata for: it is reported by its text alone
     Stop::Uncaught(Thrown::plain(error))
 }
 
 /// `torch_prefix`/`range_bounds` and the rest of the output for the chosen requirement.
-fn output_of(version: &PyStr, used_url: PyStr, requirement: &AcceptedRequirement) -> Flow<Report> {
-    let mut pin: Option<&PyStr> = None;
+fn output_of(
+    version: &WireText,
+    used_url: WireText,
+    requirement: &AcceptedRequirement,
+) -> Flow<Report> {
+    let mut pin: Option<&WireText> = None;
     for (operator, specifier_version) in &requirement.specifiers {
         if matches!(operator.as_str(), "==" | "===") {
             pin = Some(specifier_version);
@@ -564,7 +557,7 @@ fn output_of(version: &PyStr, used_url: PyStr, requirement: &AcceptedRequirement
         ("source_url", Report::Text(used_url)),
     ];
     if pin.is_none() {
-        let versions_with = |operators: &[&str]| -> Vec<PyStr> {
+        let versions_with = |operators: &[&str]| -> Vec<WireText> {
             requirement
                 .specifiers
                 .iter()
@@ -629,9 +622,9 @@ mod tests {
     use num_bigint::BigInt;
 
     fn dumped(value: &TomlValue) -> Result<String, &'static str> {
-        let mut out = PyStr::default();
+        let mut out = WireText::default();
         match dump_value(value, &mut out) {
-            Ok(()) => Ok(out.to_utf8().expect("text")),
+            Ok(()) => Ok(out.as_str().map(str::to_owned).expect("text")),
             Err(DumpFailure::Unserializable(class)) => Err(class),
             Err(DumpFailure::IntegerDigitLimit) => Err("digit limit"),
         }
@@ -639,9 +632,12 @@ mod tests {
 
     #[test]
     fn json_text_keeps_non_ascii_and_escapes_controls() {
-        let mut out = PyStr::default();
-        json_string(&PyStr::new("a\"\\\n\u{1}에"), &mut out);
-        assert_eq!(out.to_utf8().unwrap(), "\"a\\\"\\\\\\n\\u0001에\"");
+        let mut out = WireText::default();
+        json_string(&wire_text("a\"\\\n\u{1}에"), &mut out);
+        assert_eq!(
+            out.as_str().map(str::to_owned).unwrap(),
+            "\"a\\\"\\\\\\n\\u0001에\""
+        );
     }
 
     #[test]
@@ -671,15 +667,18 @@ mod tests {
 
     #[test]
     fn the_required_positional_loses_its_brackets_everywhere_it_is_formatted() {
-        let text = requiring_positional(&PyStr::new("usage: p [-h] [vllm_version]\n"));
-        assert_eq!(text.to_utf8().unwrap(), "usage: p [-h] vllm_version\n");
+        let text = requiring_positional(&wire_text("usage: p [-h] [vllm_version]\n"));
+        assert_eq!(
+            text.as_str().map(str::to_owned).unwrap(),
+            "usage: p [-h] vllm_version\n"
+        );
     }
 
     #[test]
     fn a_candidate_url_inserts_the_version_into_the_ref() {
-        let url = candidate_url(REFS[1], &PyStr::new("0.21.0"));
+        let url = candidate_url(REFS[1], &wire_text("0.21.0"));
         assert_eq!(
-            url.to_utf8().unwrap(),
+            url.as_str().map(str::to_owned).unwrap(),
             "https://raw.githubusercontent.com/vllm-project/vllm/releases/v0.21.0/pyproject.toml"
         );
     }

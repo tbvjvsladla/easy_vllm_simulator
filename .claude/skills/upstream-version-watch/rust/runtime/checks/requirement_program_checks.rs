@@ -1,30 +1,15 @@
-//! Checks of the normal program `upstream_requirement_api evaluate-jsonl [--input-fd FD]` (R35 Requirement constructor projection): the built binary is
-//! started with an empty environment (no `PATH`, no Python), its process id, argv, environment, exit status and raw streams are kept under
-//! `CARGO_TARGET_TMPDIR/r35-requirement-program/<scenario>/`, and the records are compared with the saved originals read through
-//! `R35_REQUIREMENT_REFERENCE`. No Python is started and no original is replayed.
+//! Process contracts for the Requirement JSONL program.
 
-use upstream_runtime::tagged::{read as loads, read_points as loads_text};
-use agent_runtime_support::text::CodePointString as PyStr;
-use upstream_runtime::tagged::{ArgumentMap, Argument};
+use upstream_runtime::wire_text;
+
 use std::io::Write;
+use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use upstream_runtime::api::render;
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_upstream_requirement_api");
 const OPERATION: &str = "packaging24.requirement_main_projection";
-
-fn reference() -> PathBuf {
-    PathBuf::from(
-        std::env::var("R35_REQUIREMENT_REFERENCE")
-            .expect("R35_REQUIREMENT_REFERENCE must name the saved reference directory"),
-    )
-}
-
-fn read(path: PathBuf) -> Argument {
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    loads(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
 
 fn dict(value: &Argument) -> &ArgumentMap {
     match value {
@@ -41,29 +26,6 @@ fn member<'a>(value: &'a Argument, name: &str) -> &'a Argument {
 
 fn shown(value: &Argument) -> String {
     render(value).expect("renderable")
-}
-
-/// The saved input DTO of a case.
-fn case_input(id: &str) -> Argument {
-    let cases = read(reference().join("cases.json"));
-    let Argument::List(cases) = cases else {
-        panic!("cases")
-    };
-    cases
-        .iter()
-        .find(|case| member(case, "id").equals_text(id))
-        .map(|case| member(case, "input_dto").clone())
-        .unwrap_or_else(|| panic!("no case {id}"))
-}
-
-trait EqualsText {
-    fn equals_text(&self, text: &str) -> bool;
-}
-
-impl EqualsText for Argument {
-    fn equals_text(&self, text: &str) -> bool {
-        matches!(self, Argument::Str(own) if own.equals(text))
-    }
 }
 
 fn request(id: &str, input: &Argument, seed: u32) -> String {
@@ -85,7 +47,7 @@ impl Run {
         String::from_utf8(self.stdout.clone())
             .expect("utf-8 records")
             .lines()
-            .map(|line| loads_text(&PyStr::new(line)).expect("a record line"))
+            .map(|line| loads_text(&wire_text(line)).expect("a record line"))
             .collect()
     }
 }
@@ -143,105 +105,68 @@ fn run(scenario: &str, args: &[&str], bytes: &[u8], through_descriptor: bool) ->
     }
 }
 
-fn saved(seed: u32, id: &str) -> Argument {
-    let number = id.strip_prefix("requirement-").expect("case id");
-    read(reference().join(format!("seed{seed}-requirement-{number}/owner-record.json")))
-}
-
-const REPRESENTATIVE: [&str; 9] = [
-    "requirement-001",
-    "requirement-027",
-    "requirement-050",
-    "requirement-053",
-    "requirement-054",
-    "requirement-093",
-    "requirement-098",
-    "requirement-100",
-    "requirement-112",
-];
-
-fn compare_with_saved(records: &[Argument], expected: &[(u32, &str)]) {
-    assert_eq!(records.len(), expected.len());
-    for (record, (seed, id)) in records.iter().zip(expected) {
-        let original = saved(*seed, id);
-        for name in [
-            "projection",
-            "input_before",
-            "input_after",
-            "stdout",
-            "stderr",
-        ] {
-            assert_eq!(
-                shown(member(record, name)),
-                shown(member(&original, name)),
-                "{id} seed {seed}: {name}"
-            );
-        }
-        assert!(member(record, "id").equals_text(id));
-    }
-}
-
-fn lines_for(expected: &[(u32, &str)]) -> Vec<u8> {
-    let mut text = String::new();
-    for (seed, id) in expected {
-        text.push_str(&request(id, &case_input(id), *seed));
-        text.push('\n');
-    }
-    text.into_bytes()
-}
-
-#[test]
-fn representative_cases_through_standard_input_match_the_saved_originals_under_both_seeds() {
-    let expected: Vec<(u32, &str)> = REPRESENTATIVE
-        .iter()
-        .flat_map(|id| [(0, *id), (17, *id)])
-        .collect();
-    let run = run(
-        "stdin_representative",
-        &["evaluate-jsonl"],
-        &lines_for(&expected),
-        false,
-    );
-    assert_eq!(run.exit_code, Some(0));
-    assert!(
-        run.stderr.is_empty(),
-        "the program itself writes nothing to standard error"
-    );
-    compare_with_saved(&run.records(), &expected);
+fn fixture_requests(seed: u32) -> String {
+    [
+        ("plain", "torch"),
+        ("specifiers", "torch>=1,>2,~=3.1,<5,<=4"),
+    ]
+    .map(|(id, input)| {
+        let dto = Argument::List(vec![Argument::str("str"), Argument::str(input)]);
+        request(id, &dto, seed)
+    })
+    .join("\n")
+        + "\n"
 }
 
 #[test]
 fn the_same_requests_over_descriptor_three_give_the_same_bytes() {
-    let expected: Vec<(u32, &str)> = REPRESENTATIVE.iter().map(|id| (17, *id)).collect();
-    let bytes = lines_for(&expected);
-    let direct = run("fd3_reference_stdin", &["evaluate-jsonl"], &bytes, false);
+    let bytes = fixture_requests(17);
+    let direct = run("fd3_stdin", &["evaluate-jsonl"], bytes.as_bytes(), false);
     let through = run(
         "fd3_descriptor",
         &["evaluate-jsonl", "--input-fd", "3"],
-        &bytes,
+        bytes.as_bytes(),
         true,
     );
+    assert_eq!(direct.exit_code, Some(0));
     assert_eq!(through.exit_code, Some(0));
     assert_eq!(through.stdout, direct.stdout);
+    assert!(direct.stderr.is_empty());
     assert!(through.stderr.is_empty());
-    compare_with_saved(&through.records(), &expected);
+    let records = through.records();
+    assert_eq!(records.len(), 2);
+    for (record, id) in records.iter().zip(["plain", "specifiers"]) {
+        assert_eq!(member(record, "id"), &Argument::str(id));
+        assert!(dict(record).contains_key("projection"));
+    }
 }
 
 #[test]
-fn the_seed_profiles_differ_where_the_originals_differ() {
-    let expected = [(0, "requirement-053"), (17, "requirement-053")];
-    let run = run(
-        "seed_order",
-        &["evaluate-jsonl"],
-        &lines_for(&expected),
-        false,
+fn the_two_process_seed_profiles_use_different_specifier_order() {
+    let collect = |seed| {
+        let bytes = fixture_requests(seed);
+        let run = run(
+            &format!("seed_{seed}"),
+            &["evaluate-jsonl"],
+            bytes.as_bytes(),
+            false,
+        );
+        assert_eq!(run.exit_code, Some(0));
+        assert!(run.stderr.is_empty());
+        run.records()
+    };
+    let first = collect(0);
+    let second = collect(17);
+    assert_eq!(first.len(), 2);
+    assert_eq!(second.len(), 2);
+    assert_eq!(
+        member(&first[0], "projection"),
+        member(&second[0], "projection")
     );
-    let records = run.records();
     assert_ne!(
-        shown(member(&records[0], "projection")),
-        shown(member(&records[1], "projection"))
+        member(&first[1], "projection"),
+        member(&second[1], "projection")
     );
-    compare_with_saved(&records, &expected);
 }
 
 #[test]

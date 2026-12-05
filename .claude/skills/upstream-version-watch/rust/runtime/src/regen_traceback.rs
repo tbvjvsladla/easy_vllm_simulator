@@ -14,7 +14,7 @@ use crate::wheel_traceback::{
     exception_block, handshake_frames, script, stdlib, traceback, Frame, Underline, CALL_CHAIN,
     DO_OPEN_RAISE, HTTPS_OPEN, OPENER_OPEN, OPENER_OPEN_UNDERSCORE, REQUEST, URLOPEN,
 };
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 
 const ZIPFILE: &str = "zipfile/__init__.py";
 
@@ -207,7 +207,8 @@ const PRINT_CEILINGS: Frame = script(
 
 fn is(error: &PyException, class: &str, message: Option<&str>) -> bool {
     error.class == class
-        && message.is_none_or(|text| error.message.to_utf8().as_deref() == Some(text))
+        && message
+            .is_none_or(|text| error.message.as_str().map(str::to_owned).as_deref() == Some(text))
 }
 
 /// The urllib frames from `urlretrieve` upwards (script frames included), innermost first, below `below`.
@@ -234,7 +235,8 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
                 if is(error, "ValueError", None)
                     && error
                         .message
-                        .to_utf8()
+                        .as_str()
+                        .map(str::to_owned)
                         .is_some_and(|text| text.starts_with("unknown url type"))
                 {
                     return Some(through_urlretrieve(vec![
@@ -302,7 +304,7 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
 }
 
 /// The chained first traceback of a failure raised while another was handled, with the interpreter's linking sentence, when that applies.
-fn chained_first(error: &PyException, site: &Site, script: &PyStr, out: &mut PyStr) {
+fn chained_first(error: &PyException, site: &Site, script: &WireText, out: &mut WireText) {
     let Site::Wheel {
         stage: Stage::Urlretrieve,
         scheme,
@@ -325,10 +327,10 @@ fn chained_first(error: &PyException, site: &Site, script: &PyStr, out: &mut PyS
 }
 
 /// The whole report of an uncaught exception.
-pub fn report(error: &PyException, site: &Site, script: &PyStr) -> PyStr {
-    let mut out = PyStr::default();
+pub fn report(error: &PyException, site: &Site, script: &WireText) -> WireText {
+    let mut out = WireText::default();
     let Some(frames) = frames_for(error, site) else {
-        out.push_py(&exception_block(error));
+        out.push_text(&exception_block(error));
         return out;
     };
     chained_first(error, site, script, &mut out);
@@ -337,27 +339,28 @@ pub fn report(error: &PyException, site: &Site, script: &PyStr) -> PyStr {
 }
 
 /// The report of a failed `print` of one of the run's report lines.
-pub fn print_report(print: PrintSite, block: &PyStr, script: &PyStr) -> PyStr {
+pub fn print_report(print: PrintSite, block: &WireText, script: &WireText) -> WireText {
     let frame = match print {
         PrintSite::Written => PRINT_WRITTEN,
         PrintSite::Version => PRINT_VERSION,
         PrintSite::Exemption => PRINT_EXEMPTION,
         PrintSite::Ceilings => PRINT_CEILINGS,
     };
-    let mut out = PyStr::default();
+    let mut out = WireText::default();
     traceback(&[frame, MODULE_ENTRY], script, block, &mut out);
     out
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::wire_text;
     use super::*;
     use crate::py_errors::{builtin, with_message};
 
     const SCRIPT: &str = "/x/regen_requirements.py";
 
-    fn text(report: PyStr) -> String {
-        report.to_utf8().unwrap()
+    fn text(report: WireText) -> String {
+        report.as_str().map(str::to_owned).unwrap()
     }
 
     #[test]
@@ -367,7 +370,7 @@ mod tests {
             stage: Stage::WheelIdentity,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, &wire_text(SCRIPT)));
         let expected = "Traceback (most recent call last):\n  File \"/x/regen_requirements.py\", line 188, in <module>\n    main()\n  File \"/x/regen_requirements.py\", line 164, in main\n    (reqs, version), src = wheel_metadata(a.from_wheel_url), a.from_wheel_url\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/x/regen_requirements.py\", line 101, in wheel_metadata\n    return _metadata_fields(Parser().parsestr(txt))\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/x/regen_requirements.py\", line 77, in _metadata_fields\n    raise RuntimeError(\"vLLM METADATA Name/Version missing, malformed or ambiguous\")\nRuntimeError: vLLM METADATA Name/Version missing, malformed or ambiguous\n";
         assert_eq!(shown, expected);
     }
@@ -379,7 +382,7 @@ mod tests {
             stage: Stage::ZipOpen,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, &wire_text(SCRIPT)));
         assert!(shown.contains("  File \"/usr/lib/python3.12/zipfile/__init__.py\", line 1432, in _RealGetContents\n    raise BadZipFile(\"File is not a zip file\")\nzipfile.BadZipFile: File is not a zip file\n"));
         assert!(shown.contains("line 1365, in __init__\n    self._RealGetContents()\n  File"));
     }
@@ -391,7 +394,7 @@ mod tests {
             stage: Stage::Urlretrieve,
             scheme: Scheme::Other,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, &wire_text(SCRIPT)));
         assert!(
             shown.contains("line 318, in __init__\n    self.full_url = url\n    ^^^^^^^^^^^^^\n")
         );
@@ -418,7 +421,7 @@ mod tests {
             stage: Stage::Urlretrieve,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &site, &wire_text(SCRIPT)));
         let first = shown.find("line 1506, in open_local_file").unwrap();
         let link = shown
             .find("During handling of the above exception, another exception occurred:")
@@ -438,7 +441,7 @@ mod tests {
             scheme: Scheme::Https,
         };
         assert_eq!(
-            text(report(&error, &site, &PyStr::new(SCRIPT))),
+            text(report(&error, &site, &wire_text(SCRIPT))),
             "OSError: Tunnel connection failed: 403 Forbidden\n"
         );
     }
@@ -450,14 +453,10 @@ mod tests {
             "builtins",
             "[Errno 21] Is a directory: 'output-dir'",
         );
-        let shown = text(report(&error, &Site::OpenOutput, &PyStr::new(SCRIPT)));
+        let shown = text(report(&error, &Site::OpenOutput, &wire_text(SCRIPT)));
         assert!(shown.contains("line 176, in main\n    with open(a.out, \"w\", encoding=\"utf-8\") as f:\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"));
-        let block = PyStr::new("BrokenPipeError: [Errno 32] Broken pipe\n");
-        let shown = text(print_report(
-            PrintSite::Written,
-            &block,
-            &PyStr::new(SCRIPT),
-        ));
+        let block = wire_text("BrokenPipeError: [Errno 32] Broken pipe\n");
+        let shown = text(print_report(PrintSite::Written, &block, &wire_text(SCRIPT)));
         assert!(shown.contains("line 178, in main\n    print(f\"[regen] {a.out} : {len(lines)} packages (source: {src})\")\nBrokenPipeError"));
     }
 }

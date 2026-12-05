@@ -5,6 +5,11 @@
 //! * `evaluate-jsonl`: one request per line `{id, operation, args_dto?, kwargs_dto?, globals?}` with `operation` `check_spec_layout.<function>`;
 //!   one record per request, the resolver's (`id`, `kind`, `value` | exception members, `stdout`, `stderr`, `args_after`, `kwargs_after`).
 
+use recipe_runtime::operation_record::{integer, object, string};
+use crate::tagged::{Argument, ArgumentMap};
+use crate::protocol_record::read_line;
+use crate::wire_text;
+
 use crate::api::{record, Capture};
 use crate::dto::wire_tag;
 use crate::dto_decode::decode_optional_record_call;
@@ -15,15 +20,11 @@ use crate::layout_rules::{
     DSPARK_ONLY_MARKERS, PLAIN_MTP_COMPONENTS, SPEC_KEY_FLAGS, SPEC_KEY_PATTERN,
 };
 use crate::thrown::{from_failure, Done, Thrown};
-use agent_runtime_support::text::Failure;
+use crate::WireText;
 use agent_runtime_support::json::call::{required, Param, Signature};
-use crate::protocol_record::{points, read_points};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{integer, object, string};
-use crate::protocol_record::text;
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::{ArgumentMap, Argument};
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::observe::same_record;
 
@@ -105,13 +106,13 @@ pub fn constants() -> Result<Record, String> {
 /// The module values a call can read: `sys.argv`.
 #[derive(Clone)]
 pub struct Globals {
-    pub argv: Vec<PyStr>,
+    pub argv: Vec<WireText>,
 }
 
 impl Globals {
     pub fn defaults() -> Globals {
         Globals {
-            argv: vec![PyStr::new(PROGRAM)],
+            argv: vec![wire_text(PROGRAM)],
         }
     }
 
@@ -151,7 +152,7 @@ impl Globals {
                 let Record::String(text) = item else {
                     return Err("argv must be an array of strings".to_string());
                 };
-                strings.push(points(text));
+                strings.push(text.clone());
             }
             self.argv = strings;
         }
@@ -184,9 +185,7 @@ pub fn call(
     kwargs: &ArgumentMap,
 ) -> Done<Argument> {
     let signature = function.signature();
-    let bound = signature
-        .bind_values(args, kwargs.iter().map(|(key, value)| (key, value)))
-        .map_err(from_failure)?;
+    let bound = crate::dto_decode::bind_values(&signature, args, kwargs).map_err(from_failure)?;
     match function {
         Function::ReadMethodFromConfig => read_method_from_config(world, &bound[0]),
         Function::LoadIndexKeys => load_index_keys(world, &bound[0]),
@@ -208,19 +207,20 @@ pub struct Request {
 fn invalid(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Thrown::plain(crate::protocol_record::raised_from_failure(
-            Failure::new("RequestError", message),
-        ))),
-        &PyStr::default(),
-        &PyStr::default(),
+        Err(Thrown::plain(Raised::from(OperationError::new(
+            ErrorKind::Request,
+            message,
+        )))),
+        &WireText::default(),
+        &WireText::default(),
         Vec::new(),
         ArgumentMap::new(),
     )
 }
 
 /// Reads one request line. `Err` is the finished record to answer with.
-pub fn parse_request(line: &PyStr) -> Result<Request, Record> {
-    let request = match read_points(line) {
+pub fn parse_request(line: &[u8]) -> Result<Request, Record> {
+    let request = match read_line(line) {
         Ok(request) => request,
         Err(error) => return Err(invalid(Record::Null, &format!("not JSON: {error}"))),
     };
@@ -265,7 +265,7 @@ pub struct Defaults {
 
 /// Answers one request line on `host` (the files are read and every real write goes through `host`). The streams of the record are empty:
 /// what the call wrote is whatever `host` did with it.
-pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Sink) -> Record {
+pub fn answer_on(line: &[u8], defaults: &Defaults, host: &mut dyn Sink) -> Record {
     let request = match parse_request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -280,7 +280,11 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Sink) -> Reco
         Err(raised) => Err(Thrown::plain(raised)),
         Ok(function) => call(
             function,
-            &mut LayoutWorld::new(host, &globals.argv, defaults.columns.as_deref()),
+            &mut LayoutWorld::new(
+                host,
+                crate::gate_cli::Argv::Record(&globals.argv),
+                defaults.columns.as_deref(),
+            ),
             &request.args,
             &request.kwargs,
         ),
@@ -288,26 +292,26 @@ pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Sink) -> Reco
     record(
         request.id,
         outcome,
-        &PyStr::default(),
-        &PyStr::default(),
+        &WireText::default(),
+        &WireText::default(),
         request.args,
         request.kwargs,
     )
 }
 
 /// Answers one request line; what the call printed is in the record.
-pub fn answer(line: &PyStr, defaults: &Defaults) -> Record {
+pub fn answer(line: &[u8], defaults: &Defaults) -> Record {
     // the resolver's capture serves here: it only collects the two streams and never asks the (absent) import
     let mut capture = Capture::new(YamlProfile::Available, false);
     let mut row = answer_on(line, defaults, &mut capture);
     if row.get("stdout").is_some() {
-        row.set("stdout", Record::String(text(&capture.stdout)));
-        row.set("stderr", Record::String(text(&capture.stderr)));
+        row.set("stdout", Record::String(capture.stdout.clone()));
+        row.set("stderr", Record::String(capture.stderr.clone()));
     }
     row
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    crate::protocol_record::evaluate_jsonl(input, |line| answer(line, defaults))
+pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, OperationError> {
+    recipe_runtime::operation_record::evaluate_jsonl(input, |line| answer(line, defaults))
 }

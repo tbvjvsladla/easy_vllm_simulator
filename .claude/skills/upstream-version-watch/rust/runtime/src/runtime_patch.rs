@@ -19,6 +19,9 @@
 //! [`crate::runtime_patch_path::MAX_LINK_DEPTH`], a `PYTHONIOENCODING` other than unset or `ascii:strict`, a non-ASCII text written to a strict ASCII stream
 //! where the original raises outside its handler.
 
+use crate::os_text;
+use crate::wire_text;
+
 use crate::host::Sink;
 use crate::runtime_patch_args::{parse_arguments, Arguments, Exit};
 use crate::runtime_patch_path::{
@@ -29,7 +32,7 @@ use crate::runtime_patch_traceback::{symlink_loop_report, Action, ResolveCall};
 use crate::shell_json::{Field, LoadError, ShellJson};
 use crate::thrown::{Ctor, Done, Thrown};
 use crate::torch_main::Refusal;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use agent_runtime_support::{json, serde_json::json};
 use recipe_runtime::escalation::Raised;
 use ring::digest::{digest, SHA256};
@@ -76,7 +79,7 @@ impl StdioProfile {
 /// What a call runs on: the console, `sys.argv`, the terminal width and the stream profile.
 pub struct World<'a> {
     pub host: &'a mut dyn Sink,
-    pub argv: &'a [PyStr],
+    pub argv: &'a [std::ffi::OsString],
     pub columns: Option<&'a str>,
     pub profile: StdioProfile,
 }
@@ -87,14 +90,14 @@ pub enum Stop {
     /// `SystemExit(code)` (argparse, or the `parser.exit(2, ...)` of the handler).
     Exit(i32),
     /// An exception nothing handles, as its full report.
-    Uncaught(PyStr),
+    Uncaught(WireText),
     Refused(Refusal),
 }
 
 /// An exception inside the `try` of `main`.
 enum Failure {
     /// One the `except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError)` clause catches: its `str`.
-    Caught(PyStr),
+    Caught(WireText),
     /// `Path.resolve` raised `RuntimeError("Symlink loop ...")`.
     Loop {
         filename: PathBytes,
@@ -119,7 +122,7 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> Failure {
 }
 
 fn caught(message: &str) -> Failure {
-    Failure::Caught(PyStr::new(message))
+    Failure::Caught(wire_text(message))
 }
 
 fn failure_of(failure: PathFailure, call: ResolveCall) -> Failure {
@@ -131,15 +134,6 @@ fn failure_of(failure: PathFailure, call: ResolveCall) -> Failure {
             "a chain of symbolic links nested deeper than the port follows; the interpreter's own bound is its stack depth",
         ),
     }
-}
-
-fn bytes_of(text: &PyStr) -> Result<PathBytes, Failure> {
-    text.to_surrogateescape_bytes().map_err(|_| {
-        refusal(
-            "argv",
-            "an argument holding a surrogate that is not an escaped byte",
-        )
-    })
 }
 
 /// The classes `except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError)` catches, among the exceptions a stream write raises.
@@ -166,8 +160,8 @@ fn escaped(point: u32) -> String {
 }
 
 /// The `UnicodeEncodeError` of writing `text` to a strict ASCII stream: the first run of characters above 127, as the encoder reports it.
-fn ascii_encode_error(text: &PyStr) -> Option<Box<Thrown>> {
-    let points = text.code_points();
+fn ascii_encode_error(text: &WireText) -> Option<Box<Thrown>> {
+    let points: Vec<_> = text.code_points().collect();
     let start = points.iter().position(|point| *point > 127)?;
     let end = start
         + points[start..]
@@ -208,7 +202,7 @@ fn ascii_encode_error(text: &PyStr) -> Option<Box<Thrown>> {
 }
 
 /// `sys.stdout.write(text)` under the profile.
-fn write_stdout(world: &mut World<'_>, text: &PyStr) -> Done<()> {
+fn write_stdout(world: &mut World<'_>, text: &WireText) -> Done<()> {
     if world.profile == StdioProfile::AsciiStrict {
         if let Some(error) = ascii_encode_error(text) {
             return Err(error);
@@ -218,9 +212,9 @@ fn write_stdout(world: &mut World<'_>, text: &PyStr) -> Done<()> {
 }
 
 /// `print(text)`: the text and then the line end, two writes.
-fn print(world: &mut World<'_>, text: &PyStr) -> Result<(), Failure> {
+fn print(world: &mut World<'_>, text: &WireText) -> Result<(), Failure> {
     write_stdout(world, text)
-        .and_then(|()| write_stdout(world, &PyStr::new("\n")))
+        .and_then(|()| write_stdout(world, &wire_text("\n")))
         .map_err(Failure::Thrown)
 }
 
@@ -296,7 +290,7 @@ fn inside(patch: &[u8], directory: &[u8]) -> Result<PathBytes, Failure> {
     let resolved = resolve(patch).map_err(|failure| failure_of(failure, ResolveCall::Patch))?;
     let root = resolve(directory).map_err(|failure| failure_of(failure, ResolveCall::Parent))?;
     if !is_relative_to(&resolved, &root) {
-        return Err(Failure::Caught(PyStr::from_surrogateescape(
+        return Err(Failure::Caught(os_text(
             &[b"path escapes authoritative directory: ".as_slice(), patch].concat(),
         )));
     }
@@ -309,8 +303,8 @@ fn valid_stem(stem: &[u8]) -> bool {
 
 /// `_context(args)`.
 fn context(arguments: &Arguments) -> Result<Context, Failure> {
-    let patch_argument = path_text(&bytes_of(&arguments.patch)?);
-    let config_dir = path_text(&bytes_of(&arguments.config_dir)?);
+    let patch_argument = path_text(arguments.patch.as_os_str().as_bytes());
+    let config_dir = path_text(arguments.config_dir.as_os_str().as_bytes());
     let patch = inside(&patch_argument, &config_dir)?;
     let name = name_of(&patch);
     if !is_file(&patch)? || !name.ends_with(PATCH_SUFFIX) {
@@ -322,7 +316,7 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
     if !valid_stem(stem) {
         return Err(caught("invalid model stem"));
     }
-    let env_dir = path_text(&bytes_of(&arguments.env_dir)?);
+    let env_dir = path_text(arguments.env_dir.as_os_str().as_bytes());
     let mut inputs = BTreeMap::new();
     for suffix in [".sh", ".yaml"] {
         let file = model_input_name(stem, suffix);
@@ -347,7 +341,7 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
             sha(&env)?,
         );
     }
-    let resolution = path_text(&bytes_of(&arguments.resolution)?);
+    let resolution = path_text(arguments.resolution.as_os_str().as_bytes());
     if !is_file(&resolution)? {
         return Err(caught("canonical production resolution missing"));
     }
@@ -370,10 +364,7 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
             model_inputs_sha256: inputs,
             model_stem: String::from_utf8_lossy(stem).into_owned(),
             patch_sha256,
-            topology: arguments
-                .topology
-                .to_utf8()
-                .expect("checked topology choice"),
+            topology: arguments.topology.clone(),
         },
     })
 }
@@ -385,7 +376,7 @@ fn parse_resolution(resolution: &[u8]) -> Result<ShellJson, Failure> {
 
 fn load_failure(error: LoadError) -> Failure {
     if !matches!(error, LoadError::TooDeep { .. }) {
-        Failure::Caught(PyStr::new(&error.to_string()))
+        Failure::Caught(wire_text(&error.to_string()))
     } else {
         refusal(
             "json_recursion",
@@ -471,16 +462,16 @@ fn stamp(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
             .map_err(|error| OsFault::on(error, &[&tmp]))?;
     }
     written?;
-    print(world, &PyStr::from_surrogateescape(&sidecar))
+    print(world, &os_text(&sidecar))
 }
 
 /// `verify(args)`.
 fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
     let Context { sidecar, record } = context(arguments)?;
-    let shown = PyStr::from_surrogateescape(&sidecar);
+    let shown = os_text(&sidecar);
     if !is_file(&sidecar)? {
-        let mut message = PyStr::new("runtime patch provenance missing: ");
-        message.push_py(&shown);
+        let mut message = wire_text("runtime patch provenance missing: ");
+        message.push_text(&shown);
         return Err(Failure::Caught(message));
     }
     let actual = parse_resolution(&sidecar)?;
@@ -489,24 +480,15 @@ fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
             "runtime patch provenance is stale or does not bind current topology/model inputs",
         ));
     }
-    let mut line = PyStr::new("PASS ");
-    line.push_py(&shown);
+    let mut line = wire_text("PASS ");
+    line.push_text(&shown);
     print(world, &line)
 }
 
 fn run_action(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
-    if arguments.action.equals("stamp") {
-        stamp(world, arguments)
-    } else {
-        verify(world, arguments)
-    }
-}
-
-fn action_of(arguments: &Arguments) -> Action {
-    if arguments.action.equals("stamp") {
-        Action::Stamp
-    } else {
-        Action::Verify
+    match arguments.action {
+        Action::Stamp => stamp(world, arguments),
+        Action::Verify => verify(world, arguments),
     }
 }
 
@@ -514,7 +496,7 @@ fn parse_failure(world: &mut World<'_>, exit: Exit) -> Stop {
     let ascii = world.profile == StdioProfile::AsciiStrict;
     let all_ascii = [&exit.help, &exit.usage, &exit.error]
         .iter()
-        .all(|text| text.code_points().iter().all(|point| *point <= 127));
+        .all(|text| text.code_points().all(|point| point <= 127));
     if ascii && !all_ascii {
         return Stop::Refused(Refusal {
             boundary: "ascii_stream_usage",
@@ -539,32 +521,31 @@ pub fn main(world: &mut World<'_>) -> Result<(), Stop> {
     match run_action(world, &arguments) {
         Ok(()) => Ok(()),
         Err(Failure::Caught(message)) => report_failure(world, &message),
-        Err(Failure::Thrown(thrown)) if is_handled(&thrown) => report_failure(
-            world,
-            &crate::protocol_record::points(&thrown.raised.message),
-        ),
-        Err(Failure::Thrown(thrown)) => Err(Stop::Uncaught(PyStr::from(thrown.raised.report()))),
+        Err(Failure::Thrown(thrown)) if is_handled(&thrown) => {
+            report_failure(world, &thrown.raised.message.clone())
+        }
+        Err(Failure::Thrown(thrown)) => Err(Stop::Uncaught(WireText::from(thrown.raised.report()))),
         Err(Failure::Refused(refusal)) => Err(Stop::Refused(refusal)),
         Err(Failure::Loop { filename, call }) => {
             let script = world
                 .argv
                 .first()
-                .cloned()
-                .unwrap_or_else(|| PyStr::new(PROGRAM));
+                .map(|path| crate::gate_cli::option_text(path))
+                .unwrap_or_else(|| wire_text(PROGRAM));
             Err(Stop::Uncaught(symlink_loop_report(
                 &script,
-                action_of(&arguments),
+                arguments.action,
                 call,
-                &PyStr::from_surrogateescape(&filename),
+                &os_text(&filename),
             )))
         }
     }
 }
 
 /// `parser.exit(2, f"runtime-patch-provenance FAIL: {exc}\n")`: the message on standard error (a failed write is swallowed), then `SystemExit(2)`.
-fn report_failure(world: &mut World<'_>, message: &PyStr) -> Result<(), Stop> {
-    let mut line = PyStr::new("runtime-patch-provenance FAIL: ");
-    line.push_py(message);
+fn report_failure(world: &mut World<'_>, message: &WireText) -> Result<(), Stop> {
+    let mut line = wire_text("runtime-patch-provenance FAIL: ");
+    line.push_text(message);
     line.push_str("\n");
     if world.profile == StdioProfile::AsciiStrict && ascii_encode_error(&line).is_some() {
         return Err(Stop::Refused(Refusal {
@@ -572,6 +553,6 @@ fn report_failure(world: &mut World<'_>, message: &PyStr) -> Result<(), Stop> {
             detail: "the failure message holds a non-ASCII character that the strict ASCII standard error refuses outside the handler".to_string(),
         }));
     }
-    world.host.parser_error(&PyStr::default(), &line);
+    world.host.parser_error(&WireText::default(), &line);
     Err(Stop::Exit(2))
 }

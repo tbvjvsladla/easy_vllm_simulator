@@ -8,6 +8,8 @@
 //!
 //! Each failure carries the [`Stage`] it came from, which decides the frames of an uncaught report.
 
+use crate::wire_text;
+
 use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::failure::{utf8_decode_error, TransportFailure};
 use crate::http_direct::{Dial, PyException};
@@ -16,13 +18,13 @@ use crate::installed_dist::{
 };
 use crate::mail_headers::parse_header_section;
 use crate::py_errors::{builtin, os_error_with_filename};
-use crate::requirements_rules::{metadata_fields, read_metadata_fields, Metadata};
+use crate::requirements_rules::{read_metadata_fields, Metadata};
+use crate::tagged::Argument;
 use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::urlretrieve::{urlretrieve, urlretrieve_text};
 use crate::wheel_fetch::FetchError;
 use crate::zip_archive::{ZipArchive, ZipError};
-use agent_runtime_support::text::CodePointString as PyStr;
-use crate::tagged::Argument;
+use crate::WireText;
 use std::path::Path;
 
 /// The `RuntimeError` text of a wheel without exactly one METADATA member.
@@ -111,13 +113,14 @@ fn from_zip(error: ZipError, stage: Stage) -> FlowError {
 }
 
 /// The three header lists of a METADATA text and the identity check, as `_metadata_fields(Parser().parsestr(text))` does.
-pub fn identity_of(text: &PyStr) -> Result<(Vec<PyStr>, PyStr), Box<PyException>> {
+pub fn identity_of(text: &str) -> Result<(Vec<String>, String), Box<PyException>> {
     let section = parse_header_section(text);
-    metadata_fields(
+    read_metadata_fields(
         &section.get_all("Name"),
         &section.get_all("Version"),
         section.get_all("Requires-Dist"),
     )
+    .map(Metadata::into_pair)
 }
 
 /// `wheel_metadata(url)`: `(Requires-Dist values, METADATA Version)`.
@@ -127,7 +130,7 @@ pub fn wheel_metadata(
     dialer: &dyn Dial,
     base: &TempBase,
     provenance: &mut Provenance,
-) -> Result<(Vec<PyStr>, PyStr), FlowError> {
+) -> Result<(Vec<String>, String), FlowError> {
     read_wheel_metadata(url, environment, dialer, base, provenance).map(Metadata::into_pair)
 }
 
@@ -144,7 +147,7 @@ pub(crate) fn read_wheel_metadata(
 }
 
 pub(crate) fn read_wheel_metadata_text(
-    url: &PyStr,
+    url: &WireText,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
     base: &TempBase,
@@ -161,7 +164,7 @@ pub fn wheel_metadata_via(
     base: &TempBase,
     provenance: &mut Provenance,
     retrieve: impl FnOnce(&Path) -> Result<(), FlowError>,
-) -> Result<(Vec<PyStr>, PyStr), FlowError> {
+) -> Result<(Vec<String>, String), FlowError> {
     read_wheel_via(base, provenance, retrieve).map(Metadata::into_pair)
 }
 
@@ -174,7 +177,7 @@ fn read_wheel_via(
         let wheel = directory.join("pkg.whl");
         retrieve(&wheel)?;
         let bytes = std::fs::read(&wheel).map_err(|error| {
-            let shown = PyStr::new(&wheel.to_string_lossy());
+            let shown = wire_text(&wheel.to_string_lossy());
             match os_error_with_filename(&error, &shown) {
                 Some(error) => raised(error, Stage::ZipOpen),
                 None => FlowError::OutOfScope {
@@ -201,11 +204,11 @@ fn read_wheel_via(
         let raw = archive
             .read_entry(member)
             .map_err(|error| from_zip(error, Stage::ZipMember))?;
-        let text = match agent_runtime_support::text::decode_utf8(&raw) {
+        let text = match agent_runtime_support::encoding::decode_utf8(&raw) {
             Ok(text) => text,
             Err(error) => return Err(raised(utf8_decode_error(&raw, &error), Stage::ZipMember)),
         };
-        let section = parse_header_section(&PyStr::new(text));
+        let section = parse_header_section(text);
         read_metadata_fields(
             &section.get_all("Name"),
             &section.get_all("Version"),
@@ -222,7 +225,7 @@ pub fn from_wheel_url(
     dialer: &dyn Dial,
     base: &TempBase,
     provenance: &mut Provenance,
-) -> Result<Vec<PyStr>, FlowError> {
+) -> Result<Vec<String>, FlowError> {
     wheel_metadata(url, environment, dialer, base, provenance).map(|(requirements, _)| requirements)
 }
 
@@ -230,7 +233,7 @@ pub fn from_wheel_url(
 pub fn installed_metadata(
     profile: &InstalledProfile,
     provenance: &mut Provenance,
-) -> Result<(Vec<PyStr>, PyStr), FlowError> {
+) -> Result<(Vec<String>, String), FlowError> {
     read_installed_metadata(profile, provenance).map(Metadata::into_pair)
 }
 
@@ -240,7 +243,7 @@ pub(crate) fn read_installed_metadata(
 ) -> Result<Metadata, FlowError> {
     installed_lookup(profile, provenance).map_err(|error| match error {
         InstalledError::Raised(error) => {
-            let stage = if error.message.to_utf8().as_deref()
+            let stage = if error.message.as_str().map(str::to_owned).as_deref()
                 == Some(crate::requirements_rules::IDENTITY_FAILURE)
             {
                 Stage::InstalledIdentity
@@ -260,7 +263,7 @@ pub(crate) fn read_installed_metadata(
 pub fn from_installed(
     profile: &InstalledProfile,
     provenance: &mut Provenance,
-) -> Result<Vec<PyStr>, FlowError> {
+) -> Result<Vec<String>, FlowError> {
     installed_metadata(profile, provenance).map(|(requirements, _)| requirements)
 }
 
@@ -313,7 +316,7 @@ mod tests {
         (TempBase::fixed(root.clone()), root)
     }
 
-    fn fetch(url: &str, base: &TempBase) -> (Result<(Vec<PyStr>, PyStr), FlowError>, Provenance) {
+    fn fetch(url: &str, base: &TempBase) -> (Result<(Vec<String>, String), FlowError>, Provenance) {
         let mut provenance = Provenance::default();
         let outcome = wheel_metadata(
             &Argument::str(url),
@@ -336,12 +339,9 @@ mod tests {
         let (base, root) = owned_base();
         let (outcome, provenance) = fetch(&url, &base);
         let (requires, version) = outcome.unwrap();
-        assert_eq!(version.to_utf8().unwrap(), "0.32.0");
+        assert_eq!(version, "0.32.0");
         assert_eq!(
-            requires
-                .iter()
-                .map(|r| r.to_utf8().unwrap())
-                .collect::<Vec<_>>(),
+            requires,
             ["transformers>=5.16.1,<5.20.0", "fastapi>=0.133.0"]
         );
         assert_eq!(provenance.temp_producers.len(), 1);
@@ -368,7 +368,10 @@ mod tests {
                 panic!("RuntimeError")
             };
             assert_eq!(
-                (error.message.to_utf8().unwrap().as_str(), stage),
+                (
+                    error.message.as_str().map(str::to_owned).unwrap().as_str(),
+                    stage
+                ),
                 (NO_UNIQUE_METADATA, Stage::ZipMember)
             );
         }
@@ -378,7 +381,10 @@ mod tests {
             panic!("RuntimeError")
         };
         assert_eq!(
-            (error.message.to_utf8().unwrap().as_str(), stage),
+            (
+                error.message.as_str().map(str::to_owned).unwrap().as_str(),
+                stage
+            ),
             (
                 crate::requirements_rules::IDENTITY_FAILURE,
                 Stage::WheelIdentity
@@ -403,7 +409,7 @@ mod tests {
         assert_eq!(
             (
                 error.class,
-                error.message.to_utf8().unwrap().as_str(),
+                error.message.as_str().map(str::to_owned).unwrap().as_str(),
                 stage
             ),
             ("BadZipFile", "File is not a zip file", Stage::ZipOpen)

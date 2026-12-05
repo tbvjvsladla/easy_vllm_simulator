@@ -1,22 +1,24 @@
 //! Values supplied to the resolver call protocols. The tag arrays distinguish
 //! tuples, bytes, and keys that ordinary JSON cannot express.
 
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
+use crate::wire_text;
+
+use crate::WireText;
 use agent_runtime_support::decimal::int_from_float;
-use agent_runtime_support::json::wire::{Error, Record, Text};
+use agent_runtime_support::json::wire::{Error, Record};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::{CodePointString, Failure};
 use num_bigint::BigInt;
 use num_traits::Zero;
 use recipe_runtime::operation_record::{integer, Layout};
-use crate::protocol_record::text;
 use std::sync::{Arc, OnceLock};
 
 pub fn read(input: &str) -> Result<Argument, Error> {
     crate::protocol_record::read(input).map(Argument::from)
 }
 
-pub fn read_points(input: &CodePointString) -> Result<Argument, Error> {
+pub fn read_points(input: &WireText) -> Result<Argument, Error> {
     crate::protocol_record::read_points(input).map(Argument::from)
 }
 
@@ -51,12 +53,12 @@ pub(crate) fn json_keywords(fields: recipe_runtime::operation_record::Members) -
     map
 }
 
-pub(crate) fn fspath(value: &Argument) -> Result<&CodePointString, Failure> {
+pub(crate) fn fspath(value: &Argument) -> Result<&WireText, OperationError> {
     match value.peel() {
         Argument::Str(text) => Ok(text),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
+        other => Err(OperationError::new(
+            ErrorKind::Type,
+            format!(
                 "expected str, bytes or os.PathLike object, not {}",
                 other.type_name()
             ),
@@ -170,7 +172,7 @@ pub enum Argument {
     Bool(bool),
     Int(BigInt),
     Float(f64),
-    Str(CodePointString),
+    Str(WireText),
     Bytes(Vec<u8>),
     List(Vec<Self>),
     Tuple(Vec<Self>),
@@ -219,14 +221,14 @@ impl PartialEq for TypedKey {
 }
 
 pub enum Key {
-    Str(CodePointString),
+    Str(WireText),
     Other(TypedKey),
 }
 
 /// Ordered call dictionary. String and typed keys can have the same display text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ArgumentMap {
-    fields: Vec<(CodePointString, Argument)>,
+    fields: Vec<(WireText, Argument)>,
     typed: Vec<(usize, TypedKey)>,
 }
 
@@ -250,7 +252,7 @@ impl ArgumentMap {
         Some(&self.typed[position].1)
     }
 
-    pub fn insert(&mut self, key: CodePointString, value: Argument) {
+    pub fn insert(&mut self, key: WireText, value: Argument) {
         match self
             .fields
             .iter()
@@ -274,21 +276,21 @@ impl ArgumentMap {
                     self.fields[*index].1 = value;
                 } else {
                     self.typed.push((self.fields.len(), key.clone()));
-                    self.fields.push((CodePointString::new(&key.repr), value));
+                    self.fields.push((wire_text(&key.repr), value));
                 }
             }
         }
     }
 
     pub fn set(&mut self, key: &str, value: Argument) {
-        self.insert(CodePointString::new(key), value);
+        self.insert(wire_text(key), value);
     }
 
     fn string_index(&self, key: &str) -> Option<usize> {
         self.fields
             .iter()
             .enumerate()
-            .position(|(i, (name, _))| name.equals(key) && self.typed_at(i).is_none())
+            .position(|(i, (name, _))| name.as_str() == Some(key) && self.typed_at(i).is_none())
     }
 
     pub fn get(&self, key: &str) -> Option<&Argument> {
@@ -311,13 +313,13 @@ impl ArgumentMap {
         self.fields.is_empty()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &(CodePointString, Argument)> {
+    pub fn iter(&self) -> impl Iterator<Item = &(WireText, Argument)> {
         self.fields.iter()
     }
 
     pub(crate) fn keyed_entries(
         &self,
-    ) -> impl Iterator<Item = (Option<&TypedKey>, &CodePointString, &Argument)> {
+    ) -> impl Iterator<Item = (Option<&TypedKey>, &WireText, &Argument)> {
         let mut typed = self.typed.iter().peekable();
         self.fields
             .iter()
@@ -355,7 +357,7 @@ impl Argument {
     }
 
     pub fn str(value: &str) -> Self {
-        Self::Str(CodePointString::new(value))
+        Self::Str(wire_text(value))
     }
 
     pub fn peel(&self) -> &Self {
@@ -447,21 +449,21 @@ impl Argument {
         }
     }
 
-    pub fn display_text(&self) -> CodePointString {
+    pub fn display_text(&self) -> WireText {
         match self.peel() {
             Self::Str(value) => value.clone(),
-            value => CodePointString::new(&value.repr()),
+            value => wire_text(&value.repr()),
         }
     }
 
     /// Untagged payload of an ordered JSON envelope.
-    pub fn wire(&self) -> Result<Record, Failure> {
+    pub fn wire(&self) -> Result<Record, OperationError> {
         Ok(match self.peel() {
             Self::None => Record::Null,
             Self::Bool(flag) => Record::Bool(*flag),
             Self::Int(number) => integer(number),
             Self::Float(number) => Record::Float(*number),
-            Self::Str(value) => Record::String(text(value)),
+            Self::Str(value) => Record::String(value.clone()),
             Self::List(items) | Self::Tuple(items) => {
                 Record::Array(items.iter().map(Argument::wire).collect::<Result<_, _>>()?)
             }
@@ -470,7 +472,7 @@ impl Argument {
                     .keyed_entries()
                     .map(|(typed, key, value)| {
                         let name = match typed.map(|key| key.value.as_deref()) {
-                            None => text(key),
+                            None => key.clone(),
                             Some(Some(Self::None)) => "null".to_owned().into(),
                             Some(Some(Self::Bool(flag))) => flag.to_string().into(),
                             Some(Some(Self::Int(number))) => number.to_string().into(),
@@ -480,9 +482,9 @@ impl Argument {
                             }
                             Some(other) => {
                                 let kind = other.map_or("object", Argument::type_name);
-                                return Err(Failure::new(
-                                    "TypeError",
-                                    &format!(
+                                return Err(OperationError::new(
+                                    ErrorKind::Type,
+                                    format!(
                                 "TypeError: keys must be str, int, float, bool or None, not {kind}"
                             ),
                                 ));
@@ -490,18 +492,18 @@ impl Argument {
                         };
                         Ok((name, value.wire()?))
                     })
-                    .collect::<Result<_, Failure>>()?,
+                    .collect::<Result<_, OperationError>>()?,
             ),
             Self::Special(value) if value.is_cycle() => {
-                return Err(Failure::new(
-                    "ValueError",
+                return Err(OperationError::new(
+                    ErrorKind::Value,
                     "ValueError: Circular reference detected",
                 ))
             }
             value => {
-                return Err(Failure::new(
-                    "TypeError",
-                    &format!(
+                return Err(OperationError::new(
+                    ErrorKind::Type,
+                    format!(
                         "TypeError: Object of type {} is not JSON serializable",
                         value.type_name()
                     ),
@@ -510,35 +512,32 @@ impl Argument {
         })
     }
 
-    pub fn dumps_ascii(&self) -> Result<String, Failure> {
+    pub fn dumps_ascii(&self) -> Result<String, OperationError> {
         crate::protocol_record::ascii(&self.wire()?, Layout::Compact)
     }
 
-    pub fn dumps_ascii_tight(&self) -> Result<String, Failure> {
+    pub fn dumps_ascii_tight(&self) -> Result<String, OperationError> {
         crate::protocol_record::ascii(&self.wire()?, Layout::Tight)
     }
 
-    pub fn dumps_unicode(&self) -> Result<CodePointString, Failure> {
+    pub fn dumps_unicode(&self) -> Result<WireText, OperationError> {
         crate::protocol_record::render(&self.wire()?, false, Layout::Compact)
     }
 }
 
 impl From<Record> for Argument {
     fn from(value: Record) -> Self {
-        fn points(text: Text<'static>) -> CodePointString {
-            CodePointString::from_code_points(text.code_points().collect())
-        }
         match value {
             Record::Null => Self::None,
             Record::Bool(flag) => Self::Bool(flag),
             Record::Integer(number) => Self::Int(number.parse().expect("validated integer")),
             Record::Float(number) => Self::Float(number),
-            Record::String(text) => Self::Str(points(text)),
+            Record::String(text) => Self::Str(text),
             Record::Array(items) => Self::List(items.into_iter().map(Self::from).collect()),
             Record::Object(fields) => Self::Dict(ArgumentMap {
                 fields: fields
                     .into_iter()
-                    .map(|(key, value)| (points(key), Self::from(value)))
+                    .map(|(key, value)| (key, Self::from(value)))
                     .collect(),
                 typed: Vec::new(),
             }),

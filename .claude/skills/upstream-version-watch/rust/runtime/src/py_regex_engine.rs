@@ -14,12 +14,14 @@
 //! Named boundaries (reported, never faked): a back-reference under `IGNORECASE` (the core compares exactly), text with a lone surrogate (the core
 //! needs scalar values), the core's own compile or backtrack limits, and the `LOCALE` flag of `bytes` patterns.
 
+use crate::wire_text;
+
 use crate::py_regex_parse::{
     parse_pattern, At, Category, Node, ParseFailure, ParsedPattern, RepeatKind, SetItem,
     FLAG_ASCII, FLAG_DOTALL, FLAG_IGNORECASE, FLAG_LOCALE, FLAG_MULTILINE, FLAG_UNICODE, MAXREPEAT,
 };
 use agent_runtime_support::pylower::python_lower;
-use agent_runtime_support::pystr::{is_decimal_digit, is_python_space, is_python_word, PyStr};
+use agent_runtime_support::pystr::{is_decimal_digit, is_python_space, is_python_word, WireText};
 use std::sync::OnceLock;
 
 const MAX_POINT: u32 = 0x10FFFF;
@@ -686,7 +688,7 @@ pub struct CompiledPattern {
 
 /// A pattern to compile: `str` text or `bytes`.
 pub enum PatternSource<'a> {
-    Text(&'a PyStr),
+    Text(&'a WireText),
     Bytes(&'a [u8]),
 }
 
@@ -700,7 +702,7 @@ fn core_error(error: &fancy_regex::Error) -> EngineFailure {
 /// `re.compile(pattern)` with no flags argument.
 pub fn compile(source: PatternSource<'_>) -> Result<CompiledPattern, EngineFailure> {
     let (points, is_text) = match source {
-        PatternSource::Text(text) => (text.code_points().to_vec(), true),
+        PatternSource::Text(text) => (text.code_points().collect(), true),
         PatternSource::Bytes(bytes) => (bytes.iter().map(|&b| u32::from(b)).collect(), false),
     };
     let ParsedPattern {
@@ -744,10 +746,10 @@ pub struct Matches<'a> {
 }
 
 impl CompiledPattern {
-    pub fn finditer_text<'a>(&'a self, subject: &PyStr) -> Result<Matches<'a>, EngineFailure> {
+    pub fn finditer_text<'a>(&'a self, subject: &WireText) -> Result<Matches<'a>, EngineFailure> {
         let mut haystack = String::new();
         let mut point_at = Vec::new();
-        for (index, &point) in subject.code_points().iter().enumerate() {
+        for (index, &point) in subject.code_points().enumerate() {
             let Some(c) = char::from_u32(point) else {
                 return Err(boundary(
                     "lone_surrogate_subject",
@@ -828,10 +830,10 @@ pub type GroupSpans = Vec<Option<(usize, usize)>>;
 
 impl CompiledPattern {
     /// `pattern.match(subject)`: a match that starts at position 0, with the spans of all groups.
-    pub fn match_at_start(&self, subject: &PyStr) -> Result<Option<GroupSpans>, EngineFailure> {
+    pub fn match_at_start(&self, subject: &WireText) -> Result<Option<GroupSpans>, EngineFailure> {
         let mut haystack = String::new();
         let mut point_at = Vec::new();
-        for (index, &point) in subject.code_points().iter().enumerate() {
+        for (index, &point) in subject.code_points().enumerate() {
             let Some(c) = char::from_u32(point) else {
                 return Err(boundary(
                     "lone_surrogate_subject",
@@ -867,9 +869,9 @@ mod tests {
     use super::*;
 
     fn spans(pattern: &str, text: &str) -> Vec<(usize, usize)> {
-        let pattern = PyStr::new(pattern);
+        let pattern = wire_text(pattern);
         let compiled = compile(PatternSource::Text(&pattern)).unwrap_or_else(|e| panic!("{e:?}"));
-        let mut matches = compiled.finditer_text(&PyStr::new(text)).unwrap();
+        let mut matches = compiled.finditer_text(&wire_text(text)).unwrap();
         let mut out = Vec::new();
         while let Some(span) = matches.next_span().unwrap() {
             out.push(span);

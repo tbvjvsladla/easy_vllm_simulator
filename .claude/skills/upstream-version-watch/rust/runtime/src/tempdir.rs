@@ -8,10 +8,11 @@
 //!
 //! Names come from operating-system entropy (`/dev/urandom`) by rejection sampling; they are not meant to equal any earlier run's names.
 
+use crate::wire_text;
+
 use crate::http_direct::PyException;
 use crate::http_direct::ErrorValue;
 use crate::py_errors::{os_error_with_filename, with_message};
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -156,7 +157,7 @@ impl TempBase {
 fn make_directory(base: &TempBase) -> Result<PathBuf, Box<PyException>> {
     for _ in 0..MAX_NAME_TRIES {
         let name = random_name().map_err(|failure| {
-            os_error_with_filename(&failure, &PyStr::new("/dev/urandom"))
+            os_error_with_filename(&failure, &wire_text("/dev/urandom"))
                 .unwrap_or_else(|| with_message("OSError", "builtins", "no entropy"))
         })?;
         let path = base.directory.join(format!("{PREFIX}{name}"));
@@ -164,7 +165,7 @@ fn make_directory(base: &TempBase) -> Result<PathBuf, Box<PyException>> {
             Ok(()) => return Ok(path),
             Err(error) if error.raw_os_error() == Some(17) => continue,
             Err(error) => {
-                let shown = PyStr::new(&path.to_string_lossy());
+                let shown = wire_text(&path.to_string_lossy());
                 return Err(Box::new(
                     os_error_with_filename(&error, &shown)
                         .unwrap_or_else(|| with_message("OSError", "builtins", &error.to_string())),
@@ -205,7 +206,7 @@ pub fn with_temporary_directory<T, E: From<Box<PyException>>>(
     match (outcome, removal) {
         (Ok(value), Ok(())) => Ok(value),
         (Ok(_), Err(error)) => {
-            let shown = PyStr::new(&directory.to_string_lossy());
+            let shown = wire_text(&directory.to_string_lossy());
             let raised = os_error_with_filename(&error, &shown)
                 .unwrap_or_else(|| with_message("OSError", "builtins", &error.to_string()));
             Err(Box::new(raised).into())
@@ -286,7 +287,12 @@ mod tests {
                 )))
             });
         assert_eq!(
-            result.unwrap_err().message.to_utf8().unwrap(),
+            result
+                .unwrap_err()
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .unwrap(),
             "body failed"
         );
         assert!(!Path::new(&provenance.temp_producers[0].path).exists());
@@ -308,7 +314,7 @@ mod tests {
         let error = TempBase::probe(&["/definitely/not/here".to_string()]).unwrap_err();
         assert_eq!(error.class, "FileNotFoundError");
         assert_eq!(
-            error.message.to_utf8().unwrap(),
+            error.message.as_str().map(str::to_owned).unwrap(),
             "[Errno 2] No usable temporary directory found in ['/definitely/not/here']"
         );
         std::fs::remove_dir_all(root).unwrap();

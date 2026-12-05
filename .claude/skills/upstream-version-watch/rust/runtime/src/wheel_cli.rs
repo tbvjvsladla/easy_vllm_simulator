@@ -9,18 +9,20 @@
 //! The architecture default is the machine name of this host (`uname`), as `platform.machine()` returns it; `PYTHONIOENCODING` may be unset or
 //! `ascii:strict` (any other value is refused by name).
 
+use crate::wire_text;
+
 use crate::live::LiveConsole;
 use crate::ngc_cli::machine_name;
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
 use crate::wheel_fetch::fetch_json_process;
 use crate::wheel_main::{main, script_file, ReleaseFetcher, Stop, WheelWorld, PROGRAM};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::WireText;
 use std::os::unix::ffi::OsStrExt;
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> PyStr {
-    PyStr::new(&format!(
+pub fn refusal_report(refusal: &Refusal) -> WireText {
+    wire_text(&format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
     ))
@@ -29,16 +31,17 @@ pub fn refusal_report(refusal: &Refusal) -> PyStr {
 /// Runs the program over `argv` (the whole `sys.argv`) on `console` and ends the streams as the interpreter does.
 pub fn run(
     console: &mut LiveConsole,
-    argv: &[PyStr],
+    argv: &[std::ffi::OsString],
     columns: Option<&str>,
     profile: StdioProfile,
-    machine: PyStr,
+    machine: WireText,
     fetch: ReleaseFetcher<'_>,
 ) -> i32 {
-    let script = script_file(argv.first());
+    let args = crate::gate_cli::Argv::Process(argv);
+    let script = script_file(args.program_text().as_ref());
     let mut world = WheelWorld {
         host: console,
-        argv,
+        argv: args,
         columns,
         profile,
         machine,
@@ -66,11 +69,19 @@ pub fn run(
 const READER_STACK_BYTES: usize = 256 * 1024 * 1024;
 
 /// The program as a process, on a thread with the reader's stack. `script` is the caller's `argv[0]`; `args` are the arguments after it.
-pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>) -> i32 {
-    let (script, args, columns) = (script.cloned(), args.to_vec(), columns.map(str::to_string));
+pub fn run_process(
+    script: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
+    let (script, args, columns) = (
+        script.map(std::ffi::OsStr::to_owned),
+        args.to_vec(),
+        columns.map(str::to_string),
+    );
     let spawned = std::thread::Builder::new()
         .stack_size(READER_STACK_BYTES)
-        .spawn(move || run_on_this_thread(script.as_ref(), &args, columns.as_deref()));
+        .spawn(move || run_on_this_thread(script.as_deref(), &args, columns.as_deref()));
     let outcome = match spawned {
         Ok(handle) => handle.join().map_err(|_| "the run panicked".to_string()),
         Err(error) => Err(format!("no thread with the reader's stack: {error}")),
@@ -85,7 +96,11 @@ pub fn run_process(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>
     })
 }
 
-fn run_on_this_thread(script: Option<&PyStr>, args: &[PyStr], columns: Option<&str>) -> i32 {
+fn run_on_this_thread(
+    script: Option<&std::ffi::OsStr>,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
     let mut console = LiveConsole::for_streams();
     let setting = std::env::var_os("PYTHONIOENCODING");
     let profile = match StdioProfile::from_setting(setting.as_deref().map(|value| value.as_bytes()))
@@ -96,7 +111,7 @@ fn run_on_this_thread(script: Option<&PyStr>, args: &[PyStr], columns: Option<&s
             return console.shutdown(REFUSAL_STATUS);
         }
     };
-    let mut argv = vec![script_file(script)];
+    let mut argv = vec![crate::gate_cli::script_path(script, PROGRAM, false)];
     argv.extend(args.iter().cloned());
     run(
         &mut console,
