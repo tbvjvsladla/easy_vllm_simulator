@@ -535,7 +535,7 @@ impl Bridge {
     fn load_inner(&mut self) -> Result<Loaded, Raised> {
         if !is_file(&self.asset) {
             let mut message = String::from("[escalation] FAIL: 사살 어휘의 정본을 찾지 못했다 — ");
-            message.push_str(&self.asset.to_string_lossy());
+            message.push_str(&crate::model_files::os_display(self.asset.as_os_str()));
             message.push_str(
                 "\n  여기에 사본을 두지 않는다(거울 금지). adversarial-benchmark 배달을 확인하라.",
             );

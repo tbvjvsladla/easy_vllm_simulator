@@ -158,7 +158,7 @@ impl From<Error> for Raised {
         Raised::with_kind(
             RaisedKind::Error(failure.kind()),
             module,
-            (failure.wire_message()).to_string(),
+            failure.message().into_owned(),
         )
     }
 }

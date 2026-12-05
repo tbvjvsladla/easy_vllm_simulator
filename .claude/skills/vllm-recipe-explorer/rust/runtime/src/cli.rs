@@ -123,10 +123,7 @@ fn exit_of(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
 
 fn dumps(value: &Record) -> Res<String> {
     render(value, false, Layout::Pretty(2)).map_err(|error| {
-        let message = error
-            .wire_message()
-            .into_utf8()
-            .expect("JSON encoder diagnostics are UTF-8");
+        let message = error.message();
         let prefix = format!("{}: ", error.class());
         Error::new(
             error.kind(),

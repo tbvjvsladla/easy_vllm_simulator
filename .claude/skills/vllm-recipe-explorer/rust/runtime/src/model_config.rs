@@ -710,7 +710,7 @@ pub(crate) fn native_weight_bytes_at(
                         .lit("index weight_map 참조 샤드 ")
                         .count(missing.len())
                         .lit("개 부재(예: ")
-                        .text(&(missing[0]).to_string_lossy())
+                        .path(missing[0])
                         .lit(") → 글롭 폴백")
                         .done(),
                 )?;
@@ -1190,7 +1190,7 @@ pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
     for shard in &files {
         let path = join(host, shard);
         let prefix = {
-            let mut text = shard.to_string_lossy().into_owned();
+            let mut text = crate::model_files::os_display(shard.as_os_str()).into_owned();
             text.push_str(": 헤더 읽기 실패: ");
             text
         };
@@ -1208,7 +1208,7 @@ pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
             if n > SAFETENSORS_MAX_HEADER || size < 8 || n > size - 8 {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(&(shard).to_string_lossy())
+                        .path(shard)
                         .lit(": 헤더가 크기 상한/파일 경계를 초과")
                         .done(),
                 ));
@@ -1225,10 +1225,7 @@ pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
         };
         let Some(header) = header.value().object() else {
             return Err(mxfp4_failure(
-                &Message::new()
-                    .text(&(shard).to_string_lossy())
-                    .lit(": 헤더 객체 부재")
-                    .done(),
+                &Message::new().path(shard).lit(": 헤더 객체 부재").done(),
             ));
         };
         let limit = i128::from(size) - 8 - i128::from(n);
@@ -1344,7 +1341,7 @@ pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
             if start != end {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(&(shard).to_string_lossy())
+                        .path(shard)
                         .lit(": payload 중복/빈 구간")
                         .done(),
                 ));
@@ -1354,7 +1351,7 @@ pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
         if end.to_i128() != Some(limit) {
             return Err(mxfp4_failure(
                 &Message::new()
-                    .text(&(shard).to_string_lossy())
+                    .path(shard)
                     .lit(": payload와 헤더 크기 불일치")
                     .done(),
             ));
@@ -1615,9 +1612,9 @@ fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("모델 디렉토리 없음: ")
-                .text(&host_path.to_string_lossy())
+                .path(&host_path)
                 .lit(" (컨테이너 경로 ")
-                .text(&(model_path).to_string_lossy())
+                .path(model_path)
                 .lit("). 폐쇄망 — 모델 자체 다운로드 금지. NAS에 사전 배치 후 재시도.")
                 .done(),
         ));
@@ -1628,7 +1625,7 @@ fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("config.json 없음: ")
-                .text(&config_path.to_string_lossy())
+                .path(&config_path)
                 .lit(". 폐쇄망 — 다운로드 금지. 중단·보고.")
                 .done(),
         ));

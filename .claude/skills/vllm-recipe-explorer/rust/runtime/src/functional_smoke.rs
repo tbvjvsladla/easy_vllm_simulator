@@ -132,10 +132,7 @@ fn failure(error: Error) -> Raised {
 }
 
 fn dump_error(error: Error) -> Raised {
-    let message = error
-        .wire_message()
-        .into_utf8()
-        .expect("JSON encoder diagnostics are UTF-8");
+    let message = error.message();
     let prefix = format!("{}: ", error.class());
     Raised::plain(
         error.class(),

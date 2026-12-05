@@ -45,6 +45,11 @@ pub trait CliHost: Dependency {
         self.write_stdout(text);
         self.write_stdout(&String::from("\n"));
     }
+    fn print_record(&mut self, record: &Record) -> Res<()> {
+        let shown = operation_record::render(record, false, Layout::Pretty(2))?;
+        self.print_stdout(&shown);
+        Ok(())
+    }
     /// `argparse.error()`: usage to `sys.stderr` (to `sys.stdout` when that is `None`), then the message to `sys.stderr`
     /// (dropped when `None`); write failures are suppressed.
     fn parser_error(&mut self, usage: &str, message: &str);
@@ -228,7 +233,7 @@ fn execute_with(
         _ => BigInt::from(0),
     };
     let mut hits = Record::Array(Vec::new());
-    let mut scanned = String::from("none");
+    let mut scanned = std::ffi::OsString::from("none");
     if !events.is_empty() {
         if started.is_empty() || ended.is_empty() {
             host.print_stderr(&failure(
@@ -254,7 +259,7 @@ fn execute_with(
                         ],
                     );
                     let mut line = String::from("[escalation] ⚠ events 읽기 실패 ");
-                    line.push_str(&path.to_string_lossy());
+                    line.push_str(&crate::model_files::os_display(path.as_os_str()));
                     line.push_str(": ");
                     line.push_str(&raised.message);
                     line.push('\n');
@@ -272,12 +277,12 @@ fn execute_with(
         let found = host.kill_events(&lines, &started_wire, &ended_wire, &tolerance);
         forward_stderr(host)?;
         hits = found?;
-        let mut names = String::new();
+        let mut names = std::ffi::OsString::new();
         for (position, path) in events.iter().enumerate() {
             if position > 0 {
-                names.push(',');
+                names.push(",");
             }
-            names.push_str(&path.to_string_lossy());
+            names.push(path);
         }
         scanned = names;
     }
@@ -310,19 +315,14 @@ fn execute_with(
 fn present<Symptom>(
     host: &mut dyn CliHost,
     report: Judgment<Symptom>,
-    source: String,
+    source: std::ffi::OsString,
     encode: impl Fn(Symptom) -> Record,
     json: bool,
 ) -> Result<i32, Raised> {
     let holds = report.holds();
     if json {
-        let shown = operation_record::render(
-            &Record::Object(report.into_wire(crate::operation_record::string(&source), encode)),
-            false,
-            Layout::Pretty(2),
-        )
-        .map_err(Raised::from)?;
-        host.print_stdout(&shown);
+        let record = Record::Object(report.into_wire(operation_record::os_value(source), encode));
+        host.print_record(&record)?;
     } else {
         host.print_stdout(&format!(
             "[escalation] 술어 ① = {}",
@@ -613,6 +613,12 @@ impl CliHost for ProcessHost {
 
     fn write_stdout(&mut self, text: &str) {
         self.streams.write(text);
+    }
+
+    fn print_record(&mut self, record: &Record) -> Res<()> {
+        let bytes = operation_record::render_os(record, Layout::Pretty(2))?;
+        self.streams.print_bytes(bytes);
+        Ok(())
     }
 
     fn parser_error(&mut self, usage: &str, message: &str) {

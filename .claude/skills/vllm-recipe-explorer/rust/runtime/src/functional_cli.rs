@@ -258,10 +258,7 @@ fn execute_with<V>(
     )?;
     let shown = operation_record::render(&result, false, Layout::Pretty(2)).map_err(|error| {
         let class = error.class();
-        let text = error
-            .wire_message()
-            .into_utf8()
-            .expect("JSON encoder diagnostics are UTF-8");
+        let text = error.message();
         Raised::plain(
             class,
             text.strip_prefix(&format!("{class}: ")).unwrap_or(&text),

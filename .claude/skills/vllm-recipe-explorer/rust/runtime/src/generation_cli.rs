@@ -275,12 +275,7 @@ pub fn generator_main(
     match outcome {
         Ok(paths) => {
             for path in &paths {
-                streams.print(
-                    &Message::new()
-                        .lit("생성됨: ")
-                        .text(&path.to_string_lossy())
-                        .done(),
-                );
+                streams.print_path("생성됨: ", path);
             }
             streams.finish(0)
         }
@@ -396,7 +391,7 @@ pub fn feedback_main(
     streams.eprint(
         &Message::new()
             .lit("appended 1 record -> ")
-            .text(&path.to_string_lossy())
+            .path(&path)
             .done(),
     );
     streams.finish(0)

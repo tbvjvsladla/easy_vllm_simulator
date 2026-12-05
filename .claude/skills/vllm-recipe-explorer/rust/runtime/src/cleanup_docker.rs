@@ -825,7 +825,11 @@ pub(crate) fn preserve_set_wire(
                     } else {
                         with("easy-vllm:", &value, "")
                     };
-                    let reason = with(&format!("env {topo}/"), &name.to_string_lossy(), "");
+                    let reason = with(
+                        &format!("env {topo}/"),
+                        &crate::model_files::os_display(&name),
+                        "",
+                    );
                     keep.add(&reference, &reason);
                 }
             }

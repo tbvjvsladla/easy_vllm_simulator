@@ -10,6 +10,9 @@ use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::repr_text::exact::repr_value;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use num_bigint::BigInt;
+use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -67,6 +70,22 @@ pub(crate) fn checked_path(path: &Path) -> Res<&Path> {
 fn path_repr(path: &Path) -> String {
     let points = agent_runtime_support::encoding::surrogateescaped(path.as_os_str().as_bytes());
     agent_runtime_support::repr_text::exact::repr_code_points(points, path.as_os_str().len())
+}
+
+/// Display a path in a diagnostic, escaping only the bytes that are outside UTF-8.
+pub(crate) fn os_display(value: &OsStr) -> Cow<'_, str> {
+    if let Some(text) = value.to_str() {
+        return Cow::Borrowed(text);
+    }
+    let mut text = String::new();
+    for point in agent_runtime_support::encoding::surrogateescaped(value.as_bytes()) {
+        if let Some(ch) = char::from_u32(point) {
+            text.push(ch);
+        } else {
+            write!(text, "\\u{point:04x}").expect("writing to a string cannot fail");
+        }
+    }
+    Cow::Owned(text)
 }
 
 /// Decode an open JSON path operand to an OS path.

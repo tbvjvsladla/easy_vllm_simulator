@@ -130,6 +130,10 @@ impl Message {
         self
     }
 
+    pub(crate) fn path(self, path: impl AsRef<std::ffi::OsStr>) -> Self {
+        self.text(&crate::model_files::os_display(path.as_ref()))
+    }
+
     /// `%d` of an integer.
     pub fn int(mut self, number: &BigInt) -> Self {
         self.0.push_str(&number.to_string());

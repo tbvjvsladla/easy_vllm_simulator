@@ -22,10 +22,7 @@ use std::path::{Path, PathBuf};
 
 fn dumps(value: &Record) -> Res<Vec<u8>> {
     operation_record::render_os(value, Layout::Pretty(2)).map_err(|error| {
-        let message = error
-            .wire_message()
-            .into_utf8()
-            .expect("JSON encoder diagnostics are UTF-8");
+        let message = error.message();
         let prefix = format!("{}: ", error.class());
         Error::new(
             error.kind(),
@@ -56,6 +53,12 @@ impl Streams {
         self.stdout.push('\n');
         self.writes.push(bytes);
         self.writes.push(b"\n".to_vec());
+    }
+
+    pub(crate) fn print_path(&mut self, prefix: &str, path: &std::path::Path) {
+        let mut line = prefix.as_bytes().to_vec();
+        line.extend_from_slice(path.as_os_str().as_encoded_bytes());
+        self.print_bytes(line);
     }
 
     /// `sys.stdout.write(text)`.
@@ -415,7 +418,7 @@ fn crosscheck_with_count<C>(
             Err(failure) => return uncaught(streams, &failure),
         }
     } else {
-        streams.print(&report.human());
+        streams.print_bytes(report.human_bytes());
     }
     streams.finish(if mismatch { 2 } else { 0 })
 }

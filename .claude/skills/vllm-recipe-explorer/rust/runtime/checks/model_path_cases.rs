@@ -197,6 +197,37 @@ fn model_config_reads_a_real_non_utf8_path() {
         record.get("model_type"),
         Some(&recipe_runtime::operation_record::string("llama"))
     );
+    let crosscheck = Command::new(env!("CARGO_BIN_EXE_crosscheck_model_card"))
+        .arg(&model)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        matches!(crosscheck.status.code(), Some(0 | 2)),
+        "{crosscheck:?}"
+    );
+    let report = recipe_runtime::operation_record::parse_bytes(&crosscheck.stdout).unwrap();
+    assert_eq!(
+        report.get("model"),
+        Some(&recipe_runtime::operation_record::os_value(
+            model.file_name().unwrap()
+        ))
+    );
+    assert!(crosscheck
+        .stdout
+        .windows(7)
+        .any(|bytes| bytes == b"model-\xff"));
+
+    std::fs::remove_file(model.join("config.json")).unwrap();
+    let missing = Command::new(env!("CARGO_BIN_EXE_parse_model_config"))
+        .arg(&model)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert!(String::from_utf8(missing.stderr)
+        .unwrap()
+        .contains(r"model-\udcff/config.json"));
 }
 
 #[test]

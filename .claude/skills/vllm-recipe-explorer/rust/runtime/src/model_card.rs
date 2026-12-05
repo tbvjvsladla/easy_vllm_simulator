@@ -26,6 +26,8 @@ use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::Zero;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// `HF_API_BASE`: the public Hugging Face model API.
@@ -1375,7 +1377,7 @@ struct FlaggedDependency {
 }
 
 pub(crate) struct CrosscheckReport {
-    model: String,
+    model: OsString,
     config: ModelJson,
     readme: bool,
     inference_requirements: bool,
@@ -1508,7 +1510,7 @@ impl CrosscheckReport {
         let n_mismatch = self.n_mismatch();
         let layout = self.mxfp4.map(|counts| Dict(counts.into_record()));
         ordered_dict([
-            ("model", point_text(self.model)),
+            ("model", crate::operation_record::os_value(self.model)),
             ("model_dir", dir),
             ("sources_read", sources),
             (
@@ -1522,18 +1524,15 @@ impl CrosscheckReport {
         ])
     }
 
-    pub(crate) fn human(&self) -> String {
-        let mut lines = vec![
-            human_heading(&self.model, self.verdict().text()),
-            format!(
-                "  sources: {}",
-                self.sources()
-                    .into_iter()
-                    .filter_map(|(source, read)| read.then_some(source))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        ];
+    pub(crate) fn human_bytes(&self) -> Vec<u8> {
+        let mut lines = vec![format!(
+            "  sources: {}",
+            self.sources()
+                .into_iter()
+                .filter_map(|(source, read)| read.then_some(source))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )];
         if let Some(reason) = &self.layout_error {
             lines.push(
                 human_check(Verdict::Mismatch.mark(), "mxfp4_layout: ")
@@ -1602,7 +1601,13 @@ impl CrosscheckReport {
             ExternalCheck::Compared { .. } => external.record(&self.external.wire()).done(),
         });
         append_recommendations(&mut lines, self.recommendations.iter().cloned());
-        join_human_lines(lines)
+        let mut report = "# 모델카드 교차검증: ".as_bytes().to_vec();
+        report.extend_from_slice(self.model.as_bytes());
+        report.extend_from_slice("  → ".as_bytes());
+        report.extend_from_slice(self.verdict().text().as_bytes());
+        report.push(b'\n');
+        report.extend_from_slice(join_human_lines(lines).as_bytes());
+        report
     }
 }
 
@@ -1615,7 +1620,7 @@ pub(crate) fn crosscheck_at(
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("모델 디렉토리 부재(다운로드 금지): ")
-                .text(&dir.to_string_lossy())
+                .path(dir)
                 .done(),
         ));
     }
@@ -1625,7 +1630,7 @@ pub(crate) fn crosscheck_at(
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("config.json 부재(다운로드 금지): ")
-                .text(&cfg_path.to_string_lossy())
+                .path(&cfg_path)
                 .done(),
         ));
     }
@@ -1664,17 +1669,16 @@ pub(crate) fn crosscheck_at(
         None
     };
     let deps = read_inference_deps_at(dir)?;
-    let shown = dir.as_os_str().to_string_lossy();
-    let model = shown
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or_default()
-        .to_owned();
+    let mut path = dir.as_os_str().as_bytes();
+    while let Some(prefix) = path.strip_suffix(b"/") {
+        path = prefix;
+    }
+    let model = path.rsplit(|&byte| byte == b'/').next().unwrap_or_default();
+    let model = OsStr::from_bytes(model).to_owned();
     let card_precision = if card.is_empty() {
         CardPrecision::default()
     } else {
-        card_precision_of(&card, &model)
+        card_precision_of(&card, &crate::model_files::os_display(&model))
     };
     let precision = check_precision(
         precision,

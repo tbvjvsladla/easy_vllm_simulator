@@ -198,7 +198,7 @@ fn load_candidate(path: &Path) -> Step<ModelJson> {
             1,
             Message::new()
                 .lit("--candidate 파일 없음: ")
-                .text(&(path).to_string_lossy())
+                .path(path)
                 .done(),
         ));
     }
@@ -209,7 +209,7 @@ fn load_candidate(path: &Path) -> Step<ModelJson> {
         } else {
             ""
         };
-        die_py(1, Message::new().lit("--candidate 파싱 실패: ").text(&(path).to_string_lossy()).lit(" (").text(&failure.message()).lit(")").lit(hint).done())
+        die_py(1, Message::new().lit("--candidate 파싱 실패: ").path(path).lit(" (").text(&failure.message()).lit(")").lit(hint).done())
     })?;
     let Some(fields) = candidate.value().object() else {
         return Err(die(1, "--candidate JSON 은 lock-set dict 여야 함"));
@@ -558,7 +558,8 @@ fn lite_charges(root: &Path, cand_path: &Path) -> Step<(i64, Option<String>, Opt
     let candidate = crate::model_files::checked_path(cand_path).map_err(raised)?;
     let real = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_owned());
     let state = real.with_file_name("cell.status.json");
-    let rel = state.strip_prefix(root).unwrap_or(&state).to_string_lossy();
+    let rel = state.strip_prefix(root).unwrap_or(&state);
+    let rel = crate::model_files::os_display(rel.as_os_str());
     let st_path = &state;
     if !is_file(st_path) {
         return Ok((
@@ -851,12 +852,12 @@ pub fn cmd_simulate_engine(
     let mut lockset_out = a.lockset_out.clone();
     if lockset_out.is_none() && is_campaign_cell_lockset(root, &a.candidate) {
         lockset_out = Some(a.candidate.clone());
-        streams.eprint(&Message::new().lit("[recipe] ⓘ --candidate 가 캠페인 셀 lockset 이다 — 수렴 각인을 그 파일에 쓴다(--lockset-out 기본값): ").text(&a.candidate.to_string_lossy()).done());
+        streams.eprint(&Message::new().lit("[recipe] ⓘ --candidate 가 캠페인 셀 lockset 이다 — 수렴 각인을 그 파일에 쓴다(--lockset-out 기본값): ").path(&a.candidate).done());
     }
     if let Some(out) = &lockset_out {
         let real = |p: &Path| std::fs::canonicalize(p).ok();
         if out.exists() && !a.force && real(out) != real(&a.candidate) {
-            return Err(die_py(1, Message::new().lit("--lockset-out 대상이 이미 있다: ").text(&(out).to_string_lossy()).lit(" — --candidate 와 같은 파일(셀 lockset materialize)이 아니면 --force 로만 덮어쓴다.").done()).into());
+            return Err(die_py(1, Message::new().lit("--lockset-out 대상이 이미 있다: ").path(out).lit(" — --candidate 와 같은 파일(셀 lockset materialize)이 아니면 --force 로만 덮어쓴다.").done()).into());
         }
     }
 
@@ -1026,7 +1027,7 @@ pub fn cmd_simulate_engine(
     streams.eprint(
         &Message::new()
             .lit("[recipe] simlog run_dir: ")
-            .text(&(run_dir).to_string_lossy())
+            .path(run_dir)
             .done(),
     );
 
@@ -1226,7 +1227,7 @@ pub fn cmd_simulate_engine(
                 ];
                 sl(log.write_ram_gate_summary(fields, gate, &history))?;
                 let summary_path = run_dir.join("run_summary.json");
-                return Err(die_py(7, Message::new().lit(&format!("로드-전 RAM 게이트 거부(trial {trial_number}): MemAvailable={available}MiB < required={required}MiB (ckpt÷tp+floor) — 잔존 컨테이너/페이지캐시 정리 후 재시도. 헌법 호스트 안전체계 따름정리 · plan_26071019 §2.6 · run_summary=")).text(&summary_path.to_string_lossy()).done()).into());
+                return Err(die_py(7, Message::new().lit(&format!("로드-전 RAM 게이트 거부(trial {trial_number}): MemAvailable={available}MiB < required={required}MiB (ckpt÷tp+floor) — 잔존 컨테이너/페이지캐시 정리 후 재시도. 헌법 호스트 안전체계 따름정리 · plan_26071019 §2.6 · run_summary=")).path(&summary_path).done()).into());
             }
         }
 
@@ -2049,22 +2050,20 @@ fn converged_path(
     let paths = match outcome {
         Ok(p) => p,
         Err(f) if f.kind() == ErrorKind::FileExists => {
-            let mut t = f.wire_message();
+            let mut t = f.message().into_owned();
             t.push_str(" (덮어쓰려면 --force)");
-            return Err(die_py(1, (t).to_string()).into());
+            return Err(die_py(1, t).into());
         }
         Err(f) => return Err(raised(f).into()),
     };
     streams.print(&String::from("[recipe] 수렴 — 생성된 3종 세트:"));
     for p in &paths {
-        let mut line = String::from("  - ");
-        line.push_str(&p.to_string_lossy());
-        streams.print(&line);
+        streams.print_path("  - ", p);
     }
     let lockset_fields = ModelObject::Wire(&lockset);
     if let Some(out) = &ctx.out {
         write_lockset(out, &Record::Object(lockset.clone()))?;
-        let mut line = Message::new()
+        let line = Message::new()
             .lit("[recipe] lockset 각인(provenance=explorer-phase2 · batch_source=")
             .field(lockset_fields.field("batch_source"))
             .lit(" · gmu_source=")
@@ -2075,8 +2074,7 @@ fn converged_path(
             .field(final_prov)
             .lit("): ")
             .done();
-        line.push_str(&out.to_string_lossy());
-        streams.print(&line);
+        streams.print_path(&line, out);
     } else {
         streams.eprint(&String::from("[recipe] ⓘ --lockset-out 미지정 ∧ --candidate 가 캠페인 셀 lockset 이 아니다 — 각인된 lockset 은 run_summary.json 의 lockset 칸에만 남는다(셀 lockset 에 남기려면 --lockset-out 으로 경로를 넘겨라)."));
     }
@@ -2134,7 +2132,7 @@ fn converged_path(
     streams.eprint(
         &Message::new()
             .lit("[recipe] simlog 요약: ")
-            .text(&sp.to_string_lossy())
+            .path(&sp)
             .done(),
     );
 
@@ -2224,7 +2222,7 @@ fn converged_path(
         streams.eprint(
             &Message::new()
                 .lit("[recipe] 되먹임 로그 기록: ")
-                .text(&jsonl.to_string_lossy())
+                .path(&jsonl)
                 .done(),
         );
     }
@@ -2324,7 +2322,7 @@ fn hitl(
     streams.eprint(
         &Message::new()
             .lit("[recipe] 증거 simlog 경로: ")
-            .text(&(run_dir).to_string_lossy())
+            .path(run_dir)
             .done(),
     );
     if log_path.is_truthy() {
@@ -2338,7 +2336,7 @@ fn hitl(
     streams.eprint(
         &Message::new()
             .lit("[recipe]   요약: ")
-            .text(&(run_dir).to_string_lossy())
+            .path(run_dir)
             .lit("/run_summary.json")
             .done(),
     );

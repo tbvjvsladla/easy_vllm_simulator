@@ -403,10 +403,7 @@ fn append_line(path: &Path, value: &Record) -> Res<()> {
         makedirs(log_dir)?;
     }
     let mut line = operation_record::render(value, false, Layout::Compact).map_err(|error| {
-        let text = error
-            .wire_message()
-            .into_utf8()
-            .expect("encoder diagnostics are UTF-8");
+        let text = error.message();
         let prefix = format!("{}: ", error.class());
         Error::new(error.kind(), text.strip_prefix(&prefix).unwrap_or(&text))
     })?;

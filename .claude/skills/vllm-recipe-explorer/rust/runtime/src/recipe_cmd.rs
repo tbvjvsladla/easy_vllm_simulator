@@ -108,7 +108,7 @@ fn manifest_topology(root: &Path) -> Step<&'static str> {
             5,
             Message::new()
                 .lit("manifest(")
-                .text(&path.to_string_lossy())
+                .path(&path)
                 .lit(") 의 topology=")
                 .field(ModelValue::Native(raw))
                 .lit(" 는 single/multi 가 아니다 — 트리플렛의 모양(포트·분산 키)을 정할 권위가 없다. terraforming_node 로 manifest 를 고쳐라(브랜치로 추론하지 않는다 · plan_26111708 B L10).")
@@ -201,7 +201,7 @@ fn read_manifest(root: &Path) -> Step<(JsonValue, PathBuf)> {
             5,
             Message::new()
                 .lit("manifest 파싱 실패(")
-                .text(&path.to_string_lossy())
+                .path(&path)
                 .lit("): ")
                 .lit(failure.class())
                 .lit(": ")
@@ -224,7 +224,7 @@ fn manifest_gpus(man: &JsonValue, path: &Path) -> Step<i64> {
             5,
             Message::new()
                 .lit("manifest(")
-                .text(&(path).to_string_lossy())
+                .path(path)
                 .lit(") 의 gpus_per_node 가 없거나 유효하지 않다(")
                 .field(ModelValue::Native(raw))
                 .lit(") — TP 는 HW 사실이지 기본값이 아니다. terraforming_node 스캔으로 채우세요(fail-loud · 침묵 폴백 ✗ · audit_26090515 B4).")
@@ -247,7 +247,7 @@ fn require_terraform_flag(root: &Path) -> Step<()> {
             4,
             Message::new()
                 .lit("manifest 부재(")
-                .text(&path.to_string_lossy())
+                .path(&path)
                 .lit(") — 테라포밍 미완(fail-closed). HW 사실 없이 deliverable 생성 ✗.")
                 .done(),
         ));
@@ -394,10 +394,7 @@ fn load_config(path: &Path) -> Step<JsonValue> {
     if !is_file(path) {
         return Err(die_py(
             1,
-            Message::new()
-                .lit("config 파일 없음: ")
-                .text(&(path).to_string_lossy())
-                .done(),
+            Message::new().lit("config 파일 없음: ").path(path).done(),
         ));
     }
     let loaded = read_bytes(path).and_then(|bytes| load_yaml(&bytes));
@@ -408,7 +405,7 @@ fn load_config(path: &Path) -> Step<JsonValue> {
             1,
             Message::new()
                 .lit("config 형식 오류(매핑 아님): ")
-                .text(&(path).to_string_lossy())
+                .path(path)
                 .done(),
         )),
         Err(failure) => Err(raised(failure)),
@@ -502,7 +499,7 @@ fn parse_serving_model(
     ) {
         Ok(parsed) => Ok(parsed),
         Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
-            Err(die_py(1, (failure.wire_message()).to_string()))
+            Err(die_py(1, failure.message().into_owned()))
         }
         Err(failure) if failure.kind() == ErrorKind::Value => Err(die_py(
             1,
@@ -621,7 +618,7 @@ fn cmd_estimate(
                 1,
                 Message::new()
                     .lit("--candidates 파일 없음: ")
-                    .text(&(path).to_string_lossy())
+                    .path(path)
                     .done(),
             ));
         }
@@ -665,10 +662,10 @@ fn cmd_estimate(
     let last_ranking = join(feedback_dir, ".last_ranking.json");
     write_text(feedback_dir, &last_ranking, &text).map_err(raised)?;
     let mut note = String::from("\n[recipe] 랭킹 저장: ");
-    note.push_str(&last_ranking.to_string_lossy());
+    note.push_str(&crate::model_files::os_display(last_ranking.as_os_str()));
     streams.eprint(&note);
     let mut hint = String::from("[recipe] generate 로 선택: bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh generate --config ");
-    hint.push_str(&(config_path).to_string_lossy());
+    hint.push_str(&crate::model_files::os_display(config_path.as_os_str()));
     hint.push_str(" --recipe-id <rN>");
     streams.eprint(&hint);
     streams.eprint(&String::from("[recipe] ⚠ Phase-1(estimate→generate)은 max-num-seqs·절대 KV 클램프(kv-cache-memory-bytes)를 emit하지 않는다(공식 per-token이 sliding-window/GQA에서 부정확 — 결함#4). max-num-seqs 는 simulate(Phase-2)가 min(declared_axes.concurrency_requirement, KV_fit@typical_request_tokens) 로 엔진 보고 kv_cache_tokens 에서 산정한다(references/kv-clamp.md §3 · plan_26091407 §4.2)."));
@@ -993,7 +990,7 @@ fn host_target_gpu(cfg: &JsonValue, root: &Path) -> Step<HostBlock> {
             5,
             Message::new()
                 .lit("host 흐름(target_gpu 미정의)인데 manifest(")
-                .text(&mpath.to_string_lossy())
+                .path(&mpath)
                 .lit(") 에 gpu_model 이 없다 — 이 노드 GPU 의 per-card VRAM·통합메모리 여부를 정할 근거가 없다(추측 ✗). terraforming_node 스캔으로 채우거나 config.target_gpu 블록을 선언하라(plan_26091407 §4.3).")
                 .done(),
         ));
@@ -1284,7 +1281,7 @@ fn cmd_generate(
             1,
             Message::new()
                 .lit("이전 estimate 산출물 없음: ")
-                .text(&last_ranking.to_string_lossy())
+                .path(&last_ranking)
                 .lit(". 먼저 `recipe.sh estimate` 를 실행하라.")
                 .done(),
         ));
@@ -1298,7 +1295,7 @@ fn cmd_generate(
                 .lit("recipe-id 미발견: ")
                 .text(recipe_id)
                 .lit(" (in ")
-                .text(&last_ranking.to_string_lossy())
+                .path(&last_ranking)
                 .lit(")")
                 .done(),
         ));
@@ -1413,17 +1410,15 @@ fn cmd_generate(
     let paths = match outcome {
         Ok(paths) => paths,
         Err(failure) if failure.kind() == ErrorKind::FileExists => {
-            let mut text = failure.wire_message();
+            let mut text = failure.message().into_owned();
             text.push_str(" (덮어쓰려면 --force)");
-            return Err(die_py(1, (text).to_string()));
+            return Err(die_py(1, text));
         }
         Err(failure) => return Err(raised(failure)),
     };
     streams.print(&String::from("[recipe] 생성된 3종 세트:"));
     for path in &paths {
-        let mut line = String::from("  - ");
-        line.push_str(&(path).to_string_lossy());
-        streams.print(&line);
+        streams.print_path("  - ", path);
     }
 
     let feedback_number = |number| {
@@ -1513,7 +1508,7 @@ fn cmd_generate(
     }
     .map_err(raised)?;
     let mut note = String::from("[recipe] 되먹임 로그 기록: ");
-    note.push_str(&jsonl.to_string_lossy());
+    note.push_str(&crate::model_files::os_display(jsonl.as_os_str()));
     streams.eprint(&note);
     Ok(())
 }

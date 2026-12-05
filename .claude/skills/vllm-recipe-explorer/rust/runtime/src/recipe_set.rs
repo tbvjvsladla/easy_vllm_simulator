@@ -1271,7 +1271,7 @@ fn write_triplet(
                 if index > 0 {
                     message.push_str(", ");
                 }
-                message.push_str(&path.to_string_lossy());
+                message.push_str(&crate::model_files::os_display(path.as_os_str()));
             }
             return Err(Error::new(ErrorKind::FileExists, message));
         }
