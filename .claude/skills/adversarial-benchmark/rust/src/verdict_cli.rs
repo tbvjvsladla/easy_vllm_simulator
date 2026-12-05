@@ -30,9 +30,10 @@ use crate::verdict::{
     SPEC_DECLARED,
 };
 use crate::verdict_selftest::run_self_test;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::NumberError;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::Value;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -116,12 +117,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     };
 
     let text = |action: usize, default: &str| {
-        Record::from_text(
-            matches
-                .value(action)
-                .map(wire_text)
-                .unwrap_or_else(|| wire_text(default)),
-        )
+        Record::from_text(matches.value(action).unwrap_or(default).to_owned().into())
     };
     let optional = |action: usize| matches.float(action).map_or(Record::Null, Record::Float);
     let arguments = CliArguments {
@@ -163,7 +159,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 
     let (measured_path, roofline_path) = (measured_path.to_path_buf(), roofline_path.to_path_buf());
     let finished = on_large_stack(
-        move || -> Result<Result<WireText, NumberError>, (&'static str, String)> {
+        move || -> Result<Result<Text<'static>, NumberError>, (&'static str, String)> {
             let measured = load(&measured_path).map_err(|message| ("measured", message))?;
             let roofline = load(&roofline_path).map_err(|message| ("roofline", message))?;
             Ok(
@@ -280,7 +276,7 @@ fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> Record {
             ));
         }
         row.get(key)
-            .ok_or_else(|| NumberError::new("KeyError", wire_text(key).repr()))
+            .ok_or_else(|| NumberError::new("KeyError", repr_str(key)))
     };
     let outcome = (|| -> Result<Record, NumberError> {
         let operation = require("operation")?;
@@ -381,15 +377,9 @@ fn run_spec_row(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         write_stderr(io, "human-value and level-rel must be valid UTF-8\n");
         return 2;
     };
-    match on_large_stack(move || {
-        spec_row(
-            &crate::wire_text::path_text(Path::new(index)),
-            &crate::wire_text::path_text(Path::new(measured)),
-            &wire_text(human),
-            &wire_text(level_rel),
-        )
-    }) {
-        Ok(line) => match io.print_wire(&line) {
+    match on_large_stack(move || spec_row(Path::new(index), Path::new(measured), human, level_rel))
+    {
+        Ok(line) => match io.print(&line) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -399,11 +389,11 @@ fn run_spec_row(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 
 /// The `SPEC_ROW` of `judge_bench.sh`: `(declared, accept_len value, source, evidence)` joined by `\x1f`.
 fn spec_row(
-    index: &WireText,
-    measured: &WireText,
-    human: &WireText,
-    level_rel: &WireText,
-) -> Result<WireText, NumberError> {
+    index: &Path,
+    measured: &Path,
+    human: &str,
+    level_rel: &str,
+) -> Result<String, NumberError> {
     let document = json_record(index)?;
     let meta = json_field(document.value(), "meta")?;
     let empty = JsonRecord::object();
@@ -426,86 +416,48 @@ fn spec_row(
     } else {
         JsonField::Native(&Value::Null)
     };
-    let join = |parts: &[&WireText]| {
-        let mut out = WireText::default();
-        for part in parts {
-            out.push_text(part);
-        }
-        out
-    };
-    let t = wire_text;
     let axis_note = if axis_source.truthy() {
-        join(&[
-            &t(" · measured.spec_axis_source="),
-            &crate::wire_text::wire_text(&axis_source.display_text()),
-        ])
+        format!(
+            " · measured.spec_axis_source={}",
+            axis_source.display_text()
+        )
     } else {
-        WireText::default()
+        String::new()
     };
-    let float_text = |value| t(&agent_runtime_support::repr_text::exact::float_repr(value));
-    let (value_text, source, evidence): (WireText, &str, WireText) = if !human.is_empty() {
-        let mut evidence = t("argv(--accept-len)");
+    let float_text = agent_runtime_support::repr_text::exact::float_repr;
+    let (value_text, source, evidence) = if !human.is_empty() {
+        let mut evidence = "argv(--accept-len)".to_owned();
         if let AcceptanceLength::Valid(valid) = state {
-            evidence = join(&[
-                &evidence,
-                &t(" · shadowed measured="),
-                &float_text(valid),
-                &t("("),
-                level_rel,
-                &t(")"),
-            ]);
+            evidence.push_str(&format!(
+                " · shadowed measured={}({level_rel})",
+                float_text(valid)
+            ));
         }
-        (human.clone(), ACCEPT_LEN_DECLARED, evidence)
+        (human.to_owned(), ACCEPT_LEN_DECLARED, evidence)
     } else if let AcceptanceLength::Valid(valid) = state {
         (
             float_text(valid),
             ACCEPT_LEN_MEASURED,
-            join(&[level_rel, &axis_note]),
+            format!("{level_rel}{axis_note}"),
         )
     } else if declared == "off" {
-        let evidence = join(&[
-            &t("sweep_index.meta.spec_declared=off("),
-            &crate::wire_text::wire_text(&json_field(meta, "spec_declared_source")?.display_text()),
-            &t(") · "),
-            level_rel,
-            &t(" accept_len="),
-            &t(&raw.repr()),
-        ]);
-        (t("-"), ACCEPT_LEN_DECLARED_ABSENT, evidence)
+        let source = json_field(meta, "spec_declared_source")?.display_text();
+        let evidence = format!(
+            "sweep_index.meta.spec_declared=off({source}) · {level_rel} accept_len={}",
+            raw.repr()
+        );
+        ("-".to_owned(), ACCEPT_LEN_DECLARED_ABSENT, evidence)
     } else {
-        let state_name = match state {
+        let state = match state {
             AcceptanceLength::Unset => "unset",
             _ => "invalid",
         };
-        let evidence = join(&[
-            level_rel,
-            &t(" accept_len="),
-            &t(&raw.repr()),
-            &t("("),
-            &t(state_name),
-            &t(")"),
-            &axis_note,
-        ]);
-        (t("-"), ACCEPT_LEN_ABSENT, evidence)
+        let evidence = format!("{level_rel} accept_len={}({state}){axis_note}", raw.repr());
+        ("-".to_owned(), ACCEPT_LEN_ABSENT, evidence)
     };
-    let unit_separator = u32::from('\u{1f}');
-    let mut out = WireText::default();
-    for (position, field) in [t(declared), value_text, t(source), evidence]
-        .iter()
-        .enumerate()
-    {
-        if position > 0 {
-            out.push_wire_point(unit_separator);
-        }
-        for point in field.code_points() {
-            out.push_wire_point(if point == unit_separator {
-                u32::from(' ')
-            } else {
-                point
-            });
-        }
-    }
-    Ok(out)
+    Ok([declared, &value_text, source, &evidence]
+        .map(|value| value.replace('\u{1f}', " "))
+        .join("\u{1f}"))
 }
 
 // ── authority-check ─────────────────────────────────────────────────────────────
@@ -522,7 +474,7 @@ fn run_authority_check(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     }
     let path = PathBuf::from(path);
     let checked = on_large_stack(move || -> Result<Result<Authority, String>, NumberError> {
-        let document = json_record(&crate::wire_text::path_text(&path))?;
+        let document = json_record(&path)?;
         let empty = JsonRecord::object();
         let document = if document.value().truthy() {
             document.value()

@@ -9,7 +9,6 @@ use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::cli::{on_large_stack, print_failed, raise, write_stderr, Streams};
 use crate::roofline::{measure_moe_bytes, run_record, RooflineOptions, Stop};
 use crate::terminal;
-use crate::wire_text::wire_text;
 use num_bigint::BigInt;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -67,20 +66,18 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let mut options = RooflineOptions::new(
         matches
             .path(arg::MODEL_PATH)
-            .map(crate::wire_text::path_text)
+            .map(Path::to_path_buf)
             .expect("required"),
     );
     if let Some(root) = matches.path(arg::NAS_ROOT) {
-        options.nas_root = crate::wire_text::path_text(root);
+        options.nas_root = root.to_path_buf();
     }
-    options.quant_root = matches
-        .path(arg::QUANT_ROOT)
-        .map(crate::wire_text::path_text);
-    options.manifest = matches.path(arg::MANIFEST).map(crate::wire_text::path_text);
+    options.quant_root = matches.path(arg::QUANT_ROOT).map(Path::to_path_buf);
+    options.manifest = matches.path(arg::MANIFEST).map(Path::to_path_buf);
     options.tp = matches.int(arg::TP).cloned();
     options.accept_len = matches.float(arg::ACCEPT_LEN);
     options.accept_len_source = matches.value(arg::ACCEPT_LEN_SOURCE).map(str::to_owned);
-    options.accept_len_evidence = matches.value(arg::ACCEPT_LEN_EVIDENCE).map(wire_text);
+    options.accept_len_evidence = matches.value(arg::ACCEPT_LEN_EVIDENCE).map(str::to_owned);
     options.bandwidth_gbps = matches.float(arg::BANDWIDTH_GBPS);
     options.interconnect_gbps = matches.float(arg::INTERCONNECT_GBPS);
     options.act_dtype_bytes = matches
@@ -99,10 +96,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     write_stderr(io, &stderr);
     match rendered {
         Err(Stop::Die(message)) => {
-            let mut text = wire_text("[roofline] ERROR: ");
-            text.push_text(&message);
-            text.push_str("\n");
-            crate::cli::write_stderr_wire(io, &text);
+            write_stderr(io, &format!("[roofline] ERROR: {message}\n"));
             2
         }
         Err(Stop::Raise(error)) => raise(io, "", &error),
@@ -171,12 +165,7 @@ fn run_aggregate(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let computed = on_large_stack(move || {
         let experts = JsonRecord::from_integer(experts);
         let per_token = JsonRecord::from_integer(per_token);
-        measure_moe_bytes(
-            &crate::wire_text::path_text(&dir),
-            experts.value(),
-            per_token.value(),
-        )
-        .map(|moe| {
+        measure_moe_bytes(&dir, experts.value(), per_token.value()).map(|moe| {
             let mut kinds = JsonRecord::object();
             for (kind, bytes) in moe.lookup_by_kind {
                 kinds.set_record(kind, JsonRecord::from_integer(bytes));
@@ -204,10 +193,7 @@ fn run_aggregate(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     });
     match computed {
         Err(Stop::Die(message)) => {
-            let mut text = wire_text("[roofline] ERROR: ");
-            text.push_text(&message);
-            text.push_str("\n");
-            crate::cli::write_stderr_wire(io, &text);
+            write_stderr(io, &format!("[roofline] ERROR: {message}\n"));
             2
         }
         Err(Stop::Raise(error)) => raise(io, "", &error),

@@ -248,6 +248,13 @@ pub(crate) mod native {
         OsString::from_vec(bytes).into()
     }
 
+    /// Compare paths using the escaped representation of non-UTF-8 bytes only for ordering.
+    pub(crate) fn compare_os_names(a: &OsStr, b: &OsStr) -> std::cmp::Ordering {
+        let a = agent_runtime_support::encoding::surrogateescaped(a.as_bytes());
+        let b = agent_runtime_support::encoding::surrogateescaped(b.as_bytes());
+        a.cmp(b)
+    }
+
     /// `posixpath.join(a, *parts)`.
     pub fn join(first: &Path, rest: &[&OsStr]) -> PathBuf {
         let mut path = bytes(first).to_vec();

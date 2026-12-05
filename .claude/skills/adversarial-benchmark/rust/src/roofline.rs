@@ -15,8 +15,8 @@ use agent_runtime_support::decimal;
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
+use crate::ospath::native as ospath;
 use crate::report_support::ReportValue;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::{
     float_from_int, int_from_points, round_to_places, NumberError,
 };
@@ -25,7 +25,9 @@ use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 pub const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -60,7 +62,7 @@ pub const GPU_PEAK_BW_GBPS: [(&str, f64); 10] = [
 #[derive(Debug)]
 pub enum Stop {
     /// `_die`: `[roofline] ERROR: …` on stderr, exit 2.
-    Die(WireText),
+    Die(String),
     /// An exception nothing catches: traceback, exit 1.
     Raise(NumberError),
 }
@@ -71,20 +73,12 @@ impl From<NumberError> for Stop {
     }
 }
 
-fn die(text: WireText) -> Stop {
+fn die(text: String) -> Stop {
     Stop::Die(text)
 }
 
-fn cat(parts: &[&WireText]) -> WireText {
-    let mut out = WireText::default();
-    for part in parts {
-        out.push_text(part);
-    }
-    out
-}
-
-fn lit(text: &str) -> WireText {
-    wire_text(text)
+fn cat(parts: &[&str]) -> String {
+    parts.concat()
 }
 
 // ── accept_len ──────────────────────────────────────────────────────────────────
@@ -148,124 +142,69 @@ pub fn resolve_accept_len(value: Option<f64>, source: Option<&str>) -> Result<(f
     if let Some(value) = value {
         let source = source.unwrap_or(ACCEPT_LEN_DECLARED);
         if !ACCEPT_LEN_VALUE_SOURCES.contains(&source) {
-            return Err(die(lit(&format!(
+            return Err(die(format!(
                 "--accept-len {} 과 --accept-len-source {source} 는 모순이다 — {source} 는 값이 없다는 뜻이다",
                 agent_runtime_support::repr_text::exact::float_repr(value)
-            ))));
+            )));
         }
         return match acceptance_length(false, false, || Ok(value))? {
             AcceptanceLength::Valid(valid) => Ok((valid, source.to_string())),
-            _ => Err(die(lit(&format!(
+            _ => Err(die(format!(
                 "--accept-len={} 는 유효한 평균 수용길이가 아니다(유한 ∧ ≥1) — 조용히 1.0 으로 눕히지 않는다(accept_len 은 R_token 과 expected_achievable 양쪽에 곱해진다)",
                 agent_runtime_support::repr_text::exact::float_repr(value)
-            )))),
+            ))),
         };
     }
     let source = source.unwrap_or(ACCEPT_LEN_ABSENT);
     if ACCEPT_LEN_VALUE_SOURCES.contains(&source) {
-        return Err(die(lit(&format!(
+        return Err(die(format!(
             "--accept-len-source {source} 는 값을 주장하는데 --accept-len 이 없다"
-        ))));
+        )));
     }
     Ok((1.0, source.to_string()))
 }
 
 // ── paths ───────────────────────────────────────────────────────────────────────
 
-fn starts_with_points(text: &[u32], prefix: &[u32]) -> bool {
-    text.starts_with(prefix)
-}
-
 fn points(text: &str) -> Vec<u32> {
     text.chars().map(u32::from).collect()
 }
 
-fn rstrip_slashes(text: &str) -> Vec<u32> {
-    let mut chars = points(text);
-    while chars.last() == Some(&u32::from('/')) {
-        chars.pop();
-    }
-    chars
-}
-
-/// `os.path.join(a, b)` for strings.
-pub fn path_join(first: &WireText, second: &WireText) -> WireText {
-    let slash = u32::from('/');
-    let second_points = second.code_points().collect::<Vec<_>>();
-    if second_points.first() == Some(&slash) {
-        return second.clone();
-    }
-    let mut out: Vec<_> = first.code_points().collect();
-    if !out.is_empty() && out.last() != Some(&slash) {
-        out.push(slash);
-    }
-    out.extend(second_points);
-    WireText::from_code_points(out)
-}
-
-/// `_resolve_host_path`: container paths (`/app/models/…`, `/app/quant_models/…`) become host paths.
+/// Map a container model path to its host location.
 pub fn resolve_host_path(
-    model_path: &WireText,
-    nas_host_root: &WireText,
-    quant_host_root: Option<&WireText>,
-) -> Result<WireText, Stop> {
-    let slash = u32::from('/');
-    let model = model_path.code_points().collect::<Vec<_>>();
-    let under = |root: &[u32]| {
-        model == root || {
-            let mut prefix = root.to_vec();
-            prefix.push(slash);
-            starts_with_points(&model, &prefix)
+    model_path: &Path,
+    nas_host_root: &Path,
+    quant_host_root: Option<&Path>,
+) -> Result<PathBuf, Stop> {
+    let model = model_path.as_os_str().as_bytes();
+    let relative = |root: &[u8]| {
+        let suffix = model.strip_prefix(root)?;
+        if !suffix.is_empty() && suffix.first() != Some(&b'/') {
+            return None;
         }
+        let start = suffix
+            .iter()
+            .position(|&byte| byte != b'/')
+            .unwrap_or(suffix.len());
+        Some(OsStr::from_bytes(&suffix[start..]))
     };
-    let quant_prefix = rstrip_slashes("/app/quant_models");
-    if under(&quant_prefix) {
-        let Some(quant_root) = quant_host_root.filter(|root| !root.is_empty()) else {
-            return Err(die(cat(&[
-                &lit("manifest quant_model_path 미전달 — /app/quant_models 매핑 불가(추측 금지): "),
-                model_path,
-            ])));
+    if let Some(relative) = relative(b"/app/quant_models") {
+        let Some(root) = quant_host_root.filter(|root| !root.as_os_str().is_empty()) else {
+            return Err(die(format!(
+                "manifest quant_model_path 미전달 — /app/quant_models 매핑 불가(추측 금지): {}",
+                crate::cli::path_display(model_path)
+            )));
         };
-        let relative = lstrip_slashes(&model[quant_prefix.len()..]);
-        return Ok(path_join(quant_root, &WireText::from_code_points(relative)));
+        return Ok(ospath::join(root, &[relative]));
     }
-    let nas_prefix = rstrip_slashes("/app/models");
-    if under(&nas_prefix) {
-        let relative = lstrip_slashes(&model[nas_prefix.len()..]);
-        return Ok(path_join(
-            nas_host_root,
-            &WireText::from_code_points(relative),
-        ));
+    if let Some(relative) = relative(b"/app/models") {
+        return Ok(ospath::join(nas_host_root, &[relative]));
     }
-    Ok(model_path.clone())
-}
-
-fn lstrip_slashes(text: &[u32]) -> Vec<u32> {
-    let start = text
-        .iter()
-        .position(|&c| c != u32::from('/'))
-        .unwrap_or(text.len());
-    text[start..].to_vec()
-}
-
-fn fs_path(path: &WireText) -> Result<PathBuf, NumberError> {
-    use std::os::unix::ffi::OsStringExt;
-    let bytes = path
-        .os_bytes()
-        .map_err(|failure| NumberError::new("UnicodeEncodeError", failure.to_string()))?;
-    Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
-}
-
-fn is_dir(path: &WireText) -> bool {
-    fs_path(path).map(|p| p.is_dir()).unwrap_or(false)
-}
-
-fn is_file(path: &WireText) -> bool {
-    fs_path(path).map(|p| p.is_file()).unwrap_or(false)
+    Ok(model_path.to_path_buf())
 }
 
 /// The exception `open()` raises for an I/O failure: `[Errno N] strerror: 'path'` with the errno's subclass.
-pub(crate) fn open_error(error: &std::io::Error, path: &WireText) -> NumberError {
+pub(crate) fn open_error(error: &std::io::Error, path: &Path) -> NumberError {
     let class = match error.raw_os_error() {
         Some(2) => "FileNotFoundError",
         Some(13) => "PermissionError",
@@ -273,11 +212,11 @@ pub(crate) fn open_error(error: &std::io::Error, path: &WireText) -> NumberError
         Some(20) => "NotADirectoryError",
         _ => "OSError",
     };
-    NumberError::new(class, crate::cli::os_error_text(error, path))
+    NumberError::new(class, crate::cli::os_path_error(error, path))
 }
 
-fn read_file(path: &WireText) -> Result<Vec<u8>, NumberError> {
-    std::fs::read(fs_path(path)?).map_err(|error| open_error(&error, path))
+fn read_file(path: &Path) -> Result<Vec<u8>, NumberError> {
+    std::fs::read(path).map_err(|error| open_error(&error, path))
 }
 
 fn load_error(error: wire::Error) -> NumberError {
@@ -303,7 +242,7 @@ fn load_error(error: wire::Error) -> NumberError {
 }
 
 /// Loads an ordered record from a strict UTF-8 file.
-pub(crate) fn json_record(path: &WireText) -> Result<JsonRecord, NumberError> {
+pub(crate) fn json_record(path: &Path) -> Result<JsonRecord, NumberError> {
     JsonRecord::parse_file(&read_file(path)?).map_err(load_error)
 }
 
@@ -342,10 +281,10 @@ fn integer_or_flag(value: JsonField<'_>) -> Option<BigInt> {
 // ── model files ─────────────────────────────────────────────────────────────────
 
 /// A safetensors header: `{name: {data_offsets: [start, end]}}` read from the first bytes only.
-fn safetensors_header(path: &WireText) -> Result<JsonRecord, NumberError> {
+fn safetensors_header(path: &Path) -> Result<JsonRecord, NumberError> {
     use std::io::Read;
     // Only the header is read - weight shards run to many gigabytes.
-    let mut file = std::fs::File::open(fs_path(path)?).map_err(|error| open_error(&error, path))?;
+    let mut file = std::fs::File::open(path).map_err(|error| open_error(&error, path))?;
     let mut first = Vec::new();
     (&mut file)
         .take(8)
@@ -484,7 +423,7 @@ fn json_length(value: JsonField<'_>) -> Result<usize, NumberError> {
 fn object_entries<'a>(
     value: JsonField<'a>,
     method: &str,
-) -> Result<impl Iterator<Item = (WireText, JsonField<'a>)>, NumberError> {
+) -> Result<impl Iterator<Item = (Option<&'a str>, JsonField<'a>)>, NumberError> {
     let (native, open) = match value {
         JsonField::Native(Value::Object(fields)) => (Some(fields), &[][..]),
         JsonField::Open(Record::Object(fields)) => (None, fields.as_slice()),
@@ -498,25 +437,26 @@ fn object_entries<'a>(
     Ok(native
         .into_iter()
         .flatten()
-        .map(|(key, value)| (lit(key), JsonField::Native(value)))
-        .chain(open.iter().map(|(key, value)| {
-            (
-                WireText::from_code_points(key.code_points().collect()),
-                JsonField::Open(value),
-            )
-        })))
+        .map(|(key, value)| (Some(key.as_str()), JsonField::Native(value)))
+        .chain(
+            open.iter()
+                .map(|(key, value)| (key.as_str(), JsonField::Open(value))),
+        ))
 }
 
 /// `sorted(set(weight_map.values()))` as shard file names.
-fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<WireText>, NumberError> {
-    let mut names: Vec<WireText> = Vec::new();
+fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<OsString>, NumberError> {
+    let mut names: Vec<OsString> = Vec::new();
     let mut others: Vec<&str> = Vec::new();
     for (_, value) in object_entries(weight_map, "values")? {
         match value.type_name() {
             "str" => {
-                let name = value.display_text();
-                if !names.contains(&crate::wire_text::wire_text(&name)) {
-                    names.push(name.into());
+                let name = value
+                    .path()
+                    .map_err(|failure| NumberError::new("UnicodeEncodeError", failure.message()))?
+                    .into_os_string();
+                if !names.contains(&name) {
+                    names.push(name);
                 }
             }
             "list" | "dict" => {
@@ -541,7 +481,7 @@ fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<WireText>, NumberError> 
             format!("join() argument must be str, bytes, or os.PathLike object, not '{first}'"),
         ));
     }
-    names.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+    names.sort_by(|a, b| ospath::compare_os_names(a, b));
     Ok(names)
 }
 
@@ -565,7 +505,7 @@ fn add_kind(kinds: &mut Vec<(&'static str, BigInt)>, kind: &'static str, bytes: 
 
 /// `_active_bytes_moe`: categorise every tensor of the index (or single file) into per-token traffic.
 pub fn active_bytes_moe(
-    host_dir: &WireText,
+    host_dir: &Path,
     num_experts: &Record,
     experts_per_token: &Record,
 ) -> Result<MoeBytes, Stop> {
@@ -577,12 +517,12 @@ pub fn active_bytes_moe(
 }
 
 pub(crate) fn measure_moe_bytes(
-    host_dir: &WireText,
+    host_dir: &Path,
     num_experts: JsonField<'_>,
     experts_per_token: JsonField<'_>,
 ) -> Result<MoeBytes, Stop> {
-    let index_path = path_join(host_dir, &lit("model.safetensors.index.json"));
-    let shards: Vec<WireText> = if is_file(&index_path) {
+    let index_path = host_dir.join("model.safetensors.index.json");
+    let shards: Vec<OsString> = if index_path.is_file() {
         let blob = json_record(&index_path)?;
         // `.get("weight_map", {})`: only an absent key falls back to {}; an explicit null stays None.
         match object_field(blob.value(), "weight_map")? {
@@ -590,13 +530,13 @@ pub(crate) fn measure_moe_bytes(
             None => Vec::new(),
         }
     } else {
-        let single = path_join(host_dir, &lit("model.safetensors"));
-        if is_file(&single) {
-            vec![lit("model.safetensors")]
+        let single = host_dir.join("model.safetensors");
+        if single.is_file() {
+            vec![OsString::from("model.safetensors")]
         } else {
             return Err(die(cat(&[
-                &lit("safetensors index/단일파일 없음: "),
-                host_dir,
+                "safetensors index/단일파일 없음: ",
+                &crate::cli::path_display(host_dir),
             ])));
         }
     };
@@ -604,12 +544,15 @@ pub(crate) fn measure_moe_bytes(
     let (mut dense, mut routed, mut lookup) = (BigInt::zero(), BigInt::zero(), BigInt::zero());
     let mut kinds: Vec<(&'static str, BigInt)> = Vec::new();
     for shard in &shards {
-        let header = safetensors_header(&path_join(host_dir, shard))?;
+        let header = safetensors_header(&host_dir.join(shard))?;
         for (name, meta) in object_entries(header.value(), "items")? {
-            let name_points = name.code_points().collect::<Vec<_>>();
-            if name.matches_text("__metadata__") {
+            if name == Some("__metadata__") {
                 continue;
             }
+            let name = name.ok_or_else(|| {
+                NumberError::new("UnicodeEncodeError", "tensor name is not valid UTF-8")
+            })?;
+            let name_points = points(name);
             let Some(offsets) = meta.get("data_offsets").filter(|value| value.truthy()) else {
                 continue;
             };
@@ -653,7 +596,7 @@ pub(crate) fn measure_moe_bytes(
         ))
     };
     if !num_experts.truthy() || nonpositive(num_experts)? {
-        return Err(die(lit("MoE 인데 num_experts 불명 — config 확인")));
+        return Err(die("MoE 인데 num_experts 불명 — config 확인".to_owned()));
     }
     let k = if experts_per_token.truthy() {
         int_field(experts_per_token)?
@@ -662,7 +605,7 @@ pub(crate) fn measure_moe_bytes(
     };
     let n = int_field(num_experts)?;
     if !k.is_positive() {
-        return Err(die(lit("MoE 인데 top-k(num_experts_per_tok 류) 불명 — config 키를 확인하고 roofline.sh 의 pick 목록에 등재하라")));
+        return Err(die("MoE 인데 top-k(num_experts_per_tok 류) 불명 — config 키를 확인하고 roofline.sh 의 pick 목록에 등재하라".to_owned()));
     }
     let ratio = true_divide(&k, &n)?;
     let routed_float = float_from_int(&routed)?;
@@ -680,10 +623,11 @@ pub(crate) fn measure_moe_bytes(
 
 /// `_total_bytes_dense`: the sum of tensor bytes over the shards named by the index (the header offsets are the
 /// authority; `metadata.total_size` is only cross-checked and a mismatch is announced on stderr).
-pub fn total_bytes_dense(host_dir: &WireText, stderr: &mut String) -> Result<BigInt, Stop> {
-    let index_path = path_join(host_dir, &lit("model.safetensors.index.json"));
-    let mut shard_list: Option<Vec<WireText>> = None;
-    let index = is_file(&index_path)
+pub fn total_bytes_dense(host_dir: &Path, stderr: &mut String) -> Result<BigInt, Stop> {
+    let index_path = host_dir.join("model.safetensors.index.json");
+    let mut shard_list: Option<Vec<OsString>> = None;
+    let index = index_path
+        .is_file()
         .then(|| json_record(&index_path))
         .transpose()?;
     let mut total_size = NULL_FIELD;
@@ -691,10 +635,7 @@ pub fn total_bytes_dense(host_dir: &WireText, stderr: &mut String) -> Result<Big
         let weight_map = json_field(index.value(), "weight_map")?;
         if weight_map.is_object() && weight_map.truthy() {
             let candidates = shard_names(weight_map)?;
-            if candidates
-                .iter()
-                .all(|name| is_file(&path_join(host_dir, name)))
-            {
+            if candidates.iter().all(|name| host_dir.join(name).is_file()) {
                 shard_list = Some(candidates);
             }
         }
@@ -702,33 +643,26 @@ pub fn total_bytes_dense(host_dir: &WireText, stderr: &mut String) -> Result<Big
             total_size = json_field(metadata, "total_size")?;
         }
     }
-    let names: Vec<WireText> = match shard_list {
+    let names: Vec<OsString> = match shard_list {
         Some(list) => list,
         None => {
-            let mut listed: Vec<WireText> = std::fs::read_dir(fs_path(host_dir)?)
+            let mut listed: Vec<OsString> = std::fs::read_dir(host_dir)
                 .map_err(|error| open_error(&error, host_dir))?
                 .filter_map(Result::ok)
-                .map(|entry| {
-                    use std::os::unix::ffi::OsStrExt;
-                    os_text(entry.file_name().as_bytes())
-                })
+                .map(|entry| entry.file_name())
                 .collect();
-            listed.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+            listed.sort_by(|a, b| ospath::compare_os_names(a, b));
             listed
         }
     };
     let mut total = BigInt::zero();
     for name in names {
-        if !name
-            .code_points()
-            .collect::<Vec<_>>()
-            .ends_with(&points(".safetensors"))
-        {
+        if !name.as_bytes().ends_with(b".safetensors") {
             continue;
         }
-        let header = safetensors_header(&path_join(host_dir, &name))?;
+        let header = safetensors_header(&host_dir.join(&name))?;
         for (key, meta) in object_entries(header.value(), "items")? {
-            if key.matches_text("__metadata__") {
+            if key == Some("__metadata__") {
                 continue;
             }
             let Some(offsets) = meta.get("data_offsets").filter(|value| value.truthy()) else {
@@ -740,7 +674,10 @@ pub fn total_bytes_dense(host_dir: &WireText, stderr: &mut String) -> Result<Big
         }
     }
     if !total.is_positive() {
-        return Err(die(cat(&[&lit("가중치 바이트 산출 실패: "), host_dir])));
+        return Err(die(format!(
+            "가중치 바이트 산출 실패: {}",
+            crate::cli::path_display(host_dir)
+        )));
     }
     if total_size.truthy() {
         let declared = float_field(total_size)?;
@@ -833,14 +770,14 @@ fn scale_by_power_of_two(mut value: f64, mut exponent: i64) -> f64 {
 /// The command-line values of `roofline.py` after `argparse` conversion.
 #[derive(Clone, Debug)]
 pub struct RooflineOptions {
-    pub model_path: WireText,
-    pub nas_root: WireText,
-    pub quant_root: Option<WireText>,
-    pub manifest: Option<WireText>,
+    pub model_path: PathBuf,
+    pub nas_root: PathBuf,
+    pub quant_root: Option<PathBuf>,
+    pub manifest: Option<PathBuf>,
     pub tp: Option<BigInt>,
     pub accept_len: Option<f64>,
     pub accept_len_source: Option<String>,
-    pub accept_len_evidence: Option<WireText>,
+    pub accept_len_evidence: Option<String>,
     pub bandwidth_gbps: Option<f64>,
     pub interconnect_gbps: Option<f64>,
     pub act_dtype_bytes: BigInt,
@@ -849,10 +786,10 @@ pub struct RooflineOptions {
 }
 
 impl RooflineOptions {
-    pub fn new(model_path: WireText) -> Self {
+    pub fn new(model_path: PathBuf) -> Self {
         RooflineOptions {
             model_path,
-            nas_root: lit("/mnt/models"),
+            nas_root: PathBuf::from("/mnt/models"),
             quant_root: None,
             manifest: None,
             tp: None,
@@ -888,7 +825,7 @@ pub(crate) fn run_record(options: &RooflineOptions) -> (String, Result<JsonRecor
 }
 
 /// `yaml.safe_load(open(path, encoding="utf-8")) or {}`.
-fn load_manifest(path: &WireText) -> Result<Value, NumberError> {
+fn load_manifest(path: &Path) -> Result<Value, NumberError> {
     let bytes = read_file(path)?;
     let document = agent_runtime_support::yaml::from_slice(&bytes)
         .map_err(|error| NumberError::new("YAMLError", error.to_string()))?;
@@ -951,22 +888,22 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
     let host_dir = resolve_host_path(
         &options.model_path,
         &options.nas_root,
-        options.quant_root.as_ref(),
+        options.quant_root.as_deref(),
     )?;
-    if !is_dir(&host_dir) {
+    if !host_dir.is_dir() {
         return Err(die(cat(&[
-            &lit("모델 디렉토리 없음: "),
-            &host_dir,
-            &lit(" (다운로드 금지·중단)"),
+            "모델 디렉토리 없음: ",
+            &crate::cli::path_display(&host_dir),
+            " (다운로드 금지·중단)",
         ])));
     }
 
-    let config_path = path_join(&host_dir, &lit("config.json"));
-    if !is_file(&config_path) {
+    let config_path = host_dir.join("config.json");
+    if !config_path.is_file() {
         return Err(die(cat(&[
-            &lit("config.json 없음: "),
-            &config_path,
-            &lit(" (모델 부재 — 다운로드 금지)"),
+            "config.json 없음: ",
+            &crate::cli::path_display(&config_path),
+            " (모델 부재 — 다운로드 금지)",
         ])));
     }
     let cfg_document = json_record(&config_path)?;
@@ -985,8 +922,8 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
         Ok(found) => found,
         Err(failure) => {
             return Err(die(cat(&[
-                &lit("config.json 텍스트 config 해소 불가: "),
-                &crate::wire_text::wire_text(&failure.line()),
+                "config.json 텍스트 config 해소 불가: ",
+                &failure.line(),
             ])))
         }
     };
@@ -1016,19 +953,22 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
     let mut gpus_per_node = BigInt::from(1);
     let mut manifest_interconnect = NULL_FIELD;
     let mut manifest_topology = NULL_FIELD;
-    let manifest_given = options.manifest.as_ref().filter(|path| !path.is_empty());
-    let manifest_present = manifest_given.filter(|path| is_file(path));
+    let manifest_given = options
+        .manifest
+        .as_deref()
+        .filter(|path| !path.as_os_str().is_empty());
+    let manifest_present = manifest_given.filter(|path| path.is_file());
     let manifest_data = manifest_present
         .map(|manifest| {
             load_manifest(manifest).map_err(|error| {
                 die(cat(&[
-                    &lit("manifest 파싱 실패("),
-                    manifest,
-                    &lit("): "),
-                    &lit(error.class),
-                    &lit(": "),
-                    &lit(&error.message),
-                    &lit(" — 기대치 산출의 HW 입력이 없다(fail-loud · audit_26090515 B4)"),
+                    "manifest 파싱 실패(",
+                    &crate::cli::path_display(manifest),
+                    "): ",
+                    error.class,
+                    ": ",
+                    &error.message,
+                    " — 기대치 산출의 HW 입력이 없다(fail-loud · audit_26090515 B4)",
                 ]))
             })
         })
@@ -1046,11 +986,11 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
             Some(number) if number >= BigInt::from(1) => gpus_per_node = number,
             _ => {
                 return Err(die(cat(&[
-                    &lit("manifest("),
-                    manifest,
-                    &lit(") 의 gpus_per_node 부재/비정수("),
-                    &lit(&raw_gpus.repr()),
-                    &lit(") — TP 는 HW 사실이지 기본값이 아니다. terraforming_node 스캔으로 채우세요(fail-loud · 침묵 폴백 ✗ · audit_26090515 B4)"),
+                    "manifest(",
+                    &crate::cli::path_display(manifest),
+                    ") 의 gpus_per_node 부재/비정수(",
+                    &raw_gpus.repr(),
+                    ") — TP 는 HW 사실이지 기본값이 아니다. terraforming_node 스캔으로 채우세요(fail-loud · 침묵 폴백 ✗ · audit_26090515 B4)",
                 ])))
             }
         }
@@ -1182,7 +1122,7 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
 
     let denominator = t_weight + t_comm;
     if denominator <= 0.0 {
-        return Err(die(lit("루프라인 분모 0 — 입력 확인")));
+        return Err(die("루프라인 분모 0 — 입력 확인".to_owned()));
     }
     let r_fp = 1.0 / denominator;
     let r_token = accept * r_fp;
@@ -1199,7 +1139,7 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
     };
     let mut out = JsonRecord::object();
     for (key, value) in [
-        ("model_path", JsonRecord::from_text(options.model_path.clone())),
+        ("model_path", JsonRecord::Open(crate::campaign_record::record_path(&options.model_path))),
         ("is_moe", JsonRecord::Native(is_moe.into())),
         ("tp", integer(tp)),
         ("tp_source", JsonRecord::Native(tp_source.unwrap_or_default().into())),
@@ -1226,7 +1166,7 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
         ("accept_len", float(accept)),
         ("accept_len_source", JsonRecord::Native(accept_source.into())),
         ("accept_len_evidence", options.accept_len_evidence.clone()
-            .map_or(JsonRecord::Native(Value::Null), JsonRecord::from_text)),
+            .map_or(JsonRecord::NULL, |text| JsonRecord::Native(text.into()))),
         ("R_fp", float(round_to_places(r_fp, 2))),
         ("R_token", float(round_to_places(r_token, 2))),
         ("realistic_fraction", float(options.realistic_fraction)),
@@ -1255,7 +1195,7 @@ fn float_division(numerator: f64, denominator: f64) -> Result<f64, NumberError> 
 
 /// The manifest-derived tensor-parallel size: single-topology manifests count only their own node.
 fn derive_tp(
-    manifest: &WireText,
+    manifest: &Path,
     topology: JsonField<'_>,
     gpus_per_node: &BigInt,
 ) -> Result<(Option<BigInt>, Option<String>), NumberError> {
@@ -1320,10 +1260,10 @@ fn bandwidth(gpu_model: JsonField<'_>, override_value: Option<f64>) -> Result<(f
             return Ok((bandwidth, format!("lookup:{key}")));
         }
     }
-    Err(die(lit(&format!(
+    Err(die(format!(
         "gpu_model '{}' 대역폭 미상 — --bandwidth-gbps 로 명시(추측 금지)",
         gpu_model.display_text()
-    ))))
+    )))
 }
 
 /// Whether `value` is a number that Python would accept where the original calls `float()` on a count

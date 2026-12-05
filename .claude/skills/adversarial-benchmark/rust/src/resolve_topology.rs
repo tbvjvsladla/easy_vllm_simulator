@@ -167,13 +167,7 @@ pub fn manifests_of(repo: &Path) -> Vec<PathBuf> {
         .map(|topology| ospath::join_all(&topology, &["manifest.yaml"]))
         .filter(|path| ospath::isfile(path))
         .collect();
-    found.sort_by(|a, b| {
-        let points = |path: &PathBuf| {
-            agent_runtime_support::encoding::surrogateescaped(path.as_os_str().as_encoded_bytes())
-                .collect::<Vec<_>>()
-        };
-        points(a).cmp(&points(b))
-    });
+    found.sort_by(|a, b| ospath::compare_os_names(a.as_os_str(), b.as_os_str()));
     found
 }
 

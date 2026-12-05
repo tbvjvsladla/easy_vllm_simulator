@@ -8,14 +8,14 @@
 //! lookup, the published-size cross-check and the communication-bound regime. The transcript names itself a
 //! self-test and prints no result object, so it cannot be mistaken for evidence about a served model.
 
-use crate::wire_text::{WireText, wire_text};
-use agent_runtime_support::json::wire::Record;
 use crate::campaign_record::CampaignField;
 use crate::roofline::{
     active_bytes_moe, resolve_accept_len, run, RooflineOptions, Stop, ACCEPT_LEN_ABSENT,
     ACCEPT_LEN_DECLARED,
 };
 use crate::selftest::SelfTestReport;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
 use std::path::{Path, PathBuf};
 
@@ -113,10 +113,6 @@ fn sparse_model(scratch: &Scratch, name: &str, with_engram: bool) -> PathBuf {
     dir
 }
 
-fn path_text(path: &Path) -> WireText {
-    wire_text(path.to_str().expect("UTF-8 scratch path"))
-}
-
 fn kinds_text(kinds: &[(&'static str, BigInt)]) -> String {
     kinds
         .iter()
@@ -160,7 +156,7 @@ fn dense_model(scratch: &Scratch, name: &str, index_total: Option<u64>) -> PathB
 }
 
 fn options(dir: &Path) -> RooflineOptions {
-    let mut options = RooflineOptions::new(path_text(dir));
+    let mut options = RooflineOptions::new(dir.to_path_buf());
     options.bandwidth_gbps = Some(273.0);
     options
 }
@@ -183,7 +179,13 @@ pub fn run_self_test() -> SelfTestReport {
     // R1: the original selftest_roofline.py, with its exact figures.
     let before_dir = sparse_model(&scratch, "sparse-before", false);
     let after_dir = sparse_model(&scratch, "sparse-after", true);
-    let moe = |dir: &Path| active_bytes_moe(&path_text(dir), &Record::Integer("8".into()), &Record::Integer("2".into()));
+    let moe = |dir: &Path| {
+        active_bytes_moe(
+            dir,
+            &Record::Integer("8".into()),
+            &Record::Integer("2".into()),
+        )
+    };
     let (before, after) = (moe(&before_dir), moe(&after_dir));
     let figures = |m: &Result<crate::roofline::MoeBytes, Stop>| {
         m.as_ref().ok().map(|m| {
@@ -279,10 +281,10 @@ pub fn run_self_test() -> SelfTestReport {
     let write_manifest = |name: &str, body: &str| {
         let path = manifest_dir.join(name);
         std::fs::write(&path, body).expect("manifest");
-        path_text(&path)
+        path
     };
     let model = dense_model(&scratch, "dense-tp", None);
-    let tp_of = |manifest: Option<WireText>, tp: Option<i64>| {
+    let tp_of = |manifest: Option<PathBuf>, tp: Option<i64>| {
         let mut o = options(&model);
         o.manifest = manifest;
         o.tp = tp.map(BigInt::from);
@@ -370,7 +372,7 @@ pub fn run_self_test() -> SelfTestReport {
     );
 
     // R9: a missing model is refused, never guessed.
-    let missing = RooflineOptions::new(path_text(&scratch.0.join("no-such-model")));
+    let missing = RooflineOptions::new(scratch.0.join("no-such-model"));
     check(
         "R9 없는 모델 디렉토리는 다운로드·추측 없이 멈춘다",
         matches!(run(&missing).result, Err(Stop::Die(_))),
@@ -385,7 +387,7 @@ pub fn run_self_test() -> SelfTestReport {
             exit_code: 0,
         };
     }
-    let names: Vec<String> = failures.iter().map(|name| wire_text(name).repr()).collect();
+    let names: Vec<String> = failures.iter().map(|name| repr_str(name)).collect();
     SelfTestReport {
         stdout: lines,
         stderr: format!("{TAG} FAIL {} 건: [{}]\n", failures.len(), names.join(", ")),
