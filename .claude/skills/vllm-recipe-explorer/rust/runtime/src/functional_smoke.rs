@@ -789,3 +789,27 @@ pub fn call(
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whitespace_only_completion_and_reasoning_are_blank() {
+        let whitespace = " \u{a0}\u{3000} ";
+        let choice = serde_json::json!({
+            "message": {
+                "content": whitespace,
+                "reasoning_content": whitespace,
+                "reasoning": "fallback text",
+            }
+        });
+
+        assert!(!Check::Completion.passes(Some(&choice)));
+        assert!(!Check::Reasoning.passes(Some(&choice)));
+
+        let record = Record::from(choice);
+        assert!(!check_completion(&record));
+        assert!(!check_reasoning(&record));
+    }
+}

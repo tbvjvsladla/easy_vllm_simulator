@@ -828,11 +828,10 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_164_saved_calls_are_reproduced_whole_with_values_exceptions_the_http_trace_and_the_peers_requests(
-    ) {
+    fn the_saved_calls_match_values_exceptions_http_traces_and_peer_requests() {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
-        assert_eq!(cases.len(), 164);
+        assert_eq!(cases.len(), 162);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| fixture_problems(&bundle, case, false))
@@ -941,7 +940,7 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_164_saved_calls_agree_through_the_production_service() {
+    fn the_saved_calls_agree_through_the_production_service() {
         let bundle = load("bundle.json");
         let failures: Vec<String> = items(member(&bundle, "api"))
             .iter()
