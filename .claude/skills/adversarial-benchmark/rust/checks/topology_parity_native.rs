@@ -178,8 +178,7 @@ fn the_group_kill_reaches_a_nested_child_and_the_plain_kill_does_not() {
             own_process_group: group,
             ..ChildSettings::default()
         };
-        let Err(failure) =
-            run_captured_in(&words, &[], Duration::from_millis(800), "0.8", &settings)
+        let Err(failure) = run_captured_in(&words, Duration::from_millis(800), "0.8", &settings)
         else {
             panic!("the deadline must end the call")
         };

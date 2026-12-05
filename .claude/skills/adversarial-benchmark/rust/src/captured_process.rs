@@ -9,13 +9,13 @@ use crate::error::ErrorKind;
 
 use crate::dataset_commands::spawn_failure;
 use crate::guidellm::Failure;
-use crate::wire_text::{wire_text, WireText};
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
 use rustix::io::{read, Errno};
 use rustix::time::Timespec;
 use std::ffi::OsString;
 use std::os::fd::OwnedFd;
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -106,7 +106,7 @@ pub(crate) fn pipe_failure(error: Errno) -> Failure {
     let io = std::io::Error::from(error);
     Failure::builtin(
         crate::pyfs::os_error_kind(&io),
-        &crate::cli::os_error_text(&io, &wire_text("pipe")),
+        &crate::cli::os_path_error(&io, Path::new("pipe")),
     )
 }
 
@@ -129,11 +129,10 @@ pub fn seconds_text(limit: Duration) -> String {
 /// when this function returns, so no reader outlives the call.
 pub fn run_captured_within(
     command: &[OsString],
-    shown: &[WireText],
     limit: Duration,
     limit_text: &str,
 ) -> Result<Captured, Failure> {
-    run_captured_in(command, shown, limit, limit_text, &ChildSettings::default())
+    run_captured_in(command, limit, limit_text, &ChildSettings::default())
 }
 
 /// What a caller may set on the child beyond its command line: `subprocess.run(..., cwd=..., env=...)`. The
@@ -162,20 +161,25 @@ pub struct ChildSettings {
 /// [`run_captured_within`] with the child's working directory and environment settings.
 pub fn run_captured_in(
     command: &[OsString],
-    shown: &[WireText],
     limit: Duration,
     limit_text: &str,
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
-    run_captured_in_with_display(command, || command_repr(shown), limit, limit_text, settings)
+    run_captured_in_with_display(
+        command,
+        || command_repr(command),
+        limit,
+        limit_text,
+        settings,
+    )
 }
 
-pub(crate) fn command_repr(words: &[WireText]) -> String {
+pub(crate) fn command_repr(words: &[OsString]) -> String {
     format!(
         "[{}]",
         words
             .iter()
-            .map(WireText::repr)
+            .map(|word| crate::cli::path_repr(Path::new(word)))
             .collect::<Vec<_>>()
             .join(", ")
     )
@@ -203,10 +207,9 @@ pub(crate) fn run_captured_in_with_display(
 /// timeout; every bounded caller keeps [`run_captured_within`] / [`run_captured_in`].
 pub fn run_captured_unbounded(
     command: &[OsString],
-    shown: &[WireText],
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
-    run_child(command, || command_repr(shown), None, settings)
+    run_child(command, || command_repr(command), None, settings)
 }
 
 /// The shared body: `limit` is the duration and the text of its `str()`, or `None` for no limit.
@@ -389,15 +392,13 @@ mod tests {
 
     use super::*;
 
-    fn shell(script: &str, folder: &std::path::Path) -> (Vec<OsString>, Vec<WireText>) {
-        let words = ["/bin/sh", "-c", script, "sh"];
-        let mut command: Vec<OsString> = words.iter().map(OsString::from).collect();
-        command.push(folder.as_os_str().to_owned());
-        let shown = command
-            .iter()
-            .map(|word| wire_text(&word.to_string_lossy()))
+    fn shell(script: &str, folder: &Path) -> Vec<OsString> {
+        let mut command: Vec<OsString> = ["/bin/sh", "-c", script, "sh"]
+            .into_iter()
+            .map(OsString::from)
             .collect();
-        (command, shown)
+        command.push(folder.as_os_str().to_owned());
+        command
     }
 
     fn scratch(label: &str) -> std::path::PathBuf {
@@ -443,9 +444,9 @@ mod tests {
     fn a_descendant_holding_the_pipes_is_bounded_by_the_deadline_after_the_child_exited() {
         let folder = scratch("holder");
         let script = r#"printf '["x@sha256:a"]'; (sleep 4) & echo $$ > "$1/child.pid"; exit 0"#;
-        let (command, shown) = shell(script, &folder);
+        let command = shell(script, &folder);
         let started = Instant::now();
-        let outcome = run_captured_within(&command, &shown, Duration::from_millis(300), "0.3");
+        let outcome = run_captured_within(&command, Duration::from_millis(300), "0.3");
         let elapsed = started.elapsed();
         timed_out(outcome, "0.3");
         assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
@@ -461,9 +462,9 @@ mod tests {
     #[test]
     fn a_silent_live_child_is_killed_and_reaped_at_the_deadline() {
         let folder = scratch("live");
-        let (command, shown) = shell(r#"echo $$ > "$1/child.pid"; exec sleep 4"#, &folder);
+        let command = shell(r#"echo $$ > "$1/child.pid"; exec sleep 4"#, &folder);
         let started = Instant::now();
-        let outcome = run_captured_within(&command, &shown, Duration::from_millis(300), "0.3");
+        let outcome = run_captured_within(&command, Duration::from_millis(300), "0.3");
         let elapsed = started.elapsed();
         timed_out(outcome, "0.3");
         assert!(elapsed < Duration::from_millis(2500), "{elapsed:?}");
@@ -479,9 +480,9 @@ mod tests {
     fn a_child_that_closed_its_streams_but_runs_on_is_bounded_by_the_deadline() {
         let folder = scratch("closed");
         let script = r#"exec >&- 2>&-; echo $$ > "$1/child.pid"; exec sleep 4"#;
-        let (command, shown) = shell(script, &folder);
+        let command = shell(script, &folder);
         let started = Instant::now();
-        let outcome = run_captured_within(&command, &shown, Duration::from_millis(300), "0.3");
+        let outcome = run_captured_within(&command, Duration::from_millis(300), "0.3");
         timed_out(outcome, "0.3");
         assert!(started.elapsed() < Duration::from_millis(2500));
         assert!(gone(recorded_pid(&folder, "child.pid")));
@@ -495,21 +496,21 @@ mod tests {
         let folder = scratch("normal");
         let generous = Duration::from_secs(30);
         let script = r#"printf out; printf err >&2; head -c 300000 /dev/zero | tr '\0' a; exit 3"#;
-        let (command, shown) = shell(script, &folder);
-        let done = run_captured_within(&command, &shown, generous, "30").expect("completes");
+        let command = shell(script, &folder);
+        let done = run_captured_within(&command, generous, "30").expect("completes");
         assert_eq!(done.status, 3);
         assert_eq!(done.stderr, b"err");
         assert_eq!(done.stdout.len(), 3 + 300_000);
         assert!(done.stdout.starts_with(b"out") && done.stdout.ends_with(b"aaaa"));
 
-        let (command, shown) = shell("kill -9 $$", &folder);
-        let killed = run_captured_within(&command, &shown, generous, "30").expect("completes");
+        let command = shell("kill -9 $$", &folder);
+        let killed = run_captured_within(&command, generous, "30").expect("completes");
         assert_eq!(killed.status, -9);
 
         let started = Instant::now();
         let script = r#"printf ok; (sleep 3 >/dev/null 2>&1 </dev/null &) ; exit 0"#;
-        let (command, shown) = shell(script, &folder);
-        let done = run_captured_within(&command, &shown, generous, "30").expect("completes");
+        let command = shell(script, &folder);
+        let done = run_captured_within(&command, generous, "30").expect("completes");
         assert_eq!((done.status, done.stdout.as_slice()), (0, &b"ok"[..]));
         assert!(
             started.elapsed() < Duration::from_secs(2),
@@ -524,9 +525,9 @@ mod tests {
     fn a_continuously_replenished_stream_does_not_defeat_the_deadline() {
         let folder = scratch("flood");
         let script = r#"echo $$ > "$1/child.pid"; i=0; while [ $i -lt 1000000 ]; do printf '%063d\n' 0; i=$((i+1)); done"#;
-        let (command, shown) = shell(script, &folder);
+        let command = shell(script, &folder);
         let started = Instant::now();
-        let outcome = run_captured_within(&command, &shown, Duration::from_millis(100), "0.1");
+        let outcome = run_captured_within(&command, Duration::from_millis(100), "0.1");
         let elapsed = started.elapsed();
         timed_out(outcome, "0.1");
         assert!(elapsed < Duration::from_millis(1500), "{elapsed:?}");
@@ -583,12 +584,11 @@ mod tests {
     fn input_is_still_served_after_the_child_closed_both_outputs() {
         let folder = scratch("input-after-outputs");
         let script = r#"exec >&- 2>&-; cat > "$1/received.bin""#;
-        let (command, shown) = shell(script, &folder);
+        let command = shell(script, &folder);
         let input = large_input();
         let started = Instant::now();
         let done = run_captured_in(
             &command,
-            &shown,
             Duration::from_secs(10),
             "10",
             &settings_with(input.clone()),
@@ -613,11 +613,10 @@ mod tests {
     fn an_input_nobody_reads_is_bounded_by_the_deadline_after_the_outputs_closed() {
         let folder = scratch("input-unread");
         let script = r#"exec >&- 2>&-; echo $$ > "$1/child.pid"; exec sleep 4"#;
-        let (command, shown) = shell(script, &folder);
+        let command = shell(script, &folder);
         let started = Instant::now();
         let outcome = run_captured_in(
             &command,
-            &shown,
             Duration::from_millis(300),
             "0.3",
             &settings_with(large_input()),
@@ -635,8 +634,8 @@ mod tests {
     fn empty_input_early_close_and_echo_keep_their_semantics() {
         let folder = scratch("input-forms");
         let generous = Duration::from_secs(30);
-        let (command, shown) = shell(r#"cat > "$1/received.bin""#, &folder);
-        let done = run_captured_in(&command, &shown, generous, "30", &settings_with(Vec::new()))
+        let command = shell(r#"cat > "$1/received.bin""#, &folder);
+        let done = run_captured_in(&command, generous, "30", &settings_with(Vec::new()))
             .expect("completes");
         assert_eq!(done.status, 0);
         assert_eq!(
@@ -644,27 +643,15 @@ mod tests {
             b""
         );
 
-        let (command, shown) = shell("exec <&-; printf done", &folder);
-        let done = run_captured_in(
-            &command,
-            &shown,
-            generous,
-            "30",
-            &settings_with(large_input()),
-        )
-        .expect("a closed input is not an error");
+        let command = shell("exec <&-; printf done", &folder);
+        let done = run_captured_in(&command, generous, "30", &settings_with(large_input()))
+            .expect("a closed input is not an error");
         assert_eq!((done.status, done.stdout.as_slice()), (0, &b"done"[..]));
 
-        let (command, shown) = shell("cat", &folder);
+        let command = shell("cat", &folder);
         let input = large_input();
-        let done = run_captured_in(
-            &command,
-            &shown,
-            generous,
-            "30",
-            &settings_with(input.clone()),
-        )
-        .expect("completes");
+        let done = run_captured_in(&command, generous, "30", &settings_with(input.clone()))
+            .expect("completes");
         assert_eq!(done.status, 0);
         assert!(done.stdout == input, "the echo is whole");
         let _ = std::fs::remove_dir_all(&folder);
@@ -677,11 +664,11 @@ mod tests {
     fn the_unbounded_capture_serves_input_and_waits_for_the_child() {
         let folder = scratch("unbounded");
         let script = r#"exec >&- 2>&-; cat > "$1/received.bin"; sleep 0.4; exit 5"#;
-        let (command, shown) = shell(script, &folder);
+        let command = shell(script, &folder);
         let input = large_input();
         let started = Instant::now();
-        let done = run_captured_unbounded(&command, &shown, &settings_with(input.clone()))
-            .expect("completes");
+        let done =
+            run_captured_unbounded(&command, &settings_with(input.clone())).expect("completes");
         assert_eq!(done.status, 5);
         assert!(
             started.elapsed() >= Duration::from_millis(400),
@@ -690,9 +677,9 @@ mod tests {
         let received = std::fs::read(folder.join("received.bin")).expect("received input");
         assert!(received == input, "every byte arrived intact");
 
-        let (command, shown) = shell("cat; printf err >&2; exit 2", &folder);
-        let done = run_captured_unbounded(&command, &shown, &settings_with(input.clone()))
-            .expect("completes");
+        let command = shell("cat; printf err >&2; exit 2", &folder);
+        let done =
+            run_captured_unbounded(&command, &settings_with(input.clone())).expect("completes");
         assert_eq!((done.status, done.stderr.as_slice()), (2, &b"err"[..]));
         assert!(done.stdout == input);
         let _ = std::fs::remove_dir_all(&folder);

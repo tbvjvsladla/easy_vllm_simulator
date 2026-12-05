@@ -22,10 +22,10 @@ use crate::conformance::{record_eq, splitlines, Raised};
 use crate::dataset_prep::Console;
 use crate::sweep_meta_deployed::{DeployedProducer, ProducerRun};
 use crate::verify_fixture::{
-    dumps, get, is_file, load_json, read_text, repo_root_unknown_message, write_str, write_text,
-    TemporaryDirectory,
+    dumps, get, is_file, load_json, read_text, repo_root_unknown_message, write_json_text,
+    write_str, TemporaryDirectory,
 };
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -772,7 +772,7 @@ fn run_spec_axis(
             }
         }
         let path = root.join("lite_raw_x.json");
-        write_text(&path, &dumps(&copy)?)?;
+        write_json_text(&path, &dumps(&copy)?)?;
         raw_path = Some(path);
     }
     // The function echoes warnings on standard output; the result array goes to a file so the two do not mix.
@@ -792,13 +792,8 @@ fn run_spec_axis(
         scripts_dir.as_os_str().to_os_string(),
         arguments_file.clone().into_os_string(),
     ];
-    let shown: Vec<WireText> = command
-        .iter()
-        .map(|word| crate::verify_fixture::path_text(Path::new(word)))
-        .collect();
     let captured = run_captured_in(
         &command,
-        &shown,
         Duration::from_secs(AXIS_SECONDS),
         &AXIS_SECONDS.to_string(),
         &ChildSettings::default(),

@@ -42,7 +42,7 @@ use crate::verify_fixture::{
     detail_json_ascii, dumps, dumps_unicode, exists, get, get_object, is_file, is_text,
     items_or_empty, list, load_json, object, or_default, read_bytes, repo_root_unknown_message,
     status_and_stderr_tail, tail, text, unlink, unlink_if_present, which, with_id, words,
-    write_bytes, write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
+    write_bytes, write_json_text, write_str, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
     CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
 use crate::wire_text::wire_text;
@@ -143,7 +143,7 @@ fn build_checkout(checkout: &IsolatedCheckout, repo_root: &Path) -> Result<(), R
         ("levels", list(Vec::new())),
     ]);
     let sweep = checkout.sweep_directory();
-    write_text(&sweep.join("sweep_index.json"), &dumps(&sweep_index)?)?;
+    write_json_text(&sweep.join("sweep_index.json"), &dumps(&sweep_index)?)?;
     write_str(
         &sweep.join("level_01").join("measured.json"),
         "{\"measurement_ok\": true}",
@@ -157,7 +157,7 @@ fn set_lockset(checkout: &IsolatedCheckout, document: Option<&Record>) -> Result
     let path = lockset_path(checkout);
     match document {
         None => unlink_if_present(&path),
-        Some(document) => write_text(&path, &dumps_unicode(document)?),
+        Some(document) => write_json_text(&path, &dumps_unicode(document)?),
     }
 }
 
@@ -603,7 +603,7 @@ fn run_cases(
             ]),
         ),
     ]);
-    write_text(&verdict_path, &dumps(&needs_rubric)?)?;
+    write_json_text(&verdict_path, &dumps(&needs_rubric)?)?;
     let sweep = init_state(driver, CAMPAIGN, "m")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     let narrative = verdict_narrative(&sweep)?;
@@ -633,7 +633,7 @@ fn run_cases(
             ]),
         ),
     ]);
-    write_text(&verdict_path, &dumps(&passing)?)?;
+    write_json_text(&verdict_path, &dumps(&passing)?)?;
     let sweep = init_state(driver, CAMPAIGN, "m2")?;
     let run = run_cell(driver, &sweep, &["--reassemble-only"])?;
     let narrative = verdict_narrative(&sweep)?;

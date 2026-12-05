@@ -314,10 +314,9 @@ pub(crate) fn exec_argument(value: JsonField<'_>) -> Result<OsString, Failure> {
 }
 
 pub(crate) fn spawn_failure(error: &std::io::Error, program: &OsString) -> Failure {
-    let name = os_text(std::os::unix::ffi::OsStrExt::as_bytes(program.as_os_str()));
     Failure::builtin(
         pyfs::os_error_kind(error),
-        &crate::cli::os_error_text(error, &name),
+        &crate::cli::os_path_error(error, std::path::Path::new(program)),
     )
 }
 

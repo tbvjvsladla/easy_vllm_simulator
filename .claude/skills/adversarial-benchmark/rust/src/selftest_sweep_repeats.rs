@@ -547,7 +547,7 @@ impl Program<'_, '_> {
             ("measured_decode_tps", decode),
             ("rubric", rubric),
         ]);
-        crate::verify_fixture::write_text(&self.verdict_pass, &wire_text(&json_line(&verdict)?))?;
+        crate::verify_fixture::write_str(&self.verdict_pass, &json_line(&verdict)?)?;
         let run = self.report("cfg-n", &[])?;
         let markdown = run.stdout.clone();
         let cond = run.status == 0

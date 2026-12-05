@@ -101,7 +101,7 @@ pub fn path_text(path: &Path) -> WireText {
 fn os_failure(error: &std::io::Error, path: &Path) -> Raised {
     Raised::from_failure(Failure::builtin(
         pyfs::os_error_kind(error),
-        &crate::cli::os_error_text(error, &path_text(path)),
+        &crate::cli::os_path_error(error, path),
     ))
 }
 
@@ -143,7 +143,7 @@ pub fn exists(path: &Path) -> Result<bool, Raised> {
 
 /// `Path.is_file()`.
 pub fn is_file(path: &Path) -> Result<bool, Raised> {
-    pyfs::is_file(&path_text(path)).map_err(from_failure)
+    pyfs::native::is_file(path).map_err(from_failure)
 }
 
 /// `Path.unlink(missing_ok=True)`: only the absence of the file is forgiven.
@@ -156,12 +156,12 @@ pub fn unlink_if_present(path: &Path) -> Result<(), Raised> {
 
 /// `Path.unlink()`.
 pub fn unlink(path: &Path) -> Result<(), Raised> {
-    pyfs::unlink(&path_text(path)).map_err(from_failure)
+    pyfs::native::unlink(path).map_err(from_failure)
 }
 
 /// `Path.read_text(encoding="utf-8")`: strict UTF-8, universal newlines.
 pub fn read_text(path: &Path) -> Result<String, Raised> {
-    let bytes = pyfs::read_bytes(&path_text(path)).map_err(from_failure)?;
+    let bytes = pyfs::native::read_bytes(path).map_err(from_failure)?;
     agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(|text| text.into_owned())
         .map_err(|error| {
@@ -174,12 +174,12 @@ pub fn read_text(path: &Path) -> Result<String, Raised> {
 
 /// `Path.read_bytes()`.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, Raised> {
-    pyfs::read_bytes(&path_text(path)).map_err(from_failure)
+    pyfs::native::read_bytes(path).map_err(from_failure)
 }
 
 /// `Path.write_bytes(data)`.
 pub fn write_bytes(path: &Path, data: &[u8]) -> Result<(), Raised> {
-    pyfs::write_bytes(&path_text(path), data).map_err(from_failure)
+    pyfs::native::write_bytes(path, data).map_err(from_failure)
 }
 
 /// `json.loads(path.read_text(encoding="utf-8"))`.
@@ -189,15 +189,21 @@ pub fn load_json(path: &Path) -> Result<Record, Raised> {
 }
 
 /// The fixtures' `_write`: parent folders first, then the text as UTF-8.
-pub fn write_text(path: &Path, text: &WireText) -> Result<(), Raised> {
+pub fn write_json_text(
+    path: &Path,
+    text: &agent_runtime_support::json::wire::Text<'_>,
+) -> Result<(), Raised> {
     if let Some(parent) = path.parent() {
-        pyfs::mkdir_parents_exist_ok(&path_text(parent)).map_err(from_failure)?;
+        pyfs::native::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
     }
-    pyfs::write_text(&path_text(path), text).map_err(from_failure)
+    pyfs::native::write_json_text(path, text).map_err(from_failure)
 }
 
 pub fn write_str(path: &Path, text: &str) -> Result<(), Raised> {
-    write_text(path, &wire_text(text))
+    if let Some(parent) = path.parent() {
+        pyfs::native::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
+    }
+    pyfs::native::write_text(path, text).map_err(from_failure)
 }
 
 /// `Path.chmod(mode)`.
@@ -217,8 +223,8 @@ pub fn copy2(source: &Path, destination: &Path) -> Result<(), Raised> {
             ErrorKind::SameFileError,
             &format!(
                 "PosixPath({}) and PosixPath({}) are the same file",
-                path_text(source).repr(),
-                path_text(destination).repr()
+                crate::cli::path_repr(source),
+                crate::cli::path_repr(destination)
             ),
         )
         .with_qualified_class("shutil.SameFileError".to_string()));
@@ -375,7 +381,7 @@ fn first_usable_temporary_root(candidates: &[PathBuf]) -> Result<PathBuf, Raised
     let shown = Record::Array(
         candidates
             .iter()
-            .map(|path| crate::campaign_record::record_points(path_text(path)))
+            .map(|path| crate::campaign_record::record_path(path))
             .collect(),
     );
     Err(from_failure(Failure::builtin(
@@ -426,11 +432,6 @@ pub struct TextRun {
     pub stderr: String,
 }
 
-fn command_words(words: &[OsString]) -> (Vec<WireText>, Vec<OsString>) {
-    let shown = words.iter().map(|word| os_text(word.as_bytes())).collect();
-    (shown, words.to_vec())
-}
-
 fn decode_stream(bytes: &[u8]) -> Result<String, Raised> {
     captured_text(bytes).map_err(from_failure)
 }
@@ -447,16 +448,9 @@ pub fn run_text_within(
     settings: &ChildSettings,
     seconds: u64,
 ) -> Result<TextRun, Raised> {
-    let (shown, words) = command_words(command);
     let limit_text = seconds.to_string();
-    let captured = run_captured_in(
-        &words,
-        &shown,
-        Duration::from_secs(seconds),
-        &limit_text,
-        settings,
-    )
-    .map_err(from_failure)?;
+    let captured = run_captured_in(command, Duration::from_secs(seconds), &limit_text, settings)
+        .map_err(from_failure)?;
     // `communicate` decodes the output stream first, then the error stream.
     let stdout = decode_stream(&captured.stdout)?;
     let stderr = decode_stream(&captured.stderr)?;
@@ -470,22 +464,21 @@ pub fn run_text_within(
 /// `subprocess.run(command, check=True, timeout=60)`: the child shares this process's input and output. A child that
 /// ran past the limit is killed and reaped; a failing child is a `CalledProcessError`.
 pub fn run_checked_inherited(command: &[OsString]) -> Result<(), Raised> {
-    let (shown, words) = command_words(command);
-    let shown_command = crate::captured_process::command_repr(&shown);
-    let mut child = Command::new(&words[0])
-        .args(&words[1..])
+    let shown_command = crate::captured_process::command_repr(command);
+    let mut child = Command::new(&command[0])
+        .args(&command[1..])
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
-        .map_err(|error| from_failure(spawn_failure(&error, &words[0])))?;
+        .map_err(|error| from_failure(spawn_failure(&error, &command[0])))?;
     let deadline = Instant::now() + Duration::from_secs(GIT_TIMEOUT_SECONDS);
     let mut delay = 0.0005_f64;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
-            Err(error) => return Err(from_failure(spawn_failure(&error, &words[0]))),
+            Err(error) => return Err(from_failure(spawn_failure(&error, &command[0]))),
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -837,7 +830,7 @@ impl IsolatedCheckout {
         for relative in relative_paths {
             let destination = self.root.join(relative);
             if let Some(parent) = destination.parent() {
-                pyfs::mkdir_parents_exist_ok(&path_text(parent)).map_err(from_failure)?;
+                pyfs::native::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
             }
             copy2(&source_root.join(relative), &destination)?;
         }
@@ -894,7 +887,7 @@ impl IsolatedCheckout {
                 ]),
             ),
         ]);
-        write_text(
+        write_json_text(
             &self
                 .root
                 .join("campaigns")
@@ -1257,8 +1250,8 @@ mod tests {
         let expected = format!(
             "[Errno 2] No usable temporary directory found in {}",
             Record::Array(vec![
-                crate::campaign_record::record_points(path_text(&missing)),
-                crate::campaign_record::record_points(path_text(&file))
+                crate::campaign_record::record_path(&missing),
+                crate::campaign_record::record_path(&file)
             ])
             .repr()
         );

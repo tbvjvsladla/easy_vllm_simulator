@@ -10,7 +10,6 @@
 use crate::assemble_sweep_meta::ENV_NAMES;
 use crate::captured_process::{captured_text, run_captured_in, Captured, ChildSettings};
 use crate::conformance::Raised;
-use crate::wire_text::WireText;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -150,17 +149,12 @@ impl DeployedProducer {
     fn start_up(&self, arguments: &[&str]) -> Result<ProducerRun, Raised> {
         let mut command = self.command();
         command.extend(arguments.iter().map(OsString::from));
-        let shown: Vec<WireText> = command
-            .iter()
-            .map(|word| crate::verify_fixture::path_text(Path::new(word)))
-            .collect();
         let settings = ChildSettings {
             env_remove: ENV_NAMES.iter().map(OsString::from).collect(),
             ..ChildSettings::default()
         };
         run_captured_in(
             &command,
-            &shown,
             Duration::from_secs(PRODUCER_SECONDS),
             &PRODUCER_SECONDS.to_string(),
             &settings,
@@ -173,10 +167,6 @@ impl DeployedProducer {
     /// from the inherited environment first, so nothing but `environment` reaches it.
     pub fn run(&self, environment: &[(&str, String)]) -> Result<ProducerRun, Raised> {
         let command = self.command();
-        let shown: Vec<WireText> = command
-            .iter()
-            .map(|word| crate::verify_fixture::path_text(Path::new(word)))
-            .collect();
         let settings = ChildSettings {
             env_remove: ENV_NAMES.iter().map(OsString::from).collect(),
             env_set: environment
@@ -187,7 +177,6 @@ impl DeployedProducer {
         };
         run_captured_in(
             &command,
-            &shown,
             Duration::from_secs(PRODUCER_SECONDS),
             &PRODUCER_SECONDS.to_string(),
             &settings,

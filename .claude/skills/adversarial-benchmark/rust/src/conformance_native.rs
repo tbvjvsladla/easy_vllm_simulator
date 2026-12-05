@@ -46,9 +46,9 @@ struct TextRun {
 
 /// The exception of a failed `subprocess.run`: a timeout carries the command and the limit as its arguments; an
 /// operating-system error carries `(errno, text)`.
-fn process_failure(failure: Failure, shown: &[WireText], limit_text: &str) -> Raised {
+fn process_failure(failure: Failure, words: &[OsString], limit_text: &str) -> Raised {
     if matches!(failure, Failure::Builtin(ErrorKind::TimeoutExpired, _)) {
-        let command = crate::captured_process::command_repr(shown);
+        let command = crate::captured_process::command_repr(words);
         return Raised::with_repr(failure, format!("TimeoutExpired({command}, {limit_text})"));
     }
     let message = failure.message();
@@ -90,10 +90,10 @@ fn run_text(
         ..ChildSettings::default()
     };
     let captured = match limit {
-        Some((duration, text)) => run_captured_in(&words, command, duration, text, &settings)
-            .map_err(|failure| process_failure(failure, command, text)),
-        None => run_captured_unbounded(&words, command, &settings)
-            .map_err(|failure| process_failure(failure, command, "")),
+        Some((duration, text)) => run_captured_in(&words, duration, text, &settings)
+            .map_err(|failure| process_failure(failure, &words, text)),
+        None => run_captured_unbounded(&words, &settings)
+            .map_err(|failure| process_failure(failure, &words, "")),
     }?;
     // `communicate` decodes the output stream first, then the error stream.
     let stdout = decode_file_utf8(&captured.stdout)
@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn process_failures_keep_their_python_arguments() {
-        let shown = [wire_text("bash"), wire_text("x.sh")];
+        let shown = [OsString::from("bash"), OsString::from("x.sh")];
         let timeout = process_failure(
             Failure::builtin(
                 ErrorKind::TimeoutExpired,

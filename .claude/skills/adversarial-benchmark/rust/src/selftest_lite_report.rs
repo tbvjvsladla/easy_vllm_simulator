@@ -43,8 +43,8 @@ use crate::render_report::{
 use crate::selftest_sweep_meta::{engine_log_line, BuildMeta, SweepMeta};
 use crate::verify_fixture::{
     chmod, contains, copy2, dumps, get, is_file, read_text, repo_root_unknown_message,
-    run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_str,
-    write_text, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
+    run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_json_text,
+    write_str, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
 };
 use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
@@ -747,7 +747,7 @@ fn run_sandbox_cases(
     // ── L5 no measurement time ──────────────────────────────────────────────────────────
     let without_time =
         crate::verify_fixture::without_key(load_raw(&sandbox.raw_path())?, "measured_utc")?;
-    write_text(&sandbox.root().join("bad_raw.json"), &dumps(&without_time)?)?;
+    write_json_text(&sandbox.root().join("bad_raw.json"), &dumps(&without_time)?)?;
     let run5 = sandbox.render(&[
         "--lite-only",
         "--lite-raw-json",
@@ -980,8 +980,8 @@ fn full_report_cases(
         ),
         ("truncated", Record::Array(vec![])),
     ]);
-    write_text(&base.join("sweep_index.json"), &dumps(&index)?)?;
-    write_text(
+    write_json_text(&base.join("sweep_index.json"), &dumps(&index)?)?;
+    write_json_text(
         &base.join("verdict.json"),
         &dumps(&dict_of(vec![
             ("verdict", st("PASS")),
@@ -998,7 +998,7 @@ fn full_report_cases(
             None => unlink_if_present(&record_path)?,
             Some(mut document @ Record::Object(_)) => {
                 document.set("sweep_index_generated_utc", st(generated));
-                write_text(&record_path, &dumps(&document)?)?;
+                write_json_text(&record_path, &dumps(&document)?)?;
             }
             Some(_) => unreachable!("the L9 records are objects"),
         }

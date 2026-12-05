@@ -18,7 +18,6 @@
 //! publication (`--out-dir`, `--no-publish`) · J7 publication reached without suppression · J12 an unfinished sweep is
 //! not judged · J8 `--dry-run` · J10 the roofline combination contract · J11/J11b declaration off against measurement.
 
-use crate::wire_text::wire_text;
 use crate::bench_verify_support::{
     and_then_value, chain, dict_of, eq, float, get_eq, get_eq_text, get_or_empty,
     greater_than_zero, int, is_none, st, starts_with, tuple_text, BracketChecks, DetailStyle,
@@ -29,8 +28,9 @@ use crate::dataset_prep::Console;
 use crate::verify_fixture::{
     contains, exists, get, head, is_file, load_json, or_default, read_bytes, read_text,
     repo_root_unknown_message, run_checked_inherited, run_text_within, tail, words, write_bytes,
-    write_str, write_text, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
+    write_json_text, write_str, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
 };
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -110,7 +110,7 @@ impl Sandbox {
             "topology: single\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\n",
         )?;
         let model = root.join("models/fx-dense");
-        write_text(
+        write_json_text(
             &model.join("config.json"),
             &crate::verify_fixture::dumps(&dict_of(vec![
                 ("hidden_size", int(64)),
@@ -184,7 +184,7 @@ impl Sandbox {
                 Record::Array(vec![dict_of(vec![("level", int(1)), ("status", st("ok"))])]),
             ),
         ]);
-        write_text(
+        write_json_text(
             &directory.join("sweep_index.json"),
             &crate::verify_fixture::dumps(&index)?,
         )?;
@@ -197,7 +197,7 @@ impl Sandbox {
             ("failed", int(0)),
             ("measurement_ok", Record::Bool(true)),
         ]);
-        write_text(
+        write_json_text(
             &directory.join("level_01/measured.json"),
             &crate::verify_fixture::dumps(&measured)?,
         )?;
@@ -587,10 +587,19 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
         "J4d★ 제자리 무효 명시 → exit 2 · 기존 roofline/verdict 바이트 불변 · 임시 파일 잔재 없음",
         cond,
         || {
-            let sizes = pair.iter().enumerate().map(|(index, name)| {
-                let after_size = after[index].as_ref().map_or(0, Vec::len);
-                format!("{}: ({}, {after_size})", st(name).repr(), before[index].len())
-            }).collect::<Vec<_>>().join(", ");
+            let sizes = pair
+                .iter()
+                .enumerate()
+                .map(|(index, name)| {
+                    let after_size = after[index].as_ref().map_or(0, Vec::len);
+                    format!(
+                        "{}: ({}, {after_size})",
+                        st(name).repr(),
+                        before[index].len()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
                 "({}, {{{sizes}}}, {})",
                 run.status,
@@ -731,7 +740,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
 
     // ── J12 an unfinished last sweep is not judged ───────────────────────────────────────
     let directory = sandbox.make_sweep("j12", on_k3, Some(2.0), 105.0)?;
-    write_text(
+    write_json_text(
         &directory.join("sweep_incomplete.json"),
         &crate::verify_fixture::dumps(&dict_of(vec![
             ("started_utc", st("2026-01-02T00:00:00Z")),

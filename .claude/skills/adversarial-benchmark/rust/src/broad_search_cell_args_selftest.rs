@@ -31,8 +31,8 @@ use crate::dataset_prep::Console;
 use crate::verify_fixture::{
     chmod, detail_json, dumps_pretty, exists, get, head, load_json, object,
     repo_root_unknown_message, status_and_stderr_tail, tail, text, unlink_if_present, which, words,
-    write_str, write_text, BroadSearchDriver, Checks, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
-    CAMPAIGN, CELL, CONFIG, NOW_UTC,
+    write_json_text, write_str, BroadSearchDriver, Checks, IsolatedCheckout, TextRun,
+    BENCHMARK_SCRIPTS, CAMPAIGN, CELL, CONFIG, NOW_UTC,
 };
 use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
@@ -135,7 +135,7 @@ fn build_checkout(checkout: &IsolatedCheckout, repo_root: &Path) -> Result<(), R
     write_load_stubs(checkout)?;
     checkout.git_init()?;
     checkout.write_campaign()?;
-    write_text(
+    write_json_text(
         &checkout
             .root()
             .join("campaigns")
@@ -373,7 +373,7 @@ fn run_cases(
     markers.clear()?;
     let sweep = init_sweep(driver, "n5", "weak")?;
     let without_authority = crate::verify_fixture::without_key(sweep.load()?, "rubric_authority")?;
-    write_text(&sweep.state, &dumps_pretty(&without_authority)?)?;
+    write_json_text(&sweep.state, &dumps_pretty(&without_authority)?)?;
     let run = run_cell(
         driver,
         &sweep,
