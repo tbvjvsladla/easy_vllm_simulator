@@ -212,7 +212,7 @@ fn evaluate_arguments(
                     text.push_text(&message);
                     text.push_str("\n");
                     streams.error(&text);
-                    Failure::ExitReason(other.display())
+                    Failure::ExitReason(other.display().to_string())
                 }
             };
             Err(failure)

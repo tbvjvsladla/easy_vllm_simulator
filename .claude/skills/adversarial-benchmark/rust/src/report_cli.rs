@@ -49,7 +49,7 @@ fn status_of(run: &mut Run, failure: &Failure) -> i32 {
     match failure {
         Failure::Exit(status) => return *status,
         Failure::ExitReason(reason) => {
-            run.diagnostics.write(reason);
+            run.diagnostics.write(&crate::wire_text::wire_text(&reason));
             run.diagnostics.write_str("\n");
             return 1;
         }
@@ -63,7 +63,8 @@ fn status_of(run: &mut Run, failure: &Failure) -> i32 {
     ) {
         run.diagnostics.write_str("doc_naming.");
     }
-    run.diagnostics.write(&failure.line());
+    run.diagnostics
+        .write(&crate::wire_text::wire_text(&failure.line()));
     run.diagnostics.write_str("\n");
     1
 }

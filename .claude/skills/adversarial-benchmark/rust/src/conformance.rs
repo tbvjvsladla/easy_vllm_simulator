@@ -178,12 +178,16 @@ impl Raised {
     }
 
     pub fn exit_reason(message: &str) -> Raised {
-        Raised::from_failure(Failure::ExitReason(wire_text(message)))
+        Raised::from_failure(Failure::ExitReason(message.to_owned()))
     }
 
     /// An exception built from one message argument: `Class('message')`.
     pub fn from_failure(failure: Failure) -> Raised {
-        let repr = format!("{}({})", failure.class(), failure.message().repr());
+        let repr = format!(
+            "{}({})",
+            failure.class(),
+            agent_runtime_support::repr_text::exact::repr_str(&failure.message())
+        );
         Raised {
             failure,
             repr,
@@ -293,7 +297,7 @@ impl Raised {
             .cloned()
             .unwrap_or_else(|| match &self.failure {
                 Failure::Exit(status) => SystemExitOutcome::Status(*status as u8),
-                _ => SystemExitOutcome::Message(self.failure.message()),
+                _ => SystemExitOutcome::Message(self.failure.message().into()),
             })
     }
 
@@ -660,8 +664,6 @@ mod tests {
                 .unwrap_err()
                 .failure()
                 .message()
-                .into_utf8()
-                .unwrap()
         };
         assert_eq!(
             message("[]"),
@@ -679,8 +681,7 @@ mod tests {
                 .unwrap_err()
                 .failure()
                 .message()
-                .as_str()
-                .unwrap(),
+                .as_str(),
             "'list' object has no attribute 'get'"
         );
     }
@@ -718,7 +719,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(console.stdout.as_str().unwrap(), "PASS a\n");
         assert_eq!(
-            error.failure().message().as_str().unwrap(),
+            error.failure().message().as_str(),
             "not enough values to unpack (expected 3, got 2)"
         );
     }
@@ -734,7 +735,7 @@ mod tests {
         assert_eq!(console.stdout.as_str().unwrap(), "PASS a\n");
         assert_eq!(error.failure().class(), "TypeError");
         assert_eq!(
-            error.failure().message().as_str().unwrap(),
+            error.failure().message().as_str(),
             "can only concatenate str (not \"dict\") to str"
         );
     }

@@ -21,12 +21,7 @@ fn load(row_json: &str) -> Result<String, (String, String)> {
     let mut streams = Recorder::default();
     evaluate_operation("load_pin", arguments.members(), &mut streams)
         .map(|value| key(&value))
-        .map_err(|failure| {
-            (
-                failure.class().to_string(),
-                failure.message().into_utf8().unwrap_or_default(),
-            )
-        })
+        .map_err(|failure| (failure.class().to_string(), failure.message()))
 }
 
 fn raised(class: &str, message: &str) -> Result<String, (String, String)> {

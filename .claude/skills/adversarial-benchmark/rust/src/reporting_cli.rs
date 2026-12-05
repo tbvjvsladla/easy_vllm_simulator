@@ -308,7 +308,7 @@ fn render_lite_report(
                 || matches!(failure, Failure::Exit(_) | Failure::ExitReason(_)) =>
         {
             let mut message = py("[render_report] ERROR 경량 리포트를 세울 수 없다: ");
-            message.push_text(&failure.message());
+            message.push_text(&crate::wire_text::wire_text(&failure.message()));
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(2);
@@ -349,7 +349,7 @@ fn publish_lite_report<V: ReportValue>(
         {
             let mut message =
                 py("[render_report] ERROR 명명 충돌 — 덮어쓰지도 새 접미를 발명하지도 않는다: ");
-            message.push_text(&failure.message());
+            message.push_text(&crate::wire_text::wire_text(&failure.message()));
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(2);
@@ -460,7 +460,7 @@ fn sweep_input_failure(run: &mut Run, failure: Failure) -> Res<i32> {
         return Err(failure);
     }
     let mut message = py("[render_sweep_map] ERROR ");
-    message.push_text(&failure.message());
+    message.push_text(&crate::wire_text::wire_text(&failure.message()));
     message.push_str("\n");
     run.diagnostics.write(&message);
     Ok(2)
@@ -491,7 +491,7 @@ fn write_sweep_map(
         Ok(()) => {}
         Err(failure @ Failure::Render(_)) => {
             let mut message = py("[render_sweep_map] ERROR ");
-            message.push_text(&failure.message());
+            message.push_text(&crate::wire_text::wire_text(&failure.message()));
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(3);
@@ -593,10 +593,7 @@ pub fn run_publish_benchmark_record(args: &[Text<'_>], io: &mut Streams<'_>) -> 
     });
     match outcome {
         Err(failure @ Failure::Builtin(ErrorKind::ArgumentError, _)) => {
-            let (text, status) = parser_error(
-                &PUBLISH_BENCHMARK_RECORD,
-                &failure.message().to_utf8().unwrap_or_default(),
-            );
+            let (text, status) = parser_error(&PUBLISH_BENCHMARK_RECORD, &failure.message());
             crate::cli::write_stderr(io, &text);
             io.finish(status)
         }
@@ -717,7 +714,7 @@ fn publish_lite_only(run: &mut Run, lite_raw: &WireText, options: &PublishOption
         Ok(meta) => meta,
         Err(failure @ Failure::LiteIdentity(_)) => {
             let mut message = py("[publish_record] ERROR lite 인증서 강한 키를 세우지 못했다: ");
-            message.push_text(&failure.message());
+            message.push_text(&crate::wire_text::wire_text(&failure.message()));
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(2);

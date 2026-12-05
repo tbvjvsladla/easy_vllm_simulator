@@ -95,8 +95,7 @@ fn utc_now() -> String {
 }
 
 fn dumps(value: &Record) -> Result<String, String> {
-    crate::repeat_api_cli::ascii_record(value)
-        .map_err(|failure| failure.line().to_utf8().unwrap_or_default())
+    crate::repeat_api_cli::ascii_record(value).map_err(|failure| failure.line())
 }
 
 fn write_file(path: &Path, text: &str) -> Result<(), String> {

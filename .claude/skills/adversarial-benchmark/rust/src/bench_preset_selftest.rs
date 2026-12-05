@@ -290,10 +290,10 @@ fn to_path(text: &WireText) -> PathBuf {
 /// `PresetError` that escapes it is shown with that module name; every other class is shown as it is.
 fn uncaught_line(failure: &Failure) -> WireText {
     if !matches!(failure, Failure::Preset(_)) {
-        return failure.line();
+        return failure.line().into();
     }
     let mut line = wire_text("bench_preset.");
-    line.push_text(&failure.line());
+    line.push_text(&crate::wire_text::wire_text(&failure.line()));
     line
 }
 

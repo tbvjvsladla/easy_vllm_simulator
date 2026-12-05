@@ -177,8 +177,7 @@ fn dispatch(
 /// harness are written in.
 pub fn compact_json(value: &Record, out: &mut String) -> Result<(), String> {
     out.push_str(
-        &crate::json_stream::render_compact_ascii(value)
-            .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?,
+        &crate::json_stream::render_compact_ascii(value).map_err(|failure| failure.line())?,
     );
     Ok(())
 }

@@ -9,12 +9,12 @@
 //! c (user target) and expected (roofline × MBU) are admitted only through [`rubric_candidate`], the single
 //! predicate that keeps a zero, negative, non-finite or non-numeric value from becoming a vacuous floor.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as VerdictDocument};
-use agent_runtime_support::decimal::{
-    NumberError, float_from_code_points, float_from_text, round_to_places,
-};
 use crate::campaign_record::RecordNumber;
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as VerdictDocument};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::{
+    float_from_code_points, float_from_text, round_to_places, NumberError,
+};
 
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::format_fixed_decimal;
@@ -146,7 +146,10 @@ impl Candidate<Record> {
             Candidate::Invalid(raw) => raw.clone(),
             Candidate::Valid(number) => Record::Float(*number),
         };
-        Record::Array(vec![<Record as VerdictValue>::text(self.state_text()), value])
+        Record::Array(vec![
+            <Record as VerdictValue>::text(self.state_text()),
+            value,
+        ])
     }
 }
 
@@ -344,7 +347,7 @@ fn validate_values<V: VerdictValue>(
             ]));
         } else if parsed.len() < 2 {
             errors.push(WireText::from(
-                "--node-vram-gib 은 2개 이상 노드값 필요(멀티노드 전용)"
+                "--node-vram-gib 은 2개 이상 노드값 필요(멀티노드 전용)",
             ));
         } else {
             node_values = Some(parsed);
@@ -667,18 +670,13 @@ impl VerdictValue for Record {
         JsonField::Open(self)
     }
 
-
     fn to_float(&self) -> Result<f64, NumberError> {
         self.as_field().coerce_float()
     }
 
     fn required(&self, key: &str) -> Result<&Self, NumberError> {
-        crate::report_support::ReportValue::required(self, key).map_err(|error| {
-            NumberError::new(
-                error.class(),
-                error.message().to_utf8().expect("lookup diagnostic"),
-            )
-        })
+        crate::report_support::ReportValue::required(self, key)
+            .map_err(|error| NumberError::new(error.class(), error.message()))
     }
 }
 
@@ -697,9 +695,7 @@ fn field_or_none<'a, V: VerdictValue + 'static>(
             format!("'{}' object has no attribute 'get'", value.type_name()),
         ));
     }
-    Ok(value
-        .field(key)
-        .unwrap_or_else(|| V::null_ref()))
+    Ok(value.field(key).unwrap_or_else(|| V::null_ref()))
 }
 
 fn required<'a, V: VerdictValue>(document: &'a V, key: &str) -> Result<&'a V, NumberError> {
@@ -755,7 +751,12 @@ fn compare_values<V: VerdictValue>(op: Compare, left: &V, right: &V) -> Result<b
     } else {
         return Err(NumberError::new(
             "TypeError",
-            format!("'{}' not supported between instances of '{}' and '{}'", op.symbol(), left.type_name(), right.type_name()),
+            format!(
+                "'{}' not supported between instances of '{}' and '{}'",
+                op.symbol(),
+                left.type_name(),
+                right.type_name()
+            ),
         ));
     };
     Ok(order.is_some_and(|order| match op {
@@ -781,7 +782,11 @@ fn multiply_values<V: VerdictValue>(left: &V, right: &V) -> Result<V, VerdictErr
             if (matches!(left, "str" | "list") && right == "float")
                 || (matches!(right, "str" | "list") && left == "float")
             {
-                return Err(NumberError::new("TypeError", "can't multiply sequence by non-int of type 'float'").into());
+                return Err(NumberError::new(
+                    "TypeError",
+                    "can't multiply sequence by non-int of type 'float'",
+                )
+                .into());
             }
             return Err(arithmetic_error("*", left, right).into());
         }
@@ -999,7 +1004,7 @@ fn spec_axis<V: VerdictValue>(
         axis.set_field(
             WireText::from("basis"),
             V::text(WireText::from(
-                "spec 선언 지문 부재(unknown) — 종전 규율(measured.spec_on) 보존"
+                "spec 선언 지문 부재(unknown) — 종전 규율(measured.spec_on) 보존",
             )),
         );
     }
@@ -1486,7 +1491,7 @@ fn evaluate_verdict<V: VerdictValue>(
                 &WireText::from("spec on 인데도 expected("),
                 &display(&expected),
                 &WireText::from(
-                    ") 한참 아래 → 커널/이미지/백엔드 구조 의심(escalation 후보 — 외부 확증 필요)."
+                    ") 한참 아래 → 커널/이미지/백엔드 구조 의심(escalation 후보 — 외부 확증 필요).",
                 ),
             ])));
         } else {

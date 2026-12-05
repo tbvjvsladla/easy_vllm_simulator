@@ -310,11 +310,14 @@ fn scenarios(t: &mut Transcript) -> Run {
             },
         ) {
             Err(failure) if failure.is_value_error() => {
-                let message = failure.message().to_utf8().unwrap_or_default();
+                let message = failure.message();
                 t.check(
                     &name,
                     message.contains(fragment),
-                    &format!("(실제 {})", failure.message().repr()),
+                    &format!(
+                        "(실제 {})",
+                        agent_runtime_support::repr_text::exact::repr_str(&failure.message())
+                    ),
                 );
             }
             Err(other) => return Err(other),
@@ -472,11 +475,14 @@ fn scenarios(t: &mut Transcript) -> Run {
     let name = "G25 ★음성대조 lite raw 포인터 문서는 거부한다(조용한 None 승계 ✗)";
     match inherit_accept_len(&pointer, &Record::string("lite_raw_x.json")) {
         Err(failure) if failure.is_value_error() => {
-            let message = failure.message().to_utf8().unwrap_or_default();
+            let message = failure.message();
             t.check(
                 name,
                 message.contains("bench_warm_json") && message.contains("vllm bench serve"),
-                &format!("(실제 {})", failure.message().repr()),
+                &format!(
+                    "(실제 {})",
+                    agent_runtime_support::repr_text::exact::repr_str(&failure.message())
+                ),
             );
         }
         Err(other) => return Err(other),
@@ -629,7 +635,7 @@ fn carried(outcome: Result<Record, Termination>) -> Result<Record, Failure> {
     match outcome {
         Ok(value) => Ok(value),
         Err(Termination::Uncaught(failure)) => Err(failure),
-        Err(Termination::Handled(line)) => Err(Failure::ExitReason(line)),
+        Err(Termination::Handled(line)) => Err(Failure::ExitReason(line.to_string())),
     }
 }
 
@@ -692,11 +698,7 @@ pub fn run_self_test() -> SelfTestReport {
             1
         }
         Err(failure) => {
-            stderr = format!(
-                "{}{}\n",
-                crate::cli::TRACEBACK_HEADER,
-                failure.line().to_utf8().unwrap_or_default()
-            );
+            stderr = format!("{}{}\n", crate::cli::TRACEBACK_HEADER, failure.line());
             1
         }
     };

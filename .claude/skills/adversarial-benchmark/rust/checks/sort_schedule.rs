@@ -12,11 +12,10 @@
 
 use agent_runtime_support::json::wire::{self, Format, Record};
 use agent_runtime_support::sort_schedule::sort_indices;
-use sweep_stop::repeat_axis::level_key_less;
 use std::cell::RefCell;
 use std::io::Write;
 use std::process::{Command, Stdio};
-
+use sweep_stop::repeat_axis::level_key_less;
 
 fn data(name: &str) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -96,11 +95,7 @@ fn comparison_schedule_equals_the_interpreters() {
             (Some(order), None, Ok(own)) => assert_eq!(own, indices(order), "{id}: order"),
             (None, Some(exception), Err(failure)) => {
                 assert_eq!(failure.class(), text(exception.get("type")), "{id}");
-                assert_eq!(
-                    failure.message().into_utf8().unwrap(),
-                    text(exception.get("message")),
-                    "{id}"
-                );
+                assert_eq!(failure.message(), text(exception.get("message")), "{id}");
                 with_error += 1;
             }
             (_, _, own) => panic!("{id}: outcome kinds differ: {:?}", own.map(|o| o.len())),
@@ -119,10 +114,7 @@ fn comparison_schedule_equals_the_interpreters() {
 #[test]
 fn nan_levels_beyond_the_old_limit_summarize_as_the_original_does() {
     let raw = data("sort_boundary_api.jsonl");
-    let records: Vec<Record> = raw
-        .lines()
-        .map(loads)
-        .collect();
+    let records: Vec<Record> = raw.lines().map(loads).collect();
     assert_eq!(records.len(), 8);
     let mut input = String::new();
     for record in &records {

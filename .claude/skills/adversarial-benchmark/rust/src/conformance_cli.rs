@@ -37,7 +37,7 @@ pub fn run_with(_args: &[Text<'_>], context: Option<&Context>, io: &mut Streams<
         Err(raised) if raised.is_system_exit() => {
             let mut text = raised.failure().message().clone();
             text.push_str("\n");
-            write_stderr(console.io, &text);
+            write_stderr(console.io, &crate::wire_text::wire_text(&text));
             1
         }
         Err(raised) => {
@@ -64,7 +64,7 @@ pub(crate) fn traceback_line(raised: &Raised) -> WireText {
     let mut text = wire_text(class);
     if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_text(&failure.message());
+        text.push_text(&crate::wire_text::wire_text(&failure.message()));
     }
     text
 }

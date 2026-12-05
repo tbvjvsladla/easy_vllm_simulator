@@ -178,7 +178,10 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
                         "failure.type must be an OSError class (URLError, TimeoutError, ...)",
                     )
                 })?;
-            Ok(FixtureTransport::new(Err(Failure::Builtin(class, message))))
+            Ok(FixtureTransport::new(Err(Failure::Builtin(
+                class,
+                message.to_string(),
+            ))))
         }
         _ => Err(fixture_error(
             "needs exactly one of response_hex (string) and failure (object)",

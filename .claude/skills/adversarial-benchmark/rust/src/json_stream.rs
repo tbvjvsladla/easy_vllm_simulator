@@ -389,10 +389,7 @@ mod tests {
         // the outermost container is frame 998, so only two levels below it exist (999, 1000)
         let failure = dump_indented(&value, 2, 998, &mut sink).unwrap_err();
         assert_eq!(failure.class(), "RecursionError");
-        assert_eq!(
-            failure.message().to_utf8().unwrap(),
-            "maximum recursion depth exceeded"
-        );
+        assert_eq!(failure.message(), "maximum recursion depth exceeded");
         assert_eq!(
             sink.0.last().unwrap(),
             ": ",
@@ -418,11 +415,7 @@ mod tests {
         let in_dict = loads(r#"{"k": "before\ud800after"}"#).unwrap();
         let failure = dump_indented(&in_dict, 2, 5, &mut Strict(0)).unwrap_err();
         assert!(
-            failure
-                .message()
-                .to_utf8()
-                .unwrap()
-                .contains("in position 7:"),
+            failure.message().contains("in position 7:"),
             "{:?}",
             failure.message()
         );
@@ -430,11 +423,7 @@ mod tests {
         let in_list = loads(r#"{"k": ["a\ud800"]}"#).unwrap();
         let failure = dump_indented(&in_list, 2, 5, &mut Strict(0)).unwrap_err();
         assert!(
-            failure
-                .message()
-                .to_utf8()
-                .unwrap()
-                .contains("in position 8:"),
+            failure.message().contains("in position 8:"),
             "{:?}",
             failure.message()
         );

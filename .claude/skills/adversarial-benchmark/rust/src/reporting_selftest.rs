@@ -74,7 +74,8 @@ fn text_of(value: &WireText) -> String {
 fn rank_error_has(result: Res<()>, needle: &str) -> bool {
     match result {
         Err(failure) => {
-            matches!(failure, Failure::Render(_)) && text_of(&failure.message()).contains(needle)
+            matches!(failure, Failure::Render(_))
+                && text_of(&crate::wire_text::wire_text(&failure.message())).contains(needle)
         }
         Ok(()) => false,
     }

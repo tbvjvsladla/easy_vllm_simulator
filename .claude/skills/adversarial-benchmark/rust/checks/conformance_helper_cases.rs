@@ -23,7 +23,10 @@ fn outcome_record(result: Result<Record, Raised>, stdout: Option<&Recorder>) -> 
         Err(raised) => {
             record.set("kind", record_text("exception"));
             record.set("type", record_text(raised.failure().class()));
-            record.set("message", record_points(raised.failure().message().clone()));
+            record.set(
+                "message",
+                record_points(raised.failure().message().clone().into()),
+            );
         }
     }
     if let Some(recorder) = stdout {
@@ -166,7 +169,7 @@ fn optional_strict_reads_return_empty_for_os_errors_and_raise_for_bad_utf8() {
     let error = read_optional_strict(&path("bad.txt")).unwrap_err();
     assert_eq!(error.failure().class(), "UnicodeDecodeError");
     assert_eq!(
-        error.failure().message().to_utf8().unwrap(),
+        error.failure().message(),
         "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"
     );
     assert_eq!(
@@ -209,8 +212,6 @@ fn a_transport_that_cannot_start_is_reported_with_its_python_arguments() {
     assert!(error
         .failure()
         .message()
-        .to_utf8()
-        .unwrap()
         .starts_with("native reporting call failed: "));
 }
 
@@ -238,7 +239,7 @@ fn native_value_delivers_a_large_request_to_a_child_that_closed_its_outputs() {
     );
     assert_eq!(error.failure().class(), "JSONDecodeError");
     assert_eq!(
-        error.failure().message().to_utf8().unwrap(),
+        error.failure().message(),
         "Expecting value: line 1 column 1 (char 0)"
     );
     let mut row = Record::Object(Vec::new());
@@ -299,8 +300,6 @@ fn strict_read_errors_report_whole_file_positions_for_large_files() {
             .unwrap_err()
             .failure()
             .message()
-            .to_utf8()
-            .unwrap()
     };
     assert_eq!(
         message("large.txt"),

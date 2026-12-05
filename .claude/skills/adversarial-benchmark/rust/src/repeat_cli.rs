@@ -287,7 +287,7 @@ fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         },
         Err(failure @ Failure::RepeatAxis(_)) => {
             let mut text = wire_text("[repeat_axis] ERROR ");
-            text.push_text(&failure.message());
+            text.push_text(&crate::wire_text::wire_text(&failure.message()));
             text.push_str("\n");
             write_stderr(io, &text);
             2
@@ -310,9 +310,9 @@ fn traceback_line(failure: &Failure) -> WireText {
         failure.class(),
         "SyntaxError" | "IndentationError" | "TabError"
     ) {
-        return failure.line();
+        return failure.line().into();
     }
-    let message = failure.message().to_utf8().unwrap_or_default();
+    let message = failure.message();
     let shown = message
         .strip_suffix(')')
         .and_then(|rest| rest.rsplit_once(" ("))

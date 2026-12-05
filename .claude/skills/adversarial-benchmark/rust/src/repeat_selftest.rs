@@ -142,7 +142,7 @@ fn into_exit(result: Result<(), Failure>, mut recorder: Recorder) -> SelfTestRep
         Err(failure) => {
             // An exception the original does not catch: what was printed stays, then the traceback.
             let mut stderr = String::from(TRACEBACK_HEADER);
-            stderr.push_str(&failure.line().to_utf8().unwrap_or_default());
+            stderr.push_str(&failure.line());
             stderr.push('\n');
             SelfTestReport {
                 stdout: std::mem::take(&mut recorder.stdout),

@@ -243,9 +243,7 @@ impl Owners {
                     "the native node-identity helper `{HELPER_NAME}` could not be started: "
                 ));
                 why.push_text(&error);
-                return Err(Failure::ClassifyCellConfiguration(
-                    crate::wire_text::wire_text(&why.to_utf8().unwrap_or_default()),
-                ));
+                return Err(Failure::ClassifyCellConfiguration(why.to_string()));
             }
             Ran::SpawnFailed(error) => {
                 let mut why = wire_text("node_identity.sh 실행 실패: ");

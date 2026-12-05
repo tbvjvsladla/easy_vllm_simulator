@@ -517,7 +517,7 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<Spe
     if !report_object(src) {
         return Err(Failure::Builtin(
             ErrorKind::ValueError,
-            with_path("--accept-len-src 는 JSON 객체여야 한다: ", ""),
+            with_path("--accept-len-src 는 JSON 객체여야 한다: ", "").to_string(),
         ));
     }
     let value = src
@@ -536,7 +536,7 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<Spe
             with_path(
                 "--accept-len-src 가 `vllm bench serve` 결과가 아니다(수용길이 키도 completed 도 없다): ",
                 &hint,
-            ),
+            ).to_string(),
         ));
     }
     let accept_len = match (value, real_number(value)?) {

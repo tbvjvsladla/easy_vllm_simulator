@@ -36,7 +36,7 @@ pub const CAMPAIGN_LAUNCHER_REL: &str = ".claude/skills/terraforming_node/script
 pub const ROUTE_OBSERVER_ENV: &str = "REPEAT_AXIS_ROUTE_OBSERVER";
 
 fn adapter_error(message: String) -> Failure {
-    Failure::CampaignOwnerAdapter(crate::wire_text::wire_text(&message))
+    Failure::CampaignOwnerAdapter(message)
 }
 
 /// Environment variable naming the repository root the owner and the schema are read under.
@@ -121,7 +121,7 @@ pub trait CampaignOwner {
 
 /// The exception a read-side function raised, as the adapter relays it: the class name and `str(exception)`.
 fn failure_of(crash: &Crash) -> Failure {
-    Failure::from_external(crash.class, wire_text(&crash.message))
+    Failure::from_external(crash.class, crash.message.clone())
 }
 
 /// Classify the supplied campaign id before asking the read-side owner.

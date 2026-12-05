@@ -609,12 +609,8 @@ mod tests {
             tag("  "),
         ] {
             assert_eq!(
-                version_from_tag(&bad)
-                    .unwrap_err()
-                    .message()
-                    .to_utf8()
-                    .as_deref(),
-                Some("릴리즈 응답에 tag_name 이 없다")
+                version_from_tag(&bad).unwrap_err().message(),
+                "릴리즈 응답에 tag_name 이 없다"
             );
         }
     }
@@ -639,7 +635,7 @@ mod tests {
         let non_ascii = latest_request(&Record::string("a/é")).unwrap_err();
         assert_eq!(non_ascii.class(), "UnicodeEncodeError");
         assert_eq!(
-            non_ascii.message().to_utf8().unwrap(),
+            non_ascii.message(),
             "'ascii' codec can't encode character '\\xe9' in position 13: ordinal not in range(128)"
         );
         // the fragment is split off at the last `#` and never sent

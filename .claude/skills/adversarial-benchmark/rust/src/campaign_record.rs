@@ -385,10 +385,7 @@ pub(crate) fn record_encode_failure(error: EncodeError) -> Failure {
 }
 
 pub(crate) fn encode_error_text(error: EncodeError) -> String {
-    record_encode_failure(error)
-        .line()
-        .to_utf8()
-        .expect("JSON encoder error text")
+    record_encode_failure(error).line()
 }
 
 /// Serde checks the JSON grammar. Check the number tokens first because its

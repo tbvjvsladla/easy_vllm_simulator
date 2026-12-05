@@ -593,10 +593,7 @@ impl Program<'_, '_> {
             }
             // `except Exception`: what is not an `Exception` by its own hierarchy ends the run.
             Err(raised) if !raised.is_exception() => Err(raised),
-            Err(raised) => Ok((
-                false,
-                raised.failure().message().to_utf8().unwrap_or_default(),
-            )),
+            Err(raised) => Ok((false, raised.failure().message())),
         }
     }
 

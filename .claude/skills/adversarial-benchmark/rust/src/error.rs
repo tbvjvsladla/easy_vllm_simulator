@@ -1,8 +1,6 @@
 //! Typed benchmark failures and their external diagnostic spelling.
 
-use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::decimal::NumberError;
-use agent_runtime_support::json::wire::Text;
 use std::fmt;
 
 macro_rules! error_kinds {
@@ -115,32 +113,32 @@ error_kinds! {
 /// Benchmark failures shared by readers and CLI adapters.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
-    Preset(WireText),
-    RepeatAxis(WireText),
-    Classify(WireText),
-    Render(WireText),
-    LiteIdentity(WireText),
-    NamingCollisionExhausted(WireText),
-    NamingSourceUnreadable(WireText),
-    Pin(WireText),
-    BenchPresetConfiguration(WireText),
-    ClassifyCellConfiguration(WireText),
-    RepeatAxisConfiguration(WireText),
-    ResolveTopologyConfiguration(WireText),
-    CampaignRouteObserver(WireText),
-    CampaignOwnerAdapter(WireText),
+    Preset(String),
+    RepeatAxis(String),
+    Classify(String),
+    Render(String),
+    LiteIdentity(String),
+    NamingCollisionExhausted(String),
+    NamingSourceUnreadable(String),
+    Pin(String),
+    BenchPresetConfiguration(String),
+    ClassifyCellConfiguration(String),
+    RepeatAxisConfiguration(String),
+    ResolveTopologyConfiguration(String),
+    CampaignRouteObserver(String),
+    CampaignOwnerAdapter(String),
     Exit(i32),
-    ExitReason(WireText),
-    Builtin(ErrorKind, WireText),
+    ExitReason(String),
+    Builtin(ErrorKind, String),
 }
 
 impl Failure {
     pub(crate) fn builtin(kind: ErrorKind, message: &str) -> Self {
-        Self::Builtin(kind, wire_text(message))
+        Self::Builtin(kind, message.to_owned())
     }
 
     /// Translate a class supplied by an owner or a shared decoder at its boundary.
-    pub(crate) fn from_external(class: &str, message: WireText) -> Self {
+    pub(crate) fn from_external(class: &str, message: String) -> Self {
         match class {
             "PresetError" => Self::Preset(message),
             "RepeatAxisError" => Self::RepeatAxis(message),
@@ -159,10 +157,7 @@ impl Failure {
             "SystemExit" => Self::ExitReason(message),
             _ => match ErrorKind::from_external_class(class) {
                 Some(kind) => Self::Builtin(kind, message),
-                None => Self::Builtin(
-                    ErrorKind::RuntimeError,
-                    format!("{class}: {message}").into(),
-                ),
+                None => Self::Builtin(ErrorKind::RuntimeError, format!("{class}: {message}")),
             },
         }
     }
@@ -188,7 +183,7 @@ impl Failure {
         }
     }
 
-    pub fn message(&self) -> WireText {
+    pub fn message(&self) -> String {
         match self {
             Self::Preset(message)
             | Self::RepeatAxis(message)
@@ -206,12 +201,8 @@ impl Failure {
             | Self::CampaignOwnerAdapter(message)
             | Self::ExitReason(message)
             | Self::Builtin(_, message) => message.clone(),
-            Self::Exit(status) => wire_text(&status.to_string()),
+            Self::Exit(status) => status.to_string(),
         }
-    }
-
-    pub fn text(&self) -> Text<'_> {
-        self.message()
     }
 
     pub(crate) fn kind(&self) -> Option<ErrorKind> {
@@ -225,7 +216,7 @@ impl Failure {
         matches!(self, Self::Builtin(ErrorKind::ValueError, _))
     }
 
-    pub(crate) fn with_diagnostic(mut self, diagnostic: WireText) -> Self {
+    pub(crate) fn with_diagnostic(mut self, diagnostic: String) -> Self {
         match &mut self {
             Self::Preset(message)
             | Self::RepeatAxis(message)
@@ -248,12 +239,12 @@ impl Failure {
         self
     }
 
-    pub fn line(&self) -> WireText {
-        let mut line = wire_text(self.class());
+    pub fn line(&self) -> String {
+        let mut line = self.class().to_owned();
         let message = self.message();
         if !message.is_empty() {
             line.push_str(": ");
-            line.push_text(&message);
+            line.push_str(&message);
         }
         line
     }
@@ -261,13 +252,13 @@ impl Failure {
 
 impl From<NumberError> for Failure {
     fn from(error: NumberError) -> Self {
-        Self::from_external(error.class, error.message.into())
+        Self::from_external(error.class, error.message)
     }
 }
 
 impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.line().fmt(f)
+        f.write_str(&self.line())
     }
 }
 

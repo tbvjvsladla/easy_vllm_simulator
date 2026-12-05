@@ -183,13 +183,10 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         pyfs::write_text(&path, &wire_text(&document))?;
         match load_pin(&record_points(path.clone()), &text("t"), &Record::Null) {
             Err(failure) if is_pin_error(&failure) => {
-                let shown = failure.message().to_utf8().unwrap_or_default();
+                let shown = failure.message();
                 report.check(
                     &name,
-                    failure
-                        .message()
-                        .to_utf8()
-                        .is_some_and(|m| m.contains(fragment)),
+                    failure.message().contains(fragment),
                     &format!("(실제 {})", wire_text(&shown).repr()),
                 )?;
             }
@@ -216,7 +213,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         Err(failure) if is_pin_error(&failure) => report.check(
             "P8 배포 기록이 스키마를 만족한다",
             false,
-            &format!("({})", failure.message().to_utf8().unwrap_or_default()),
+            &format!("({})", failure.message()),
         )?,
         Err(failure) => return Err(failure),
     }
@@ -228,10 +225,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         )?,
         Err(failure) if is_pin_error(&failure) => report.check(
             "P9 스테이징하지 않은 버전 요청은 fail-loud",
-            failure
-                .message()
-                .to_utf8()
-                .is_some_and(|m| m.contains("스테이징하라")),
+            failure.message().contains("스테이징하라"),
             "",
         )?,
         Err(failure) => return Err(failure),

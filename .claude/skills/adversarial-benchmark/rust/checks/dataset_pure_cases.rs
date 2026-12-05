@@ -25,7 +25,7 @@ fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {
                 let reported_class = failure.class();
                 let expected_class = text(field(want, "type"));
                 reported_class == expected_class
-                    && failure.message().into_utf8() == Some(text(field(want, "message")))
+                    && failure.message() == text(field(want, "message"))
             }
             _ => false,
         };

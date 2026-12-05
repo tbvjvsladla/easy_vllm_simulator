@@ -837,7 +837,7 @@ fn run_spec_axis(
 fn exception_text(raised: &Raised) -> (String, String) {
     (
         raised.failure().class().to_string(),
-        raised.failure().message().to_utf8().unwrap_or_default(),
+        raised.failure().message(),
     )
 }
 

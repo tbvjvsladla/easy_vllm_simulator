@@ -124,7 +124,7 @@ fn a_record_that_cannot_be_encoded_leaves_the_old_record_and_no_temporary_file()
         let failure = write_bench_mode_record(&sweep, &json(record)).expect_err(record);
         assert_eq!(failure.class(), "UnicodeEncodeError", "{record}");
         assert_eq!(
-            failure.message().into_utf8().expect("ASCII message"),
+            failure.message(),
             format!("'utf-8' codec can't encode {position}: surrogates not allowed"),
             "{record}"
         );
@@ -144,7 +144,7 @@ fn a_record_slot_that_is_a_directory_fails_in_replace_and_is_cleaned_up() {
     let failure =
         write_bench_mode_record(&sweep, &json("{}")).expect_err("a directory is not replaced");
     assert_eq!(failure.class(), "IsADirectoryError");
-    let message = failure.message().into_utf8().expect("message");
+    let message = failure.message();
     assert!(
         message.starts_with("[Errno 21] Is a directory: '"),
         "{message}"
@@ -191,7 +191,7 @@ fn a_missing_directory_is_the_open_error_of_the_temporary_name() {
         .expect("UTF-8"));
     let failure = write_bench_mode_record(&sweep, &json("{}")).expect_err("no directory");
     assert_eq!(failure.class(), "FileNotFoundError");
-    let message = failure.message().into_utf8().expect("message");
+    let message = failure.message();
     assert!(
         message.starts_with("[Errno 2] No such file or directory: '"),
         "{message}"
@@ -808,10 +808,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     )
     .expect_err("a non-str code");
     assert_eq!(
-        (
-            failure.class(),
-            failure.message().into_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         (
             "TypeError",
             "sequence item 0: expected str instance, int found"
@@ -824,10 +821,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
         Ok(qd(vec![("violations", ql(vec![qi(5)]))])),
     )
     .expect_err("a non-dict violation");
-    assert_eq!(
-        failure.message().into_utf8().expect("text"),
-        "'int' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message(), "'int' object has no attribute 'get'");
 
     // rows `twice`, `others`, `absent`: a duplicate role, an unusable role, this node not among the roles.
     let plan = plan_with("twice", Ok(nodes_of(vec![qs("a"), qs("a")])), Ok(clean())).expect("plan");
@@ -865,10 +859,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     )
     .expect_err("unhashable");
     assert_eq!(
-        (
-            failure.class(),
-            failure.message().into_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         ("TypeError", "unhashable type: 'list'")
     );
     let failure = plan_with(
@@ -877,10 +868,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
         Ok(clean()),
     )
     .expect_err("unhashable");
-    assert_eq!(
-        failure.message().into_utf8().expect("text"),
-        "unhashable type: 'list'"
-    );
+    assert_eq!(failure.message(), "unhashable type: 'list'");
     let plan = plan_with(
         "tuplerole",
         Ok(nodes_of(vec![qt(vec![qs("a"), qs("b")])])),
@@ -900,18 +888,12 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     )
     .expect_err("propagates");
     assert_eq!(
-        (
-            failure.class(),
-            failure.message().into_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         ("KeyError", "'x'")
     );
     // row `evalnotdict`: so does a result that has no `.get`.
     let failure = plan_with("evalnotdict", Ok(nodes()), Ok(qi(5))).expect_err("propagates");
-    assert_eq!(
-        failure.message().into_utf8().expect("text"),
-        "'int' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message(), "'int' object has no attribute 'get'");
 }
 
 /// NOT_RUN row `badtop` of the original's owner check (D1 of `PORTING.md`): an owner file whose top level raises on import
@@ -1008,10 +990,7 @@ fn a_huge_integer_the_classifier_reads_is_rejected_as_a_non_string_code() {
     )
     .expect_err("an integer code is not a string");
     assert_eq!(
-        (
-            failure.class(),
-            failure.message().into_utf8().expect("text").as_str()
-        ),
+        (failure.class(), failure.message().as_str()),
         (
             "TypeError",
             "sequence item 0: expected str instance, int found"

@@ -55,7 +55,7 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
         .strip_prefix("py:")
         .unwrap_or(&error.code)
         .to_string();
-    let failure = Failure::from_external(&class, wire_text(&error.message));
+    let failure = Failure::from_external(&class, error.message.clone());
     let raised = Raised::from_failure(failure);
     if matches!(
         raised.failure(),

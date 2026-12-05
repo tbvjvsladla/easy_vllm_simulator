@@ -252,21 +252,27 @@ pub(crate) fn parse_event_utc(
     field: &str,
 ) -> Result<UtcInstant, Failure> {
     parse_instant_text(value.text_points().as_ref()).map_err(|why| match why {
-        InstantFailure::NotText => Failure::Classify(cat!(
-            field,
-            " 는 ISO-8601 UTC 문자열이어야 한다(받은 값: ",
-            &value.repr(),
-            ")"
-        )),
-        InstantFailure::Unreadable(reason) => Failure::Classify(cat!(
-            field,
-            " 를 시각으로 읽을 수 없다(",
-            &value.repr(),
-            "): ",
-            &reason
-        )),
+        InstantFailure::NotText => Failure::Classify(
+            cat!(
+                field,
+                " 는 ISO-8601 UTC 문자열이어야 한다(받은 값: ",
+                &value.repr(),
+                ")"
+            )
+            .to_string(),
+        ),
+        InstantFailure::Unreadable(reason) => Failure::Classify(
+            cat!(
+                field,
+                " 를 시각으로 읽을 수 없다(",
+                &value.repr(),
+                "): ",
+                &reason
+            )
+            .to_string(),
+        ),
         InstantFailure::NoTimezone => {
-            Failure::Classify(cat!(field, " 에 타임존이 없다(", &value.repr(), ")"))
+            Failure::Classify(cat!(field, " 에 타임존이 없다(", &value.repr(), ")").to_string())
         }
         InstantFailure::OutOfRange => {
             Failure::builtin(ErrorKind::OverflowError, "date value out of range")
@@ -1001,7 +1007,7 @@ fn replace(source: &WireText, destination: &WireText) -> Result<(), Failure> {
         let mut message = wire_text(&crate::cli::os_error_text(&error, source));
         message.push_str(" -> ");
         message.push_str(&destination.repr());
-        Failure::Builtin(os_error_kind(&error), message)
+        Failure::Builtin(os_error_kind(&error), message.to_string())
     })
 }
 

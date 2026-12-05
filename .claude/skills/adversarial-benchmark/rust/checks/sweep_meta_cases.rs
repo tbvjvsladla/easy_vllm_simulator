@@ -8,13 +8,13 @@
 //!   original program's text, run through the library with a private cell.
 //! * The program itself: it asks the environment only for the variables it owns, runs with no `PATH` at all, ends with
 //!   the original's status and diagnostics, and its launcher and start-up check behave as installed.
-use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text};
 use std::path::{Path, PathBuf};
 use sweep_stop::assemble_sweep_meta::{assemble, Ending, EnvSource, MapEnv, Produced};
+use sweep_stop::wire_text::{wire_text, WireText, WireTextExt as _};
 #[path = "common.rs"]
 mod common;
-use common::{wire_integer, wire_record};
 use agent_runtime_support::json::wire::{Format, Record};
+use common::{wire_integer, wire_record};
 use sweep_stop::campaign_record::record_text;
 
 pub const PRODUCER: &str = env!("CARGO_BIN_EXE_assemble_sweep_meta");
@@ -142,7 +142,10 @@ pub fn produce(env: &dyn EnvSource) -> Produced {
 }
 
 pub fn member(value: &Record, key: &str) -> Record {
-    value.get(key).unwrap_or_else(|| panic!("no member {key} in {}", value.repr())).clone()
+    value
+        .get(key)
+        .unwrap_or_else(|| panic!("no member {key} in {}", value.repr()))
+        .clone()
 }
 
 pub fn keys(value: &Record) -> Vec<String> {
@@ -179,10 +182,7 @@ pub fn done_line(produced: &Produced) -> String {
 
 pub fn uncaught(produced: &Produced) -> (String, String) {
     match &produced.ending {
-        Ending::Uncaught(failure) => (
-            failure.class().to_string(),
-            failure.message().to_utf8().expect("UTF-8"),
-        ),
+        Ending::Uncaught(failure) => (failure.class().to_string(), failure.message()),
         other => panic!("the run did not end with an uncaught exception: {other:?}"),
     }
 }
@@ -200,7 +200,10 @@ pub fn lite_raw_from_fixture(cell: &Cell, verdict: &str) -> String {
     if matches!(raw, Record::Object(_)) {
         for key in ["bench_cold_json", "bench_warm_json"] {
             let relative = text_of(raw.get(key).expect("result file"));
-            raw.set(key, record_text(&directory.join(relative).to_string_lossy()));
+            raw.set(
+                key,
+                record_text(&directory.join(relative).to_string_lossy()),
+            );
         }
         raw.set("lite_verdict", record_text(verdict));
     }
@@ -373,12 +376,25 @@ fn replay(case: &Frozen) -> Vec<String> {
             let mut written = written.replace(&root, "{ROOT}");
             if case.fresh_clock {
                 let (stamp, projected) = clock_stamp(&written);
-                match parse_utc(&agent_runtime_support::json::wire::Record::String((stamp).to_owned().into()), "generated_utc") {
+                match parse_utc(
+                    &agent_runtime_support::json::wire::Record::String((stamp).to_owned().into()),
+                    "generated_utc",
+                ) {
                     Ok(instant) => {
-                        let first = parse_utc(&agent_runtime_support::json::wire::Record::String((started.evaluated_text()).to_owned().into()), "start")
-                            .expect("our own text");
-                        let last = parse_utc(&agent_runtime_support::json::wire::Record::String((finished.evaluated_text()).to_owned().into()), "end")
-                            .expect("our own text");
+                        let first = parse_utc(
+                            &agent_runtime_support::json::wire::Record::String(
+                                (started.evaluated_text()).to_owned().into(),
+                            ),
+                            "start",
+                        )
+                        .expect("our own text");
+                        let last = parse_utc(
+                            &agent_runtime_support::json::wire::Record::String(
+                                (finished.evaluated_text()).to_owned().into(),
+                            ),
+                            "end",
+                        )
+                        .expect("our own text");
                         if instant.whole_seconds_since(&first) < 0
                             || last.whole_seconds_since(&instant) < 0
                         {
@@ -725,10 +741,7 @@ fn a_synthetic_dataset_leaves_the_duplicate_sampling_flag_empty() {
         member(&meta, "dataset_duplicate_sampling"),
         Record::Null
     ));
-    assert!(matches!(
-        member(&meta, "dataset_column_map"),
-        Record::Null
-    ));
+    assert!(matches!(member(&meta, "dataset_column_map"), Record::Null));
 }
 
 #[test]
@@ -1130,10 +1143,7 @@ fn the_lite_block_is_the_owners_figures_and_the_raw_records_own_verdict() {
     let _ = done_line(&produce(
         &cell.env().with("LITE_RAW", &cell.path("absent.json")),
     ));
-    assert!(matches!(
-        member(&cell.index(), "lite"),
-        Record::Null
-    ));
+    assert!(matches!(member(&cell.index(), "lite"), Record::Null));
 }
 
 #[test]
@@ -1416,7 +1426,11 @@ fn the_program_runs_with_no_path_at_all_and_prints_the_index_line() {
     assert!(output.stderr.is_empty());
     let stamp = text_of(&member(&cell.index(), "generated_utc"));
     assert!(
-        parse_utc(&agent_runtime_support::json::wire::Record::String((stamp).to_owned().into()), "generated_utc").is_ok(),
+        parse_utc(
+            &agent_runtime_support::json::wire::Record::String((stamp).to_owned().into()),
+            "generated_utc"
+        )
+        .is_ok(),
         "{stamp}"
     );
 }
@@ -1503,7 +1517,10 @@ fn the_installed_launcher_distinguishes_missing_and_non_executable_programs() {
     assert!(String::from_utf8_lossy(&ok.stdout).contains("self-test OK"));
     let scratch = Scratch::new("launcher");
     scratch.write("not_executable", "#!/bin/sh\n");
-    for (path, expected) in [(scratch.path("absent"), 127), (scratch.path("not_executable"), 126)] {
+    for (path, expected) in [
+        (scratch.path("absent"), 127),
+        (scratch.path("not_executable"), 126),
+    ] {
         let output = run(&path.to_string_lossy());
         assert_eq!(output.status.code(), Some(expected), "{}", path.display());
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();

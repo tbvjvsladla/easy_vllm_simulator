@@ -143,7 +143,7 @@ fn a_missing_helper_is_a_named_configuration_error_never_a_bash_or_python_fallba
         .resolve_self_node(&string(root.to_str().expect("UTF-8")))
         .expect_err("a named configuration error");
     assert_eq!(failure.class(), "ClassifyCellConfigurationError");
-    let message = failure.message().into_utf8().expect("text");
+    let message = failure.message();
     assert!(message.contains("node_identity_resolve"), "{message}");
 }
 

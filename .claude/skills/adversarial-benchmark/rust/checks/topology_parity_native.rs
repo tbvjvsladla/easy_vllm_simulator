@@ -263,11 +263,7 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
     let refused =
         resolve(&repo, &record_text("python3"), &native).expect_err("named configuration error");
     assert_eq!(refused.class(), "ResolveTopologyConfigurationError");
-    assert!(refused
-        .message()
-        .into_utf8()
-        .unwrap_or_default()
-        .contains("retired"));
+    assert!(refused.message().contains("retired"));
     // a missing helper is a named configuration error, not a Python fallback
     let missing = ResolveContext::native().with_native_helper(root.join("no_such_helper"));
     let failure = resolve(&repo, &Record::Null, &missing).expect_err("named configuration error");

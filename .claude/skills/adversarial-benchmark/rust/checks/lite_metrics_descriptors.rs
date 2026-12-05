@@ -18,6 +18,7 @@
 #[path = "common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::{Format, Record};
 use common::{data_path, wire_file, wire_record, wire_same};
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
@@ -26,7 +27,6 @@ use std::os::fd::{AsRawFd, IntoRawFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use sweep_stop::lite_metrics::{load_json, parse_engine_log};
-use agent_runtime_support::json::wire::{Format, Record};
 
 const CHILD_CASE: &str = "LITE_FD_CHILD_CASE";
 const CHILD_SCRATCH: &str = "LITE_FD_CHILD_SCRATCH";
@@ -162,23 +162,19 @@ fn child(case_id: &str) {
     for call in list(field(case, "calls")) {
         let call = dict(call);
         let path = match field(call, "path") {
-            sym @ Record::Object(_) => Record::Integer(numbers[&text(field(sym, "sym"))].to_string()),
+            sym @ Record::Object(_) => {
+                Record::Integer(numbers[&text(field(sym, "sym"))].to_string())
+            }
             other => other.clone(),
         };
         let record = match text(field(call, "op")).as_str() {
             "_load_json" => match load_json(&path) {
                 Ok(value) => value_record(value.unwrap_or(Record::Null)),
-                Err(failure) => exception_record(
-                    failure.class(),
-                    &failure.message().into_utf8().unwrap_or_default(),
-                ),
+                Err(failure) => exception_record(failure.class(), &failure.message()),
             },
             "parse_engine_log" => match parse_engine_log(&path) {
                 Ok(engine) => value_record(engine.to_value()),
-                Err(failure) => exception_record(
-                    failure.class(),
-                    &failure.message().into_utf8().unwrap_or_default(),
-                ),
+                Err(failure) => exception_record(failure.class(), &failure.message()),
             },
             other => panic!("unknown operation {other}"),
         };

@@ -56,10 +56,10 @@ impl Finished {
         if let Failure::ExitReason(reason) = failure {
             let mut text = reason.clone();
             text.push_str("\n");
-            return Finished::fail(1, text);
+            return Finished::fail(1, text.into());
         }
         let mut text = wire_text(TRACEBACK_HEADER);
-        text.push_text(&failure.line());
+        text.push_text(&crate::wire_text::wire_text(&failure.line()));
         text.push_str("\n");
         Finished::fail(1, text)
     }

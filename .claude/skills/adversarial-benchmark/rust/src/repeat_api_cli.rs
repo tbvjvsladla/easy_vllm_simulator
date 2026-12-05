@@ -563,7 +563,7 @@ pub(crate) fn record_exception(
     failure: &Failure,
     encoding: Wire,
 ) -> wire::Record {
-    use wire::{Record, Text};
+    use wire::Record;
 
     let mut fields = Record::Object(Vec::new());
     fields.set("id", id);
@@ -575,12 +575,7 @@ pub(crate) fn record_exception(
     }
     fields.set("kind", Record::String("exception".to_owned().into()));
     fields.set("type", Record::String(failure.class().to_owned().into()));
-    fields.set(
-        "message",
-        Record::String(Text::from_code_points(
-            failure.message().code_points().collect(),
-        )),
-    );
+    fields.set("message", Record::String(failure.message().into()));
     fields
 }
 

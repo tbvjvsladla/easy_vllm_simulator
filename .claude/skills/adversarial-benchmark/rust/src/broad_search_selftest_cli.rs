@@ -10,7 +10,6 @@
 //! Status 2 is this port's: the repository the deployed files are copied from is not known (neither
 //! `BENCH_VERIFY_REPO_ROOT` nor an installation around the running binary), so nothing was checked.
 
-use crate::wire_text::{WireText, wire_text};
 use crate::broad_search_cell_args_selftest as cell_args;
 use crate::broad_search_precheck_selftest as precheck;
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
@@ -19,6 +18,7 @@ use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
 use crate::verify_fixture::resolve_repo_root;
+use crate::wire_text::{wire_text, WireText};
 use std::path::Path;
 
 /// The deployed files `selftest_broad_search_cell_args` copies into its checkout, as repository-relative paths.
@@ -49,7 +49,7 @@ fn run_verifier(verifier: Verifier, io: &mut Streams<'_>) -> i32 {
         Err(raised) if raised.is_system_exit() => {
             let mut text = raised.failure().message().clone();
             text.push_str("\n");
-            write_stderr(console.io, &text);
+            write_stderr(console.io, &crate::wire_text::wire_text(&text));
             1
         }
         Err(raised) => {

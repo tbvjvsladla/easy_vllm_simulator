@@ -42,7 +42,7 @@ fn every_recorded_fetch_matches_the_original_value_exception_and_request() {
                 let reported_class = failure.class();
                 let expected_class = text(field(want, "type"));
                 reported_class == expected_class
-                    && failure.message().into_utf8() == Some(text(field(want, "message")))
+                    && failure.message() == text(field(want, "message"))
             }
             _ => false,
         };

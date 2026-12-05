@@ -1,6 +1,6 @@
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::{native_attachment, Console, Context, Done, Stop};
 use crate::native_guidellm::Runner;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::{
     json,
     serde_json::{self, json, Value},
@@ -330,7 +330,7 @@ pub(super) fn check(context: &Context<'_>, console: &mut Console) -> Done {
 }
 
 pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
-        let scope_len = 6;
+    let scope_len = 6;
     if !matches!(context.args.get(scope_len..), Some([separator, subcommand, ..])
         if separator.matches_text("--") && subcommand.matches_text("run"))
     {
@@ -358,8 +358,7 @@ pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
         if let Some(record) = read_record(&dir.join("request.json"))? {
             return show_pending(&dir, &live, &record, console);
         }
-        let runner =
-            Runner::from_env().map_err(|error| error.message().to_utf8().unwrap_or_default())?;
+        let runner = Runner::from_env().map_err(|error| error.message())?;
         let budget_mib = runner.budget_mib();
         let bytes = budget_bytes(budget_mib).ok_or("invalid declared benchmark budget")?;
         let capacity = observe(runner.supervisor(), budget_mib)?;

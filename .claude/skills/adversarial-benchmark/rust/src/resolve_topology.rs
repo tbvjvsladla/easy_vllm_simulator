@@ -481,7 +481,9 @@ fn run_limited(
     .map(decode)
     {
         Ok(decoded) => decoded,
-        Err(failure) if is_caught_by_run(&failure) => Ok(RunOutput::not_run(failure.message())),
+        Err(failure) if is_caught_by_run(&failure) => {
+            Ok(RunOutput::not_run(failure.message().into()))
+        }
         Err(failure) => Err(failure),
     }
 }

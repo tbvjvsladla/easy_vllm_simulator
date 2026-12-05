@@ -132,7 +132,7 @@ impl Evaluation {
     pub fn render_pretty(&self) -> Result<WireText, Failure> {
         self.to_record().dumps_pretty().map_err(|error| {
             crate::campaign_record::record_encode_failure(error)
-                .with_diagnostic(crate::campaign_record::encode_error_text(error).into())
+                .with_diagnostic(crate::campaign_record::encode_error_text(error))
         })
     }
 

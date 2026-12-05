@@ -146,7 +146,7 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
         Err(failure) => {
             let mut stderr = diagnostics.stderr;
             stderr.push_str(TRACEBACK_HEADER);
-            stderr.push_text(&failure.line());
+            stderr.push_text(&crate::wire_text::wire_text(&failure.line()));
             stderr.push_str("\n");
             Finished {
                 prints: Vec::new(),
@@ -534,7 +534,10 @@ fn program(
     let (started, ended) = match bounds {
         Ok(bounds) => bounds,
         Err(failure @ Failure::Classify(_)) => {
-            return error_text(diagnostics, &failure.message());
+            return error_text(
+                diagnostics,
+                &crate::wire_text::wire_text(&failure.message()),
+            );
         }
         Err(failure) => return Err(failure),
     };
@@ -624,7 +627,7 @@ fn read_json_file(path: &WireText) -> Result<Record, ReadFailure> {
         Ok(os) => os,
         Err(error) => {
             let failure = error.into_failure();
-            return Err(ReadFailure::Unreadable(failure.message()));
+            return Err(ReadFailure::Unreadable(failure.message().into()));
         }
     };
     let bytes = std::fs::read(std::path::Path::new(&os)).map_err(|error| {

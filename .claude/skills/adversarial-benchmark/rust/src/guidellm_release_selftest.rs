@@ -120,10 +120,7 @@ fn shipped_record_shape() -> Result<(bool, String), Failure> {
                     Failure::Builtin(ErrorKind::KeyError | ErrorKind::TypeError, _)
                 ) =>
         {
-            Ok((
-                false,
-                format!("({})", failure.message().to_utf8().unwrap_or_default()),
-            ))
+            Ok((false, format!("({})", failure.message())))
         }
         Err(failure) => Err(failure),
     }

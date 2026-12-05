@@ -4,13 +4,15 @@
 //! error wins when both the dump and the close fail, how large and block-sized files are read, and carriage-return
 //! translation. Everything here is a property of the generic code, not of any recorded case.
 
-use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text};
-use std::io::Write;
-use sweep_stop::guidellm::Failure;
-use sweep_stop::json_stream::{dump_indented, render_indented, open_for_writing, ChunkSink, FileSink};
-use sweep_stop::pyfs::{read_bytes, strict_utf8, strict_utf8_into};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{Record, Text};
+use std::io::Write;
+use sweep_stop::guidellm::Failure;
+use sweep_stop::json_stream::{
+    dump_indented, open_for_writing, render_indented, ChunkSink, FileSink,
+};
+use sweep_stop::pyfs::{read_bytes, strict_utf8, strict_utf8_into};
+use sweep_stop::wire_text::{wire_text, WireText, WireTextExt as _};
 
 #[path = "guidellm_release_common.rs"]
 mod common;
@@ -165,7 +167,7 @@ fn a_lone_surrogate_stops_the_file_after_the_chunks_before_it_whichever_entry_po
     let failure = dumped.expect_err("the surrogate cannot be encoded");
     assert_eq!(failure.class(), "UnicodeEncodeError");
     assert_eq!(
-        failure.message().into_utf8().expect("text"),
+        failure.message(),
         "'utf-8' codec can't encode character '\\ud800' in position 1: surrogates not allowed"
     );
     let partial = String::from_utf8(std::fs::read(folder.join("partial.json")).expect("file"))
@@ -187,10 +189,7 @@ fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_origin
     assert!(dump_indented(&parse("{\"a\": [1, 2]}"), 2, 6, &mut sink).is_ok());
     let closed = sink.close().expect_err("the flush at close fails");
     assert_eq!(closed.class(), "OSError");
-    assert_eq!(
-        closed.message().into_utf8().expect("text"),
-        "[Errno 28] No space left on device"
-    );
+    assert_eq!(closed.message(), "[Errno 28] No space left on device");
     // large document: the buffer is flushed during the dump, so the dump itself fails - and so does the close
     let mut map = Record::Object(Vec::new());
     map.set("long", string(&"x".repeat(50_000)));
@@ -253,7 +252,7 @@ fn files_of_every_block_size_and_the_errors_are_read_as_before() {
     let failure = read_bytes(&wire_text(missing.to_str().expect("path"))).expect_err("missing");
     assert_eq!(failure.class(), "FileNotFoundError");
     assert_eq!(
-        failure.message().into_utf8().expect("text"),
+        failure.message(),
         format!(
             "[Errno 2] No such file or directory: '{}'",
             missing.display()
@@ -262,7 +261,7 @@ fn files_of_every_block_size_and_the_errors_are_read_as_before() {
     let failure = read_bytes(&wire_text(folder.to_str().expect("path"))).expect_err("a directory");
     assert_eq!(failure.class(), "IsADirectoryError");
     assert_eq!(
-        failure.message().into_utf8().expect("text"),
+        failure.message(),
         format!("[Errno 21] Is a directory: '{}'", folder.display())
     );
     assert_eq!(

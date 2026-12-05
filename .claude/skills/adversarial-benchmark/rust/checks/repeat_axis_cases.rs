@@ -923,17 +923,13 @@ mod r44_routes {
                 return vec![hide(format!(
                     "open-failed {} {}",
                     failure.class(),
-                    failure.message().into_utf8().unwrap_or_default()
+                    failure.message()
                 ))]
             }
         };
         let note = |r: Result<Record, sweep_stop::guidellm::Failure>| match r {
             Ok(value) => format!("ok {}", show(&value, roots)),
-            Err(failure) => hide(format!(
-                "err {} {}",
-                failure.class(),
-                failure.message().into_utf8().unwrap_or_default()
-            )),
+            Err(failure) => hide(format!("err {} {}", failure.class(), failure.message())),
         };
         seen.push(note(session.active_campaign_id()));
         seen.push(note(session.bootstrap_id()));

@@ -332,7 +332,7 @@ fn is_dataset_knob(name: &str) -> bool {
 
 /// `PresetError(message)`.
 pub fn preset_error(message: WireText) -> Failure {
-    Failure::Preset(message)
+    Failure::Preset(message.to_string())
 }
 
 fn type_error(message: &str) -> Failure {
@@ -340,7 +340,7 @@ fn type_error(message: &str) -> Failure {
 }
 
 fn key_error(key: &str) -> Failure {
-    Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(key).repr()))
+    Failure::Builtin(ErrorKind::KeyError, wire_text(key).repr())
 }
 
 fn strs(names: &[&str]) -> Record {
@@ -1987,7 +1987,7 @@ fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
     let spec = KNOB_SPECS.iter().find(|spec| name.is_text(spec.name));
     let Some(spec) = spec else {
         name.check_hashable()?;
-        return Err(Failure::Builtin(ErrorKind::KeyError, wire_text(&name.repr())).into());
+        return Err(Failure::Builtin(ErrorKind::KeyError, name.repr()).into());
     };
     let text = raw.display_text();
     if raw.is_null() || raw.type_name() == "str" && text.is_blank() {

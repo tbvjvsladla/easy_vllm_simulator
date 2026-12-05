@@ -77,7 +77,7 @@ const CLAMP_WINDOW_RULE: &str =
 
 /// `RepeatAxisError`: the repeat-axis input does not hold; callers get the refusal instead of a default.
 pub fn repeat_axis_error(message: WireText) -> Failure {
-    Failure::RepeatAxis(message)
+    Failure::RepeatAxis(message.to_string())
 }
 
 fn floor_value() -> BigInt {

@@ -51,7 +51,7 @@ fn process_failure(failure: Failure, shown: &[WireText], limit_text: &str) -> Ra
         let command = crate::captured_process::command_repr(shown);
         return Raised::with_repr(failure, format!("TimeoutExpired({command}, {limit_text})"));
     }
-    let message = failure.message().to_utf8().unwrap_or_default();
+    let message = failure.message();
     let parsed = message
         .strip_prefix("[Errno ")
         .and_then(|rest| rest.split_once("] "))
@@ -123,7 +123,7 @@ fn child_limit() -> (Duration, String) {
 fn runtime_error(message: &WireText, prefix: &str) -> Raised {
     let mut text = wire_text(prefix);
     text.push_text(message);
-    Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text))
+    Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text.to_string()))
 }
 
 // ── native_value ────────────────────────────────────────────────────────────────
@@ -495,7 +495,7 @@ impl LiteMetrics {
             message.push_text(&rstrip(&run.stderr));
             return Err(Raised::from_failure(Failure::Builtin(
                 ErrorKind::RuntimeError,
-                message,
+                message.to_string(),
             )));
         }
         Ok(run.stdout)
@@ -641,7 +641,7 @@ fn reported_exception(record: &Record) -> Raised {
         text.push_text(&class_name);
         text.push_str(": ");
         text.push_text(&CampaignField::Open(&message).display_text());
-        return Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text));
+        return Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text.to_string()));
     };
     if *class == "KeyError" {
         let argument = match &message {
@@ -657,7 +657,10 @@ fn reported_exception(record: &Record) -> Raised {
         );
     }
     Raised::with_repr(
-        Failure::from_external(class, CampaignField::Open(&message).display_text()),
+        Failure::from_external(
+            class,
+            CampaignField::Open(&message).display_text().to_string(),
+        ),
         format!("{class}({})", message.repr()),
     )
 }
@@ -730,7 +733,7 @@ mod tests {
             reported_exception(&record(r#"{"type": "JSONDecodeError", "message": "bad"}"#));
         assert_eq!(raised.failure().class(), "RuntimeError");
         assert_eq!(
-            raised.failure().message().to_utf8().unwrap(),
+            raised.failure().message(),
             "lite metrics native owner reported JSONDecodeError: bad"
         );
         let known = reported_exception(&record(r#"{"type": "ValueError", "message": "bad"}"#));

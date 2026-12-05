@@ -245,9 +245,9 @@ impl Context<'_> {
 
     /// `os.environ[name]`.
     pub(crate) fn required(&self, name: &str) -> Result<WireText, Failure> {
-        self.env.get(name).ok_or_else(|| {
-            Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(name).repr()))
-        })
+        self.env
+            .get(name)
+            .ok_or_else(|| Failure::Builtin(ErrorKind::KeyError, wire_text(name).repr()))
     }
 
     /// `os.environ.get(name) or None`: unset and empty are both nothing.
@@ -462,7 +462,7 @@ pub(crate) fn emit(io: &mut Streams<'_>, console: &Console, ended: Ending) -> i3
             stderr_so_far.push_str(&traceback_class(failure.class()));
             if !failure.message().is_empty() {
                 stderr_so_far.push_str(": ");
-                stderr_so_far.push_text(&failure.message());
+                stderr_so_far.push_text(&crate::wire_text::wire_text(&failure.message()));
             }
             stderr_so_far.push_str("\n");
             1
@@ -496,10 +496,7 @@ mod tests {
     fn a_read_error_after_some_bytes_is_the_python_error_and_the_bytes_are_dropped() {
         let failure = read_stdin(&mut FailsAfter(b"partial\n")).expect_err("the read fails");
         assert_eq!(failure.class(), "IsADirectoryError");
-        assert_eq!(
-            failure.message().into_utf8().unwrap(),
-            "[Errno 21] Is a directory"
-        );
+        assert_eq!(failure.message(), "[Errno 21] Is a directory");
     }
 
     #[test]
@@ -518,7 +515,7 @@ mod tests {
         }
         let failure = read_stdin(&mut Fails(5)).expect_err("EIO");
         assert_eq!(
-            (failure.class(), failure.message().into_utf8().unwrap()),
+            (failure.class(), failure.message()),
             ("OSError", "[Errno 5] Input/output error".to_string())
         );
     }

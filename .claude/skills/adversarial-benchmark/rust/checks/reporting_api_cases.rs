@@ -13,7 +13,7 @@ fn an_unknown_operation_and_wrong_calls_fail_as_python_calls_do() {
     let missing = evaluate_operation("doc_naming.gpu_key", &empty, &mut diagnostics).unwrap_err();
     assert_eq!(missing.class(), "TypeError");
     assert_eq!(
-        missing.message().into_utf8().unwrap(),
+        missing.message(),
         "gpu_key() missing 1 required positional argument: 'gpu_model'"
     );
     let mut stray = Record::Object(Vec::new());
@@ -21,7 +21,7 @@ fn an_unknown_operation_and_wrong_calls_fail_as_python_calls_do() {
     stray.set("extra", Record::Null);
     let extra = evaluate_operation("doc_naming.gpu_key", &stray, &mut diagnostics).unwrap_err();
     assert_eq!(
-        extra.message().into_utf8().unwrap(),
+        extra.message(),
         "gpu_key() got an unexpected keyword argument 'extra'"
     );
 }

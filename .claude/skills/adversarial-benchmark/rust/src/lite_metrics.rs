@@ -125,9 +125,9 @@ impl<'a> LiteInput<'a> {
     fn required(self, key: &str) -> Result<Self, Failure> {
         let error = match self.type_name() {
             "dict" => {
-                return self.field(key).ok_or_else(|| {
-                    Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(key).repr()))
-                })
+                return self
+                    .field(key)
+                    .ok_or_else(|| Failure::Builtin(ErrorKind::KeyError, wire_text(key).repr()))
             }
             "list" => "list indices must be integers or slices, not str".into(),
             "tuple" => "tuple indices must be integers or slices, not str".into(),
@@ -1046,7 +1046,7 @@ impl LiteMetrics {
 }
 
 fn system_exit(message: String) -> Failure {
-    Failure::ExitReason(wire_text(&message))
+    Failure::ExitReason(message)
 }
 
 fn declared_topology(raw: LiteInput<'_>) -> Result<Topology, Failure> {

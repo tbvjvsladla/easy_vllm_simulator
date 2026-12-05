@@ -39,12 +39,8 @@ fn merges_match_the_original_with_whole_trees() {
                 let reported_class = failure.class();
                 let expected_class = text(field(want, "type"));
                 reported_class == expected_class
-                    && failure.message().into_utf8()
-                        == Some(text(&rebase(
-                            field(want, "message"),
-                            "@ROOT@",
-                            &scratch.text(),
-                        )))
+                    && failure.message()
+                        == text(&rebase(field(want, "message"), "@ROOT@", &scratch.text()))
             }
             _ => false,
         };

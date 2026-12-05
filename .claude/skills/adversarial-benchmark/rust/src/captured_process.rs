@@ -427,8 +427,7 @@ mod tests {
     fn timed_out(outcome: Result<Captured, Failure>, limit_text: &str) {
         let failure = outcome.err().expect("the deadline must end the call");
         assert_eq!(failure.class(), "TimeoutExpired");
-        let text = failure.text();
-        let message = text.as_str().expect("text");
+        let message = failure.message();
         assert!(
             message.starts_with("Command '['/bin/sh', '-c', "),
             "{message}"

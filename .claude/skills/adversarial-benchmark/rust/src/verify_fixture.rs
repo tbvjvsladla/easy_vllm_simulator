@@ -1059,8 +1059,6 @@ mod tests {
                 .expect_err("refused")
                 .failure()
                 .message()
-                .to_utf8()
-                .expect("text")
         };
         assert_eq!(message(record_int(3)), "'int' object is not iterable");
         assert_eq!(message(Record::Null), "'NoneType' object is not iterable");
@@ -1088,9 +1086,7 @@ mod tests {
             contains(&Record::Null, "PyYAML")
                 .expect_err("not iterable")
                 .failure()
-                .message()
-                .to_utf8()
-                .expect("text"),
+                .message(),
             "argument of type 'NoneType' is not iterable"
         );
     }
@@ -1111,9 +1107,7 @@ mod tests {
             without_key(list(Vec::new()), "x")
                 .expect_err("no pop")
                 .failure()
-                .message()
-                .to_utf8()
-                .expect("text"),
+                .message(),
             "'list' object has no attribute 'pop'"
         );
     }
@@ -1179,16 +1173,12 @@ mod tests {
         assert!(error
             .failure()
             .message()
-            .to_utf8()
-            .expect("text")
             .ends_with(&format!("'{}'", missing.display())));
         let into_missing_directory = directory.path().join("no-such-directory").join("file");
         let error = copy2(&source, &into_missing_directory).expect_err("no destination");
         assert!(error
             .failure()
             .message()
-            .to_utf8()
-            .expect("text")
             .ends_with(&format!("'{}'", into_missing_directory.display())));
     }
 
@@ -1275,6 +1265,6 @@ mod tests {
             ])
             .repr()
         );
-        assert_eq!(error.failure().message().to_utf8().expect("text"), expected);
+        assert_eq!(error.failure().message(), expected);
     }
 }

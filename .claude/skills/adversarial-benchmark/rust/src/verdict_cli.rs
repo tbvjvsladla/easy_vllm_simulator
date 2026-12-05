@@ -15,15 +15,11 @@
 //!   authorities; printed when it is, exit 2 with the original's message when it is not).
 //! * `native-help`.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, verdict_args as arg, Outcome, VERDICT_RULE};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::cli::{on_large_stack, print_failed, raise, read_path, write_stderr, Streams};
-use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::decimal::NumberError;
-use crate::report_support::ReportValue;
 use crate::repeat_api_cli::ascii_record;
+use crate::report_support::ReportValue;
 use crate::roofline::{
     json_field, json_record, AcceptanceLength, ACCEPT_LEN_ABSENT, ACCEPT_LEN_DECLARED,
     ACCEPT_LEN_DECLARED_ABSENT, ACCEPT_LEN_MEASURED,
@@ -34,6 +30,10 @@ use crate::verdict::{
     SPEC_DECLARED,
 };
 use crate::verdict_selftest::run_self_test;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::NumberError;
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::Value;
 
 const NATIVE_HELP: &str = "verdict_rule Rust-only commands (the legacy options are unchanged; see -h):\n  verdict_rule evaluate-jsonl      JSON lines on stdin: {id, operation, ...} (API differential transport)\n  verdict_rule spec-row --index PATH --measured PATH --human-value TEXT --level-rel TEXT\n                                   the SPEC_ROW of judge_bench.sh (Unit Separator joined fields)\n  verdict_rule authority-check --state PATH\n                                   the rubric_authority check of broad_search.sh\n  verdict_rule native-help         this text\n";
@@ -243,7 +243,10 @@ fn validate_facade(arguments: &Record) -> Result<Record, NumberError> {
                     "TypeError",
                     format!(
                         "_validate_cli() got an unexpected keyword argument {}",
-                        agent_runtime_support::repr_text::exact::repr_code_points(key.code_points(), 0)
+                        agent_runtime_support::repr_text::exact::repr_code_points(
+                            key.code_points(),
+                            0
+                        )
                     ),
                 ))
             }
@@ -260,7 +263,9 @@ fn validate_facade(arguments: &Record) -> Result<Record, NumberError> {
 
 fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> Record {
     use crate::campaign_record::CampaignField;
-    let id = row.get("id").map_or(Record::Null, |id| id.to_record().into_open());
+    let id = row
+        .get("id")
+        .map_or(Record::Null, |id| id.to_record().into_open());
     let require = |key| -> Result<CampaignField<'_>, NumberError> {
         if !row.is_object() {
             return Err(NumberError::new(
@@ -322,9 +327,9 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
             match ascii_record(&record) {
                 Ok(json) => out.push_str(&json),
                 Err(error) => out.push_str(
-                     &ascii_record(&exception_record(
+                    &ascii_record(&exception_record(
                         Record::Null,
-                        &NumberError::new("ValueError", error.line().to_utf8().expect("UTF-8 diagnostic")),
+                        &NumberError::new("ValueError", error.line()),
                     ))
                     .unwrap_or_default(),
                 ),

@@ -561,7 +561,7 @@ fn load_report_file<T>(path: &WireText, decode: impl FnOnce(&[u8]) -> Res<T>) ->
                 .ok()
                 .and_then(|os| std::fs::read(os).err())
             {
-                return failure.with_diagnostic(os_error_text(&error, path).into());
+                return failure.with_diagnostic(os_error_text(&error, path));
             }
         }
         failure
@@ -583,7 +583,7 @@ fn report_load_outcome<T>(
     line.push_str(" ERROR ");
     line.push_text(&label());
     line.push_str(": ");
-    line.push_text(&failure.message());
+    line.push_text(&crate::wire_text::wire_text(&failure.message()));
     line.push_str("\n");
     diagnostics.write(&line);
     Err(system_exit(2))

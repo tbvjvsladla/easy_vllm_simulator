@@ -52,7 +52,7 @@ fn traceback_line(failure: &Failure) -> WireText {
     let mut text = wire_text(class);
     if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_text(&failure.message());
+        text.push_text(&crate::wire_text::wire_text(&failure.message()));
     }
     text
 }
@@ -94,7 +94,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
         Ok(pin) => pin,
         Err(failure) if is_pin_error(&failure) => {
             let mut text = wire_text("[resolve_bench_tool] ERROR ");
-            text.push_text(&failure.message());
+            text.push_text(&crate::wire_text::wire_text(&failure.message()));
             text.push_str("\n");
             console.error(&text);
             return Ok(RC_ARGS);

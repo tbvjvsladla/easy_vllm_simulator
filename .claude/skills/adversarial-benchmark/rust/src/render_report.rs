@@ -1087,7 +1087,7 @@ fn replace_text(text: &WireText, from: char, to: &str) -> WireText {
 // ── lite identity ─────────────────────────────────────────────────────────────
 
 fn identity_failure(message: &str) -> Failure {
-    Failure::LiteIdentity(crate::wire_text::wire_text(message))
+    Failure::LiteIdentity(message.to_owned())
 }
 
 fn word_character(code_point: u32) -> bool {

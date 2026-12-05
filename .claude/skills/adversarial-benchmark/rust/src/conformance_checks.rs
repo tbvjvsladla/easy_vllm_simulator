@@ -388,7 +388,7 @@ fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raise
         std::path::Path::new(&scripts),
         "conformance_full_superset_lite",
     )
-    .map_err(|raised| runtime_error(&raised.failure().message().to_utf8().unwrap_or_default()))?;
+    .map_err(|raised| runtime_error(&raised.failure().message()))?;
     let fixture = crate::ospath::join_all(
         &context.skill_dir(),
         &["fixtures", "lite_raw_d1_connection_refused.json"],

@@ -116,7 +116,7 @@ fn traceback_line(failure: &Failure) -> WireText {
     let mut text = wire_text(class);
     if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_text(&failure.message());
+        text.push_text(&crate::wire_text::wire_text(&failure.message()));
     }
     text
 }

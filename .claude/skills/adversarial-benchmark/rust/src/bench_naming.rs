@@ -503,13 +503,16 @@ fn align_or_fail<V: ReportValue>(
             .filter(|occupant| occupant.stamp.is_null())
             .map(|occupant| occupant.name.repr())
             .collect();
-        return Err(Failure::NamingSourceUnreadable(message(&[
-            "bench_filename: ",
-            &slot_description.to_utf8().unwrap_or_default(),
-            " 슬롯 점유 파일 [",
-            &unreadable.join(", "),
-            "] 의 측정시각을 읽지 못한다 — 같은 측정인지 판정 불가라 덮어쓰기·접미 모두 거부",
-        ])));
+        return Err(Failure::NamingSourceUnreadable(
+            message(&[
+                "bench_filename: ",
+                &slot_description.to_utf8().unwrap_or_default(),
+                " 슬롯 점유 파일 [",
+                &unreadable.join(", "),
+                "] 의 측정시각을 읽지 못한다 — 같은 측정인지 판정 불가라 덮어쓰기·접미 모두 거부",
+            ])
+            .to_string(),
+        ));
     }
     let same = occupants
         .iter()
@@ -651,7 +654,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                     "bench_filename: ",
                     &base.repr(),
                     " exists but its measurement timestamp is unreadable — cannot decide same-vs-different measurement, refusing to overwrite or suffix",
-                ]),
+                ]).to_string(),
             ));
         }
         if stamp_equals(stamp, &generated) {
@@ -694,27 +697,33 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     let suffixed = name_of(Some((&minute, &second)));
     if let Some((_, stamp2)) = existing_map.iter().find(|(name, _)| name == &suffixed) {
         if stamp2.is_null() {
-            return Err(Failure::NamingSourceUnreadable(message(&[
-                "bench_filename: ",
-                &suffixed.repr(),
-                " exists but its measurement timestamp is unreadable",
-            ])));
+            return Err(Failure::NamingSourceUnreadable(
+                message(&[
+                    "bench_filename: ",
+                    &suffixed.repr(),
+                    " exists but its measurement timestamp is unreadable",
+                ])
+                .to_string(),
+            ));
         }
         if stamp_equals(*stamp2, &generated) {
             return Ok(suffixed);
         }
         let first = base_stamp.map_or_else(|| WireText::from("-"), ReportValue::display);
-        return Err(Failure::NamingCollisionExhausted(message(&[
-            "bench_filename: both ",
-            &base.repr(),
-            " and ",
-            &suffixed.repr(),
-            " are occupied by OTHER measurements (",
-            &first.to_utf8().unwrap_or_default(),
-            ", ",
-            &stamp2.display().to_utf8().unwrap_or_default(),
-            ") — canon permits only unsuffixed or a single _MM_SS suffix",
-        ])));
+        return Err(Failure::NamingCollisionExhausted(
+            message(&[
+                "bench_filename: both ",
+                &base.repr(),
+                " and ",
+                &suffixed.repr(),
+                " are occupied by OTHER measurements (",
+                &first.to_utf8().unwrap_or_default(),
+                ", ",
+                &stamp2.display().to_utf8().unwrap_or_default(),
+                ") — canon permits only unsuffixed or a single _MM_SS suffix",
+            ])
+            .to_string(),
+        ));
     }
     let occupants = slot_occupants(
         &existing_map,

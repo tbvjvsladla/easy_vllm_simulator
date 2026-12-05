@@ -57,7 +57,7 @@ fn traceback_line(failure: &Failure) -> WireText {
     let mut text = wire_text(class);
     if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_text(&failure.message());
+        text.push_text(&crate::wire_text::wire_text(&failure.message()));
     }
     text
 }
@@ -110,14 +110,14 @@ pub fn main_with(
                     "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ",
                     failure.class(),
                 ));
-                message.push_text(&failure.message());
+                message.push_text(&crate::wire_text::wire_text(&failure.message()));
                 message.push_str(").\n  → 조용히 옛 버전으로 떨어지지 않는다. 쓸 버전을 선언하라: --version <x.y.z>\n");
                 console.error(&message);
                 return Ok(RC_UNRESOLVED);
             }
             Err(failure) if is_value_error(&failure) => {
                 let mut message = wire_text("[resolve_guidellm] ERROR ");
-                message.push_text(&failure.message());
+                message.push_text(&crate::wire_text::wire_text(&failure.message()));
                 message.push_str("\n");
                 console.error(&message);
                 return Ok(RC_ARGS);

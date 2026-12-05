@@ -158,10 +158,7 @@ pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
             Err(Ok(failure)) if is_os_error(&failure) => {
                 return Err(refuse(
                     console,
-                    &format!(
-                        "cannot claim fresh output: {}",
-                        failure.message().to_utf8().unwrap_or_default()
-                    ),
+                    &format!("cannot claim fresh output: {}", failure.message()),
                 ));
             }
             Err(Ok(failure)) => return Err(failure.into()),

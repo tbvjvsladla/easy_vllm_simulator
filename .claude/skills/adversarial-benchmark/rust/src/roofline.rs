@@ -322,7 +322,7 @@ fn object_field<'a>(
 ) -> Result<Option<JsonField<'a>>, NumberError> {
     document
         .checked_get(key)
-        .map_err(|error| NumberError::new(error.class(), error.text().to_string()))
+        .map_err(|error| NumberError::new(error.class(), error.message()))
 }
 
 fn float_field(value: JsonField<'_>) -> Result<f64, NumberError> {
@@ -937,7 +937,7 @@ fn nested_text_config(cfg: JsonField<'_>) -> Result<Option<JsonField<'_>>, Failu
         })
         .collect();
     let resolved = text_config_of_value(&shape)
-        .map_err(|error| Failure::from_external(error.class(), error.wire_message()))?;
+        .map_err(|error| Failure::from_external(error.class(), error.wire_message().to_string()))?;
     Ok(resolved
         .remapped_from
         .or(resolved.key)
@@ -986,7 +986,7 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
         Err(failure) => {
             return Err(die(cat(&[
                 &lit("config.json 텍스트 config 해소 불가: "),
-                &failure.line(),
+                &crate::wire_text::wire_text(&failure.line()),
             ])))
         }
     };

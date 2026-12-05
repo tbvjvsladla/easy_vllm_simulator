@@ -514,7 +514,7 @@ fn lite_block(env: &dyn EnvSource) -> Flow<JsonRecord> {
     match lite_attempt(&raw_path) {
         Ok(block) => Ok(block),
         Err(Failure::Exit(status)) => Err(Stop::Status(status)),
-        Err(Failure::ExitReason(reason)) => Err(Stop::Reason(reason)),
+        Err(Failure::ExitReason(reason)) => Err(Stop::Reason(reason.into())),
         Err(failure) => {
             let mut map = JsonRecord::object();
             map.set_record("raw_json", JsonRecord::from_text(raw_path));
@@ -706,7 +706,7 @@ fn knob_record(env: &dyn EnvSource, prior: Option<JsonField<'_>>) -> Flow<JsonRe
 fn read_json_file(path: &WireText) -> Flow<Result<JsonRecord, WireText>> {
     let os = match crate::pyfs::os_string(path) {
         Ok(os) => os,
-        Err(failure) => return Ok(Err(failure.into_failure().message())),
+        Err(failure) => return Ok(Err(failure.into_failure().message().into())),
     };
     let bytes = match std::fs::read(&os) {
         Ok(bytes) => bytes,

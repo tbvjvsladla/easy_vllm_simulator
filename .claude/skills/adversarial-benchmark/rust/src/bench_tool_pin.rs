@@ -55,7 +55,7 @@ pub fn default_pin_path() -> WireText {
 }
 
 fn pin_error(message: WireText) -> Failure {
-    Failure::Pin(message)
+    Failure::Pin(message.to_string())
 }
 
 /// `except PinError`: the failures [`load_pin`] raises for a record that cannot be judged.

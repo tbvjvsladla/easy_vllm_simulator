@@ -118,7 +118,7 @@ fn error_line(label: &str, detail: &WireText) -> WireText {
 fn diagnosed(failure: Failure) -> Termination {
     if failure.is_value_error() {
         let mut text = wire_text("[parse_guidellm] ERROR ");
-        text.push_text(&failure.message());
+        text.push_text(&crate::wire_text::wire_text(&failure.message()));
         text.push_str("\n");
         Termination::Handled(text)
     } else {
@@ -306,7 +306,7 @@ fn execute(options: &Options) -> Finished {
         }
         Err(Termination::Uncaught(failure)) => {
             stderr.push_str(TRACEBACK_HEADER);
-            stderr.push_text(&failure.line());
+            stderr.push_text(&crate::wire_text::wire_text(&failure.line()));
             stderr.push_str("\n");
             Finished {
                 exit_code: 1,
@@ -359,7 +359,7 @@ fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termina
     measurement.set_record("prefix_cache_run", prefix);
     let mut json = measurement.dumps_pretty().map_err(|error| {
         crate::campaign_record::record_encode_failure(error)
-            .with_diagnostic(crate::campaign_record::encode_error_text(error).into())
+            .with_diagnostic(crate::campaign_record::encode_error_text(error))
     })?;
     json.push_str("\n");
     Ok(json)
@@ -368,7 +368,7 @@ fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termina
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
 fn key_error(name: &str) -> Failure {
-    Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(name).repr()))
+    Failure::Builtin(ErrorKind::KeyError, wire_text(name).repr())
 }
 
 fn evaluate_operation(
@@ -591,7 +591,7 @@ fn spec_source(raw: &WireText) -> Result<WireText, SpecSourceStop> {
         message.push_text(&warm.display_text());
         return Err(SpecSourceStop::Exit(Failure::Builtin(
             ErrorKind::ValueError,
-            message,
+            message.to_string(),
         )));
     }
     let source = read_json_bytes(target.read())?;
@@ -650,12 +650,12 @@ fn run_spec_source(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         Err(SpecSourceStop::Exit(failure)) => {
             let mut text = failure.line();
             text.push_str("\n");
-            write_stderr(io, &text);
+            write_stderr(io, &crate::wire_text::wire_text(&text));
             1
         }
         Err(SpecSourceStop::Crash(failure)) => {
             let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&failure.line());
+            text.push_text(&crate::wire_text::wire_text(&failure.line()));
             text.push_str("\n");
             write_stderr(io, &text);
             1

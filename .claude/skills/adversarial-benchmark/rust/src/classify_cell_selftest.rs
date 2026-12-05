@@ -172,7 +172,7 @@ fn instant(text: &str, field: &str) -> Result<UtcInstant, Failure> {
 }
 
 fn failure_text(failure: &Failure) -> String {
-    failure.line().to_utf8().unwrap_or_default()
+    failure.line()
 }
 
 /// `ev(kind, ts, mode)`: one event line as the blackbox writes it.

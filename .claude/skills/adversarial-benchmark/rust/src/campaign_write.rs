@@ -5,9 +5,9 @@
 //! `sort_keys=True`, `indent=1` (writer files) or insertion order, `indent=2` (declaration, pointers); journey lines are
 //! compact, key-sorted JSON. A refusal prints `[campaign_init] FAIL <message>` and exits with status 1.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{dump_open, record_encode_failure, CampaignField, CampaignRecord};
 use crate::lite_metrics::read_lite_verdict_record;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, EncodeError, Record, Text};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -103,46 +103,126 @@ enum Kind {
 
 /// Every option of the owner's parser (generated from its `add_argument` calls; a unit check compares the list).
 pub const OPTIONS: [(&str, &str); 108] = [
-    ("--abandon", "value"), ("--accept-drift", "flag"), ("--active", "flag"), ("--answer-query", "value"),
-    ("--apply", "flag"), ("--approved-by", "value"), ("--assign-approved-by", "value"), ("--assign-cells", "value"),
-    ("--assign-evidence", "value"), ("--assign-reason", "value"), ("--assign-set", "value"),
-    ("--assigned-cells", "value"), ("--authored-by", "value"), ("--axis-citation", "value"),
-    ("--backfill-from-docs", "flag"), ("--campaign-id", "value"), ("--cell", "value"),
-    ("--cell-materialize", "value"), ("--cell-set", "value"), ("--cells", "value"), ("--close", "value"),
-    ("--context", "value"), ("--control", "value"), ("--correct-reference", "flag"), ("--decision", "value"),
-    ("--derive", "value"), ("--derived-from", "value"), ("--dispose", "append"), ("--emit-slice", "value"),
-    ("--ended-utc", "value"), ("--escalation-add", "flag"), ("--escalation-summary", "flag"),
-    ("--events", "append"), ("--evidence-add", "flag"), ("--evidence-prune-stubs", "flag"),
-    ("--evidence-relocate", "flag"), ("--evidence-untag", "flag"), ("--freeze-evidence", "flag"),
-    ("--from-slice", "value"), ("--ground", "flag"), ("--grounding-check", "flag"), ("--hint-approve", "flag"),
-    ("--image-digest", "value"), ("--image-tag", "value"), ("--import-sub", "value"), ("--init", "value"),
-    ("--kind", "value"), ("--lifecycle", "opt"), ("--lite-raw", "value"), ("--lockset-precheck", "flag"),
-    ("--measurement-decode-tps", "value"), ("--measurement-source", "value"), ("--model", "value"),
-    ("--next-intent", "value"), ("--no-warm-start", "flag"), ("--node", "value"), ("--out", "value"),
-    ("--outcome", "value"), ("--path", "value"), ("--phase-set", "value"), ("--plan-ref", "value"),
-    ("--preempt", "flag"), ("--proof-ok", "flag"), ("--proof-predicate", "value"), ("--proof-source", "value"),
-    ("--purge-previous", "append"), ("--query-decision", "value"), ("--reason", "value"),
-    ("--reentry-decide", "value"), ("--release", "append"), ("--relocate-reason", "value"),
-    ("--residue-scan", "flag"), ("--resume-brief", "flag"), ("--resume-campaign", "value"), ("--revise", "flag"),
-    ("--revise-approved-by", "value"), ("--revise-evidence", "value"), ("--revise-reason", "value"),
-    ("--revise-set", "append"), ("--route", "value"), ("--selftest", "flag"), ("--set", "append"),
-    ("--slice-update", "value"), ("--source", "value"), ("--started-utc", "value"), ("--state", "value"),
-    ("--sub-echo", "value"), ("--sub-unconverged-accept", "value"), ("--summary-testlog", "value"),
-    ("--suspend", "value"), ("--suspend-current", "flag"), ("--sweep", "value"), ("--sweep-state", "value"),
-    ("--symptom", "append"), ("--target-topology", "value"), ("--terms", "value"), ("--to", "value"),
-    ("--unfreeze", "flag"), ("--untag-reason", "value"), ("--utc", "value"), ("--verify-purge-gate", "value"),
-    ("--version", "value"), ("--void-reason", "value"), ("--void-reason-source", "value"),
-    ("--warm-start-library", "flag"), ("--window-end-utc", "value"), ("--window-start-utc", "value"),
+    ("--abandon", "value"),
+    ("--accept-drift", "flag"),
+    ("--active", "flag"),
+    ("--answer-query", "value"),
+    ("--apply", "flag"),
+    ("--approved-by", "value"),
+    ("--assign-approved-by", "value"),
+    ("--assign-cells", "value"),
+    ("--assign-evidence", "value"),
+    ("--assign-reason", "value"),
+    ("--assign-set", "value"),
+    ("--assigned-cells", "value"),
+    ("--authored-by", "value"),
+    ("--axis-citation", "value"),
+    ("--backfill-from-docs", "flag"),
+    ("--campaign-id", "value"),
+    ("--cell", "value"),
+    ("--cell-materialize", "value"),
+    ("--cell-set", "value"),
+    ("--cells", "value"),
+    ("--close", "value"),
+    ("--context", "value"),
+    ("--control", "value"),
+    ("--correct-reference", "flag"),
+    ("--decision", "value"),
+    ("--derive", "value"),
+    ("--derived-from", "value"),
+    ("--dispose", "append"),
+    ("--emit-slice", "value"),
+    ("--ended-utc", "value"),
+    ("--escalation-add", "flag"),
+    ("--escalation-summary", "flag"),
+    ("--events", "append"),
+    ("--evidence-add", "flag"),
+    ("--evidence-prune-stubs", "flag"),
+    ("--evidence-relocate", "flag"),
+    ("--evidence-untag", "flag"),
+    ("--freeze-evidence", "flag"),
+    ("--from-slice", "value"),
+    ("--ground", "flag"),
+    ("--grounding-check", "flag"),
+    ("--hint-approve", "flag"),
+    ("--image-digest", "value"),
+    ("--image-tag", "value"),
+    ("--import-sub", "value"),
+    ("--init", "value"),
+    ("--kind", "value"),
+    ("--lifecycle", "opt"),
+    ("--lite-raw", "value"),
+    ("--lockset-precheck", "flag"),
+    ("--measurement-decode-tps", "value"),
+    ("--measurement-source", "value"),
+    ("--model", "value"),
+    ("--next-intent", "value"),
+    ("--no-warm-start", "flag"),
+    ("--node", "value"),
+    ("--out", "value"),
+    ("--outcome", "value"),
+    ("--path", "value"),
+    ("--phase-set", "value"),
+    ("--plan-ref", "value"),
+    ("--preempt", "flag"),
+    ("--proof-ok", "flag"),
+    ("--proof-predicate", "value"),
+    ("--proof-source", "value"),
+    ("--purge-previous", "append"),
+    ("--query-decision", "value"),
+    ("--reason", "value"),
+    ("--reentry-decide", "value"),
+    ("--release", "append"),
+    ("--relocate-reason", "value"),
+    ("--residue-scan", "flag"),
+    ("--resume-brief", "flag"),
+    ("--resume-campaign", "value"),
+    ("--revise", "flag"),
+    ("--revise-approved-by", "value"),
+    ("--revise-evidence", "value"),
+    ("--revise-reason", "value"),
+    ("--revise-set", "append"),
+    ("--route", "value"),
+    ("--selftest", "flag"),
+    ("--set", "append"),
+    ("--slice-update", "value"),
+    ("--source", "value"),
+    ("--started-utc", "value"),
+    ("--state", "value"),
+    ("--sub-echo", "value"),
+    ("--sub-unconverged-accept", "value"),
+    ("--summary-testlog", "value"),
+    ("--suspend", "value"),
+    ("--suspend-current", "flag"),
+    ("--sweep", "value"),
+    ("--sweep-state", "value"),
+    ("--symptom", "append"),
+    ("--target-topology", "value"),
+    ("--terms", "value"),
+    ("--to", "value"),
+    ("--unfreeze", "flag"),
+    ("--untag-reason", "value"),
+    ("--utc", "value"),
+    ("--verify-purge-gate", "value"),
+    ("--version", "value"),
+    ("--void-reason", "value"),
+    ("--void-reason-source", "value"),
+    ("--warm-start-library", "flag"),
+    ("--window-end-utc", "value"),
+    ("--window-start-utc", "value"),
     ("--write-brief", "flag"),
 ];
 
 fn kind_of(name: &str) -> Option<Kind> {
-    OPTIONS.iter().find(|(n, _)| *n == name).map(|(_, k)| match *k {
-        "flag" => Kind::Flag,
-        "append" => Kind::Append,
-        "opt" => Kind::Optional,
-        _ => Kind::Value,
-    })
+    OPTIONS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, k)| match *k {
+            "flag" => Kind::Flag,
+            "append" => Kind::Append,
+            "opt" => Kind::Optional,
+            _ => Kind::Value,
+        })
 }
 
 /// Options parsed exactly (no abbreviation, no `--opt=value`, no value that looks like an option). `None` = not exact:
@@ -185,18 +265,16 @@ impl Args {
                     values.insert(name, vec![String::new()]);
                     at += 1;
                 }
-                Kind::Optional => {
-                    match argv.get(at + 1).filter(|v| !v.starts_with('-')) {
-                        Some(v) => {
-                            values.insert(name, vec![v.clone()]);
-                            at += 2;
-                        }
-                        None => {
-                            values.insert(name, vec!["*".to_string()]);
-                            at += 1;
-                        }
+                Kind::Optional => match argv.get(at + 1).filter(|v| !v.starts_with('-')) {
+                    Some(v) => {
+                        values.insert(name, vec![v.clone()]);
+                        at += 2;
                     }
-                }
+                    None => {
+                        values.insert(name, vec!["*".to_string()]);
+                        at += 1;
+                    }
+                },
                 Kind::Value | Kind::Append => {
                     let value = argv.get(at + 1)?;
                     if value.starts_with('-') && value != "-" {
@@ -218,7 +296,10 @@ impl Args {
     fn synthetic(pairs: Vec<(&str, String)>) -> Args {
         let mut values: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
         for (name, value) in pairs {
-            let (known, _) = OPTIONS.iter().find(|(n, _)| *n == name).expect("a parser option");
+            let (known, _) = OPTIONS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .expect("a parser option");
             values.insert(known, vec![value]);
         }
         Args { values }
@@ -229,10 +310,13 @@ impl Args {
     }
 
     fn get(&self, name: &str) -> Option<&str> {
-        self.values.get(name).and_then(|v| v.last()).map(String::as_str)
+        self.values
+            .get(name)
+            .and_then(|v| v.last())
+            .map(String::as_str)
     }
 
-        fn all(&self, name: &str) -> &[String] {
+    fn all(&self, name: &str) -> &[String] {
         self.values.get(name).map(Vec::as_slice).unwrap_or(&[])
     }
 
@@ -257,7 +341,9 @@ pub(crate) trait CampaignMembers {
 
 impl CampaignMembers for Fields {
     fn field(&self, key: &str) -> Option<&Record> {
-        self.iter().find(|(name, _)| name.as_str() == Some(key)).map(|(_, value)| value)
+        self.iter()
+            .find(|(name, _)| name.as_str() == Some(key))
+            .map(|(_, value)| value)
     }
 
     fn set(&mut self, key: &str, value: Record) {
@@ -378,7 +464,9 @@ fn sorted_value(value: &Record) -> Record {
     match value {
         Record::Object(dict) => {
             let mut entries: Fields = dict
-                .iter().map(|(key, value)| (key.clone(), sorted_value(value))).collect();
+                .iter()
+                .map(|(key, value)| (key.clone(), sorted_value(value)))
+                .collect();
             entries.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
             Record::Object(entries)
         }
@@ -454,13 +542,22 @@ impl Ctx {
             return "ACTIVE=_bootstrap(명시)".to_string();
         }
         if !is_dir(&self.campaigns().join(name)) {
-            return format!("ACTIVE={} 무효(campaigns/{name} 디렉터리 없음)", py_repr(name));
+            return format!(
+                "ACTIVE={} 무효(campaigns/{name} 디렉터리 없음)",
+                py_repr(name)
+            );
         }
         format!("ACTIVE={name}")
     }
 
     fn manifest_text(&self, topology: &str) -> Option<String> {
-        let bytes = std::fs::read(self.root.join("output").join(topology).join("manifest.yaml")).ok()?;
+        let bytes = std::fs::read(
+            self.root
+                .join("output")
+                .join(topology)
+                .join("manifest.yaml"),
+        )
+        .ok()?;
         String::from_utf8(bytes).ok()
     }
 
@@ -469,7 +566,10 @@ impl Ctx {
         ["single", "multi"]
             .iter()
             .filter_map(|t| self.manifest_text(t))
-            .any(|text| text.lines().any(|line| key_line_value(line, "self_role").as_deref() == Some("sub")))
+            .any(|text| {
+                text.lines()
+                    .any(|line| key_line_value(line, "self_role").as_deref() == Some("sub"))
+            })
     }
 
     /// `_manifest_topology(root)`: the one `output/<t>/manifest.yaml` whose own `topology:` names its channel.
@@ -477,9 +577,9 @@ impl Ctx {
         let mut found = Vec::new();
         for t in ["single", "multi"] {
             if let Some(text) = self.manifest_text(t) {
-                let hit = text.lines().any(|line| {
-                    matches!(key_line_value(line, "topology").as_deref(), Some(v) if v == t)
-                });
+                let hit = text.lines().any(
+                    |line| matches!(key_line_value(line, "topology").as_deref(), Some(v) if v == t),
+                );
                 if hit {
                     found.push(t);
                 }
@@ -497,7 +597,8 @@ impl Ctx {
         if let Some(found) = self.manifest_topology() {
             return Some(found);
         }
-        let branch = git_stdout(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"]).unwrap_or_default();
+        let branch = git_stdout(&self.root, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .unwrap_or_default();
         if branch == "single" || branch == "multi" {
             Some(branch)
         } else {
@@ -587,13 +688,11 @@ pub(crate) fn read_declaration_record(base: &Path) -> CampaignRecord {
 }
 
 fn encode_refusal(error: EncodeError) -> Stop {
-    Stop::Refuse(record_encode_failure(error).line().to_utf8().expect("UTF-8 diagnostic"))
+    Stop::Refuse(record_encode_failure(error).line())
 }
 
 fn dump(value: &Record, indent: usize) -> R<String> {
-    let text = value
-        .indented_text(indent)
-        .map_err(encode_refusal)?;
+    let text = value.indented_text(indent).map_err(encode_refusal)?;
     text.to_utf8()
         .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))
 }
@@ -602,7 +701,8 @@ fn write_text(path: &Path, text: &str) -> R<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Stop::Refuse(e.to_string()))?;
     }
-    std::fs::write(path, text.as_bytes()).map_err(|e| Stop::Refuse(format!("{}: {e}", path.display())))
+    std::fs::write(path, text.as_bytes())
+        .map_err(|e| Stop::Refuse(format!("{}: {e}", path.display())))
 }
 
 /// `_write_json`: sorted keys, `indent=1`, newline.
@@ -690,7 +790,10 @@ pub fn assigned_cells(doc: &Fields, node: Option<&str>) -> Vec<String> {
     assigned_cells_in(doc.field("assignments").map(CampaignField::Open), node)
 }
 
-pub(crate) fn assigned_cells_in(assignments: Option<CampaignField<'_>>, node: Option<&str>) -> Vec<String> {
+pub(crate) fn assigned_cells_in(
+    assignments: Option<CampaignField<'_>>,
+    node: Option<&str>,
+) -> Vec<String> {
     let mut out = Vec::new();
     for (_, items) in assignments
         .into_iter()
@@ -745,10 +848,14 @@ fn node_of_cell(base: &Path, cell: &str) -> Option<String> {
 
 /// `lockset_observable(decl, node)`.
 pub(crate) fn lockset_observable(decl: CampaignField<'_>, node: Option<&str>) -> bool {
-    if decl.get("self_role").is_some_and(|role| role.text_is("sub")) {
+    if decl
+        .get("self_role")
+        .is_some_and(|role| role.text_is("sub"))
+    {
         return true;
     }
-    let role = decl.get("nodes")
+    let role = decl
+        .get("nodes")
         .into_iter()
         .flat_map(CampaignField::items)
         .rfind(|n| node.is_some_and(|id| n.get("node_id").is_some_and(|value| value.text_is(id))))
@@ -1168,7 +1275,10 @@ fn list_instances(ctx: &Ctx) -> Vec<PathBuf> {
         .map(|e| e.path())
         .filter(|p| p.is_dir())
         .filter(|p| {
-            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
             !RESERVED_IDS.contains(&name.as_str())
         })
         .collect();
@@ -1180,13 +1290,18 @@ fn list_instances(ctx: &Ctx) -> Vec<PathBuf> {
 
 /// `_writer_target(camp_id)`: the instance to write, or `None` for `_bootstrap` (the no-op signal).
 fn writer_target(ctx: &Ctx, camp_id: Option<&str>) -> R<Option<(PathBuf, String)>> {
-    let camp = camp_id.map(str::to_string).filter(|c| !c.is_empty()).unwrap_or_else(|| ctx.active_id());
+    let camp = camp_id
+        .map(str::to_string)
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| ctx.active_id());
     if camp == BOOTSTRAP {
         return Ok(None);
     }
     let base = ctx.campaigns().join(&camp);
     if !is_dir(&base) {
-        return refuse(format!("인스턴스가 없다: campaigns/{camp} — 먼저 --init 하라"));
+        return refuse(format!(
+            "인스턴스가 없다: campaigns/{camp} — 먼저 --init 하라"
+        ));
     }
     Ok(Some((base, camp)))
 }
@@ -1202,7 +1317,9 @@ fn need_validator(ctx: &Ctx) -> R<()> {
 fn no_fill(pairs: &[(&str, &str)]) -> R<()> {
     for (key, value) in pairs {
         if value.contains(FILL) {
-            return refuse(format!("{key} 에 {FILL} 이 남아 있다 — 모르는 값을 그럴듯하게 채우지 않는다"));
+            return refuse(format!(
+                "{key} 에 {FILL} 이 남아 있다 — 모르는 값을 그럴듯하게 채우지 않는다"
+            ));
         }
     }
     Ok(())
@@ -1210,7 +1327,10 @@ fn no_fill(pairs: &[(&str, &str)]) -> R<()> {
 
 /// `guard_writer_ops`: progress writes are refused on a suspended or pending campaign, every write on an unknown one.
 fn guard_writer_ops(ctx: &Ctx, base: &Path, ops: &[(&str, bool)]) -> R<()> {
-    let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = base
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let fold = fold_lifecycle(ctx, base, Some(&name));
     if fold.state == "unknown" {
         let events = Record::Array(fold.unknown_events.clone()).repr();
@@ -1244,7 +1364,10 @@ fn op_assigned_cells(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let record = read_declaration_record(&base);
     let cells = assigned_cells_in(record.value().get("assignments"), Some(node));
     if cells.is_empty() {
-        return refuse(format!("assignments[{}] 가 비었다 — 이 노드에 배정된 셀이 없다", py_repr(node)));
+        return refuse(format!(
+            "assignments[{}] 가 비었다 — 이 노드에 배정된 셀이 없다",
+            py_repr(node)
+        ));
     }
     io.say(&cells.join(","));
     Ok(0)
@@ -1254,9 +1377,14 @@ fn op_assigned_cells(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 fn op_phase_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let phase = args.get("--phase-set").unwrap_or_default().to_string();
-    let Some((base, camp)) = progress_prelude(ctx, args, io, "phase_set")? else { return Ok(0) };
+    let Some((base, camp)) = progress_prelude(ctx, args, io, "phase_set")? else {
+        return Ok(0);
+    };
     let cell = args.get("--cell").map(str::to_string);
-    let mut node = args.get("--node").map(str::to_string).filter(|n| !n.is_empty());
+    let mut node = args
+        .get("--node")
+        .map(str::to_string)
+        .filter(|n| !n.is_empty());
     if node.is_none() {
         if let Some(cell) = cell.as_deref().filter(|c| !c.is_empty()) {
             need_validator(ctx)?;
@@ -1269,12 +1397,18 @@ fn op_phase_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             }
         }
     }
-    let state = args.get("--state").map(str::to_string).filter(|s| !s.is_empty());
+    let state = args
+        .get("--state")
+        .map(str::to_string)
+        .filter(|s| !s.is_empty());
     let (Some(node), Some(state)) = (node, state) else {
         return refuse("--phase-set 은 --node(또는 배정된 --cell)와 --state 가 필요하다");
     };
     if phase == "publish" && state == "done" {
-        io.warn(&format!("[campaign_init] 서가 입고(C4) — {}", warm_start_library(ctx)?));
+        io.warn(&format!(
+            "[campaign_init] 서가 입고(C4) — {}",
+            warm_start_library(ctx)?
+        ));
     }
     let path = write_phase(ctx, &base, args, &node, &phase, &state, cell.as_deref())?;
     wrote_line(io, &camp, &[ctx.rel(&path)]);
@@ -1413,7 +1547,9 @@ fn chain_dict<'a>(dict: &'a Fields, key: &str) -> Option<&'a Fields> {
 
 fn op_cell_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let cell = args.get("--cell-set").unwrap_or_default().to_string();
-    let Some((base, camp)) = progress_prelude(ctx, args, io, "cell_set")? else { return Ok(0) };
+    let Some((base, camp)) = progress_prelude(ctx, args, io, "cell_set")? else {
+        return Ok(0);
+    };
     let Some(outcome) = args.get("--outcome").filter(|s| !s.is_empty()) else {
         return refuse("--cell-set 은 --outcome 이 필요하다");
     };
@@ -1461,7 +1597,11 @@ pub fn write_cell(
         ("model", model.unwrap_or("")),
     ])?;
     let path = base.join("cells").join(cell).join("cell.status.json");
-    let existing = if path.is_file() { read_json(&path) } else { None };
+    let existing = if path.is_file() {
+        read_json(&path)
+    } else {
+        None
+    };
     let mut doc = match existing.as_ref().and_then(dict_of) {
         Some(d) => d.clone(),
         None => {
@@ -1473,8 +1613,15 @@ pub fn write_cell(
     doc.set("schema_version", integer(1));
     doc.set("cell_id", py(cell));
     doc.set("cell_outcome", py(outcome));
-    doc.set("_cell_outcome_enum", str_list(CELL_OUTCOMES.iter().map(|s| s.to_string()).collect()));
-    for (key, val) in [("node_id", node.as_deref()), ("version", version), ("model", model)] {
+    doc.set(
+        "_cell_outcome_enum",
+        str_list(CELL_OUTCOMES.iter().map(|s| s.to_string()).collect()),
+    );
+    for (key, val) in [
+        ("node_id", node.as_deref()),
+        ("version", version),
+        ("model", model),
+    ] {
         if let Some(v) = val {
             doc.set(key, py(v));
         }
@@ -1482,7 +1629,10 @@ pub fn write_cell(
             doc.set(key, Record::Null);
         }
     }
-    let sweep_state = args.get("--sweep-state").filter(|s| !s.is_empty()).map(PathBuf::from);
+    let sweep_state = args
+        .get("--sweep-state")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let mut measurement_source = args.get("--measurement-source").map(str::to_string);
     let mut decode_tps: Option<f64> = match args.get("--measurement-decode-tps") {
         Some(tps) => Some(parse_python_float(tps)?),
@@ -1512,7 +1662,12 @@ pub fn write_cell(
         None => Fields::new(),
     };
     if sweep_state.is_some() {
-        for key in ["sweep_dir", "sweep_generated_utc", "sweep_config", "sweep_source"] {
+        for key in [
+            "sweep_dir",
+            "sweep_generated_utc",
+            "sweep_config",
+            "sweep_source",
+        ] {
             remove_key(&mut meas, key);
         }
         if let Some(output) = sweep_output {
@@ -1606,10 +1761,21 @@ pub fn write_cell(
     }
     doc.set("image", Record::Object(img));
 
-    let prior = doc.field("provenance").and_then(dict_of).cloned().unwrap_or_default();
+    let prior = doc
+        .field("provenance")
+        .and_then(dict_of)
+        .cloned()
+        .unwrap_or_default();
     let prior_mismatch = list_or_empty(doc.field("provenance_mismatch"));
-    let (provenance, mismatch) =
-        cell_provenance(ctx, base, cell, node.as_deref(), sweep_state.as_deref(), &prior, prior_mismatch)?;
+    let (provenance, mismatch) = cell_provenance(
+        ctx,
+        base,
+        cell,
+        node.as_deref(),
+        sweep_state.as_deref(),
+        &prior,
+        prior_mismatch,
+    )?;
     doc.set("provenance", Record::Object(provenance));
     doc.set("provenance_mismatch", Record::Array(mismatch));
 
@@ -1638,13 +1804,19 @@ pub fn write_cell(
     }
     doc.set("grounding", Record::Object(grounding));
     doc.set("void_reason", void_reason.map(py).unwrap_or(Record::Null));
-    doc.set("void_reason_source", void_source.map(py).unwrap_or(Record::Null));
+    doc.set(
+        "void_reason_source",
+        void_source.map(py).unwrap_or(Record::Null),
+    );
     let mut lite_verdict: Option<String> = None;
     let lite_raw = args.get("--lite-raw").filter(|s| !s.is_empty());
     if let Some(raw) = lite_raw {
         let mut record = open_record(Record::Object(doc));
         lite_verdict = apply_lite_gate(ctx, &mut record, raw, args.get("--utc"))?;
-        doc = record.into_open().into_fields().expect("the cell record remains an object");
+        doc = record
+            .into_open()
+            .into_fields()
+            .expect("the cell record remains an object");
     }
     let axis = args.get("--axis-citation");
     let intent = args.get("--next-intent");
@@ -1667,7 +1839,10 @@ pub fn write_cell(
         entry.set("next_intent", intent.map(py).unwrap_or(Record::Null));
         entry.set("source", py("campaign_init --cell-set"));
         if lite_raw.is_some() {
-            entry.set("lite_verdict", lite_verdict.as_deref().map(py).unwrap_or(Record::Null));
+            entry.set(
+                "lite_verdict",
+                lite_verdict.as_deref().map(py).unwrap_or(Record::Null),
+            );
         }
         journey = Some(append_journey(base, &Record::Object(entry))?);
     }
@@ -1685,7 +1860,10 @@ fn parse_python_float(text: &str) -> R<f64> {
     }
     match text.trim().parse::<f64>() {
         Ok(n) => Ok(n),
-        Err(_) => refuse(format!("--measurement-decode-tps 가 수가 아니다: {}", py_repr(text))),
+        Err(_) => refuse(format!(
+            "--measurement-decode-tps 가 수가 아니다: {}",
+            py_repr(text)
+        )),
     }
 }
 
@@ -1720,26 +1898,51 @@ fn cell_provenance(
         return Ok((prov, prior_mismatch));
     }
     let lock = base.join("cells").join(cell).join("lockset.json");
-    let ldoc = if lock.is_file() { read_json(&lock) } else { None };
+    let ldoc = if lock.is_file() {
+        read_json(&lock)
+    } else {
+        None
+    };
     let ldoc = ldoc.as_ref().and_then(dict_of).cloned().unwrap_or_default();
     prov.set("observability", py("observed"));
     prov.set("observability_reason", Record::Null);
     prov.set(
         "lockset",
-        ldoc.field("provenance").filter(|v| text_of(v).is_some()).cloned().unwrap_or(Record::Null),
+        ldoc.field("provenance")
+            .filter(|v| text_of(v).is_some())
+            .cloned()
+            .unwrap_or(Record::Null),
     );
-    prov.set("lockset_source", if lock.is_file() { py(&ctx.rel(&lock)) } else { Record::Null });
+    prov.set(
+        "lockset_source",
+        if lock.is_file() {
+            py(&ctx.rel(&lock))
+        } else {
+            Record::Null
+        },
+    );
     prov.set(
         "lockset_gap",
-        lockset_provenance_reason(ctx, &lock).map(|s| py(&s)).unwrap_or(Record::Null),
+        lockset_provenance_reason(ctx, &lock)
+            .map(|s| py(&s))
+            .unwrap_or(Record::Null),
     );
     prov.set(
         "lockset_trial_provenance",
-        ldoc.field("trial_provenance").filter(|v| text_of(v).is_some()).cloned().unwrap_or(Record::Null),
+        ldoc.field("trial_provenance")
+            .filter(|v| text_of(v).is_some())
+            .cloned()
+            .unwrap_or(Record::Null),
     );
     prov.set("lockset_stamp", lockset_stamp(&ldoc));
-    prov.set("compared", Record::Array(list_or_empty(prior.field("compared"))));
-    prov.set("compare_gaps", Record::Array(list_or_empty(prior.field("compare_gaps"))));
+    prov.set(
+        "compared",
+        Record::Array(list_or_empty(prior.field("compared"))),
+    );
+    prov.set(
+        "compare_gaps",
+        Record::Array(list_or_empty(prior.field("compare_gaps"))),
+    );
     prov.set("pending_knobs", Record::Array(Vec::new()));
     let Some(sweep) = sweep_state else {
         return Ok((prov, prior_mismatch));
@@ -1755,9 +1958,10 @@ fn prov_text(prov: &Fields, key: &str) -> Record {
 fn as_number(value: &Record) -> Option<f64> {
     match value {
         Record::Bool(_) => None,
-        Record::Integer(n) => {
-            n.parse::<num_bigint::BigInt>().ok().and_then(|number| num_traits::ToPrimitive::to_f64(&number))
-        }
+        Record::Integer(n) => n
+            .parse::<num_bigint::BigInt>()
+            .ok()
+            .and_then(|number| num_traits::ToPrimitive::to_f64(&number)),
         Record::Float(f) => Some(*f),
         Record::String(text) => parse_sweep_number(text.as_str()?),
         _ => None,
@@ -1786,7 +1990,8 @@ fn sweep_number(value: CampaignField<'_>) -> Option<f64> {
 }
 
 fn read_sweep_state(sweep: &Path) -> Option<CampaignRecord> {
-    std::fs::read_to_string(sweep).ok()
+    std::fs::read_to_string(sweep)
+        .ok()
         .and_then(|text| CampaignRecord::parse(&text).ok())
         .map(CampaignRecord::into_native_if_lossless)
         .filter(|state| state.value().is_object())
@@ -1813,7 +2018,10 @@ fn sweep_coordinate(
     block: &str,
 ) -> (Option<CampaignRecord>, String) {
     let Some(state) = read_sweep_state(sweep) else {
-        return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
+        return (
+            None,
+            format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)),
+        );
     };
     if let Some(record) = sweep_cell_records(&state, cell).next() {
         let value = record.get(block).and_then(|coord| coord.get(key));
@@ -1830,10 +2038,20 @@ fn sweep_coordinate(
         };
         return (
             Some(value.to_record()),
-            format!("sweep:{}#cells[cell_key={cell}].{block}.{key}", ctx.rel(sweep)),
+            format!(
+                "sweep:{}#cells[cell_key={cell}].{block}.{key}",
+                ctx.rel(sweep)
+            ),
         );
     }
-    (None, format!("sweep 기록에 셀 {} 이 없다: {}", py_repr(cell), ctx.rel(sweep)))
+    (
+        None,
+        format!(
+            "sweep 기록에 셀 {} 이 없다: {}",
+            py_repr(cell),
+            ctx.rel(sweep)
+        ),
+    )
 }
 
 /// `_declared_target_gmu(cfg_path)`: `(value, source or the reason it is absent)`.
@@ -1858,7 +2076,10 @@ fn declared_target_gmu(ctx: &Ctx, cfg: &Path) -> R<(Option<f64>, String)> {
         Some(v) => (Some(v), format!("{}#target_gpu.target_gmu", ctx.rel(cfg))),
         None => (
             None,
-            format!("셀 config 에 target_gpu.target_gmu 가 수로 선언되지 않았다: {}", ctx.rel(cfg)),
+            format!(
+                "셀 config 에 target_gpu.target_gmu 가 수로 선언되지 않았다: {}",
+                ctx.rel(cfg)
+            ),
         ),
     })
 }
@@ -1881,19 +2102,25 @@ fn compare_with_sweep(
     let mut gaps: Vec<String> = Vec::new();
     let lockset_prov = prov_text(&prov, "lockset");
     let lockset_source = text_of(&prov_text(&prov, "lockset_source"));
-    let (declared, dsrc) = declared_target_gmu(ctx, &base.join("cells").join(cell).join("config.yaml"))?;
-    let (observed_raw, osrc) = sweep_coordinate(ctx, sweep, cell, "gpu_memory_utilization", "coordinates");
+    let (declared, dsrc) =
+        declared_target_gmu(ctx, &base.join("cells").join(cell).join("config.yaml"))?;
+    let (observed_raw, osrc) =
+        sweep_coordinate(ctx, sweep, cell, "gpu_memory_utilization", "coordinates");
     let observed = observed_raw
         .as_ref()
         .and_then(|record| sweep_number(record.value()));
     if declared.is_none() {
-        gaps.push(format!("gpu_memory_utilization 대조 불가 — {dsrc} (직전 기재 유지)"));
+        gaps.push(format!(
+            "gpu_memory_utilization 대조 불가 — {dsrc} (직전 기재 유지)"
+        ));
     } else if observed.is_none() {
         let why = match &observed_raw {
             None => osrc.clone(),
             Some(v) => format!("서빙 gmu 가 수가 아니다: {} ({osrc})", v.value().repr()),
         };
-        gaps.push(format!("gpu_memory_utilization 대조 불가 — {why} (직전 기재 유지)"));
+        gaps.push(format!(
+            "gpu_memory_utilization 대조 불가 — {why} (직전 기재 유지)"
+        ));
     } else {
         compared.push("gpu_memory_utilization".to_string());
         if declared != observed {
@@ -1904,13 +2131,21 @@ fn compare_with_sweep(
             m.set("observed", number_or_none(observed));
             m.set("observed_source", py(&osrc));
             m.set("lockset_provenance", lockset_prov.clone());
-            m.set("lockset_gmu_source", ldoc.field("gmu_source").cloned().unwrap_or(Record::Null));
+            m.set(
+                "lockset_gmu_source",
+                ldoc.field("gmu_source").cloned().unwrap_or(Record::Null),
+            );
             fresh.push(Record::Object(m));
         }
     }
     for (lkey, block, skey, src_key) in [
         ("batch", "coordinates", "max_num_seqs", "batch_source"),
-        ("kv_cache_memory_bytes", "capacity", "kv_cache_memory_bytes", "kv_source"),
+        (
+            "kv_cache_memory_bytes",
+            "capacity",
+            "kv_cache_memory_bytes",
+            "kv_source",
+        ),
     ] {
         let declared_k = ldoc.field(lkey).and_then(as_number);
         let (observed_raw_k, osrc_k) = sweep_coordinate(ctx, sweep, cell, skey, block);
@@ -1927,7 +2162,9 @@ fn compare_with_sweep(
             } else {
                 format!(
                     " · lockset {lkey} 도 수로 잠겨 있지 않다({})",
-                    lockset_source.clone().unwrap_or_else(|| "lockset 부재".to_string())
+                    lockset_source
+                        .clone()
+                        .unwrap_or_else(|| "lockset 부재".to_string())
                 )
             };
             gaps.push(format!("{lkey} 대조 불가 — {why}{tail} (직전 기재 유지)"));
@@ -1951,7 +2188,10 @@ fn compare_with_sweep(
                 m.set("observed", Record::Float(observed_k));
                 m.set("observed_source", py(&osrc_k));
                 m.set("lockset_provenance", lockset_prov.clone());
-                m.set(&source_key, ldoc.field(src_key).cloned().unwrap_or(Record::Null));
+                m.set(
+                    &source_key,
+                    ldoc.field(src_key).cloned().unwrap_or(Record::Null),
+                );
                 fresh.push(Record::Object(m));
             }
             Some(d) if d != observed_k => {
@@ -1960,19 +2200,27 @@ fn compare_with_sweep(
                 m.set("declared", Record::Float(d));
                 m.set(
                     "declared_source",
-                    py(&format!("{}#{lkey}", lockset_source.clone().unwrap_or_else(|| "None".to_string()))),
+                    py(&format!(
+                        "{}#{lkey}",
+                        lockset_source.clone().unwrap_or_else(|| "None".to_string())
+                    )),
                 );
                 m.set("observed", Record::Float(observed_k));
                 m.set("observed_source", py(&osrc_k));
                 m.set("lockset_provenance", lockset_prov.clone());
-                m.set(&source_key, ldoc.field(src_key).cloned().unwrap_or(Record::Null));
+                m.set(
+                    &source_key,
+                    ldoc.field(src_key).cloned().unwrap_or(Record::Null),
+                );
                 fresh.push(Record::Object(m));
             }
             Some(_) => {}
         }
     }
     if get_text(ldoc, "batch_source").as_deref() == Some("hand-lever") {
-        let der = get_dict(ldoc, "batch_derivation").cloned().unwrap_or_default();
+        let der = get_dict(ldoc, "batch_derivation")
+            .cloned()
+            .unwrap_or_default();
         let hand = ldoc.field("batch").and_then(as_number);
         let would = der.field("derived_batch_would_be").and_then(as_number);
         match (hand, would) {
@@ -2007,7 +2255,9 @@ fn compare_with_sweep(
     let mut kept: Vec<Record> = prior_mismatch
         .into_iter()
         .filter(|m| match dict_of(m) {
-            Some(d) => !get_text(d, "knob").map(|k| compared.contains(&k)).unwrap_or(false),
+            Some(d) => !get_text(d, "knob")
+                .map(|k| compared.contains(&k))
+                .unwrap_or(false),
             None => false,
         })
         .collect();
@@ -2018,7 +2268,10 @@ fn compare_with_sweep(
 /// `_sweep_measurement(sweep_path, cell)`.
 fn sweep_measurement(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<f64>, String) {
     let Some(state) = read_sweep_state(sweep) else {
-        return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
+        return (
+            None,
+            format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)),
+        );
     };
     if let Some(record) = sweep_cell_records(&state, cell).next() {
         let number = record
@@ -2029,18 +2282,37 @@ fn sweep_measurement(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<f64>, Strin
         if let Some(number) = number {
             return (
                 Some(number),
-                format!("sweep:{}#cells[cell_key={cell}].concurrency_vector.1", ctx.rel(sweep)),
+                format!(
+                    "sweep:{}#cells[cell_key={cell}].concurrency_vector.1",
+                    ctx.rel(sweep)
+                ),
             );
         }
-        return (None, format!("sweep 레코드에 동시성 1 측정이 없다: {} cell_key={cell}", ctx.rel(sweep)));
+        return (
+            None,
+            format!(
+                "sweep 레코드에 동시성 1 측정이 없다: {} cell_key={cell}",
+                ctx.rel(sweep)
+            ),
+        );
     }
-    (None, format!("sweep 기록에 셀 {} 이 없다: {}", py_repr(cell), ctx.rel(sweep)))
+    (
+        None,
+        format!(
+            "sweep 기록에 셀 {} 이 없다: {}",
+            py_repr(cell),
+            ctx.rel(sweep)
+        ),
+    )
 }
 
 /// `_sweep_image(sweep_path, cell)`.
 fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<Fields>, String) {
     let Some(state) = read_sweep_state(sweep) else {
-        return (None, format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)));
+        return (
+            None,
+            format!("sweep 기록을 읽지 못했다: {}", ctx.rel(sweep)),
+        );
     };
     if let Some(record) = sweep_cell_records(&state, cell).next() {
         let coordinates = record.get("coordinates");
@@ -2060,18 +2332,32 @@ fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<Fields>, String) 
             .and_then(|coord| coord.get("image_tag"))
             .filter(|v| v.truthy());
         let mut out = Fields::new();
-        out.set("digest", py(&digest.display_text().to_utf8().unwrap_or_default()));
+        out.set(
+            "digest",
+            py(&digest.display_text().to_utf8().unwrap_or_default()),
+        );
         out.set(
             "tag",
-            tag.map(|t| py(&t.display_text().to_utf8().unwrap_or_default())).unwrap_or(Record::Null),
+            tag.map(|t| py(&t.display_text().to_utf8().unwrap_or_default()))
+                .unwrap_or(Record::Null),
         );
         out.set(
             "source",
-            py(&format!("sweep:{}#cells[cell_key={cell}].coordinates.image_digest", ctx.rel(sweep))),
+            py(&format!(
+                "sweep:{}#cells[cell_key={cell}].coordinates.image_digest",
+                ctx.rel(sweep)
+            )),
         );
         return (Some(out), String::new());
     }
-    (None, format!("sweep 기록에 셀 {} 이 없다: {}", py_repr(cell), ctx.rel(sweep)))
+    (
+        None,
+        format!(
+            "sweep 기록에 셀 {} 이 없다: {}",
+            py_repr(cell),
+            ctx.rel(sweep)
+        ),
+    )
 }
 
 struct BoundSweepOutput {
@@ -2265,7 +2551,12 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, CampaignRecord
 }
 
 /// `_apply_lite_gate(doc, lite_raw, utc)`: the lite verdict, with the charge and the re-entry proposal of a `server_failed`.
-fn apply_lite_gate(ctx: &Ctx, doc: &mut CampaignRecord, raw: &str, utc: Option<&str>) -> R<Option<String>> {
+fn apply_lite_gate(
+    ctx: &Ctx,
+    doc: &mut CampaignRecord,
+    raw: &str,
+    utc: Option<&str>,
+) -> R<Option<String>> {
     let (verdict, measured, source) = read_lite_raw(ctx, raw)?;
     let mut gate = CampaignRecord::object();
     gate.set("verdict", json!(verdict));
@@ -2300,7 +2591,10 @@ fn apply_lite_gate(ctx: &Ctx, doc: &mut CampaignRecord, raw: &str, utc: Option<&
         let mut charge = CampaignRecord::object();
         charge.set_record("key", key.clone());
         charge.set("utc", json!(utc));
-        charge.set("reason", Value::from("lite_verdict=server_failed(실사용 불가)"));
+        charge.set(
+            "reason",
+            Value::from("lite_verdict=server_failed(실사용 불가)"),
+        );
         charge.set("source", Value::from(source.as_str()));
         charges.push(charge);
     }
@@ -2314,7 +2608,10 @@ fn apply_lite_gate(ctx: &Ctx, doc: &mut CampaignRecord, raw: &str, utc: Option<&
         Value::from("vllm-recipe-explorer recipe.sh simulate --cap — 잔여 = cap − spent(cap 값은 여기에 적지 않는다)"),
     );
     doc.set_record("reconciliation", reconciliation);
-    let prior = doc.value().get("reentry").is_some_and(CampaignField::is_object);
+    let prior = doc
+        .value()
+        .get("reentry")
+        .is_some_and(CampaignField::is_object);
     if fresh || !prior {
         let mut proposal = CampaignRecord::object();
         proposal.set("status", Value::from("proposed"));
@@ -2323,7 +2620,12 @@ fn apply_lite_gate(ctx: &Ctx, doc: &mut CampaignRecord, raw: &str, utc: Option<&
         proposal.set("proposed_utc", json!(utc));
         proposal.set("routes", json!(REENTRY_ROUTES.map(|(_, route)| route)));
         proposal.set("decision", Value::Null);
-        proposal.set("gate", Value::from("사람 승인(대화 평면) → campaign_init --reentry-decide 로 기록 · 자동 실행 ✗"));
+        proposal.set(
+            "gate",
+            Value::from(
+                "사람 승인(대화 평면) → campaign_init --reentry-decide 로 기록 · 자동 실행 ✗",
+            ),
+        );
         doc.set_record("reentry", proposal);
     }
     Ok(verdict)
@@ -2372,10 +2674,24 @@ fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> Record {
         c.set("cell_id", py(cell));
         c.set("mode", py(&cell_mode(&decl, node, cell)));
         c.set("cell_outcome", outcome.clone());
-        c.set("decode_tps_conc1", meas.field("decode_tps_conc1").cloned().unwrap_or(Record::Null));
-        c.set("measurement_gap", meas.field("gap").cloned().unwrap_or(Record::Null));
-        c.set("axis_citation", st.field("axis_citation").cloned().unwrap_or(Record::Null));
-        c.set("void_reason", st.field("void_reason").cloned().unwrap_or(Record::Null));
+        c.set(
+            "decode_tps_conc1",
+            meas.field("decode_tps_conc1")
+                .cloned()
+                .unwrap_or(Record::Null),
+        );
+        c.set(
+            "measurement_gap",
+            meas.field("gap").cloned().unwrap_or(Record::Null),
+        );
+        c.set(
+            "axis_citation",
+            st.field("axis_citation").cloned().unwrap_or(Record::Null),
+        );
+        c.set(
+            "void_reason",
+            st.field("void_reason").cloned().unwrap_or(Record::Null),
+        );
         let is_pending = match text_of(&outcome) {
             _ if matches!(outcome, Record::Null) => true,
             Some(o) => CELL_OUTCOMES_PENDING.contains(&o.as_str()),
@@ -2388,7 +2704,12 @@ fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> Record {
     }
     let mut phases = Fields::new();
     for phase in PHASE_NAMES {
-        let st = read_json(&base.join("phases").join(node).join(format!("{phase}.status.json")));
+        let st = read_json(
+            &base
+                .join("phases")
+                .join(node)
+                .join(format!("{phase}.status.json")),
+        );
         let Some(st) = st.as_ref().and_then(dict_of) else {
             phases.set(phase, Record::Null);
             continue;
@@ -2397,10 +2718,24 @@ fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> Record {
         let mut p = Fields::new();
         p.set("state", st.field("state").cloned().unwrap_or(Record::Null));
         p.set("proof_ok", Record::Bool(truthy(proof.field("ok"))));
-        p.set("proof_source", proof.field("source").cloned().unwrap_or(Record::Null));
-        p.set("first_started_utc", st.field("first_started_utc").cloned().unwrap_or(Record::Null));
-        p.set("started_utc", st.field("started_utc").cloned().unwrap_or(Record::Null));
-        p.set("ended_utc", st.field("ended_utc").cloned().unwrap_or(Record::Null));
+        p.set(
+            "proof_source",
+            proof.field("source").cloned().unwrap_or(Record::Null),
+        );
+        p.set(
+            "first_started_utc",
+            st.field("first_started_utc")
+                .cloned()
+                .unwrap_or(Record::Null),
+        );
+        p.set(
+            "started_utc",
+            st.field("started_utc").cloned().unwrap_or(Record::Null),
+        );
+        p.set(
+            "ended_utc",
+            st.field("ended_utc").cloned().unwrap_or(Record::Null),
+        );
         for key in ["started_utc", "ended_utc"] {
             if let Some(t) = st.field(key).and_then(text_of) {
                 stamps.push(t);
@@ -2425,7 +2760,11 @@ fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> Record {
     let claims: Vec<Record> = pointers
         .iter()
         .flatten()
-        .filter(|p| dict_of(p).map(|d| get_text(d, "node_id").as_deref() == Some(node)).unwrap_or(false))
+        .filter(|p| {
+            dict_of(p)
+                .map(|d| get_text(d, "node_id").as_deref() == Some(node))
+                .unwrap_or(false)
+        })
         .cloned()
         .collect();
     let self_role = match decl.field("self_role") {
@@ -2441,30 +2780,51 @@ fn campaign_brief(ctx: &Ctx, base: &Path, node: &str, utc: &str) -> Record {
     let fold = fold_lifecycle(ctx, base, None);
     let mut life = Fields::new();
     life.set("state", py(&fold.state));
-    life.set("close_reason", fold.close_reason.as_deref().map(py).unwrap_or(Record::Null));
+    life.set(
+        "close_reason",
+        fold.close_reason.as_deref().map(py).unwrap_or(Record::Null),
+    );
     life.set("parent", fold.parent.clone());
-    life.set("last_transition_event", fold.last_transition_event.clone().unwrap_or(Record::Null));
-    life.set("interrupted_cells", str_list(fold.interrupted_cells.clone()));
+    life.set(
+        "last_transition_event",
+        fold.last_transition_event.clone().unwrap_or(Record::Null),
+    );
+    life.set(
+        "interrupted_cells",
+        str_list(fold.interrupted_cells.clone()),
+    );
     stamps.sort();
     let mut doc = Fields::new();
     doc.set("schema_version", integer(1));
     doc.set("generated_utc", py(utc));
     doc.set(
         "campaign_id",
-        py(&base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+        py(&base
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()),
     );
     doc.set("node_id", py(node));
     doc.set("self_role", self_role);
     doc.set("authored_by", py(node));
-    doc.set("plan_ref", decl.field("plan_ref").cloned().unwrap_or(Record::Null));
+    doc.set(
+        "plan_ref",
+        decl.field("plan_ref").cloned().unwrap_or(Record::Null),
+    );
     doc.set("cells", Record::Array(cells));
     doc.set("pending_cells", Record::Array(pending));
     doc.set("phases", Record::Object(phases));
     doc.set("journey_tail", Record::Array(tail));
     doc.set("lifecycle", Record::Object(life));
-    doc.set("evidence_pointer_count", integer(pointers.as_ref().map(Vec::len).unwrap_or(0) as i64));
+    doc.set(
+        "evidence_pointer_count",
+        integer(pointers.as_ref().map(Vec::len).unwrap_or(0) as i64),
+    );
     doc.set("evidence_pointers", Record::Array(claims));
-    doc.set("last_utc", stamps.last().map(|s| py(s)).unwrap_or(Record::Null));
+    doc.set(
+        "last_utc",
+        stamps.last().map(|s| py(s)).unwrap_or(Record::Null),
+    );
     Record::Object(doc)
 }
 
@@ -2480,7 +2840,12 @@ fn op_write_brief(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return Ok(0);
     };
     need_validator(ctx)?;
-    let path = ctx.root.join("docs").join("logs").join(node).join("campaign_brief.json");
+    let path = ctx
+        .root
+        .join("docs")
+        .join("logs")
+        .join(node)
+        .join("campaign_brief.json");
     write_json(&path, &campaign_brief(ctx, &base, node, utc))?;
     io.say(&format!("[campaign_init] brief → {}", ctx.rel(&path)));
     Ok(0)
@@ -2489,7 +2854,14 @@ fn op_write_brief(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 // ── evidence pointers, revisions ────────────────────────────────────────────────────────────
 
 const EVIDENCE_KINDS: [&str; 8] = [
-    "certificate", "bench_report", "sweep_map", "plan", "testlog", "devlog", "simlog", "relay_summary",
+    "certificate",
+    "bench_report",
+    "sweep_map",
+    "plan",
+    "testlog",
+    "devlog",
+    "simlog",
+    "relay_summary",
 ];
 
 /// The shared start of the writer operations that are not progress writes: the `_bootstrap` no-op and the lifecycle guard.
@@ -2509,7 +2881,10 @@ fn wrote_line(io: &mut Sinks<'_>, camp: &str, paths: &[String]) {
     if group_collect(paths) {
         return;
     }
-    io.say(&format!("[campaign_init] wrote({camp}): {}", paths.join(" ")));
+    io.say(&format!(
+        "[campaign_init] wrote({camp}): {}",
+        paths.join(" ")
+    ));
 }
 
 fn load_pointer_doc(ctx: &Ctx, ep: &Path, missing: &str) -> R<Fields> {
@@ -2526,7 +2901,9 @@ fn load_pointer_doc(ctx: &Ctx, ep: &Path, missing: &str) -> R<Fields> {
 fn refuse_if_frozen(doc: &Fields, message: impl FnOnce(&str) -> String, unfreeze: bool) -> R<()> {
     if let Some(frozen) = doc.field("frozen_utc").filter(|v| v.is_truthy()) {
         if !unfreeze {
-            return refuse(message(&frozen.display_text().to_utf8().unwrap_or_default()));
+            return refuse(message(
+                &frozen.display_text().to_utf8().unwrap_or_default(),
+            ));
         }
     }
     Ok(())
@@ -2534,13 +2911,20 @@ fn refuse_if_frozen(doc: &Fields, message: impl FnOnce(&str) -> String, unfreeze
 
 fn pointer_matches(ptr: &Record, kind: &str, path: &str) -> bool {
     dict_of(ptr)
-        .map(|d| get_text(d, "path").as_deref() == Some(path) && get_text(d, "kind").as_deref() == Some(kind))
+        .map(|d| {
+            get_text(d, "path").as_deref() == Some(path)
+                && get_text(d, "kind").as_deref() == Some(kind)
+        })
         .unwrap_or(false)
 }
 
 fn op_evidence_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
-    if args.get("--kind").filter(|s| !s.is_empty()).is_none() || args.get("--path").filter(|s| !s.is_empty()).is_none() {
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
+    if args.get("--kind").filter(|s| !s.is_empty()).is_none()
+        || args.get("--path").filter(|s| !s.is_empty()).is_none()
+    {
         return refuse("--evidence-add 는 --kind 와 --path 가 필요하다");
     }
     let ep = add_evidence(ctx, &base, &camp, args)?;
@@ -2555,10 +2939,17 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
     let path_rel = args.get("--path").unwrap_or_default();
     let cell_id = args.get("--cell").map(str::to_string);
     if !EVIDENCE_KINDS.contains(&kind) {
-        return refuse(format!("kind 는 {} 중 하나여야 한다: {}", tuple_repr(&EVIDENCE_KINDS), py_repr(kind)));
+        return refuse(format!(
+            "kind 는 {} 중 하나여야 한다: {}",
+            tuple_repr(&EVIDENCE_KINDS),
+            py_repr(kind)
+        ));
     }
     no_fill(&[("path_rel", path_rel)])?;
-    let mut node = args.get("--node").filter(|s| !s.is_empty()).map(str::to_string);
+    let mut node = args
+        .get("--node")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     if node.is_none() {
         if let Some(cell) = cell_id.as_deref().filter(|c| !c.is_empty()) {
             need_validator(ctx)?;
@@ -2566,17 +2957,27 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
         }
     }
     let declaration = read_declaration(&base);
-    let declared_nodes: Vec<&Fields> = list_of(declaration.field("nodes").unwrap_or(&Record::Null)).into_iter().flatten().filter_map(dict_of).collect();
+    let declared_nodes: Vec<&Fields> = list_of(declaration.field("nodes").unwrap_or(&Record::Null))
+        .into_iter()
+        .flatten()
+        .filter_map(dict_of)
+        .collect();
     let declared = declared_nodes.len();
     if get_text(&declaration, "self_role").as_deref() == Some("sub") {
         if node.is_none() && declared == 1 {
             node = declared_nodes[0].field("node_id").and_then(text_of);
         }
         let node_value = node.as_deref().map(py).unwrap_or(Record::Null);
-        sub_evidence_binding(&base, &node_value, &cell_id.as_deref().map(py).unwrap_or(Record::Null))?;
+        sub_evidence_binding(
+            &base,
+            &node_value,
+            &cell_id.as_deref().map(py).unwrap_or(Record::Null),
+        )?;
         let local = sub_evidence_path(&py(kind), &py(path_rel), &ctx.root.join("docs"))?;
         if !local.is_file() && !(kind == "simlog" && local.is_dir()) {
-            return refuse(format!("서브 증거는 실재 정규파일 또는 simlog 디렉터리여야 한다: {path_rel}"));
+            return refuse(format!(
+                "서브 증거는 실재 정규파일 또는 simlog 디렉터리여야 한다: {path_rel}"
+            ));
         }
     }
     if !ctx.root.join(path_rel).exists() {
@@ -2602,17 +3003,25 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
     };
     refuse_if_frozen(
         &doc,
-        |f| format!("이 스냅샷은 {f} 에 동결됐다 — 동결 이후에는 입력이 바뀌지 않는다(사람이 명시로 건 캠페인 전체 스냅샷이다).\n  → 정말 바꿔야 하면 사람이 --unfreeze 를 붙인다."),
+        |f| {
+            format!("이 스냅샷은 {f} 에 동결됐다 — 동결 이후에는 입력이 바뀌지 않는다(사람이 명시로 건 캠페인 전체 스냅샷이다).\n  → 정말 바꿔야 하면 사람이 --unfreeze 를 붙인다.")
+        },
         args.has("--unfreeze"),
     )?;
     let mut pointers = list_or_empty(doc.field("pointers"));
     if doc.field("pointers").and_then(list_of).is_none() {
         pointers = Vec::new();
     }
-    if let Some(at) = pointers.iter().position(|p| pointer_matches(p, kind, path_rel)) {
+    if let Some(at) = pointers
+        .iter()
+        .position(|p| pointer_matches(p, kind, path_rel))
+    {
         let mut ptr = dict_of(&pointers[at]).expect("matched").clone();
         let mut changed = false;
-        for (key, val) in [("node_id", node.as_deref()), ("cell_id", cell_id.as_deref())] {
+        for (key, val) in [
+            ("node_id", node.as_deref()),
+            ("cell_id", cell_id.as_deref()),
+        ] {
             let Some(val) = val else { continue };
             let have = ptr.field(key).cloned().unwrap_or(Record::Null);
             let empty = matches!(have, Record::Null) || text_of(&have).as_deref() == Some("");
@@ -2637,7 +3046,10 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
     let mut ptr = Fields::new();
     ptr.set("kind", py(kind));
     ptr.set("path", py(path_rel));
-    ptr.set("cell_id", cell_id.as_deref().map(py).unwrap_or(Record::Null));
+    ptr.set(
+        "cell_id",
+        cell_id.as_deref().map(py).unwrap_or(Record::Null),
+    );
     ptr.set("node_id", node.as_deref().map(py).unwrap_or(Record::Null));
     pointers.push(Record::Object(ptr));
     doc.set("pointers", Record::Array(pointers));
@@ -2649,7 +3061,9 @@ fn add_evidence(ctx: &Ctx, base: &Path, camp: &str, args: &Args) -> R<PathBuf> {
 }
 
 fn op_evidence_untag(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     let (Some(kind), Some(path_rel), Some(cell)) = (
         args.get("--kind").filter(|s| !s.is_empty()),
         args.get("--path").filter(|s| !s.is_empty()),
@@ -2663,10 +3077,23 @@ fn op_evidence_untag(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse("--evidence-untag 는 --untag-reason 과 --utc 가 필요하다(사유 없는 귀속 해제는 드리프트다)");
     };
     let ep = base.join("evidence_pointers.json");
-    let mut doc = load_pointer_doc(ctx, &ep, &format!("증거 포인터 파일이 없다: {}", ctx.rel(&ep)))?;
-    refuse_if_frozen(&doc, |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙여야 한다"), args.has("--unfreeze"))?;
+    let mut doc = load_pointer_doc(
+        ctx,
+        &ep,
+        &format!("증거 포인터 파일이 없다: {}", ctx.rel(&ep)),
+    )?;
+    refuse_if_frozen(
+        &doc,
+        |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙여야 한다"),
+        args.has("--unfreeze"),
+    )?;
     let mut pointers = list_or_empty(doc.field("pointers"));
-    let hits: Vec<usize> = pointers.iter().enumerate().filter(|(_, p)| pointer_matches(p, kind, path_rel)).map(|(i, _)| i).collect();
+    let hits: Vec<usize> = pointers
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| pointer_matches(p, kind, path_rel))
+        .map(|(i, _)| i)
+        .collect();
     if hits.len() != 1 {
         return refuse(format!(
             "(kind={}, path={}) 포인터가 정확히 1건이 아니다: {}건",
@@ -2700,7 +3127,9 @@ fn op_evidence_untag(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 }
 
 fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     let (Some(kind), Some(path_from), Some(path_to)) = (
         args.get("--kind").filter(|s| !s.is_empty()),
         args.get("--path").filter(|s| !s.is_empty()),
@@ -2708,26 +3137,46 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     ) else {
         return refuse("--evidence-relocate 는 --kind --path --to 가 필요하다");
     };
-    let reason = args.get("--relocate-reason").filter(|r| !r.trim().is_empty());
+    let reason = args
+        .get("--relocate-reason")
+        .filter(|r| !r.trim().is_empty());
     let utc = args.get("--utc").filter(|u| !u.is_empty());
     let (Some(reason), Some(utc)) = (reason, utc) else {
         return refuse("--evidence-relocate 는 --relocate-reason 과 --utc 가 필요하다");
     };
     let ep = base.join("evidence_pointers.json");
-    let mut doc = load_pointer_doc(ctx, &ep, &format!("증거 포인터 파일이 없다: {}", ctx.rel(&ep)))?;
-    refuse_if_frozen(&doc, |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙여야 한다"), args.has("--unfreeze"))?;
+    let mut doc = load_pointer_doc(
+        ctx,
+        &ep,
+        &format!("증거 포인터 파일이 없다: {}", ctx.rel(&ep)),
+    )?;
+    refuse_if_frozen(
+        &doc,
+        |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙여야 한다"),
+        args.has("--unfreeze"),
+    )?;
     if path_to.starts_with('/') || path_to.split('/').any(|p| p == "..") {
-        return refuse(format!("새 경로는 저장소 상대여야 한다: {}", py_repr(path_to)));
+        return refuse(format!(
+            "새 경로는 저장소 상대여야 한다: {}",
+            py_repr(path_to)
+        ));
     }
     let correct = args.has("--correct-reference");
     if ctx.root.join(path_from).exists() && !correct {
-        return refuse(format!("옛 경로가 아직 실재한다({path_from}) — 개명이 아니다(증거를 옮기지 않는다)"));
+        return refuse(format!(
+            "옛 경로가 아직 실재한다({path_from}) — 개명이 아니다(증거를 옮기지 않는다)"
+        ));
     }
     if !ctx.root.join(path_to).exists() {
         return refuse(format!("새 경로가 실재하지 않는다: {path_to}"));
     }
     let mut pointers = list_or_empty(doc.field("pointers"));
-    let hits: Vec<usize> = pointers.iter().enumerate().filter(|(_, p)| pointer_matches(p, kind, path_from)).map(|(i, _)| i).collect();
+    let hits: Vec<usize> = pointers
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| pointer_matches(p, kind, path_from))
+        .map(|(i, _)| i)
+        .collect();
     if hits.len() != 1 {
         return refuse(format!(
             "(kind={}, path={}) 포인터가 정확히 1건이 아니다: {}건",
@@ -2737,7 +3186,11 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         ));
     }
     if pointers.iter().any(|p| pointer_matches(p, kind, path_to)) {
-        return refuse(format!("(kind={}, path={}) 포인터가 이미 있다 — 중복 ✗", py_repr(kind), py_repr(path_to)));
+        return refuse(format!(
+            "(kind={}, path={}) 포인터가 이미 있다 — 중복 ✗",
+            py_repr(kind),
+            py_repr(path_to)
+        ));
     }
     let is_sub = get_text(&read_declaration(&base), "self_role").as_deref() == Some("sub");
     let mut ptr = dict_of(&pointers[hits[0]]).expect("matched").clone();
@@ -2747,12 +3200,20 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     h.set("reason", py(reason.trim()));
     h.set("utc", py(utc));
     if correct {
-        let (node, cell) = (args.get("--node").filter(|s| !s.is_empty()), args.get("--cell").filter(|s| !s.is_empty()));
-        let (true, true, Some(node), Some(cell)) = (kind == "relay_summary", is_sub, node, cell) else {
-            return refuse("--correct-reference 는 sub relay_summary 정정이며 --node --cell이 필요하다");
+        let (node, cell) = (
+            args.get("--node").filter(|s| !s.is_empty()),
+            args.get("--cell").filter(|s| !s.is_empty()),
+        );
+        let (true, true, Some(node), Some(cell)) = (kind == "relay_summary", is_sub, node, cell)
+        else {
+            return refuse(
+                "--correct-reference 는 sub relay_summary 정정이며 --node --cell이 필요하다",
+            );
         };
         sub_evidence_binding(&base, &py(node), &py(cell))?;
-        if get_text(&ptr, "node_id").as_deref() != Some(node) || get_text(&ptr, "cell_id").as_deref() != Some(cell) {
+        if get_text(&ptr, "node_id").as_deref() != Some(node)
+            || get_text(&ptr, "cell_id").as_deref() != Some(cell)
+        {
             return refuse("정정할 포인터의 node/cell 귀속이 --node/--cell과 다르다");
         }
         let source = ctx.root.join(path_from);
@@ -2767,7 +3228,10 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             return refuse("정정 원본은 이 캠페인의 보존할 relay 정규파일이어야 한다");
         }
         let target = sub_evidence_path(&py(kind), &py(path_to), &ctx.root.join("docs"))?;
-        if !path_to.starts_with("docs/testlog/") || !target.is_file() || target.extension().map(|e| e != "md").unwrap_or(true) {
+        if !path_to.starts_with("docs/testlog/")
+            || !target.is_file()
+            || target.extension().map(|e| e != "md").unwrap_or(true)
+        {
             return refuse("정정 목적지는 실제 docs/testlog Markdown 요약 정규파일이어야 한다");
         }
         h.set("mode", py("reference-correction"));
@@ -2775,7 +3239,11 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         h.set("node_id", py(node));
         h.set("cell_id", py(cell));
     } else if is_sub {
-        sub_evidence_binding(&base, &ptr.field("node_id").cloned().unwrap_or(Record::Null), &ptr.field("cell_id").cloned().unwrap_or(Record::Null))?;
+        sub_evidence_binding(
+            &base,
+            &ptr.field("node_id").cloned().unwrap_or(Record::Null),
+            &ptr.field("cell_id").cloned().unwrap_or(Record::Null),
+        )?;
         sub_evidence_path(&py(kind), &py(path_to), &ctx.root.join("docs"))?;
     }
     history.push(Record::Object(h));
@@ -2789,13 +3257,23 @@ fn op_evidence_relocate(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 }
 
 fn op_evidence_prune_stubs(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     let ep = base.join("evidence_pointers.json");
     let mut doc = load_pointer_doc(ctx, &ep, "evidence_pointers.json 이 없거나 파손")?;
-    refuse_if_frozen(&doc, |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙인다"), args.has("--unfreeze"))?;
+    refuse_if_frozen(
+        &doc,
+        |f| format!("이 스냅샷은 {f} 에 동결됐다 — 사람이 --unfreeze 를 붙인다"),
+        args.has("--unfreeze"),
+    )?;
     let (mut kept, mut dropped): (Vec<Record>, Vec<String>) = (Vec::new(), Vec::new());
     for ptr in list_or_empty(doc.field("pointers")) {
-        let blob = ptr.compact_text().map_err(encode_refusal)?.to_utf8().unwrap_or_default();
+        let blob = ptr
+            .compact_text()
+            .map_err(encode_refusal)?
+            .to_utf8()
+            .unwrap_or_default();
         if blob.contains(FILL) {
             dropped.push(blob);
         } else {
@@ -2807,7 +3285,10 @@ fn op_evidence_prune_stubs(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32>
         doc.set("campaign_id", py(&camp));
     }
     write_json(&ep, &Record::Object(doc))?;
-    io.warn(&format!("[campaign_init] 스텁 포인터 {}건 제거:", dropped.len()));
+    io.warn(&format!(
+        "[campaign_init] 스텁 포인터 {}건 제거:",
+        dropped.len()
+    ));
     for d in &dropped {
         io.warn(&format!("  - {d}"));
     }
@@ -2816,12 +3297,18 @@ fn op_evidence_prune_stubs(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32>
 }
 
 fn op_freeze_evidence(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     let Some(utc) = args.get("--utc").filter(|u| !u.is_empty()) else {
         return refuse("--freeze-evidence 는 --utc 가 필요하다(벽시계 금지)");
     };
     let ep = base.join("evidence_pointers.json");
-    let mut doc = load_pointer_doc(ctx, &ep, "evidence_pointers.json 이 없거나 파손 — 동결할 스냅샷이 없다")?;
+    let mut doc = load_pointer_doc(
+        ctx,
+        &ep,
+        "evidence_pointers.json 이 없거나 파손 — 동결할 스냅샷이 없다",
+    )?;
     doc.set("frozen_utc", py(utc));
     write_json(&ep, &Record::Object(doc))?;
     wrote_line(io, &camp, &[ctx.rel(&ep)]);
@@ -2914,21 +3401,36 @@ fn op_revise(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 }
 
 fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    use crate::campaign_validator::{hint_approval_reason, hint_target_reasons, APPROVAL_DEFAULT_SOURCE};
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    use crate::campaign_validator::{
+        hint_approval_reason, hint_target_reasons, APPROVAL_DEFAULT_SOURCE,
+    };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     need_validator(ctx)?;
     let node = args.get("--node");
     let approved_by = args.get("--approved-by");
     let utc = args.get("--utc");
-    let source = args.get("--source").filter(|s| !s.is_empty()).unwrap_or(APPROVAL_DEFAULT_SOURCE);
-    for (need, val) in [("--node", node), ("--approved-by", approved_by), ("--utc", utc)] {
+    let source = args
+        .get("--source")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(APPROVAL_DEFAULT_SOURCE);
+    for (need, val) in [
+        ("--node", node),
+        ("--approved-by", approved_by),
+        ("--utc", utc),
+    ] {
         if val.map(|v| v.trim().is_empty()).unwrap_or(true) {
             return refuse(format!(
                 "{need} 는 필수다 — node·cells·approved-by·utc 넷 중 하나라도 없으면 승인이 아니라 드리프트다(--revise 와 같은 규율)"
             ));
         }
     }
-    let (node, approved_by, utc) = (node.expect("checked"), approved_by.expect("checked"), utc.expect("checked"));
+    let (node, approved_by, utc) = (
+        node.expect("checked"),
+        approved_by.expect("checked"),
+        utc.expect("checked"),
+    );
     let mut wanted: Vec<String> = Vec::new();
     for c in args.get("--cells").unwrap_or("").split(',') {
         let c = c.trim();
@@ -2939,7 +3441,13 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if wanted.is_empty() {
         return refuse("--cells 는 필수다 — 승인할 셀을 명시 열거한다(빈 목록 = 전 셀 해석은 폐기 · 백지 승인 ✗)");
     }
-    no_fill(&[("node", node), ("approved_by", approved_by), ("utc", utc), ("source", source), ("cells", &wanted.join(","))])?;
+    no_fill(&[
+        ("node", node),
+        ("approved_by", approved_by),
+        ("utc", utc),
+        ("source", source),
+        ("cells", &wanted.join(",")),
+    ])?;
     let mut approval = Fields::new();
     approval.set("approved_by", py(approved_by));
     approval.set("approved_utc", py(utc));
@@ -2949,7 +3457,11 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse(format!("승인이 완결되지 않았다 — {why}"));
     }
     let path = base.join("campaign.yaml");
-    let mut doc = load_pointer_doc(ctx, &path, "campaign.yaml 이 없거나 파손 — 승인을 적을 선언이 없다")?;
+    let mut doc = load_pointer_doc(
+        ctx,
+        &path,
+        "campaign.yaml 이 없거나 파손 — 승인을 적을 선언이 없다",
+    )?;
     if get_text(&doc, "self_role").as_deref() == Some("sub") {
         return refuse("self_role=sub 인스턴스다 — 발행 승인은 메인 선언에만 적는다. 서브 셀이면 메인에서 `--hint-approve --node <그 서브 노드>` 로 적고, 파생 선언(--emit-slice)이 그 노드 몫을 운반한다");
     }
@@ -2959,10 +3471,17 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         .filter_map(dict_of)
         .any(|n| get_text(n, "node_id").as_deref() == Some(node));
     if !declared {
-        return refuse(format!("nodes[] 에 {} 가 없다 — 선언되지 않은 노드의 셀은 승인할 수 없다", py_repr(node)));
+        return refuse(format!(
+            "nodes[] 에 {} 가 없다 — 선언되지 않은 노드의 셀은 승인할 수 없다",
+            py_repr(node)
+        ));
     }
     let assigned = assigned_cells(&doc, Some(node));
-    let outside: Vec<String> = wanted.iter().filter(|c| !assigned.contains(c)).cloned().collect();
+    let outside: Vec<String> = wanted
+        .iter()
+        .filter(|c| !assigned.contains(c))
+        .cloned()
+        .collect();
     if !outside.is_empty() {
         return refuse(format!(
             "--cells 의 {} 는 assignments[{}] 에 없다(배정: {}) — 배정 SSOT 는 assignments 이고 hint_targets 는 파생이다(배정의 노드가 승인의 노드다)",
@@ -2983,7 +3502,11 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         None => Vec::new(),
     };
     let target_cells = |t: &Record| -> Vec<String> {
-        dict_of(t).and_then(|d| d.field("cells")).and_then(list_of).map(|l| l.iter().filter_map(text_of).collect()).unwrap_or_default()
+        dict_of(t)
+            .and_then(|d| d.field("cells"))
+            .and_then(list_of)
+            .map(|l| l.iter().filter_map(text_of).collect())
+            .unwrap_or_default()
     };
     let mut approved_at: Vec<(String, usize)> = Vec::new();
     for (i, t) in targets.iter().enumerate() {
@@ -2996,11 +3519,23 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let at = |c: &str| approved_at.iter().find(|(n, _)| n == c).map(|(_, i)| *i);
     let same = targets.iter().position(|t| {
-        dict_of(t).map(|d| get_text(d, "node_id").as_deref() == Some(node) && d.field("approval") == Some(&approval)).unwrap_or(false)
+        dict_of(t)
+            .map(|d| {
+                get_text(d, "node_id").as_deref() == Some(node)
+                    && d.field("approval") == Some(&approval)
+            })
+            .unwrap_or(false)
     });
     let added: Vec<String> = wanted.iter().filter(|c| at(c).is_none()).cloned().collect();
-    let already: Vec<String> = wanted.iter().filter(|c| at(c).is_some() && at(c) == same).cloned().collect();
-    let kept: Vec<(String, usize)> = wanted.iter().filter_map(|c| at(c).filter(|i| Some(*i) != same).map(|i| (c.clone(), i))).collect();
+    let already: Vec<String> = wanted
+        .iter()
+        .filter(|c| at(c).is_some() && at(c) == same)
+        .cloned()
+        .collect();
+    let kept: Vec<(String, usize)> = wanted
+        .iter()
+        .filter_map(|c| at(c).filter(|i| Some(*i) != same).map(|i| (c.clone(), i)))
+        .collect();
     let mut index = same;
     let mut wrote: Vec<String> = Vec::new();
     if !added.is_empty() {
@@ -3026,7 +3561,11 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         if !after.is_empty() {
             return refuse(format!(
                 "승인 기록이 검증기를 통과하지 못한다(writer↔검증기 갈라짐 — 쓰지 않았다):\n{}",
-                after.iter().map(|x| format!("  - {x}")).collect::<Vec<_>>().join("\n")
+                after
+                    .iter()
+                    .map(|x| format!("  - {x}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             ));
         }
         write_json(&path, &Record::Object(doc))?;
@@ -3038,11 +3577,21 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         ));
     }
     if !already.is_empty() {
-        io.warn(&format!("[campaign_init] 같은 승인으로 이미 적힌 셀(멱등): {}", py_list_repr(&already)));
+        io.warn(&format!(
+            "[campaign_init] 같은 승인으로 이미 적힌 셀(멱등): {}",
+            py_list_repr(&already)
+        ));
     }
     for (cell, i) in kept {
-        let a = dict_of(&targets[i]).and_then(|d| get_dict(d, "approval")).cloned().unwrap_or_default();
-        let shown = |k: &str| a.field(k).map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
+        let a = dict_of(&targets[i])
+            .and_then(|d| get_dict(d, "approval"))
+            .cloned()
+            .unwrap_or_default();
+        let shown = |k: &str| {
+            a.field(k)
+                .map(|v| v.display_text().to_utf8().unwrap_or_default())
+                .unwrap_or_else(|| "None".to_string())
+        };
         io.warn(&format!(
             "[campaign_init] ⓘ {} 은 이미 hint_targets[{i}] 가 승인했다({} · {}) — 옛 승인을 지킨다(귀속을 조용히 바꾸지 않는다)",
             py_repr(&cell),
@@ -3057,7 +3606,9 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 // ── --resume-brief ───────────────────────────────────────────────────────────────────────────
 
 fn shown(value: Option<&Record>) -> String {
-    value.map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string())
+    value
+        .map(|v| v.display_text().to_utf8().unwrap_or_default())
+        .unwrap_or_else(|| "None".to_string())
 }
 
 /// `_short(text, limit)`: one line, cut to `limit` characters.
@@ -3081,7 +3632,9 @@ fn lifecycle_table(ctx: &Ctx) -> Vec<(String, Fold)> {
         .iter()
         .map(|p| {
             (
-                p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
                 fold_lifecycle(ctx, p, Some(&active)),
             )
         })
@@ -3089,7 +3642,11 @@ fn lifecycle_table(ctx: &Ctx) -> Vec<(String, Fold)> {
 }
 
 fn pending_query_field(f: &Fold, key: &str) -> String {
-    shown(dict_of(&f.pending_query).and_then(|d| d.field(key)).or(None))
+    shown(
+        dict_of(&f.pending_query)
+            .and_then(|d| d.field(key))
+            .or(None),
+    )
 }
 
 /// `lifecycle_line(table)`: the first line of the brief.
@@ -3120,19 +3677,28 @@ fn lifecycle_line(ctx: &Ctx, table: &[(String, Fold)]) -> String {
         .filter(|(_, f)| f.state == "suspended" && f.open_pending.is_truthy())
         .filter(|(_, f)| {
             let id = dict_of(&f.open_pending).and_then(|d| get_text(d, "id"));
-            !id.map(|i| table_names.contains(&i.as_str())).unwrap_or(false)
+            !id.map(|i| table_names.contains(&i.as_str()))
+                .unwrap_or(false)
         })
         .map(|(_, f)| {
             let d = dict_of(&f.open_pending);
-            format!("{}@{}", shown(d.and_then(|d| d.field("id"))), shown(d.and_then(|d| d.field("topology"))))
+            format!(
+                "{}@{}",
+                shown(d.and_then(|d| d.field("id"))),
+                shown(d.and_then(|d| d.field("topology")))
+            )
         })
         .collect();
     let unconv: Vec<String> = table
         .iter()
         .filter(|(_, f)| f.sub_convergence.as_deref() == Some("unconverged"))
         .map(|(c, f)| {
-            let mut missing: Vec<String> =
-                f.sub_nodes.iter().filter_map(text_of).filter(|n| !f.sub_echoed.contains(n)).collect();
+            let mut missing: Vec<String> = f
+                .sub_nodes
+                .iter()
+                .filter_map(text_of)
+                .filter(|n| !f.sub_echoed.contains(n))
+                .collect();
             missing.sort();
             missing.dedup();
             format!("{c}@{}", missing.join(","))
@@ -3154,8 +3720,24 @@ fn lifecycle_line(ctx: &Ctx, table: &[(String, Fold)]) -> String {
         .collect();
     let mut parts = vec![
         format!("ACTIVE={active}"),
-        format!("보류 {}{}", susp.len(), if susp.is_empty() { String::new() } else { format!("({})", susp.join(", ")) }),
-        format!("미결 질의 {}{}", pend.len(), if pend.is_empty() { String::new() } else { format!("({})", pend.join("; ")) }),
+        format!(
+            "보류 {}{}",
+            susp.len(),
+            if susp.is_empty() {
+                String::new()
+            } else {
+                format!("({})", susp.join(", "))
+            }
+        ),
+        format!(
+            "미결 질의 {}{}",
+            pend.len(),
+            if pend.is_empty() {
+                String::new()
+            } else {
+                format!("({})", pend.join("; "))
+            }
+        ),
     ];
     if !opening.is_empty() {
         parts.push(format!("개설 대기 {}", opening.join(", ")));
@@ -3173,7 +3755,10 @@ fn lifecycle_line(ctx: &Ctx, table: &[(String, Fold)]) -> String {
 }
 
 fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
-    let camp = camp_id.filter(|c| !c.is_empty()).map(str::to_string).unwrap_or_else(|| ctx.active_id());
+    let camp = camp_id
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| ctx.active_id());
     let base = ctx.campaigns().join(&camp);
     let mut l: Vec<String> = Vec::new();
     let table = lifecycle_table(ctx);
@@ -3182,7 +3767,10 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
     let life: Vec<&(String, Fold)> = table.iter().filter(|(_, f)| f.state != "closed").collect();
     if !life.is_empty() {
         l.push(String::new());
-        l.push("## 0. 캠페인 수명 (journey fold · 질의 규칙: 계기 a=파생 자식 종결 · d=무관 개설뿐)".to_string());
+        l.push(
+            "## 0. 캠페인 수명 (journey fold · 질의 규칙: 계기 a=파생 자식 종결 · d=무관 개설뿐)"
+                .to_string(),
+        );
         for (c, f) in &life {
             let mut bits = vec![f.state.clone()];
             if f.parent.is_truthy() {
@@ -3199,7 +3787,10 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
             }
             l.push(format!("- `{c}` — {}", bits.join(" · ")));
         }
-        if life.iter().any(|(_, f)| f.state == "resume_pending" && !f.answered) {
+        if life
+            .iter()
+            .any(|(_, f)| f.state == "resume_pending" && !f.answered)
+        {
             l.push("- 미결 질의는 **사람이 있는 세션에서 한 번** 묻는다(무인 리볼빙은 이 줄만 보이고 묻지 않는다 · D6). 답: `--resume-campaign` · `--answer-query <id> --decision keep` · `--abandon`".to_string());
         }
     }
@@ -3215,14 +3806,23 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         return Ok(l.join("\n") + "\n");
     }
     let doc = read_declaration(&base);
-    let revs: Vec<Record> = doc.field("revisions").and_then(list_of).cloned().unwrap_or_default();
+    let revs: Vec<Record> = doc
+        .field("revisions")
+        .and_then(list_of)
+        .cloned()
+        .unwrap_or_default();
     let cur: Fields = revs
         .last()
         .and_then(dict_of)
         .and_then(|r| r.field("values").filter(|v| v.is_truthy()))
         .and_then(dict_of)
         .cloned()
-        .or_else(|| doc.field("control_variables").filter(|v| v.is_truthy()).and_then(dict_of).cloned())
+        .or_else(|| {
+            doc.field("control_variables")
+                .filter(|v| v.is_truthy())
+                .and_then(dict_of)
+                .cloned()
+        })
         .unwrap_or_default();
     l.push(String::new());
     l.push("## 1. layer-1 선언 (통제변인)".to_string());
@@ -3230,13 +3830,24 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         let mut keys: Vec<&(Text<'static>, Record)> = cur.iter().collect();
         keys.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
         for (k, v) in keys {
-            l.push(format!("- {}: {}", k.as_str().unwrap_or_default().to_owned(), shown(Some(v))));
+            l.push(format!(
+                "- {}: {}",
+                k.as_str().unwrap_or_default().to_owned(),
+                shown(Some(v))
+            ));
         }
     } else {
         l.push("- (선언 없음 — 결손)".to_string());
     }
     let tail = if revs.len() > 1 {
-        format!(" · 최신 사유: {}", shown(revs.last().and_then(dict_of).and_then(|r| r.field("reason"))))
+        format!(
+            " · 최신 사유: {}",
+            shown(
+                revs.last()
+                    .and_then(dict_of)
+                    .and_then(|r| r.field("reason"))
+            )
+        )
     } else {
         String::new()
     };
@@ -3283,7 +3894,9 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
             None if cells_dir.join(cell).is_dir() => "(상태파일 없음)".to_string(),
             None => "(미개설)".to_string(),
         };
-        let tps = get_dict(&st, "measurement").and_then(|m| m.field("decode_tps_conc1")).filter(|v| !matches!(v, Record::Null));
+        let tps = get_dict(&st, "measurement")
+            .and_then(|m| m.field("decode_tps_conc1"))
+            .filter(|v| !matches!(v, Record::Null));
         let mut extra: Vec<String> = Vec::new();
         if let Some(t) = tps {
             extra.push(format!("decode {} t/s", shown(Some(t))));
@@ -3298,22 +3911,41 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
                 Some(v) if v.is_truthy() => shown(Some(v)),
                 _ => "기록 없음".to_string(),
             };
-            extra.push(format!("lite ② · cap 차감 {} · 재발동 {status}", shown(rc.field("spent"))));
+            extra.push(format!(
+                "lite ② · cap 차감 {} · 재발동 {status}",
+                shown(rc.field("spent"))
+            ));
         }
         if get_text(&re, "status").as_deref() == Some("proposed") {
-            reentry_pending.push((cell.clone(), rc.field("spent").cloned(), re.field("proposed_utc").cloned()));
+            reentry_pending.push((
+                cell.clone(),
+                rc.field("spent").cloned(),
+                re.field("proposed_utc").cloned(),
+            ));
         }
         let tag = match node_of {
             Some(n) => format!("[{n} · {}]", mode.clone().unwrap_or_default()),
             None => "[미배정]".to_string(),
         };
-        let suffix = if extra.is_empty() { String::new() } else { format!("  ({})", extra.join(" · ")) };
+        let suffix = if extra.is_empty() {
+            String::new()
+        } else {
+            format!("  ({})", extra.join(" · "))
+        };
         l.push(format!("- `{cell}` {tag} — {outcome}{suffix}"));
-        if CELL_OUTCOMES_PENDING.contains(&outcome.as_str()) || outcome == "(상태파일 없음)" || outcome == "(미개설)" {
+        if CELL_OUTCOMES_PENDING.contains(&outcome.as_str())
+            || outcome == "(상태파일 없음)"
+            || outcome == "(미개설)"
+        {
             pending.push(cell.clone());
         }
-        if ["serve_failed", "build_failed", "void", "measurement_void"].contains(&outcome.as_str()) {
-            refuted.push((cell.clone(), st.field("axis_citation").cloned(), st.field("void_reason").cloned()));
+        if ["serve_failed", "build_failed", "void", "measurement_void"].contains(&outcome.as_str())
+        {
+            refuted.push((
+                cell.clone(),
+                st.field("axis_citation").cloned(),
+                st.field("void_reason").cloned(),
+            ));
         }
     }
     if listed.is_empty() {
@@ -3371,12 +4003,22 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
             match st.as_ref().and_then(dict_of) {
                 None => row.push(format!("{ph}=—")),
                 Some(st) => {
-                    let ok = get_dict(st, "proof").map(|p| truthy(p.field("ok"))).unwrap_or(false);
-                    row.push(format!("{ph}={}{}", shown(st.field("state")), if ok { "✓" } else { "·" }));
+                    let ok = get_dict(st, "proof")
+                        .map(|p| truthy(p.field("ok")))
+                        .unwrap_or(false);
+                    row.push(format!(
+                        "{ph}={}{}",
+                        shown(st.field("state")),
+                        if ok { "✓" } else { "·" }
+                    ));
                 }
             }
         }
-        let missing = if phases_dir.join(node).is_dir() { "" } else { "  ⚠ phases/ 디렉터리 없음" };
+        let missing = if phases_dir.join(node).is_dir() {
+            ""
+        } else {
+            "  ⚠ phases/ 디렉터리 없음"
+        };
         l.push(format!("- {node}: {}{missing}", row.join(" ")));
     }
 
@@ -3398,20 +4040,35 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         ));
     }
     if jour.is_empty() {
-        l.push("- (여정 줄 없음 — **결손**. 이 체인에서 유일하게 복원 불가능한 정보다)".to_string());
+        l.push(
+            "- (여정 줄 없음 — **결손**. 이 체인에서 유일하게 복원 불가능한 정보다)".to_string(),
+        );
     }
 
     l.push(String::new());
     l.push("## 5. 다음에 할 일".to_string());
-    let last_intent = jour.last().and_then(dict_of).and_then(|d| d.field("next_intent")).filter(|v| v.is_truthy());
-    let more = if pending.len() > 1 { format!("   · 이후 {}건", pending.len() - 1) } else { String::new() };
+    let last_intent = jour
+        .last()
+        .and_then(dict_of)
+        .and_then(|d| d.field("next_intent"))
+        .filter(|v| v.is_truthy());
+    let more = if pending.len() > 1 {
+        format!("   · 이후 {}건", pending.len() - 1)
+    } else {
+        String::new()
+    };
     l.push(format!(
         "- 다음 pending 셀: {}{more}",
-        pending.first().cloned().unwrap_or_else(|| "없음(전 셀 종결)".to_string())
+        pending
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "없음(전 셀 종결)".to_string())
     ));
     l.push(format!(
         "- 마지막 여정이 지목한 다음 의도: {}",
-        last_intent.map(|v| shown(Some(v))).unwrap_or_else(|| "(없음)".to_string())
+        last_intent
+            .map(|v| shown(Some(v)))
+            .unwrap_or_else(|| "(없음)".to_string())
     ));
     l.push(String::new());
     l.push("## 6. 반증된 축 — **재시도 금지**".to_string());
@@ -3431,7 +4088,11 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
     }
     let ep = read_json(&base.join("evidence_pointers.json"));
     let ep_dict = ep.as_ref().and_then(dict_of);
-    let ptrs: Vec<Record> = ep_dict.and_then(|d| d.field("pointers")).and_then(list_of).cloned().unwrap_or_default();
+    let ptrs: Vec<Record> = ep_dict
+        .and_then(|d| d.field("pointers"))
+        .and_then(list_of)
+        .cloned()
+        .unwrap_or_default();
     let mut kinds: Vec<String> = ptrs
         .iter()
         .filter_map(dict_of)
@@ -3444,20 +4105,36 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
     l.push(format!(
         "- 포인터 {}건 · 종류 {}",
         ptrs.len(),
-        if kinds.is_empty() { "없음".to_string() } else { py_list_repr(&kinds) }
+        if kinds.is_empty() {
+            "없음".to_string()
+        } else {
+            py_list_repr(&kinds)
+        }
     ));
     l.push(format!(
         "- relay_summary: {}",
-        if kinds.iter().any(|k| k == "relay_summary") { "있음" } else { "**없음(purge 선행조건 미충족)**" }
+        if kinds.iter().any(|k| k == "relay_summary") {
+            "있음"
+        } else {
+            "**없음(purge 선행조건 미충족)**"
+        }
     ));
-    if let Some(frozen) = ep_dict.and_then(|d| d.field("frozen_utc")).filter(|v| v.is_truthy()) {
-        l.push(format!("- 스냅샷 동결: {} (이후 --evidence-add 는 거부된다)", shown(Some(frozen))));
+    if let Some(frozen) = ep_dict
+        .and_then(|d| d.field("frozen_utc"))
+        .filter(|v| v.is_truthy())
+    {
+        l.push(format!(
+            "- 스냅샷 동결: {} (이후 --evidence-add 는 거부된다)",
+            shown(Some(frozen))
+        ));
     }
     Ok(l.join("\n") + "\n")
 }
 
 fn op_resume_brief(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let _ = io.out.write_all(resume_brief(ctx, args.get("--campaign-id"))?.as_bytes());
+    let _ = io
+        .out
+        .write_all(resume_brief(ctx, args.get("--campaign-id"))?.as_bytes());
     Ok(0)
 }
 
@@ -3473,7 +4150,10 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     };
     let decl = read_declaration(&base);
     if decl.is_empty() {
-        return refuse(format!("선언을 읽지 못했다: {}", ctx.rel(&base.join("campaign.yaml"))));
+        return refuse(format!(
+            "선언을 읽지 못했다: {}",
+            ctx.rel(&base.join("campaign.yaml"))
+        ));
     }
     need_validator(ctx)?;
     let all_nodes: Vec<&Fields> = list_of(decl.field("nodes").unwrap_or(&Record::Null))
@@ -3481,17 +4161,29 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         .flatten()
         .filter_map(dict_of)
         .collect();
-    let nodes: Vec<&Fields> = all_nodes.iter().copied().filter(|n| get_text(n, "node_id").as_deref() == Some(node.as_str())).collect();
+    let nodes: Vec<&Fields> = all_nodes
+        .iter()
+        .copied()
+        .filter(|n| get_text(n, "node_id").as_deref() == Some(node.as_str()))
+        .collect();
     if nodes.is_empty() {
-        return refuse(format!("nodes[] 에 {} 가 없다 — 없는 노드에 배정을 자를 수 없다", py_repr(&node)));
+        return refuse(format!(
+            "nodes[] 에 {} 가 없다 — 없는 노드에 배정을 자를 수 없다",
+            py_repr(&node)
+        ));
     }
     let items: Vec<Record> = assignments_of(&decl)
         .into_iter()
         .find(|(n, _)| *n == node)
-        .and_then(|(_, v)| list_of(&v).map(|l| l.iter().filter(|x| dict_of(x).is_some()).cloned().collect()))
+        .and_then(|(_, v)| {
+            list_of(&v).map(|l| l.iter().filter(|x| dict_of(x).is_some()).cloned().collect())
+        })
         .unwrap_or_default();
     if items.is_empty() {
-        return refuse(format!("assignments[{}] 가 비었다 — 보낼 배정이 없는 지시서는 지시서가 아니다", py_repr(&node)));
+        return refuse(format!(
+            "assignments[{}] 가 비었다 — 보낼 배정이 없는 지시서는 지시서가 아니다",
+            py_repr(&node)
+        ));
     }
     let mains: Vec<String> = all_nodes
         .iter()
@@ -3500,7 +4192,11 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         .collect();
     let own_targets: Vec<Record> = list_or_empty(decl.field("hint_targets"))
         .into_iter()
-        .filter(|t| dict_of(t).map(|d| get_text(d, "node_id").as_deref() == Some(node.as_str())).unwrap_or(false))
+        .filter(|t| {
+            dict_of(t)
+                .map(|d| get_text(d, "node_id").as_deref() == Some(node.as_str()))
+                .unwrap_or(false)
+        })
         .collect();
     let mut carried: Vec<Record> = Vec::new();
     if !own_targets.is_empty() && get_text(nodes[0], "role").as_deref() == Some("sub") {
@@ -3508,12 +4204,17 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         if !why.is_empty() {
             return refuse(format!(
                 "메인 선언의 hint_targets 에 결함이 있다 — 결함 있는 승인을 운반하지 않는다:\n{}",
-                why.iter().map(|b| format!("  - {b}")).collect::<Vec<_>>().join("\n")
+                why.iter()
+                    .map(|b| format!("  - {b}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
             ));
         }
         // carrying an approval asks the role contract whether this topology publishes by itself
         // the contract program is its launcher (the retired node_role_contract.py beside it may be absent)
-        let contract = ctx.root.join(".claude/skills/terraforming_node/scripts/node_role_contract.sh");
+        let contract = ctx
+            .root
+            .join(".claude/skills/terraforming_node/scripts/node_role_contract.sh");
         if !contract.is_file() {
             return refuse(format!(
                 "계약기를 찾지 못했다: {} — 파생 선언은 메인에서만 자른다",
@@ -3521,7 +4222,9 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             ));
         }
         let topology = nodes[0].field("topology").cloned().unwrap_or(Record::Null);
-        let known = text_of(&topology).map(|t| ["single", "multi"].contains(&t.as_str())).unwrap_or(false);
+        let known = text_of(&topology)
+            .map(|t| ["single", "multi"].contains(&t.as_str()))
+            .unwrap_or(false);
         if !known {
             return refuse(format!(
                 "노드 topology {} 를 모른다 — 그 노드 몫 hint 승인을 운반할지 판정할 수 없다(어휘 ['single', 'multi'] · 추측 ✗)",
@@ -3530,8 +4233,11 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         }
         use agent_runtime_support::serde_json::Value as ContractValue;
         let topology_name = text_of(&topology).unwrap_or_default();
-        let verdict = role_contract::sub_self_publishes(&ContractValue::from(topology_name), &ContractValue::Null)
-            .map_err(|_| Stop::Fallback)?;
+        let verdict = role_contract::sub_self_publishes(
+            &ContractValue::from(topology_name),
+            &ContractValue::Null,
+        )
+        .map_err(|_| Stop::Fallback)?;
         if verdict.value.as_bool() == Some(true) {
             carried = own_targets.clone();
         }
@@ -3557,21 +4263,50 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let mut out = Fields::new();
     out.set("schema_version", integer(1));
     out.set("id", decl.field("id").cloned().unwrap_or(Record::Null));
-    out.set("plan_ref", decl.field("plan_ref").cloned().unwrap_or(Record::Null));
-    out.set("declared_utc", decl.field("declared_utc").cloned().unwrap_or(Record::Null));
-    out.set("nodes", Record::Array(nodes.iter().map(|n| Record::Object((*n).clone())).collect()));
-    out.set("matrix", decl.field("matrix").cloned().unwrap_or(Record::Null));
+    out.set(
+        "plan_ref",
+        decl.field("plan_ref").cloned().unwrap_or(Record::Null),
+    );
+    out.set(
+        "declared_utc",
+        decl.field("declared_utc").cloned().unwrap_or(Record::Null),
+    );
+    out.set(
+        "nodes",
+        Record::Array(nodes.iter().map(|n| Record::Object((*n).clone())).collect()),
+    );
+    out.set(
+        "matrix",
+        decl.field("matrix").cloned().unwrap_or(Record::Null),
+    );
     let mut assignments = Fields::new();
     assignments.set(&node, Record::Array(items));
     out.set("assignments", Record::Object(assignments));
-    out.set("budgets", decl.field("budgets").cloned().unwrap_or(Record::Null));
-    out.set("control_variables", decl.field("control_variables").cloned().unwrap_or(Record::Null));
+    out.set(
+        "budgets",
+        decl.field("budgets").cloned().unwrap_or(Record::Null),
+    );
+    out.set(
+        "control_variables",
+        decl.field("control_variables")
+            .cloned()
+            .unwrap_or(Record::Null),
+    );
     out.set("revisions", revisions);
     out.set("hint_targets", Record::Array(carried));
-    out.set("topology_sections", truthy_or("topology_sections", Record::Object(Fields::new())));
-    out.set("self_role", nodes[0].field("role").cloned().unwrap_or(Record::Null));
+    out.set(
+        "topology_sections",
+        truthy_or("topology_sections", Record::Object(Fields::new())),
+    );
+    out.set(
+        "self_role",
+        nodes[0].field("role").cloned().unwrap_or(Record::Null),
+    );
     out.set("authored_by", py("main-derived"));
-    out.set("derived_from", mains.first().map(|m| py(m)).unwrap_or(Record::Null));
+    out.set(
+        "derived_from",
+        mains.first().map(|m| py(m)).unwrap_or(Record::Null),
+    );
     out.set("derived_utc", py(utc));
     out.set("_lifecycle_parent", fold_lifecycle(ctx, &base, None).parent);
     out.set("_assignment_revision", assignment_revision);
@@ -3611,7 +4346,11 @@ fn transition_refuse<T>(text: impl Into<String>) -> R<T> {
 }
 
 fn require_transition_pair(utc: Option<&str>, approved_by: Option<&str>, what: &str) -> R<()> {
-    require_transition(utc.filter(|s| !s.is_empty()), approved_by.filter(|s| !s.is_empty()), what)
+    require_transition(
+        utc.filter(|s| !s.is_empty()),
+        approved_by.filter(|s| !s.is_empty()),
+        what,
+    )
 }
 
 fn last_ref(f: &Fold) -> Record {
@@ -3630,10 +4369,20 @@ fn print_messages(io: &mut Sinks<'_>, mode: &str, messages: &[String]) {
 
 fn op_answer_query(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let camp = args.get("--answer-query").unwrap_or_default().to_string();
-    let mode = if args.has("--apply") { "APPLIED" } else { "DRY-RUN" };
-    require_transition_pair(args.get("--utc"), args.get("--approved-by"), "--answer-query")?;
+    let mode = if args.has("--apply") {
+        "APPLIED"
+    } else {
+        "DRY-RUN"
+    };
+    require_transition_pair(
+        args.get("--utc"),
+        args.get("--approved-by"),
+        "--answer-query",
+    )?;
     if args.get("--query-decision") != Some("keep") {
-        return transition_refuse("--answer-query 는 keep 만 받는다 — 재개는 --resume-campaign, 포기는 --abandon");
+        return transition_refuse(
+            "--answer-query 는 keep 만 받는다 — 재개는 --resume-campaign, 포기는 --abandon",
+        );
     }
     let base = ctx.campaigns().join(&camp);
     let f = fold_lifecycle(ctx, &base, None);
@@ -3644,7 +4393,10 @@ fn op_answer_query(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         print_messages(
             io,
             mode,
-            &[format!("no-op — {camp} 의 마지막 전이({})는 이미 답했다(멱등)", shown(Some(&last_ref(&f))))],
+            &[format!(
+                "no-op — {camp} 의 마지막 전이({})는 이미 답했다(멱등)",
+                shown(Some(&last_ref(&f)))
+            )],
         );
         return Ok(0);
     }
@@ -3661,7 +4413,10 @@ fn op_answer_query(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 args.get("--utc").unwrap_or_default(),
                 vec![
                     ("decision", py("keep")),
-                    ("approved_by", args.get("--approved-by").map(py).unwrap_or(Record::Null)),
+                    (
+                        "approved_by",
+                        args.get("--approved-by").map(py).unwrap_or(Record::Null),
+                    ),
                     ("trigger", trigger),
                     ("answers", last_ref(&f)),
                 ],
@@ -3674,7 +4429,11 @@ fn op_answer_query(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let camp = args.get("--sub-echo").unwrap_or_default().to_string();
-    let mode = if args.has("--apply") { "APPLIED" } else { "DRY-RUN" };
+    let mode = if args.has("--apply") {
+        "APPLIED"
+    } else {
+        "DRY-RUN"
+    };
     let (Some(node), Some(control)) = (
         args.get("--node").filter(|s| !s.is_empty()),
         args.get("--control").filter(|s| !s.is_empty()),
@@ -3696,12 +4455,22 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                     }
                     d
                 });
-                return transition_refuse(format!("{node} 에 미수렴 재배정이 없다({})", pending.repr()));
+                return transition_refuse(format!(
+                    "{node} 에 미수렴 재배정이 없다({})",
+                    pending.repr()
+                ));
             }
             Some(_) => {
                 // `--rev` is not an option of the owner parser: the rev is always None
-                let want = f.reslice_pending.iter().find(|(n, _)| n == node).map(|(_, v)| shown(Some(v))).unwrap_or_default();
-                return transition_refuse(format!("reslice echo 의 rev None 가 최신 재배정 rev {want} 보다 낡았다"));
+                let want = f
+                    .reslice_pending
+                    .iter()
+                    .find(|(n, _)| n == node)
+                    .map(|(_, v)| shown(Some(v)))
+                    .unwrap_or_default();
+                return transition_refuse(format!(
+                    "reslice echo 의 rev None 가 최신 재배정 rev {want} 보다 낡았다"
+                ));
             }
         }
     } else if !f.sub_nodes.iter().filter_map(text_of).any(|n| n == node) {
@@ -3725,12 +4494,23 @@ fn op_sub_echo(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 }
 
 fn op_sub_unconverged_accept(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let camp = args.get("--sub-unconverged-accept").unwrap_or_default().to_string();
-    let mode = if args.has("--apply") { "APPLIED" } else { "DRY-RUN" };
+    let camp = args
+        .get("--sub-unconverged-accept")
+        .unwrap_or_default()
+        .to_string();
+    let mode = if args.has("--apply") {
+        "APPLIED"
+    } else {
+        "DRY-RUN"
+    };
     let Some(node) = args.get("--node").filter(|s| !s.is_empty()) else {
         return transition_refuse("--sub-unconverged-accept 는 --node 가 필요하다");
     };
-    require_transition_pair(args.get("--utc"), args.get("--approved-by"), "--sub-unconverged-accept")?;
+    require_transition_pair(
+        args.get("--utc"),
+        args.get("--approved-by"),
+        "--sub-unconverged-accept",
+    )?;
     let base = ctx.campaigns().join(&camp);
     if !is_dir(&base) {
         return transition_refuse(format!("인스턴스가 없다: campaigns/{camp}"));
@@ -3749,11 +4529,19 @@ fn op_sub_unconverged_accept(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i3
         ));
     }
     if f.sub_echoed.iter().any(|n| n == node) {
-        print_messages(io, mode, &[format!("no-op — {camp}@{node} 는 이미 수렴했다(멱등)")]);
+        print_messages(
+            io,
+            mode,
+            &[format!("no-op — {camp}@{node} 는 이미 수렴했다(멱등)")],
+        );
         return Ok(0);
     }
     if args.has("--apply") {
-        let control = if f.close_reason.as_deref() == Some("abandoned") { "abandon" } else { "close" };
+        let control = if f.close_reason.as_deref() == Some("abandoned") {
+            "abandon"
+        } else {
+            "close"
+        };
         append_journey(
             &base,
             &lifecycle_event(
@@ -3761,13 +4549,20 @@ fn op_sub_unconverged_accept(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i3
                 args.get("--utc").unwrap_or_default(),
                 vec![
                     ("node", py(node)),
-                    ("approved_by", args.get("--approved-by").map(py).unwrap_or(Record::Null)),
+                    (
+                        "approved_by",
+                        args.get("--approved-by").map(py).unwrap_or(Record::Null),
+                    ),
                     ("control", py(control)),
                 ],
             ),
         )?;
     }
-    print_messages(io, mode, &[format!("accepted sub-unconverged {camp}@{node}")]);
+    print_messages(
+        io,
+        mode,
+        &[format!("accepted sub-unconverged {camp}@{node}")],
+    );
     Ok(0)
 }
 
@@ -3775,19 +4570,37 @@ fn fold_value(ctx: &Ctx, base: &Path, f: &Fold) -> Record {
     let mut d = Fields::new();
     d.set("campaign_id", py(&f.campaign_id));
     d.set("state", py(&f.state));
-    d.set("close_reason", f.close_reason.as_deref().map(py).unwrap_or(Record::Null));
+    d.set(
+        "close_reason",
+        f.close_reason.as_deref().map(py).unwrap_or(Record::Null),
+    );
     d.set("parent", f.parent.clone());
-    d.set("topology", f.topology.as_deref().map(py).unwrap_or(Record::Null));
+    d.set(
+        "topology",
+        f.topology.as_deref().map(py).unwrap_or(Record::Null),
+    );
     d.set("suspended_pins", f.suspended_pins.clone());
-    d.set("released_resources", Record::Array(f.released_resources.clone()));
+    d.set(
+        "released_resources",
+        Record::Array(f.released_resources.clone()),
+    );
     d.set("interrupted_cells", str_list(f.interrupted_cells.clone()));
-    d.set("last_transition_event", f.last_transition_event.clone().unwrap_or(Record::Null));
+    d.set(
+        "last_transition_event",
+        f.last_transition_event.clone().unwrap_or(Record::Null),
+    );
     d.set("answered", Record::Bool(f.answered));
     d.set("pending_query", f.pending_query.clone());
-    d.set("sub_convergence", f.sub_convergence.as_deref().map(py).unwrap_or(Record::Null));
+    d.set(
+        "sub_convergence",
+        f.sub_convergence.as_deref().map(py).unwrap_or(Record::Null),
+    );
     d.set("sub_nodes", Record::Array(f.sub_nodes.clone()));
     d.set("sub_echoed", str_list(f.sub_echoed.clone()));
-    d.set("handoff_pointers", Record::Array(f.handoff_pointers.clone()));
+    d.set(
+        "handoff_pointers",
+        Record::Array(f.handoff_pointers.clone()),
+    );
     d.set("parked_devlog", f.parked_devlog.clone());
     d.set("open_pending", f.open_pending.clone());
     d.set("sub_accepted", str_list(f.sub_accepted.clone()));
@@ -3797,7 +4610,10 @@ fn fold_value(ctx: &Ctx, base: &Path, f: &Fold) -> Record {
     }
     d.set("reslice_pending", Record::Object(r));
     d.set("unknown_events", Record::Array(f.unknown_events.clone()));
-    d.set("source", py(&format!("{} fold", ctx.rel(&base.join(JOURNEY_NAME)))));
+    d.set(
+        "source",
+        py(&format!("{} fold", ctx.rel(&base.join(JOURNEY_NAME)))),
+    );
     Record::Object(d)
 }
 
@@ -3833,7 +4649,11 @@ fn matches_tombstone(name: &str, pattern: &str) -> bool {
 
 fn residue_scan(ctx: &Ctx) -> Fields {
     let registry = read_json(&ctx.root.join(".claude/policies/root_registry.json"));
-    let registry = registry.as_ref().and_then(dict_of).cloned().unwrap_or_default();
+    let registry = registry
+        .as_ref()
+        .and_then(dict_of)
+        .cloned()
+        .unwrap_or_default();
     let declared: Vec<String> = list_or_empty(registry.field("entries"))
         .iter()
         .filter_map(dict_of)
@@ -3845,9 +4665,14 @@ fn residue_scan(ctx: &Ctx) -> Fields {
         .filter_map(|t| get_text(t, "name"))
         .filter(|n| !n.is_empty())
         .collect();
-    let (mut workspace, mut leak, mut unclassified, mut volatile) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut workspace, mut leak, mut unclassified, mut volatile) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut children: Vec<String> = std::fs::read_dir(&ctx.root)
-        .map(|r| r.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .map(|r| {
+            r.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
         .unwrap_or_default();
     children.sort();
     for name in children {
@@ -3919,7 +4744,9 @@ fn op_residue_scan(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 fn number_text(value: &Record) -> String {
     match value {
-        Record::Integer(n) => Record::Float(n.parse::<i64>().map(|v| v as f64).unwrap_or(0.0)).repr(),
+        Record::Integer(n) => {
+            Record::Float(n.parse::<i64>().map(|v| v as f64).unwrap_or(0.0)).repr()
+        }
         other => other.repr(),
     }
 }
@@ -3929,23 +4756,43 @@ fn plain_number(value: Option<&Record>) -> Option<&Record> {
 }
 
 fn sorted_files(dir: &Path, prefix: &str, suffix: &str) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out: Vec<PathBuf> = read
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.file_name().map(|n| { let n = n.to_string_lossy(); n.starts_with(prefix) && n.ends_with(suffix) }).unwrap_or(false))
+        .filter(|p| {
+            p.file_name()
+                .map(|n| {
+                    let n = n.to_string_lossy();
+                    n.starts_with(prefix) && n.ends_with(suffix)
+                })
+                .unwrap_or(false)
+        })
         .collect();
     out.sort();
     out
 }
 
 fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     need_validator(ctx)?;
-    let utc = args.get("--utc").filter(|u| !u.is_empty()).map(str::to_string);
+    let utc = args
+        .get("--utc")
+        .filter(|u| !u.is_empty())
+        .map(str::to_string);
     let decl = read_declaration(&base);
     let mut sources = sorted_files(&base.join("sweeps"), "", ".json");
-    for dir in [ctx.root.join("docs").join("benchmark"), ctx.root.join("sync_staging").join("sub_docs").join("benchmark")] {
+    for dir in [
+        ctx.root.join("docs").join("benchmark"),
+        ctx.root
+            .join("sync_staging")
+            .join("sub_docs")
+            .join("benchmark"),
+    ] {
         sources.extend(sorted_files(&dir, "sweep_map_", ".json"));
     }
     let mut records: Vec<(String, (Record, Record, String))> = Vec::new();
@@ -3959,7 +4806,11 @@ fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 if !records.iter().any(|(k, _)| *k == key) {
                     records.push((
                         key,
-                        (val.clone(), rec.field("cell_outcome").cloned().unwrap_or(Record::Null), ctx.rel(&src)),
+                        (
+                            val.clone(),
+                            rec.field("cell_outcome").cloned().unwrap_or(Record::Null),
+                            ctx.rel(&src),
+                        ),
                     ));
                 }
             }
@@ -3981,42 +4832,72 @@ fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let st = read_json(&cells_dir.join(&cell).join("cell.status.json"));
         let st = st.as_ref().and_then(dict_of).cloned().unwrap_or_default();
         let meas = get_dict(&st, "measurement").cloned().unwrap_or_default();
-        let need_tps = meas.field("decode_tps_conc1").map(|v| matches!(v, Record::Null)).unwrap_or(true);
+        let need_tps = meas
+            .field("decode_tps_conc1")
+            .map(|v| matches!(v, Record::Null))
+            .unwrap_or(true);
         let need_node = !truthy(st.field("node_id"));
         if !(need_tps || need_node || st.is_empty()) {
             continue;
         }
         let rec = records.iter().find(|(k, _)| *k == cell).map(|(_, r)| r);
         if need_tps && rec.is_none() {
-            gaps.push(format!("{cell}: 측정값이 어느 자리에도 없다(스윕 기록·sweep map 전수 조회)"));
+            gaps.push(format!(
+                "{cell}: 측정값이 어느 자리에도 없다(스윕 기록·sweep map 전수 조회)"
+            ));
             if !st.is_empty() && !need_node {
                 continue;
             }
         }
-        let outcome = match st.field("cell_outcome").filter(|v| v.is_truthy()).or(rec.map(|r| &r.1).filter(|v| v.is_truthy())) {
-            Some(v) => text_of(v).filter(|t| CELL_OUTCOMES.contains(&t.as_str())).unwrap_or_else(|| "pending".to_string()),
+        let outcome = match st
+            .field("cell_outcome")
+            .filter(|v| v.is_truthy())
+            .or(rec.map(|r| &r.1).filter(|v| v.is_truthy()))
+        {
+            Some(v) => text_of(v)
+                .filter(|t| CELL_OUTCOMES.contains(&t.as_str()))
+                .unwrap_or_else(|| "pending".to_string()),
             None => "pending".to_string(),
         };
         let mut pairs: Vec<(&str, String)> = vec![("--outcome", outcome.clone())];
         if let Some(n) = st.field("node_id").and_then(text_of) {
             pairs.push(("--node", n));
         }
-        for (flag, key) in [("--version", "version"), ("--model", "model"), ("--void-reason", "void_reason"), ("--void-reason-source", "void_reason_source"), ("--axis-citation", "axis_citation")] {
+        for (flag, key) in [
+            ("--version", "version"),
+            ("--model", "model"),
+            ("--void-reason", "void_reason"),
+            ("--void-reason-source", "void_reason_source"),
+            ("--axis-citation", "axis_citation"),
+        ] {
             if let Some(v) = st.field(key).and_then(text_of) {
                 pairs.push((flag, v));
             }
         }
         if let (true, Some(r)) = (need_tps, rec) {
             pairs.push(("--measurement-decode-tps", number_text(&r.0)));
-            pairs.push(("--measurement-source", format!("backfill:{}#cells[cell_key={cell}].concurrency_vector.1", r.2)));
+            pairs.push((
+                "--measurement-source",
+                format!(
+                    "backfill:{}#cells[cell_key={cell}].concurrency_vector.1",
+                    r.2
+                ),
+            ));
         }
         if let Some(u) = &utc {
             pairs.push(("--utc", u.clone()));
         }
         let (cpath, _) = write_cell(ctx, &base, &Args::synthetic(pairs), &cell, &outcome)?;
         let after = read_json(&cpath);
-        if !after.as_ref().and_then(dict_of).map(|d| truthy(d.field("node_id"))).unwrap_or(false) {
-            gaps.push(format!("{cell}: 노드를 배정에서 파생하지 못했다(assignments 에 없는 셀)"));
+        if !after
+            .as_ref()
+            .and_then(dict_of)
+            .map(|d| truthy(d.field("node_id")))
+            .unwrap_or(false)
+        {
+            gaps.push(format!(
+                "{cell}: 노드를 배정에서 파생하지 못했다(assignments 에 없는 셀)"
+            ));
         }
         repaired.push(ctx.rel(&cpath));
     }
@@ -4029,7 +4910,8 @@ fn op_backfill(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 const SUB_ID_OK: fn(&str) -> bool = |t| {
     let mut c = t.chars();
-    matches!(c.next(), Some(f) if f.is_ascii_alphanumeric()) && c.all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '.' || x == '-')
+    matches!(c.next(), Some(f) if f.is_ascii_alphanumeric())
+        && c.all(|x| x.is_ascii_alphanumeric() || x == '_' || x == '.' || x == '-')
 };
 
 /// `_sub_evidence_binding(base, node, cell_id)`.
@@ -4042,14 +4924,27 @@ fn sub_evidence_binding(base: &Path, node: &Record, cell_id: &Record) -> R<()> {
         .filter(|n| n.field("node_id") == Some(node))
         .collect();
     let node_text = text_of(node);
-    if !node_text.as_deref().map(SUB_ID_OK).unwrap_or(false) || own.len() != 1 || get_text(own[0], "role").as_deref() != Some("sub") {
-        return refuse(format!("서브 증거 node_id가 선언된 sub가 아니다: {}", node.repr()));
+    if !node_text.as_deref().map(SUB_ID_OK).unwrap_or(false)
+        || own.len() != 1
+        || get_text(own[0], "role").as_deref() != Some("sub")
+    {
+        return refuse(format!(
+            "서브 증거 node_id가 선언된 sub가 아니다: {}",
+            node.repr()
+        ));
     }
     if !matches!(cell_id, Record::Null) {
         let cell_text = text_of(cell_id);
-        let ok = cell_text.as_deref().map(|c| SUB_ID_OK(c) && node_of_cell(base, c) == node_text).unwrap_or(false);
+        let ok = cell_text
+            .as_deref()
+            .map(|c| SUB_ID_OK(c) && node_of_cell(base, c) == node_text)
+            .unwrap_or(false);
         if !ok {
-            return refuse(format!("서브 증거 셀이 이 노드 배정과 다르다: node={}, cell={}", node.repr(), cell_id.repr()));
+            return refuse(format!(
+                "서브 증거 셀이 이 노드 배정과 다르다: node={}, cell={}",
+                node.repr(),
+                cell_id.repr()
+            ));
         }
     }
     Ok(())
@@ -4060,7 +4955,9 @@ fn resolve_nonstrict(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().map(|c| c.join(path)).unwrap_or_else(|_| path.to_path_buf())
+        std::env::current_dir()
+            .map(|c| c.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
     };
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     let mut head = absolute.clone();
@@ -4068,7 +4965,10 @@ fn resolve_nonstrict(path: &Path) -> PathBuf {
         if let Ok(real) = std::fs::canonicalize(&head) {
             return tail.iter().rev().fold(real, |acc, part| acc.join(part));
         }
-        match (head.file_name().map(|n| n.to_os_string()), head.parent().map(Path::to_path_buf)) {
+        match (
+            head.file_name().map(|n| n.to_os_string()),
+            head.parent().map(Path::to_path_buf),
+        ) {
             (Some(name), Some(parent)) => {
                 tail.push(name);
                 head = parent;
@@ -4083,7 +4983,10 @@ fn sub_evidence_path(kind: &Record, path_rel: &Record, docs_root: &Path) -> R<Pa
     let kind_text = text_of(kind).filter(|k| EVIDENCE_KINDS.contains(&k.as_str()));
     let path = text_of(path_rel);
     let parts_ok = path.as_deref().map(|p| {
-        let parts: Vec<&str> = p.split('/').filter(|x| !x.is_empty() && *x != ".").collect();
+        let parts: Vec<&str> = p
+            .split('/')
+            .filter(|x| !x.is_empty() && *x != ".")
+            .collect();
         p.starts_with("docs/") && !parts.contains(&"..") && !p.starts_with('/') && parts.len() >= 3
     });
     let (Some(_), Some(path), Some(true)) = (kind_text, path, parts_ok) else {
@@ -4097,11 +5000,17 @@ fn sub_evidence_path(kind: &Record, path_rel: &Record, docs_root: &Path) -> R<Pa
     let local = docs_root.join(path.strip_prefix("docs/").unwrap_or(&path));
     let mut chain: Vec<&Path> = vec![local.as_path()];
     chain.extend(local.ancestors().skip(1));
-    if docs_root.is_symlink() || chain.iter().any(|p| *p != docs_root && p.starts_with(docs_root) && p.is_symlink()) {
+    if docs_root.is_symlink()
+        || chain
+            .iter()
+            .any(|p| *p != docs_root && p.starts_with(docs_root) && p.is_symlink())
+    {
         return refuse(format!("서브 evidence 경로에 symlink가 있다: {path}"));
     }
     if !resolve_nonstrict(&local).starts_with(resolve_nonstrict(docs_root)) {
-        return refuse(format!("서브 evidence 경로가 docs/mirror 밖으로 벗어난다: {path}"));
+        return refuse(format!(
+            "서브 evidence 경로가 docs/mirror 밖으로 벗어난다: {path}"
+        ));
     }
     Ok(local)
 }
@@ -4113,11 +5022,17 @@ fn journey_key(entry: &Fields) -> String {
             d.set_text(k.clone(), v.clone());
         }
     }
-    sorted_value(&Record::Object(d)).compact_text().ok().and_then(|t| t.to_utf8()).unwrap_or_default()
+    sorted_value(&Record::Object(d))
+        .compact_text()
+        .ok()
+        .and_then(|t| t.to_utf8())
+        .unwrap_or_default()
 }
 
 fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     let Some(utc) = args.get("--utc").filter(|u| !u.is_empty()) else {
         return refuse("--import-sub 는 --utc 가 필요하다(시각은 주입만 받는다)");
     };
@@ -4142,7 +5057,10 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             ctx.rel(&mirror)
         ));
     }
-    let name = base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = base
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut briefs: Vec<(PathBuf, Fields)> = Vec::new();
     for bpath in &discovered {
         let doc = read_json(bpath);
@@ -4171,8 +5089,13 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let phases = falsy_or(doc.field("phases"), Record::Object(Fields::new()));
         let cells = falsy_or(doc.field("cells"), Record::Array(Vec::new()));
         let journey = falsy_or(doc.field("journey_tail"), Record::Array(Vec::new()));
-        let (Some(phases), Some(cells), Some(journey)) = (dict_of(&phases), list_of(&cells), list_of(&journey)) else {
-            return refuse(format!("브리핑의 phases/cells/journey_tail 형식이 무효다: {}", ctx.rel(bpath)));
+        let (Some(phases), Some(cells), Some(journey)) =
+            (dict_of(&phases), list_of(&cells), list_of(&journey))
+        else {
+            return refuse(format!(
+                "브리핑의 phases/cells/journey_tail 형식이 무효다: {}",
+                ctx.rel(bpath)
+            ));
         };
         for (phase, st) in phases.iter() {
             let phase = phase.as_str().unwrap_or_default().to_owned();
@@ -4181,15 +5104,25 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 continue;
             }
             let state = falsy_or(st.field("state"), py("pending"));
-            if !text_of(&state).map(|t| PHASE_STATES.contains(&t.as_str())).unwrap_or(false) {
-                return refuse(format!("브리핑 phase state가 무효다: {phase}={}", st.field("state").map(Record::repr).unwrap_or_else(|| "None".to_string())));
+            if !text_of(&state)
+                .map(|t| PHASE_STATES.contains(&t.as_str()))
+                .unwrap_or(false)
+            {
+                return refuse(format!(
+                    "브리핑 phase state가 무효다: {phase}={}",
+                    st.field("state")
+                        .map(Record::repr)
+                        .unwrap_or_else(|| "None".to_string())
+                ));
             }
             if let Some(src) = st.field("proof_source").and_then(text_of) {
                 no_fill(&[("source", &src)])?;
             }
         }
         for cell in cells.iter().filter_map(dict_of) {
-            let known = text_of(&cell.field("cell_outcome").cloned().unwrap_or(Record::Null)).map(|o| CELL_OUTCOMES.contains(&o.as_str())).unwrap_or(false);
+            let known = text_of(&cell.field("cell_outcome").cloned().unwrap_or(Record::Null))
+                .map(|o| CELL_OUTCOMES.contains(&o.as_str()))
+                .unwrap_or(false);
             if truthy(cell.field("cell_id")) && known {
                 sub_evidence_binding(&base, &node, cell.field("cell_id").expect("truthy"))?;
             }
@@ -4201,26 +5134,56 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                     if !matches!(who, Record::Null) && who != node {
                         return refuse("브리핑 journey의 node_id가 brief node와 다르다");
                     }
-                    sub_evidence_binding(&base, &node, &d.field("cell_id").cloned().unwrap_or(Record::Null))?;
+                    sub_evidence_binding(
+                        &base,
+                        &node,
+                        &d.field("cell_id").cloned().unwrap_or(Record::Null),
+                    )?;
                 }
             }
         }
-        let Some(claims) = doc.field("evidence_pointers").filter(|v| !matches!(v, Record::Null)) else { continue };
+        let Some(claims) = doc
+            .field("evidence_pointers")
+            .filter(|v| !matches!(v, Record::Null))
+        else {
+            continue;
+        };
         let Some(claims) = list_of(claims) else {
-            return refuse(format!("브리핑 evidence_pointers 가 목록이 아니다: {}", ctx.rel(bpath)));
+            return refuse(format!(
+                "브리핑 evidence_pointers 가 목록이 아니다: {}",
+                ctx.rel(bpath)
+            ));
         };
         for (i, claim) in claims.iter().enumerate() {
             let Some(claim) = dict_of(claim) else {
-                return refuse(format!("브리핑 evidence claim 이 객체가 아니다: {}", ctx.rel(bpath)));
+                return refuse(format!(
+                    "브리핑 evidence claim 이 객체가 아니다: {}",
+                    ctx.rel(bpath)
+                ));
             };
             let claim_node = claim.field("node_id").cloned().unwrap_or(Record::Null);
             if claim_node != node {
-                return refuse(format!("브리핑 evidence claim node_id({})가 brief node({})와 다르다", claim_node.repr(), node.repr()));
+                return refuse(format!(
+                    "브리핑 evidence claim node_id({})가 brief node({})와 다르다",
+                    claim_node.repr(),
+                    node.repr()
+                ));
             }
-            sub_evidence_binding(&base, &node, &claim.field("cell_id").cloned().unwrap_or(Record::Null))?;
-            let local = sub_evidence_path(&claim.field("kind").cloned().unwrap_or(Record::Null), &claim.field("path").cloned().unwrap_or(Record::Null), &mirror)?;
+            sub_evidence_binding(
+                &base,
+                &node,
+                &claim.field("cell_id").cloned().unwrap_or(Record::Null),
+            )?;
+            let local = sub_evidence_path(
+                &claim.field("kind").cloned().unwrap_or(Record::Null),
+                &claim.field("path").cloned().unwrap_or(Record::Null),
+                &mirror,
+            )?;
             if !local.starts_with(&ctx.root) {
-                return refuse(format!("회수 evidence mirror는 저장소 안이어야 한다: {}", ctx.rel(&mirror)));
+                return refuse(format!(
+                    "회수 evidence mirror는 저장소 안이어야 한다: {}",
+                    ctx.rel(&mirror)
+                ));
             }
             claim_paths.push(((bi, i), local));
         }
@@ -4237,37 +5200,67 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             }
             let state = text_of(&falsy_or(st.field("state"), py("pending"))).unwrap_or_default();
             let mut pairs: Vec<(&str, String)> = vec![
-                ("--proof-predicate", format!("서브 회수(brief {})", shown(doc.field("generated_utc")))),
-                ("--proof-source", match st.field("proof_source").filter(|v| v.is_truthy()) {
-                    Some(v) => shown(Some(v)),
-                    None => format!("{brel}#phases.{phase}"),
-                }),
+                (
+                    "--proof-predicate",
+                    format!("서브 회수(brief {})", shown(doc.field("generated_utc"))),
+                ),
+                (
+                    "--proof-source",
+                    match st.field("proof_source").filter(|v| v.is_truthy()) {
+                        Some(v) => shown(Some(v)),
+                        None => format!("{brel}#phases.{phase}"),
+                    },
+                ),
                 ("--authored-by", node.clone()),
             ];
             if truthy(st.field("proof_ok")) {
                 pairs.push(("--proof-ok", String::new()));
             }
-            if let Some(v) = st.field("first_started_utc").filter(|v| v.is_truthy()).or(st.field("started_utc").filter(|v| v.is_truthy())) {
+            if let Some(v) = st
+                .field("first_started_utc")
+                .filter(|v| v.is_truthy())
+                .or(st.field("started_utc").filter(|v| v.is_truthy()))
+            {
                 pairs.push(("--started-utc", shown(Some(v))));
             }
             if let Some(v) = st.field("ended_utc").filter(|v| v.is_truthy()) {
                 pairs.push(("--ended-utc", shown(Some(v))));
             }
-            let path = write_phase(ctx, &base, &Args::synthetic(pairs), &node, &phase, &state, None)?;
+            let path = write_phase(
+                ctx,
+                &base,
+                &Args::synthetic(pairs),
+                &node,
+                &phase,
+                &state,
+                None,
+            )?;
             wrote.push(ctx.rel(&path));
         }
         for cell in list_or_empty(doc.field("cells")).iter().filter_map(dict_of) {
-            let outcome = cell.field("cell_outcome").and_then(text_of).filter(|o| CELL_OUTCOMES.contains(&o.as_str()));
-            let (true, Some(outcome)) = (truthy(cell.field("cell_id")), outcome) else { continue };
+            let outcome = cell
+                .field("cell_outcome")
+                .and_then(text_of)
+                .filter(|o| CELL_OUTCOMES.contains(&o.as_str()));
+            let (true, Some(outcome)) = (truthy(cell.field("cell_id")), outcome) else {
+                continue;
+            };
             let cid = shown(cell.field("cell_id"));
-            let mut pairs: Vec<(&str, String)> = vec![("--outcome", outcome.clone()), ("--node", node.clone()), ("--utc", utc.to_string())];
+            let mut pairs: Vec<(&str, String)> = vec![
+                ("--outcome", outcome.clone()),
+                ("--node", node.clone()),
+                ("--utc", utc.to_string()),
+            ];
             if let Some(t) = plain_number(cell.field("decode_tps_conc1")) {
                 pairs.push(("--measurement-decode-tps", number_text(t)));
                 pairs.push(("--measurement-source", format!("{brel}#cells[{cid}]")));
             }
             if let Some(v) = cell.field("void_reason").filter(|v| v.is_truthy()) {
                 pairs.push(("--void-reason", shown(Some(v))));
-                pairs.push(("--void-reason-source", format!("{brel}#cells[{cid}].void_reason")));
+                pairs.push((
+                    "--void-reason-source",
+                    format!("{brel}#cells[{cid}].void_reason"),
+                ));
             }
             if let Some(v) = cell.field("axis_citation").and_then(text_of) {
                 pairs.push(("--axis-citation", v));
@@ -4278,7 +5271,11 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 wrote.push(ctx.rel(&j));
             }
         }
-        let mut have: Vec<String> = read_journey(&base).iter().filter_map(dict_of).map(journey_key).collect();
+        let mut have: Vec<String> = read_journey(&base)
+            .iter()
+            .filter_map(dict_of)
+            .map(journey_key)
+            .collect();
         for entry in list_or_empty(doc.field("journey_tail")).iter() {
             if is_lifecycle(entry) {
                 continue;
@@ -4294,21 +5291,39 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             e.set("imported_utc", py(utc));
             wrote.push(ctx.rel(&append_journey(&base, &Record::Object(e))?));
         }
-        let Some(claims) = doc.field("evidence_pointers").filter(|v| !matches!(v, Record::Null)) else {
-            warnings.push(format!("브리핑에 scoped evidence_pointers 가 없다: {brel} — 진행표만 편입"));
+        let Some(claims) = doc
+            .field("evidence_pointers")
+            .filter(|v| !matches!(v, Record::Null))
+        else {
+            warnings.push(format!(
+                "브리핑에 scoped evidence_pointers 가 없다: {brel} — 진행표만 편입"
+            ));
             continue;
         };
         for (i, claim) in claims.peel_list().iter().enumerate() {
             let claim = dict_of(claim).expect("validated");
             let kind = get_text(claim, "kind").unwrap_or_default();
-            let local = claim_paths.iter().find(|(k, _)| *k == (bi, i)).map(|(_, p)| p.clone()).expect("validated");
+            let local = claim_paths
+                .iter()
+                .find(|(k, _)| *k == (bi, i))
+                .map(|(_, p)| p.clone())
+                .expect("validated");
             if !local.is_file() {
-                warnings.push(format!("증거 미등재 {} (brief가 선언했으나 미러에 없다)", ctx.rel(&local)));
+                warnings.push(format!(
+                    "증거 미등재 {} (brief가 선언했으나 미러에 없다)",
+                    ctx.rel(&local)
+                ));
                 continue;
             }
             let mut pairs: Vec<(&str, String)> = vec![
                 ("--kind", kind.clone()),
-                ("--path", local.strip_prefix(&ctx.root).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()),
+                (
+                    "--path",
+                    local
+                        .strip_prefix(&ctx.root)
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                ),
                 ("--node", node.clone()),
             ];
             if let Some(c) = claim.field("cell_id").and_then(text_of) {
@@ -4319,7 +5334,10 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             }
             match add_evidence(ctx, &base, &camp, &Args::synthetic(pairs)) {
                 Ok(p) => wrote.push(ctx.rel(&p)),
-                Err(Stop::Refuse(why)) => warnings.push(format!("증거 미등재 {} (kind={kind}) — {why}", ctx.rel(&local))),
+                Err(Stop::Refuse(why)) => warnings.push(format!(
+                    "증거 미등재 {} (kind={kind}) — {why}",
+                    ctx.rel(&local)
+                )),
                 Err(Stop::Fallback) => return Err(Stop::Fallback),
             }
         }
@@ -4384,7 +5402,11 @@ fn warm_start_library(ctx: &Ctx) -> R<String> {
     }
     let run = wiki(ctx, &["sync".to_string(), "--apply".to_string()])?;
     if run.status != 0 && run.status != 4 {
-        return Ok(format!("입고 실패(rc={}): {}", run.status, run.stderr.trim()));
+        return Ok(format!(
+            "입고 실패(rc={}): {}",
+            run.status,
+            run.stderr.trim()
+        ));
     }
     let out = match read_record(&run.stdout) {
         Ok(v) => v,
@@ -4401,7 +5423,12 @@ fn warm_start_library(ctx: &Ctx) -> R<String> {
         ));
     }
     let n = |k: &str| list_or_empty(out.field(k)).len();
-    Ok(format!("입고 완료 — created={} updated={} archived={}", n("created"), n("updated"), n("archived")))
+    Ok(format!(
+        "입고 완료 — created={} updated={} archived={}",
+        n("created"),
+        n("updated"),
+        n("archived")
+    ))
 }
 
 fn resolution(status: &str, reason: Record, extra: Vec<(&str, Record)>) -> Fields {
@@ -4421,22 +5448,42 @@ fn resolution(status: &str, reason: Record, extra: Vec<(&str, Record)>) -> Field
 /// `query_library(terms)`: the exported pointers, an honest gap or a refusal.
 fn query_library(ctx: &Ctx, terms: &[String]) -> R<Fields> {
     if !ctx.root.join(WIKI_CLI).is_file() {
-        return Ok(resolution("unresolved", py(&format!("사서 도구 부재({WIKI_CLI})")), vec![]));
+        return Ok(resolution(
+            "unresolved",
+            py(&format!("사서 도구 부재({WIKI_CLI})")),
+            vec![],
+        ));
     }
-    let mut argv = vec!["query".to_string(), "--limit".to_string(), GROUNDING_TOP.to_string()];
+    let mut argv = vec![
+        "query".to_string(),
+        "--limit".to_string(),
+        GROUNDING_TOP.to_string(),
+    ];
     for t in terms {
         argv.push("--terms".to_string());
         argv.push(t.clone());
     }
     let run = wiki(ctx, &argv)?;
-    if run.status == 126 && !run.stderr.starts_with("[wiki-desk] Invalid Rust executable:") {
+    if run.status == 126
+        && !run
+            .stderr
+            .starts_with("[wiki-desk] Invalid Rust executable:")
+    {
         return Ok(resolution("refused", py(run.stderr.trim()), vec![]));
     }
-    let out = if run.status == 0 { read_record(&run.stdout).ok() } else { None };
+    let out = if run.status == 0 {
+        read_record(&run.stdout).ok()
+    } else {
+        None
+    };
     let Some(out) = out else {
         return Ok(resolution(
             "unresolved",
-            py(&format!("사서 질의 실패(rc={}): {}", run.status, run.stderr.trim())),
+            py(&format!(
+                "사서 질의 실패(rc={}): {}",
+                run.status,
+                run.stderr.trim()
+            )),
             vec![],
         ));
     };
@@ -4450,7 +5497,11 @@ fn query_library(ctx: &Ctx, terms: &[String]) -> R<Fields> {
         d.set("score", r.field("score").cloned().unwrap_or(Record::Null));
         let spans: Vec<Record> = list_or_empty(r.field("spans"))
             .iter()
-            .map(|sp| dict_of(sp).and_then(|d| d.field("ref").cloned()).unwrap_or(Record::Null))
+            .map(|sp| {
+                dict_of(sp)
+                    .and_then(|d| d.field("ref").cloned())
+                    .unwrap_or(Record::Null)
+            })
             .collect();
         d.set("spans", Record::Array(spans));
         refs.push(Record::Object(d));
@@ -4458,9 +5509,18 @@ fn query_library(ctx: &Ctx, terms: &[String]) -> R<Fields> {
     let resolved = !refs.is_empty();
     let mut res = resolution(
         if resolved { "resolved" } else { "unresolved" },
-        if resolved { Record::Null } else { py("질의 결과 0건(정직한 공백)") },
+        if resolved {
+            Record::Null
+        } else {
+            py("질의 결과 0건(정직한 공백)")
+        },
         vec![
-            ("unmatched_tokens", out.field("unmatched_tokens").cloned().unwrap_or(Record::Null)),
+            (
+                "unmatched_tokens",
+                out.field("unmatched_tokens")
+                    .cloned()
+                    .unwrap_or(Record::Null),
+            ),
             ("stale", out.field("stale").cloned().unwrap_or(Record::Null)),
         ],
     );
@@ -4474,7 +5534,9 @@ fn self_node_id(ctx: &Ctx) -> String {
         return "main".to_string();
     }
     for t in ["single", "multi"] {
-        let Some(text) = ctx.manifest_text(t) else { continue };
+        let Some(text) = ctx.manifest_text(t) else {
+            continue;
+        };
         let lines: Vec<&str> = text.lines().collect();
         for (i, line) in lines.iter().enumerate() {
             if line.trim_end() != "library:" {
@@ -4491,7 +5553,14 @@ fn self_node_id(ctx: &Ctx) -> String {
                         .chars()
                         .enumerate()
                         .take_while(|(k, c)| {
-                            if *k == 0 { c.is_ascii_lowercase() || c.is_ascii_digit() } else { c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-' }
+                            if *k == 0 {
+                                c.is_ascii_lowercase() || c.is_ascii_digit()
+                            } else {
+                                c.is_ascii_lowercase()
+                                    || c.is_ascii_digit()
+                                    || *c == '_'
+                                    || *c == '-'
+                            }
                         })
                         .map(|(_, c)| c)
                         .collect();
@@ -4535,7 +5604,12 @@ fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
             continue;
         }
         if matches!(field.type_name(), "str" | "int" | "float") {
-            let text = field.display_text().to_utf8().unwrap_or_default().trim().to_string();
+            let text = field
+                .display_text()
+                .to_utf8()
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             if !text.is_empty() && !text.contains(FILL) && text.chars().count() <= 80 {
                 out.push(text);
             }
@@ -4550,14 +5624,19 @@ fn op_warm_start_library(ctx: &Ctx, io: &mut Sinks<'_>) -> R<i32> {
 }
 
 fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     let Some(utc) = args.get("--utc").filter(|u| !u.is_empty()) else {
         return refuse("--ground 는 --utc 가 필요하다(시각은 주입만 받는다)");
     };
     need_validator(ctx)?;
     let declaration = read_declaration_record(&base);
     let decl = declaration.value();
-    let topology_value = decl.get("control_variables").and_then(|controls| controls.get("topology")).unwrap_or(CampaignField::NULL);
+    let topology_value = decl
+        .get("control_variables")
+        .and_then(|controls| controls.get("topology"))
+        .unwrap_or(CampaignField::NULL);
     let topology = match topology_value.text().filter(|t| matches!(t.as_ref(), "single" | "multi")) {
         Some(t) => t,
         None => {
@@ -4574,12 +5653,20 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty())
         .collect();
-    let terms = if given.is_empty() { grounding_terms_for(decl) } else { given };
+    let terms = if given.is_empty() {
+        grounding_terms_for(decl)
+    } else {
+        given
+    };
     let node_id = self_node_id(ctx);
     if terms.is_empty() {
         return refuse("통제변인에서 질의어를 파생하지 못했다 — 선언이 아직 빈칸이면 그라운딩은 선언을 채운 뒤에 한다(진입 백스톱이 그때까지 서빙을 막는다).");
     }
-    let note = if args.has("--no-warm-start") { "입고 생략(호출부 지시)".to_string() } else { warm_start_library(ctx)? };
+    let note = if args.has("--no-warm-start") {
+        "입고 생략(호출부 지시)".to_string()
+    } else {
+        warm_start_library(ctx)?
+    };
     let exchange = format!("{camp}-{utc}");
     let mut query = Fields::new();
     query.set("terms", str_list(terms.clone()));
@@ -4590,18 +5677,35 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     request.set("node_id", py(&node_id));
     request.set("topology", py(&topology));
     request.set("query", Record::Object(query));
-    request.set("purpose", py("캠페인 착수 그라운딩 — 이 통제변인으로 참고할 내부 자료가 있는가"));
+    request.set(
+        "purpose",
+        py("캠페인 착수 그라운딩 — 이 통제변인으로 참고할 내부 자료가 있는가"),
+    );
     let export = query_library(ctx, &terms)?;
-    let status = get_dict(&export, "resolution").and_then(|r| r.field("status").cloned()).unwrap_or(Record::Null);
+    let status = get_dict(&export, "resolution")
+        .and_then(|r| r.field("status").cloned())
+        .unwrap_or(Record::Null);
     let refs = list_or_empty(export.field("references"));
-    let cited: Vec<Record> = refs.iter().map(|r| dict_of(r).and_then(|d| d.field("ref_id").cloned()).unwrap_or(Record::Null)).collect();
+    let cited: Vec<Record> = refs
+        .iter()
+        .map(|r| {
+            dict_of(r)
+                .and_then(|d| d.field("ref_id").cloned())
+                .unwrap_or(Record::Null)
+        })
+        .collect();
     let gap = if text_of(&status).as_deref() == Some("resolved") {
         Record::Null
     } else {
         let mut g = Fields::new();
         g.set("status", status.clone());
         g.set("asked_utc", py(utc));
-        g.set("reason", get_dict(&export, "resolution").and_then(|r| r.field("reason").cloned()).unwrap_or(Record::Null));
+        g.set(
+            "reason",
+            get_dict(&export, "resolution")
+                .and_then(|r| r.field("reason").cloned())
+                .unwrap_or(Record::Null),
+        );
         Record::Object(g)
     };
     let mut attestation = Fields::new();
@@ -4619,7 +5723,9 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     doc.set("request", Record::Object(request));
     doc.set("export", Record::Object(export));
     doc.set("attestation", Record::Object(attestation));
-    let path = base.join("grounding").join(format!("{}.json", utc.replace(':', "").replace('-', "")));
+    let path = base
+        .join("grounding")
+        .join(format!("{}.json", utc.replace(':', "").replace('-', "")));
     write_json(&path, &Record::Object(doc))?;
     io.warn(&format!(
         "[campaign_init] 그라운딩 · {note} · 판정={} 참조={}건",
@@ -4644,7 +5750,10 @@ fn parse_assign_cells(spec: &str) -> R<Vec<CampaignRecord>> {
         item.set("cell", cell.trim().into());
         if !mode.is_empty() {
             if !["AUTO", "HITL", "STAY"].contains(&mode) {
-                return refuse(format!("--assign-cells 의 mode 는 ('AUTO', 'HITL', 'STAY') 중 하나다: {}", py_repr(tok)));
+                return refuse(format!(
+                    "--assign-cells 의 mode 는 ('AUTO', 'HITL', 'STAY') 중 하나다: {}",
+                    py_repr(tok)
+                ));
             }
             item.set("mode", mode.into());
         }
@@ -4655,7 +5764,10 @@ fn parse_assign_cells(spec: &str) -> R<Vec<CampaignRecord>> {
 
 /// `_cell_lock_reason(base, cell)`: why the cell's assignment may no longer change (`None` = it is still pending).
 fn cell_lock_reason(base: &Path, cell: &str) -> Option<String> {
-    if let Some(st) = read_json(&base.join("cells").join(cell).join("cell.status.json")).as_ref().and_then(dict_of) {
+    if let Some(st) = read_json(&base.join("cells").join(cell).join("cell.status.json"))
+        .as_ref()
+        .and_then(dict_of)
+    {
         if let Some(oc) = st.field("cell_outcome").filter(|v| v.is_truthy()) {
             let shown_oc = oc.display_text().to_utf8().unwrap_or_default();
             if !shown_oc.contains(FILL) && !CELL_OUTCOMES_PENDING.contains(&shown_oc.as_str()) {
@@ -4663,7 +5775,11 @@ fn cell_lock_reason(base: &Path, cell: &str) -> Option<String> {
             }
         }
         let meas = get_dict(st, "measurement").cloned().unwrap_or_default();
-        if meas.field("decode_tps_conc1").map(|v| !matches!(v, Record::Null)).unwrap_or(false) {
+        if meas
+            .field("decode_tps_conc1")
+            .map(|v| !matches!(v, Record::Null))
+            .unwrap_or(false)
+        {
             return Some("측정값이 기록됐다".to_string());
         }
         if truthy(st.field("void_reason")) {
@@ -4684,7 +5800,9 @@ fn cell_lock_reason(base: &Path, cell: &str) -> Option<String> {
             let doc = read_json(&ndir.join(format!("{ph}.status.json")));
             if let Some(d) = doc.as_ref().and_then(dict_of) {
                 let state = get_text(d, "state");
-                if get_text(d, "cell_id").as_deref() == Some(cell) && matches!(state.as_deref(), Some("running" | "done")) {
+                if get_text(d, "cell_id").as_deref() == Some(cell)
+                    && matches!(state.as_deref(), Some("running" | "done"))
+                {
                     return Some(format!("phase {name}:{ph}={}", state.unwrap_or_default()));
                 }
             }
@@ -4694,7 +5812,9 @@ fn cell_lock_reason(base: &Path, cell: &str) -> Option<String> {
 }
 
 fn name_of_path(p: &Path) -> String {
-    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    p.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// `writer_assign_set`: the revision written to `campaign.yaml`.
@@ -4707,19 +5827,32 @@ fn assign_set(
     source: &str,
 ) -> R<(PathBuf, CampaignRecord, Vec<String>)> {
     let [reason, evidence, approved_by, utc] = values.map(|v| v.filter(|s| !s.is_empty()));
-    for (need, val) in [("--assign-reason", reason), ("--assign-evidence", evidence), ("--assign-approved-by", approved_by), ("--utc", utc)] {
+    for (need, val) in [
+        ("--assign-reason", reason),
+        ("--assign-evidence", evidence),
+        ("--assign-approved-by", approved_by),
+        ("--utc", utc),
+    ] {
         if val.is_none() {
-            return refuse(format!("{need} 는 필수다 — 사유·근거·승인자·시각 없는 배정 변경은 드리프트다"));
+            return refuse(format!(
+                "{need} 는 필수다 — 사유·근거·승인자·시각 없는 배정 변경은 드리프트다"
+            ));
         }
     }
-    let (reason, evidence, approved_by, utc) = (reason.expect("c"), evidence.expect("c"), approved_by.expect("c"), utc.expect("c"));
+    let (reason, evidence, approved_by, utc) = (
+        reason.expect("c"),
+        evidence.expect("c"),
+        approved_by.expect("c"),
+        utc.expect("c"),
+    );
     let path = base.join("campaign.yaml");
     let mut record = read_declaration_record(base);
     let doc = record.value();
     if doc.members().next().is_none() {
         return refuse("campaign.yaml 이 없거나 파손");
     }
-    let node_known = doc.get("nodes")
+    let node_known = doc
+        .get("nodes")
         .into_iter()
         .flat_map(CampaignField::items)
         .any(|n| n.get("node_id").is_some_and(|id| id.text_is(node)));
@@ -4741,22 +5874,32 @@ fn assign_set(
     fn mode_of<'a>(item: CampaignField<'a>, default: &'a Value) -> CampaignField<'a> {
         item.get("mode").unwrap_or(CampaignField::Native(default))
     }
-    let old_mode: Vec<_> = old_items.map(|item| (cell_of(item), mode_of(item, &default_mode))).collect();
-    let new_cells: Vec<String> = items.iter()
+    let old_mode: Vec<_> = old_items
+        .map(|item| (cell_of(item), mode_of(item, &default_mode)))
+        .collect();
+    let new_cells: Vec<String> = items
+        .iter()
         .filter_map(|item| cell_of(item.value()).text().map(|cell| cell.into_owned()))
         .collect();
     let mut seen: Vec<&String> = Vec::new();
     for c in &new_cells {
         if seen.contains(&c) {
-            return refuse(format!("--assign-cells 에 같은 셀이 두 번 있다: {}", py_list_repr(&new_cells)));
+            return refuse(format!(
+                "--assign-cells 에 같은 셀이 두 번 있다: {}",
+                py_list_repr(&new_cells)
+            ));
         }
         seen.push(c);
     }
     for cell in &new_cells {
-        if RESERVED_CELL_NAMES_W.contains(&cell.as_str()) || cell.is_empty() || cell.contains(FILL) {
+        if RESERVED_CELL_NAMES_W.contains(&cell.as_str()) || cell.is_empty() || cell.contains(FILL)
+        {
             return refuse(format!("셀 이름으로 쓸 수 없다: {}", py_repr(cell)));
         }
-        let other = assignments.into_iter().flat_map(CampaignField::members).map(|(id, _)| id)
+        let other = assignments
+            .into_iter()
+            .flat_map(CampaignField::members)
+            .map(|(id, _)| id)
             .find(|id| *id != node && assigned_cells_in(assignments, Some(id)).contains(cell));
         if let Some(other) = other {
             return refuse(format!(
@@ -4766,7 +5909,8 @@ fn assign_set(
             ));
         }
     }
-    let removed: Vec<String> = old_mode.iter()
+    let removed: Vec<String> = old_mode
+        .iter()
         .filter_map(|(cell, _)| cell.text())
         .filter(|cell| !new_cells.iter().any(|new| new == cell.as_ref()))
         .map(|cell| cell.into_owned())
@@ -4774,9 +5918,12 @@ fn assign_set(
     let changed: Vec<String> = items
         .iter()
         .map(CampaignRecord::value)
-        .filter(|&item| old_mode.iter().any(|(cell, mode)| {
-            cell.same_declaration_value(cell_of(item)) && !mode.same_declaration_value(mode_of(item, &default_mode))
-        }))
+        .filter(|&item| {
+            old_mode.iter().any(|(cell, mode)| {
+                cell.same_declaration_value(cell_of(item))
+                    && !mode.same_declaration_value(mode_of(item, &default_mode))
+            })
+        })
         .filter_map(|item| cell_of(item).text().map(|cell| cell.into_owned()))
         .collect();
     let locked: Vec<String> = removed
@@ -4785,12 +5932,22 @@ fn assign_set(
         .filter_map(|c| cell_lock_reason(base, c).map(|r| format!("{c}({r})")))
         .collect();
     if !locked.is_empty() {
-        return refuse(format!("pending 이 아닌 셀은 빼거나 mode 를 바꿀 수 없다(증거 연결 보존): {}", locked.join("; ")));
+        return refuse(format!(
+            "pending 이 아닌 셀은 빼거나 mode 를 바꿀 수 없다(증거 연결 보존): {}",
+            locked.join("; ")
+        ));
     }
     let mut approved: Vec<String> = Vec::new();
     for c in &removed {
-        for target in doc.get("hint_targets").into_iter().flat_map(CampaignField::items) {
-            let contains_cell = target.get("cells").into_iter().flat_map(CampaignField::items)
+        for target in doc
+            .get("hint_targets")
+            .into_iter()
+            .flat_map(CampaignField::items)
+        {
+            let contains_cell = target
+                .get("cells")
+                .into_iter()
+                .flat_map(CampaignField::items)
                 .any(|cell| cell.text_is(c));
             if contains_cell && target.get("approval").is_some_and(CampaignField::truthy) {
                 approved.push(c.clone());
@@ -4800,9 +5957,13 @@ fn assign_set(
     if !approved.is_empty() {
         approved.sort();
         approved.dedup();
-        return refuse(format!("hint 사전승인을 든 셀은 뺄 수 없다: {} — 승인을 먼저 다시 받는다(무인 재태깅 ✗)", py_list_repr(&approved)));
+        return refuse(format!(
+            "hint 사전승인을 든 셀은 뺄 수 없다: {} — 승인을 먼저 다시 받는다(무인 재태깅 ✗)",
+            py_list_repr(&approved)
+        ));
     }
-    let added: Vec<String> = new_cells.iter()
+    let added: Vec<String> = new_cells
+        .iter()
         .filter(|c| !old_mode.iter().any(|(old, _)| old.text_is(c)))
         .cloned()
         .collect();
@@ -4823,7 +5984,11 @@ fn assign_set(
             absent_is_problem,
         )
     };
-    let unbound: Vec<String> = added.iter().filter(|_| observable).filter_map(|cell| binding(cell, false)).collect();
+    let unbound: Vec<String> = added
+        .iter()
+        .filter(|_| observable)
+        .filter_map(|cell| binding(cell, false))
+        .collect();
     let unbound_absent: Vec<String> = added
         .iter()
         .filter(|_| observable)
@@ -4833,11 +5998,19 @@ fn assign_set(
     if !unbound.is_empty() {
         return refuse(format!(
             "배정 변경 뒤 선언이 계약을 깬다:\n{}",
-            unbound.iter().map(|w| format!("  - {w}")).collect::<Vec<_>>().join("\n")
+            unbound
+                .iter()
+                .map(|w| format!("  - {w}"))
+                .collect::<Vec<_>>()
+                .join("\n")
         ));
     }
-    let mut revs: Vec<_> = doc.get("assignment_revisions").into_iter()
-        .flat_map(CampaignField::items).map(CampaignField::to_record).collect();
+    let mut revs: Vec<_> = doc
+        .get("assignment_revisions")
+        .into_iter()
+        .flat_map(CampaignField::items)
+        .map(CampaignField::to_record)
+        .collect();
     let mut assigns = CampaignRecord::object();
     for (id, value) in assignments.into_iter().flat_map(CampaignField::members) {
         assigns.set_record(&id, value.to_record());
@@ -4845,10 +6018,18 @@ fn assign_set(
     if revs.is_empty() {
         let mut t0 = CampaignRecord::object();
         t0.set("rev", 0.into());
-        t0.set_record("declared_utc", doc.get("declared_utc").map_or(CampaignRecord::NULL, CampaignField::to_record));
+        t0.set_record(
+            "declared_utc",
+            doc.get("declared_utc")
+                .map_or(CampaignRecord::NULL, CampaignField::to_record),
+        );
         t0.set_record("assignments", assigns.clone());
         t0.set("reason", "t0 선언".into());
-        t0.set_record("evidence", doc.get("plan_ref").map_or(CampaignRecord::NULL, CampaignField::to_record));
+        t0.set_record(
+            "evidence",
+            doc.get("plan_ref")
+                .map_or(CampaignRecord::NULL, CampaignField::to_record),
+        );
         t0.set("approved_by", "t0".into());
         revs.push(t0);
     }
@@ -4870,7 +6051,10 @@ fn assign_set(
     if !why.is_empty() {
         return refuse(format!(
             "배정 변경 뒤 선언이 계약을 깬다:\n{}",
-            why.iter().map(|w| format!("  - {w}")).collect::<Vec<_>>().join("\n")
+            why.iter()
+                .map(|w| format!("  - {w}"))
+                .collect::<Vec<_>>()
+                .join("\n")
         ));
     }
     let rev_number = revs.len() as i64;
@@ -4888,7 +6072,10 @@ fn assign_set(
     revs.push(rev.clone());
     record.set_record("assignment_revisions", CampaignRecord::array(revs));
     write_declaration_record(&path, &record)?;
-    let sub_target = sub_nodes_of(ctx, base).iter().filter_map(text_of).any(|n| n == node);
+    let sub_target = sub_nodes_of(ctx, base)
+        .iter()
+        .filter_map(text_of)
+        .any(|n| n == node);
     append_journey(
         base,
         &lifecycle_event(
@@ -4913,19 +6100,37 @@ const RESERVED_CELL_NAMES_W: [&str; 2] = ["_cell", "_node"];
 
 fn op_assign_set(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let node = args.get("--assign-set").unwrap_or_default().to_string();
-    let Some((base, camp)) = progress_prelude(ctx, args, io, "assign_set")? else { return Ok(0) };
+    let Some((base, camp)) = progress_prelude(ctx, args, io, "assign_set")? else {
+        return Ok(0);
+    };
     let Some(spec) = args.get("--assign-cells") else {
         return refuse("--assign-set 은 --assign-cells 가 필요하다(빈 목록은 \"\" 로 명시)");
     };
     need_validator(ctx)?;
     let items = parse_assign_cells(spec)?;
-    let values = [args.get("--assign-reason"), args.get("--assign-evidence"), args.get("--assign-approved-by"), args.get("--utc")];
-    let (path, _, unbound_absent) = assign_set(ctx, &base, &node, items, values, "campaign_init --assign-set")?;
+    let values = [
+        args.get("--assign-reason"),
+        args.get("--assign-evidence"),
+        args.get("--assign-approved-by"),
+        args.get("--utc"),
+    ];
+    let (path, _, unbound_absent) = assign_set(
+        ctx,
+        &base,
+        &node,
+        items,
+        values,
+        "campaign_init --assign-set",
+    )?;
     // plan_26111708 B L11: an added cell with no config and no cell input yet is recorded, not refused (the change proceeds).
     for absent in &unbound_absent {
         io.warn(&format!("[campaign_init] 경고(기재 · 진행): {absent}"));
     }
-    if sub_nodes_of(ctx, &base).iter().filter_map(text_of).any(|n| n == node) {
+    if sub_nodes_of(ctx, &base)
+        .iter()
+        .filter_map(text_of)
+        .any(|n| n == node)
+    {
         // plan_26111708 B L8: the A2A entry point is the `relay.sh` launcher (the retired relay.py no longer exists).
         io.warn(&format!(
             "[campaign_init] 서브 재배정은 A2A 제어명령으로 전한다: relay.sh --campaign-control reslice --campaign-id {camp} --node {node} … (echo 가 오기 전까지 '재배정 미수렴')"
@@ -4942,39 +6147,72 @@ fn py_equal(a: &Record, b: &Record) -> bool {
     match (a, b) {
         (Record::Object(x), Record::Object(y)) => {
             x.len() == y.len()
-                && x.iter().all(|(k, v)| y.field(&k.as_str().unwrap_or_default().to_owned()).map(|w| py_equal(v, w)).unwrap_or(false))
+                && x.iter().all(|(k, v)| {
+                    y.field(&k.as_str().unwrap_or_default().to_owned())
+                        .map(|w| py_equal(v, w))
+                        .unwrap_or(false)
+                })
         }
-        (Record::Array(x), Record::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_equal(p, q)),
+        (Record::Array(x), Record::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| py_equal(p, q))
+        }
         (Record::Integer(x), Record::Float(y)) | (Record::Float(y), Record::Integer(x)) => {
             use num_traits::ToPrimitive;
-            x.parse::<num_bigint::BigInt>().ok().and_then(|number| number.to_f64()) == Some(*y)
+            x.parse::<num_bigint::BigInt>()
+                .ok()
+                .and_then(|number| number.to_f64())
+                == Some(*y)
         }
-        (Record::Bool(x), Record::Integer(y)) | (Record::Integer(y), Record::Bool(x)) => y == &u8::from(*x).to_string(),
+        (Record::Bool(x), Record::Integer(y)) | (Record::Integer(y), Record::Bool(x)) => {
+            y == &u8::from(*x).to_string()
+        }
         (x, y) => x == y,
     }
 }
 
 fn nonblank(value: Option<&Record>) -> bool {
-    value.and_then(text_of).map(|t| !t.trim().is_empty()).unwrap_or(false)
+    value
+        .and_then(text_of)
+        .map(|t| !t.trim().is_empty())
+        .unwrap_or(false)
 }
 
 /// `_slice_revision_extension(decl, sd)`: the control revisions the main added after the sub's prefix.
 fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
-    for key in ["id", "plan_ref", "declared_utc", "control_variables", "derived_from"] {
-        let (a, b) = (decl.field(key).cloned().unwrap_or(Record::Null), sd.field(key).cloned().unwrap_or(Record::Null));
+    for key in [
+        "id",
+        "plan_ref",
+        "declared_utc",
+        "control_variables",
+        "derived_from",
+    ] {
+        let (a, b) = (
+            decl.field(key).cloned().unwrap_or(Record::Null),
+            sd.field(key).cloned().unwrap_or(Record::Null),
+        );
         if !py_equal(&a, &b) {
             return refuse(format!("slice-update control identity mismatch: {key}"));
         }
     }
-    let Some(control) = decl.field("control_variables").filter(|v| dict_of(v).is_some()).cloned() else {
+    let Some(control) = decl
+        .field("control_variables")
+        .filter(|v| dict_of(v).is_some())
+        .cloned()
+    else {
         return refuse("slice-update original control variables are missing");
     };
     if !nonblank(decl.field("derived_from")) {
         return refuse("slice-update main origin is missing");
     }
-    let local_value = decl.field("revisions").cloned().unwrap_or_else(|| Record::Array(Vec::new()));
+    let local_value = decl
+        .field("revisions")
+        .cloned()
+        .unwrap_or_else(|| Record::Array(Vec::new()));
     let incoming_value = sd.field("revisions").cloned().unwrap_or(Record::Null);
-    let (Some(local), Some(incoming)) = (list_of(&local_value).cloned(), list_of(&incoming_value).cloned()) else {
+    let (Some(local), Some(incoming)) = (
+        list_of(&local_value).cloned(),
+        list_of(&incoming_value).cloned(),
+    ) else {
         return refuse("slice-update revision history is missing or malformed");
     };
     if local.is_empty() && incoming.is_empty() {
@@ -4985,10 +6223,16 @@ fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
     }
     let mut t0 = Fields::new();
     t0.set("rev", integer(0));
-    t0.set("declared_utc", decl.field("declared_utc").cloned().unwrap_or(Record::Null));
+    t0.set(
+        "declared_utc",
+        decl.field("declared_utc").cloned().unwrap_or(Record::Null),
+    );
     t0.set("values", control.clone());
     t0.set("reason", py("t0 선언"));
-    t0.set("evidence", decl.field("plan_ref").cloned().unwrap_or(Record::Null));
+    t0.set(
+        "evidence",
+        decl.field("plan_ref").cloned().unwrap_or(Record::Null),
+    );
     t0.set("approved_by", py("t0"));
     let t0 = Record::Object(t0);
     let validate = |history: &[Record]| -> R<()> {
@@ -5002,7 +6246,14 @@ fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
         for (index, item) in history.iter().enumerate().skip(1) {
             let bad = (|| {
                 let d = dict_of(item)?;
-                let want = ["rev", "declared_utc", "values", "reason", "evidence", "approved_by"];
+                let want = [
+                    "rev",
+                    "declared_utc",
+                    "values",
+                    "reason",
+                    "evidence",
+                    "approved_by",
+                ];
                 if d.len() != want.len() || !want.iter().all(|k| d.contains_key(k)) {
                     return Some(());
                 }
@@ -5010,16 +6261,29 @@ fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
                     return Some(());
                 }
                 let values = d.field("values").and_then(dict_of)?;
-                if !previous.iter().all(|(k, _)| values.contains_key(&k.as_str().unwrap_or_default().to_owned())) {
+                if !previous
+                    .iter()
+                    .all(|(k, _)| values.contains_key(&k.as_str().unwrap_or_default().to_owned()))
+                {
                     return Some(());
                 }
-                if ["declared_utc", "reason", "evidence", "approved_by"].iter().any(|k| !nonblank(d.field(k))) || get_text(d, "approved_by").as_deref() == Some("t0") {
+                if ["declared_utc", "reason", "evidence", "approved_by"]
+                    .iter()
+                    .any(|k| !nonblank(d.field(k)))
+                    || get_text(d, "approved_by").as_deref() == Some("t0")
+                {
                     return Some(());
                 }
                 previous = values.clone();
                 None
             })();
-            if bad.is_some() || dict_of(item).is_none() || dict_of(item).and_then(|d| d.field("values")).and_then(dict_of).is_none() {
+            if bad.is_some()
+                || dict_of(item).is_none()
+                || dict_of(item)
+                    .and_then(|d| d.field("values"))
+                    .and_then(dict_of)
+                    .is_none()
+            {
                 return refuse("slice-update malformed or unapproved control revision");
             }
         }
@@ -5035,13 +6299,21 @@ fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
 
 fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let source = args.get("--slice-update").unwrap_or_default();
-    let mode = if args.has("--apply") { "APPLIED" } else { "DRY-RUN" };
+    let mode = if args.has("--apply") {
+        "APPLIED"
+    } else {
+        "DRY-RUN"
+    };
     let Some(utc) = args.get("--utc").filter(|u| !u.is_empty()) else {
         return refuse("--slice-update 는 --utc 가 필요하다");
     };
     let sd = load_slice(source)?;
-    if get_text(&sd, "self_role").as_deref() != Some("sub") || get_text(&sd, "authored_by").as_deref() != Some("main-derived") {
-        return refuse("--slice-update 는 메인 파생 선언(self_role=sub · authored_by=main-derived)만 받는다");
+    if get_text(&sd, "self_role").as_deref() != Some("sub")
+        || get_text(&sd, "authored_by").as_deref() != Some("main-derived")
+    {
+        return refuse(
+            "--slice-update 는 메인 파생 선언(self_role=sub · authored_by=main-derived)만 받는다",
+        );
     }
     let camp_value = sd.field("id").cloned().unwrap_or(Record::Null);
     let camp = camp_value.display_text().to_utf8().unwrap_or_default();
@@ -5049,13 +6321,22 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     need_validator(ctx)?;
     let decl = read_declaration(&base);
     if decl.is_empty() {
-        return refuse(format!("인스턴스가 없다: campaigns/{camp} — 먼저 메인 파생 선언으로 개설(--init --from-slice)"));
+        return refuse(format!(
+            "인스턴스가 없다: campaigns/{camp} — 먼저 메인 파생 선언으로 개설(--init --from-slice)"
+        ));
     }
     if get_text(&decl, "self_role").as_deref() != Some("sub") {
         return refuse(format!("campaigns/{camp} 은 서브 자기 인스턴스가 아니다 — 메인 배정은 --assign-set 으로 바꾼다"));
     }
-    let assign_keys: Vec<String> = match sd.field("assignments").filter(|v| v.is_truthy()).and_then(dict_of) {
-        Some(d) => d.iter().map(|(k, _)| k.as_str().unwrap_or_default().to_owned()).collect(),
+    let assign_keys: Vec<String> = match sd
+        .field("assignments")
+        .filter(|v| v.is_truthy())
+        .and_then(dict_of)
+    {
+        Some(d) => d
+            .iter()
+            .map(|(k, _)| k.as_str().unwrap_or_default().to_owned())
+            .collect(),
         None => Vec::new(),
     };
     let own: Vec<Record> = list_of(decl.field("nodes").unwrap_or(&Record::Null))
@@ -5064,7 +6345,11 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         .filter_map(dict_of)
         .map(|n| n.field("node_id").cloned().unwrap_or(Record::Null))
         .collect();
-    if assign_keys.len() != 1 || !own.iter().any(|o| text_of(o).as_deref() == Some(assign_keys[0].as_str())) {
+    if assign_keys.len() != 1
+        || !own
+            .iter()
+            .any(|o| text_of(o).as_deref() == Some(assign_keys[0].as_str()))
+    {
         return refuse(format!(
             "선언의 배정 노드 {} 가 이 인스턴스의 노드 {} 가 아니다(오배달 방지)",
             py_list_repr(&assign_keys),
@@ -5074,44 +6359,90 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let node = assign_keys[0].clone();
     let sd_nodes = sd.field("nodes").cloned().unwrap_or(Record::Null);
     let decl_nodes = decl.field("nodes").cloned().unwrap_or(Record::Null);
-    let any_not_sub = list_of(&sd_nodes).into_iter().flatten().filter_map(dict_of).any(|n| get_text(n, "role").as_deref() != Some("sub"));
+    let any_not_sub = list_of(&sd_nodes)
+        .into_iter()
+        .flatten()
+        .filter_map(dict_of)
+        .any(|n| get_text(n, "role").as_deref() != Some("sub"));
     if !py_equal(&sd_nodes, &decl_nodes) || any_not_sub {
         return refuse("slice-update node identity or role differs");
     }
     let extension = slice_revision_extension(&decl, &sd)?;
-    let meta = sd.field("_assignment_revision").filter(|v| v.is_truthy()).and_then(dict_of).cloned().unwrap_or_default();
+    let meta = sd
+        .field("_assignment_revision")
+        .filter(|v| v.is_truthy())
+        .and_then(dict_of)
+        .cloned()
+        .unwrap_or_default();
     guard_writer_ops(ctx, &base, &[("assign_set", true)])?;
-    let raw = get_dict(&sd, "assignments").and_then(|a| a.field(&node)).cloned().unwrap_or(Record::Null);
-    let Some(items) = list_of(&raw).filter(|l| l.iter().all(|i| dict_of(i).is_some())).cloned() else {
+    let raw = get_dict(&sd, "assignments")
+        .and_then(|a| a.field(&node))
+        .cloned()
+        .unwrap_or(Record::Null);
+    let Some(items) = list_of(&raw)
+        .filter(|l| l.iter().all(|i| dict_of(i).is_some()))
+        .cloned()
+    else {
         return refuse("slice-update assignment list is malformed");
     };
     let current: Vec<Record> = assignments_of(&decl)
         .into_iter()
         .find(|(n, _)| *n == node)
-        .and_then(|(_, v)| list_of(&v).map(|l| l.iter().filter(|x| dict_of(x).is_some()).cloned().collect()))
+        .and_then(|(_, v)| {
+            list_of(&v).map(|l| l.iter().filter(|x| dict_of(x).is_some()).cloned().collect())
+        })
         .unwrap_or_default();
     let changed = !py_equal(&Record::Array(current), &Record::Array(items.clone()));
-    if changed && ["reason", "evidence", "approved_by", "declared_utc"].iter().any(|k| !nonblank(meta.field(k))) {
+    if changed
+        && ["reason", "evidence", "approved_by", "declared_utc"]
+            .iter()
+            .any(|k| !nonblank(meta.field(k)))
+    {
         return refuse("slice-update assignment change lacks main approval evidence");
     }
-    let cells: Vec<Record> = items.iter().map(|i| dict_of(i).and_then(|d| d.field("cell").cloned()).unwrap_or(Record::Null)).collect();
+    let cells: Vec<Record> = items
+        .iter()
+        .map(|i| {
+            dict_of(i)
+                .and_then(|d| d.field("cell").cloned())
+                .unwrap_or(Record::Null)
+        })
+        .collect();
     let cells_repr = Record::Array(cells).repr();
     if !args.has("--apply") {
-        print_messages(io, mode, &[format!("dry-run slice-update {camp}@{node} → {cells_repr}; control revisions +{}", extension.len())]);
+        print_messages(
+            io,
+            mode,
+            &[format!(
+                "dry-run slice-update {camp}@{node} → {cells_repr}; control revisions +{}",
+                extension.len()
+            )],
+        );
         return Ok(0);
     }
     let rev_text = if changed {
         let approved = format!("main-a2a: {}", shown(meta.field("approved_by")));
-        let source_note = format!("campaign_init --slice-update (main rev {})", shown(meta.field("rev")));
+        let source_note = format!(
+            "campaign_init --slice-update (main rev {})",
+            shown(meta.field("rev"))
+        );
         let (_, rev, _) = assign_set(
             ctx,
             &base,
             &node,
             items.into_iter().map(CampaignRecord::Open).collect(),
-            [meta.field("reason").and_then(text_of).as_deref(), meta.field("evidence").and_then(text_of).as_deref(), Some(&approved), Some(utc)],
+            [
+                meta.field("reason").and_then(text_of).as_deref(),
+                meta.field("evidence").and_then(text_of).as_deref(),
+                Some(&approved),
+                Some(utc),
+            ],
             &source_note,
         )?;
-        rev.value().get("rev").map(CampaignField::display).unwrap_or_else(|| "None".to_string())
+        rev.value()
+            .get("rev")
+            .map(CampaignField::display)
+            .unwrap_or_else(|| "None".to_string())
     } else {
         "unchanged".to_string()
     };
@@ -5141,7 +6472,9 @@ fn judge_escalation(
     window: Option<(&str, &str)>,
 ) -> R<CampaignRecord> {
     // Delivery evidence of the owner = its launcher (the retired escalation_predicate.py is not consulted).
-    let owner = ctx.root.join(".claude/skills/vllm-recipe-explorer/scripts/escalation_predicate.sh");
+    let owner = ctx
+        .root
+        .join(".claude/skills/vllm-recipe-explorer/scripts/escalation_predicate.sh");
     if !owner.is_file() {
         return Ok(CampaignRecord::Native(json!({
             "predicate_1": null,
@@ -5168,12 +6501,19 @@ fn judge_escalation(
         for e in events {
             command.arg("--events").arg(e);
         }
-        command.arg("--started-utc").arg(start).arg("--ended-utc").arg(end);
+        command
+            .arg("--started-utc")
+            .arg(start)
+            .arg("--ended-utc")
+            .arg(end);
     }
     command.arg("--json").stdin(std::process::Stdio::null());
-    let output = command
-        .output()
-        .map_err(|e| Stop::Refuse(format!("술어 ① 네이티브 판정기를 시작할 수 없다({}): {e}", bin.display())))?;
+    let output = command.output().map_err(|e| {
+        Stop::Refuse(format!(
+            "술어 ① 네이티브 판정기를 시작할 수 없다({}): {e}",
+            bin.display()
+        ))
+    })?;
     if !matches!(output.status.code(), Some(0 | 1)) {
         return refuse(format!(
             "술어 ① 판정기가 판정하지 못했다(rc={}): {}",
@@ -5190,7 +6530,9 @@ fn judge_escalation(
 }
 
 fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let Some((base, camp)) = writer_prelude(ctx, args, io)? else { return Ok(0) };
+    let Some((base, camp)) = writer_prelude(ctx, args, io)? else {
+        return Ok(0);
+    };
     let (Some(cell), Some(utc)) = (
         args.get("--cell").filter(|s| !s.is_empty()),
         args.get("--utc").filter(|s| !s.is_empty()),
@@ -5199,7 +6541,10 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     };
     let symptoms: Vec<String> = args.all("--symptom").to_vec();
     let events: Vec<String> = args.all("--events").to_vec();
-    let window = match (args.get("--window-start-utc").filter(|s| !s.is_empty()), args.get("--window-end-utc").filter(|s| !s.is_empty())) {
+    let window = match (
+        args.get("--window-start-utc").filter(|s| !s.is_empty()),
+        args.get("--window-end-utc").filter(|s| !s.is_empty()),
+    ) {
         (Some(a), Some(b)) => Some((a, b)),
         _ => None,
     };
@@ -5224,17 +6569,23 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     ] {
         entry.set(
             key,
-            verdict
-                .value()
-                .get(key)
-                .map_or(Record::Null, open_value),
+            verdict.value().get(key).map_or(Record::Null, open_value),
         );
     }
     entry.set("source", py("campaign_init --escalation-add"));
-    let line = sorted_value(&Record::Object(entry)).compact_text().map_err(encode_refusal)?.to_utf8().unwrap_or_default();
+    let line = sorted_value(&Record::Object(entry))
+        .compact_text()
+        .map_err(encode_refusal)?
+        .to_utf8()
+        .unwrap_or_default();
     let path = base.join("escalation_candidates.jsonl");
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|e| Stop::Refuse(e.to_string()))?;
-    file.write_all((line + "\n").as_bytes()).map_err(|e| Stop::Refuse(e.to_string()))?;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| Stop::Refuse(e.to_string()))?;
+    file.write_all((line + "\n").as_bytes())
+        .map_err(|e| Stop::Refuse(e.to_string()))?;
     wrote_line(io, &camp, &[ctx.rel(&path)]);
     Ok(0)
 }
@@ -5242,9 +6593,19 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 // ── --cell-materialize ───────────────────────────────────────────────────────────────────────
 
 const MATERIALIZE_SET_KEYS: [&str; 13] = [
-    "vram_budget_gb", "per_card_vram_gib", "ple_mode", "control_variable", "concurrency_requirement",
-    "typical_request_tokens", "tiktoken_host_path", "nas_host_root", "target_gmu", "variant",
-    "test_device_total_gib", "kv_cache_dtype_bytes", "port",
+    "vram_budget_gb",
+    "per_card_vram_gib",
+    "ple_mode",
+    "control_variable",
+    "concurrency_requirement",
+    "typical_request_tokens",
+    "tiktoken_host_path",
+    "nas_host_root",
+    "target_gmu",
+    "variant",
+    "test_device_total_gib",
+    "kv_cache_dtype_bytes",
+    "port",
 ];
 
 fn yaml_scalar(v: &Record) -> String {
@@ -5254,20 +6615,33 @@ fn yaml_scalar(v: &Record) -> String {
         Record::Integer(_) | Record::Float(_) => v.repr(),
         _ => {
             let t = v.display_text().to_utf8().unwrap_or_default();
-            let plain = !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || "_./+-".contains(c));
-            if plain && !["null", "true", "false", "yes", "no"].contains(&t.to_lowercase().as_str()) {
+            let plain = !t.is_empty()
+                && t.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || "_./+-".contains(c));
+            if plain && !["null", "true", "false", "yes", "no"].contains(&t.to_lowercase().as_str())
+            {
                 t
             } else {
-                py(&t).compact_text().ok().and_then(|x| x.to_utf8()).unwrap_or_default()
+                py(&t)
+                    .compact_text()
+                    .ok()
+                    .and_then(|x| x.to_utf8())
+                    .unwrap_or_default()
             }
         }
     }
 }
 
 fn env_value(path: &Path, key: &str) -> Option<String> {
-    let text = std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok())?;
+    let text = std::fs::read(path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())?;
     for line in text.lines() {
-        if let Some(rest) = line.trim_start().strip_prefix(key).and_then(|r| r.strip_prefix('=')) {
+        if let Some(rest) = line
+            .trim_start()
+            .strip_prefix(key)
+            .and_then(|r| r.strip_prefix('='))
+        {
             return Some(rest.trim().trim_matches('"').trim_matches('\'').to_string());
         }
     }
@@ -5277,27 +6651,52 @@ fn env_value(path: &Path, key: &str) -> Option<String> {
 fn meminfo_gib() -> Option<f64> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     let line = text.lines().find(|l| l.starts_with("MemTotal:"))?;
-    let kb: f64 = line["MemTotal:".len()..].trim().strip_suffix("kB")?.trim().parse().ok()?;
+    let kb: f64 = line["MemTotal:".len()..]
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()?;
     format!("{:.1}", kb / (1024.0 * 1024.0)).parse().ok()
 }
 
 /// `recipe._memory_model(man)`: `unified`/`discrete`/unknown from observed facts only, and the source sentence.
 fn memory_model(ctx: &Ctx, man: &Fields) -> (Option<&'static str>, String) {
-    let strip = |k: &str| man.field(k).filter(|v| v.is_truthy()).map(|v| v.display_text().to_utf8().unwrap_or_default().trim().trim_matches('"').to_string()).unwrap_or_default();
+    let strip = |k: &str| {
+        man.field(k)
+            .filter(|v| v.is_truthy())
+            .map(|v| {
+                v.display_text()
+                    .to_utf8()
+                    .unwrap_or_default()
+                    .trim()
+                    .trim_matches('"')
+                    .to_string()
+            })
+            .unwrap_or_default()
+    };
     match strip("gpu_memory_model").as_str() {
         "unified" => return (Some("unified"), "manifest.gpu_memory_model".to_string()),
         "discrete" => return (Some("discrete"), "manifest.gpu_memory_model".to_string()),
         _ => {}
     }
     let gpu_model = strip("gpu_model");
-    let references = ctx.root.join(".claude/skills/wiki-desk/reference/references.md");
+    let references = ctx
+        .root
+        .join(".claude/skills/wiki-desk/reference/references.md");
     if !gpu_model.trim().is_empty() {
-        if let Some(text) = std::fs::read(&references).ok().and_then(|b| String::from_utf8(b).ok()) {
+        if let Some(text) = std::fs::read(&references)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+        {
             let key = gpu_model.trim().to_lowercase();
             let header = text.lines().find(|l| {
-                let Some(rest) = l.strip_prefix("###") else { return false };
+                let Some(rest) = l.strip_prefix("###") else {
+                    return false;
+                };
                 let mut chars = rest.chars();
-                matches!(chars.next(), Some(c) if c.is_whitespace()) && chars.as_str().to_lowercase().contains(&key)
+                matches!(chars.next(), Some(c) if c.is_whitespace())
+                    && chars.as_str().to_lowercase().contains(&key)
             });
             if let Some(h) = header {
                 let unified = h.contains("통합메모리");
@@ -5308,28 +6707,42 @@ fn memory_model(ctx: &Ctx, man: &Fields) -> (Option<&'static str>, String) {
             }
         }
     }
-    (None, "미상(manifest gpu_memory_model 부재 · references.md 미등재)".to_string())
+    (
+        None,
+        "미상(manifest gpu_memory_model 부재 · references.md 미등재)".to_string(),
+    )
 }
 
 fn device_total_gib(ctx: &Ctx, mf: &Fields) -> (Option<f64>, String) {
     // The memory-model rule's owner is the explorer's Rust `recipe` (`recipe_cmd::memory_model`), not the retired recipe.py.
-    let owner = ctx.root.join(".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs");
+    let owner = ctx
+        .root
+        .join(".claude/skills/vllm-recipe-explorer/rust/runtime/src/recipe_cmd.rs");
     if !owner.is_file() {
         return (None, format!("미상(판정 소유자 부재: {})", owner.display()));
     }
     let (mm, source) = memory_model(ctx, mf);
     match mm {
-        Some("unified") => (meminfo_gib(), format!("measured /proc/meminfo MemTotal(통합메모리 ← {source})")),
+        Some("unified") => (
+            meminfo_gib(),
+            format!("measured /proc/meminfo MemTotal(통합메모리 ← {source})"),
+        ),
         Some("discrete") if truthy(mf.field("gpu_vram_mib")) => {
             let mib = mf.field("gpu_vram_mib").and_then(as_number).unwrap_or(0.0);
-            (format!("{:.1}", mib / 1024.0).parse().ok(), format!("measured manifest gpu_vram_mib(discrete ← {source})"))
+            (
+                format!("{:.1}", mib / 1024.0).parse().ok(),
+                format!("measured manifest gpu_vram_mib(discrete ← {source})"),
+            )
         }
         _ => (None, source),
     }
 }
 
 fn load_yaml(path: &Path) -> R<Option<Record>> {
-    let Some(text) = std::fs::read(path).ok().and_then(|b| String::from_utf8(b).ok()) else {
+    let Some(text) = std::fs::read(path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+    else {
         return Err(Stop::Fallback);
     };
     match agent_runtime_support::yaml::from_str(&text) {
@@ -5344,26 +6757,53 @@ fn load_yaml(path: &Path) -> R<Option<Record>> {
 /// A cell id IS its serving config name (`_template/cells/_cell/config.yaml` `serving.config_name = cell_id` — the hint gate
 /// and the materialize step bind by it), so there is no mapping to consult. plan_26111708 B L11: the one owner of this path
 /// rule — `--cell-materialize` reads it and the declaration check (`campaign_validator`) asks it before a cell is accepted.
-pub(crate) fn cell_serving_config(ctx: &Ctx, decl: CampaignField<'_>, node: &str, cell: &str) -> Result<(String, PathBuf), String> {
-    let node_decl = decl.get("nodes")
+pub(crate) fn cell_serving_config(
+    ctx: &Ctx,
+    decl: CampaignField<'_>,
+    node: &str,
+    cell: &str,
+) -> Result<(String, PathBuf), String> {
+    let node_decl = decl
+        .get("nodes")
         .into_iter()
         .flat_map(CampaignField::items)
         .find(|n| n.get("node_id").is_some_and(|value| value.text_is(node)));
     let topo_value = node_decl
         .and_then(|n| n.get("topology"))
         .filter(|v| v.truthy())
-        .or_else(|| decl.get("control_variables").and_then(|c| c.get("topology")).filter(|v| v.truthy()))
+        .or_else(|| {
+            decl.get("control_variables")
+                .and_then(|c| c.get("topology"))
+                .filter(|v| v.truthy())
+        })
         .unwrap_or(CampaignField::NULL);
-    let Some(topo) = topo_value.text().filter(|t| matches!(t.as_ref(), "single" | "multi")) else {
-        return Err(format!("노드 {} 의 topology 를 선언에서 해소하지 못했다: {}(추측 ✗)", py_repr(node), topo_value.repr()));
+    let Some(topo) = topo_value
+        .text()
+        .filter(|t| matches!(t.as_ref(), "single" | "multi"))
+    else {
+        return Err(format!(
+            "노드 {} 의 topology 를 선언에서 해소하지 못했다: {}(추측 ✗)",
+            py_repr(node),
+            topo_value.repr()
+        ));
     };
-    let path = ctx.root.join("output").join(topo.as_ref()).join("configs").join(format!("{cell}.yaml"));
+    let path = ctx
+        .root
+        .join("output")
+        .join(topo.as_ref())
+        .join("configs")
+        .join(format!("{cell}.yaml"));
     Ok((topo.into_owned(), path))
 }
 
 fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let cell = args.get("--cell-materialize").unwrap_or_default().to_string();
-    let Some((base, camp)) = progress_prelude(ctx, args, io, "cell_materialize")? else { return Ok(0) };
+    let cell = args
+        .get("--cell-materialize")
+        .unwrap_or_default()
+        .to_string();
+    let Some((base, camp)) = progress_prelude(ctx, args, io, "cell_materialize")? else {
+        return Ok(0);
+    };
     let mut sets: Vec<(String, String)> = Vec::new();
     for kv in args.all("--set") {
         let Some((k, v)) = kv.split_once('=') else {
@@ -5379,18 +6819,41 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     };
     need_validator(ctx)?;
     let Some(node) = node_of_cell(&base, &cell) else {
-        return refuse(format!("셀 {} 이 assignments 에 없다 — 배정되지 않은 셀은 만들지 않는다(이름이 곧 증거 연결)", py_repr(&cell)));
+        return refuse(format!(
+            "셀 {} 이 assignments 에 없다 — 배정되지 않은 셀은 만들지 않는다(이름이 곧 증거 연결)",
+            py_repr(&cell)
+        ));
     };
-    let mut bad: Vec<String> = sets.iter().map(|(k, _)| k.clone()).filter(|k| !MATERIALIZE_SET_KEYS.contains(&k.as_str())).collect();
+    let mut bad: Vec<String> = sets
+        .iter()
+        .map(|(k, _)| k.clone())
+        .filter(|k| !MATERIALIZE_SET_KEYS.contains(&k.as_str()))
+        .collect();
     bad.sort();
     if !bad.is_empty() {
-        return refuse(format!("--set 닫힌 목록 밖 키 {} — 허용 {}", py_list_repr(&bad), py_list_repr(&MATERIALIZE_SET_KEYS.iter().map(|s| s.to_string()).collect::<Vec<_>>())));
+        return refuse(format!(
+            "--set 닫힌 목록 밖 키 {} — 허용 {}",
+            py_list_repr(&bad),
+            py_list_repr(
+                &MATERIALIZE_SET_KEYS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect::<Vec<_>>()
+            )
+        ));
     }
     let cdir = base.join("cells").join(&cell);
     let names = ["config.yaml", "lockset.json", "cell.status.json"];
-    let have: Vec<String> = names.iter().filter(|n| cdir.join(n).exists()).map(|n| n.to_string()).collect();
+    let have: Vec<String> = names
+        .iter()
+        .filter(|n| cdir.join(n).exists())
+        .map(|n| n.to_string())
+        .collect();
     if !have.is_empty() {
-        return refuse(format!("cells/{cell}/ 에 이미 {} 가 있다 — 덮어쓰지 않는다", py_list_repr(&have)));
+        return refuse(format!(
+            "cells/{cell}/ 에 이미 {} 가 있다 — 덮어쓰지 않는다",
+            py_list_repr(&have)
+        ));
     }
     let decl = read_declaration_record(&base);
     let (topo, syaml) = match cell_serving_config(ctx, decl.value(), &node, &cell) {
@@ -5398,17 +6861,36 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         Err(reason) => return refuse(reason),
     };
     if !syaml.is_file() {
-        return refuse(format!("서빙 yaml {} 부재 — 셀 id = config 이름이어야 한다", ctx.rel(&syaml)));
+        return refuse(format!(
+            "서빙 yaml {} 부재 — 셀 id = config 이름이어야 한다",
+            ctx.rel(&syaml)
+        ));
     }
     let sv_value = load_yaml(&syaml)?;
     let sv: Fields = match sv_value.as_ref() {
         None => Fields::new(),
         Some(v) => dict_of(v).cloned().ok_or(Stop::Fallback)?,
     };
-    let env = ctx.root.join("output").join(&topo).join("envs").join(format!(".env.{cell}"));
+    let env = ctx
+        .root
+        .join("output")
+        .join(&topo)
+        .join("envs")
+        .join(format!(".env.{cell}"));
     let mf_path = ctx.root.join("output").join(&topo).join("manifest.yaml");
-    let mf: Fields = if mf_path.is_file() { load_yaml(&mf_path)?.as_ref().and_then(dict_of).cloned().unwrap_or_default() } else { Fields::new() };
-    let kv_name = match sv.field("kv-cache-dtype") { Some(v) => v.display_text().to_utf8().unwrap_or_default(), None => "auto".to_string() };
+    let mf: Fields = if mf_path.is_file() {
+        load_yaml(&mf_path)?
+            .as_ref()
+            .and_then(dict_of)
+            .cloned()
+            .unwrap_or_default()
+    } else {
+        Fields::new()
+    };
+    let kv_name = match sv.field("kv-cache-dtype") {
+        Some(v) => v.display_text().to_utf8().unwrap_or_default(),
+        None => "auto".to_string(),
+    };
     let kv_bytes = match kv_name.as_str() {
         "auto" | "bfloat16" | "float16" | "half" => Some(2),
         "fp8" | "fp8_e4m3" | "fp8_e5m2" | "fp8_inc" | "fp8_ds_mla" => Some(1),
@@ -5419,37 +6901,94 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let env_variant = env_value(&env, "VARIANT").filter(|v| !v.is_empty());
     let env_name = env_value(&env, "SERVING_MODEL_NAME").filter(|v| !v.is_empty());
     let derived: Vec<(&str, Record, String)> = vec![
-        ("path", get_or("model", Record::Null), format!("output/{topo}/configs/{cell}.yaml#model")),
-        ("context_len", get_or("max-model-len", Record::Null), "서빙 yaml#max-model-len".to_string()),
-        ("kv_cache_dtype", get_or("kv-cache-dtype", py("auto")), "서빙 yaml#kv-cache-dtype(부재 = vLLM 기본 auto)".to_string()),
-        ("tp", get_or("tensor-parallel-size", integer(1)), "서빙 yaml#tensor-parallel-size(부재 = 1)".to_string()),
-        ("target_gmu", get_or("gpu-memory-utilization", Record::Null), "서빙 yaml#gpu-memory-utilization(서빙된 값)".to_string()),
-        ("variant", py(env_variant.as_deref().unwrap_or("stock")), format!(".env.{cell}#VARIANT(부재 = stock)")),
+        (
+            "path",
+            get_or("model", Record::Null),
+            format!("output/{topo}/configs/{cell}.yaml#model"),
+        ),
+        (
+            "context_len",
+            get_or("max-model-len", Record::Null),
+            "서빙 yaml#max-model-len".to_string(),
+        ),
+        (
+            "kv_cache_dtype",
+            get_or("kv-cache-dtype", py("auto")),
+            "서빙 yaml#kv-cache-dtype(부재 = vLLM 기본 auto)".to_string(),
+        ),
+        (
+            "tp",
+            get_or("tensor-parallel-size", integer(1)),
+            "서빙 yaml#tensor-parallel-size(부재 = 1)".to_string(),
+        ),
+        (
+            "target_gmu",
+            get_or("gpu-memory-utilization", Record::Null),
+            "서빙 yaml#gpu-memory-utilization(서빙된 값)".to_string(),
+        ),
+        (
+            "variant",
+            py(env_variant.as_deref().unwrap_or("stock")),
+            format!(".env.{cell}#VARIANT(부재 = stock)"),
+        ),
         (
             "served_model_name",
-            env_name.as_deref().map(py).unwrap_or_else(|| sv.field("served-model-name").filter(|v| v.is_truthy()).cloned().unwrap_or(Record::Null)),
+            env_name.as_deref().map(py).unwrap_or_else(|| {
+                sv.field("served-model-name")
+                    .filter(|v| v.is_truthy())
+                    .cloned()
+                    .unwrap_or(Record::Null)
+            }),
             format!(".env.{cell}#SERVING_MODEL_NAME"),
         ),
         ("config_name", py(&cell), "셀 id".to_string()),
-        ("gpu_model", mf.field("gpu_model").cloned().unwrap_or(Record::Null), format!("output/{topo}/manifest.yaml#gpu_model")),
+        (
+            "gpu_model",
+            mf.field("gpu_model").cloned().unwrap_or(Record::Null),
+            format!("output/{topo}/manifest.yaml#gpu_model"),
+        ),
         (
             "nas_host_root",
-            if get_text(&mf, "model_source").as_deref() == Some("managed") { mf.field("nas_model_path").cloned().unwrap_or(Record::Null) } else { Record::Null },
+            if get_text(&mf, "model_source").as_deref() == Some("managed") {
+                mf.field("nas_model_path").cloned().unwrap_or(Record::Null)
+            } else {
+                Record::Null
+            },
             format!("output/{topo}/manifest.yaml#nas_model_path(model_source=managed)"),
         ),
-        ("test_device_total_gib", dev.map(Record::Float).unwrap_or(Record::Null), dev_src),
+        (
+            "test_device_total_gib",
+            dev.map(Record::Float).unwrap_or(Record::Null),
+            dev_src,
+        ),
         (
             "kv_cache_dtype_bytes",
-            kv_bytes.map(|count| Record::Integer(count.to_string())).unwrap_or(Record::Null),
+            kv_bytes
+                .map(|count| Record::Integer(count.to_string()))
+                .unwrap_or(Record::Null),
             "서빙 yaml#kv-cache-dtype → 원소 바이트(auto = 모델 dtype bf16/fp16 전제)".to_string(),
         ),
-        ("port", get_or("port", integer(8000)), "서빙 yaml#port(부재 = vLLM 기본 8000)".to_string()),
+        (
+            "port",
+            get_or("port", integer(8000)),
+            "서빙 yaml#port(부재 = vLLM 기본 8000)".to_string(),
+        ),
     ];
     let mut vals: Vec<(String, Record)> = Vec::new();
     let mut src: Vec<(String, String)> = Vec::new();
-    let put_val = |k: &str, v: Record, why: String, vals: &mut Vec<(String, Record)>, src: &mut Vec<(String, String)>| {
-        match vals.iter_mut().find(|(n, _)| n == k) { Some(slot) => slot.1 = v, None => vals.push((k.to_string(), v)) }
-        match src.iter_mut().find(|(n, _)| n == k) { Some(slot) => slot.1 = why, None => src.push((k.to_string(), why)) }
+    let put_val = |k: &str,
+                   v: Record,
+                   why: String,
+                   vals: &mut Vec<(String, Record)>,
+                   src: &mut Vec<(String, String)>| {
+        match vals.iter_mut().find(|(n, _)| n == k) {
+            Some(slot) => slot.1 = v,
+            None => vals.push((k.to_string(), v)),
+        }
+        match src.iter_mut().find(|(n, _)| n == k) {
+            Some(slot) => slot.1 = why,
+            None => src.push((k.to_string(), why)),
+        }
     };
     for (k, v, why) in derived {
         if !matches!(v, Record::Null) {
@@ -5467,13 +7006,19 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         };
         put_val(k, v, "--set(사람 선언)".to_string(), &mut vals, &mut src);
     }
-    let template_text = std::fs::read(ctx.template().join("cells/_cell/config.yaml")).ok().and_then(|b| String::from_utf8(b).ok()).ok_or(Stop::Fallback)?;
+    let template_text = std::fs::read(ctx.template().join("cells/_cell/config.yaml"))
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or(Stop::Fallback)?;
     let mut left: Vec<String> = Vec::new();
     let mut text = String::new();
     for line in template_text.split_inclusive('\n') {
         let body = line.trim_start();
         let lead = &line[..line.len() - body.len()];
-        let key_len = body.chars().take_while(|c| c.is_ascii_lowercase() || *c == '_').count();
+        let key_len = body
+            .chars()
+            .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+            .count();
         let mut replaced = None;
         if key_len > 0 && !lead.contains('\n') {
             let after = &body[key_len..];
@@ -5501,20 +7046,47 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     sorted_src.sort_by(|a, b| a.0.cmp(&b.0));
     let head = format!(
         "# materialized: campaign_init --cell-materialize {cell} · {utc} · node {node}\n{}",
-        sorted_src.iter().map(|(k, why)| format!("#   {k}: {why}\n")).collect::<String>()
+        sorted_src
+            .iter()
+            .map(|(k, why)| format!("#   {k}: {why}\n"))
+            .collect::<String>()
     );
-    let mut lock = read_json(&ctx.template().join("cells/_cell/lockset.json")).as_ref().and_then(dict_of).cloned().ok_or(Stop::Fallback)?;
+    let mut lock = read_json(&ctx.template().join("cells/_cell/lockset.json"))
+        .as_ref()
+        .and_then(dict_of)
+        .cloned()
+        .ok_or(Stop::Fallback)?;
     lock.set("id", py(&cell));
     lock.set("provenance", py("hand-authored"));
-    lock.set("max_model_len", vals.iter().find(|(n, _)| n == "context_len").map(|(_, v)| v.clone()).unwrap_or(Record::Null));
-    lock.set("quantization", sv.field("quantization").cloned().unwrap_or(Record::Null));
-    let mut st = read_json(&ctx.template().join("cells/_cell/cell.status.json")).as_ref().and_then(dict_of).cloned().ok_or(Stop::Fallback)?;
+    lock.set(
+        "max_model_len",
+        vals.iter()
+            .find(|(n, _)| n == "context_len")
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Record::Null),
+    );
+    lock.set(
+        "quantization",
+        sv.field("quantization").cloned().unwrap_or(Record::Null),
+    );
+    let mut st = read_json(&ctx.template().join("cells/_cell/cell.status.json"))
+        .as_ref()
+        .and_then(dict_of)
+        .cloned()
+        .ok_or(Stop::Fallback)?;
     st.set("cell_id", py(&cell));
     st.set("node_id", py(&node));
     write_text(&cdir.join("config.yaml"), &(head + &text))?;
     write_json(&cdir.join("lockset.json"), &Record::Object(lock))?;
     write_json(&cdir.join("cell.status.json"), &Record::Object(st))?;
-    wrote_line(io, &camp, &names.iter().map(|n| ctx.rel(&cdir.join(n))).collect::<Vec<_>>());
+    wrote_line(
+        io,
+        &camp,
+        &names
+            .iter()
+            .map(|n| ctx.rel(&cdir.join(n)))
+            .collect::<Vec<_>>(),
+    );
     Ok(0)
 }
 
@@ -5549,10 +7121,17 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
     }
     if life.state == "closed" && life.sub_convergence.as_deref() == Some("unconverged") {
         let wanted: Vec<String> = life.sub_nodes.iter().filter_map(text_of).collect();
-        let mut missing: Vec<String> = wanted.into_iter().filter(|n| !life.sub_echoed.contains(n)).collect();
+        let mut missing: Vec<String> = wanted
+            .into_iter()
+            .filter(|n| !life.sub_echoed.contains(n))
+            .collect();
         missing.sort();
         missing.dedup();
-        let control = if life.close_reason.as_deref() == Some("abandoned") { "abandon" } else { "close" };
+        let control = if life.close_reason.as_deref() == Some("abandoned") {
+            "abandon"
+        } else {
+            "close"
+        };
         // plan_26111708 B L8: the remedy names the live `relay.sh` launcher, not the retired relay.py.
         return Ok(vec![format!(
             "{previous_id}: 서브 종결이 수렴하지 않았다({}) — `relay.sh --campaign-control {control} --campaign-id {previous_id} --node <sub>` 로 전하고 echo 를 받거나, 서브 미도달이면 사람이 `--sub-unconverged-accept {previous_id} --node <sub> --approved-by <전사> --utc <T>` 로 수용한다",
@@ -5560,11 +7139,15 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
         )]);
     }
     if life.state == "closed" && life.close_reason.as_deref() == Some("abandoned") {
-        let closed = read_journey(&prev)
-            .into_iter()
-            .rev()
-            .find(|e| dict_of(e).map(|d| get_text(d, "kind").as_deref() == Some("campaign_closed")).unwrap_or(false));
-        let summary = closed.as_ref().and_then(dict_of).and_then(|d| get_text(d, "summary_testlog"));
+        let closed = read_journey(&prev).into_iter().rev().find(|e| {
+            dict_of(e)
+                .map(|d| get_text(d, "kind").as_deref() == Some("campaign_closed"))
+                .unwrap_or(false)
+        });
+        let summary = closed
+            .as_ref()
+            .and_then(dict_of)
+            .and_then(|d| get_text(d, "summary_testlog"));
         return Ok(abandoned_gate_reasons(ctx, previous_id, summary.as_deref())
             .into_iter()
             .map(|r| format!("{previous_id}: {r}"))
@@ -5579,7 +7162,12 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
         return Ok(reasons);
     };
     let record = open_record(doc);
-    let mut pointers = record.value().get("pointers").into_iter().flat_map(CampaignField::items).peekable();
+    let mut pointers = record
+        .value()
+        .get("pointers")
+        .into_iter()
+        .flat_map(CampaignField::items)
+        .peekable();
     if pointers.peek().is_none() {
         reasons.push(format!(
             "{previous_id}: 증거 포인터가 0건이다 — 캠페인을 돌고 증거가 하나도 없다는 기록은 그 자체가 결손이다(빈 목록으로 게이트를 통과시키지 않는다)"
@@ -5592,11 +7180,9 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
             reasons.push(format!("{previous_id}: pointers[{i}] 형태 위반"));
             continue;
         }
-        let shown = |key: &str| {
-            match ptr.get(key) {
-                Some(v) if v.truthy() => v.display().trim().to_owned(),
-                _ => String::new(),
-            }
+        let shown = |key: &str| match ptr.get(key) {
+            Some(v) if v.truthy() => v.display().trim().to_owned(),
+            _ => String::new(),
         };
         let (rel, kind) = (shown("path"), shown("kind"));
         if !kinds.contains(&kind) {
@@ -5607,7 +7193,9 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
             continue;
         }
         if !ctx.root.join(&rel).exists() {
-            reasons.push(format!("{previous_id}: 증거가 실재하지 않는다 — {rel} (kind={kind})"));
+            reasons.push(format!(
+                "{previous_id}: 증거가 실재하지 않는다 — {rel} (kind={kind})"
+            ));
         }
     }
     let relay = prev.join("relay");
@@ -5638,14 +7226,18 @@ pub fn purge_gate_reasons(ctx: &Ctx, previous_id: &str) -> R<Vec<String>> {
 pub fn do_purge(ctx: &Ctx, previous_id: &str, apply: bool) -> R<Vec<String>> {
     let reasons = purge_gate_reasons(ctx, previous_id)?;
     if !reasons.is_empty() {
-        return refuse(format!("purge 게이트가 닫혀 있다:\n  - {}", reasons.join("\n  - ")));
+        return refuse(format!(
+            "purge 게이트가 닫혀 있다:\n  - {}",
+            reasons.join("\n  - ")
+        ));
     }
     let prev = ctx.campaigns().join(previous_id);
     if !is_dir(&prev) {
         return Ok(Vec::new());
     }
     if apply {
-        std::fs::remove_dir_all(&prev).map_err(|e| Stop::Refuse(format!("{}: {e}", prev.display())))?;
+        std::fs::remove_dir_all(&prev)
+            .map_err(|e| Stop::Refuse(format!("{}: {e}", prev.display())))?;
     }
     Ok(vec![ctx.rel(&prev)])
 }
@@ -5724,9 +7316,16 @@ fn sub_close_hint(camp_id: &str, subs: &[String], control: &str) -> String {
 
 fn op_close(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let camp_id = args.get("--close").unwrap_or_default();
-    let mode = if args.has("--apply") { "APPLIED" } else { "DRY-RUN" };
+    let mode = if args.has("--apply") {
+        "APPLIED"
+    } else {
+        "DRY-RUN"
+    };
     if RESERVED_IDS.contains(&camp_id) {
-        return refuse(format!("예약 id 는 종결 대상이 아니다: {}", py_repr(camp_id)));
+        return refuse(format!(
+            "예약 id 는 종결 대상이 아니다: {}",
+            py_repr(camp_id)
+        ));
     }
     let active = ctx.active_id();
     if active == BOOTSTRAP {
@@ -5749,15 +7348,22 @@ fn op_close(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let utc = args.get("--utc").unwrap_or_default();
     let reasons = purge_gate_reasons(ctx, camp_id)?;
     if !reasons.is_empty() {
-        return refuse(format!("종결 선행조건(= purge 게이트)이 닫혀 있다:\n  - {}", reasons.join("\n  - ")));
+        return refuse(format!(
+            "종결 선행조건(= purge 게이트)이 닫혀 있다:\n  - {}",
+            reasons.join("\n  - ")
+        ));
     }
     let base = ctx.campaigns().join(camp_id);
-    let plain = format!("closed {camp_id} → ACTIVE=_bootstrap (인스턴스 보존: campaigns/{camp_id})");
+    let plain =
+        format!("closed {camp_id} → ACTIVE=_bootstrap (인스턴스 보존: campaigns/{camp_id})");
     if !args.has("--apply") {
         io.say(&format!("[campaign_init] {mode} {plain}"));
         return Ok(0);
     }
-    let subs: Vec<String> = sub_nodes_of(ctx, &base).iter().filter_map(text_of).collect();
+    let subs: Vec<String> = sub_nodes_of(ctx, &base)
+        .iter()
+        .filter_map(text_of)
+        .collect();
     let event = json!({
         "utc": utc,
         "kind": "campaign_closed",
@@ -5780,7 +7386,9 @@ fn op_close(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 fn require_transition(utc: Option<&str>, approved_by: Option<&str>, what: &str) -> R<()> {
     if utc.map(str::is_empty).unwrap_or(true) {
-        return refuse(format!("{what} 는 --utc 가 필요하다(시각은 주입만 받는다 — 벽시계 금지)"));
+        return refuse(format!(
+            "{what} 는 --utc 가 필요하다(시각은 주입만 받는다 — 벽시계 금지)"
+        ));
     }
     if approved_by.map(str::is_empty).unwrap_or(true) {
         return refuse(format!(
@@ -5799,7 +7407,8 @@ fn copy_tree(from: &Path, to: &Path) -> R<()> {
         if src.is_dir() {
             copy_tree(&src, &dst)?;
         } else {
-            std::fs::copy(&src, &dst).map_err(|e| Stop::Refuse(format!("{}: {e}", src.display())))?;
+            std::fs::copy(&src, &dst)
+                .map_err(|e| Stop::Refuse(format!("{}: {e}", src.display())))?;
         }
     }
     Ok(())
@@ -5840,7 +7449,9 @@ fn load_slice(source: &str) -> R<Fields> {
 
 fn running_cells(base: &Path) -> Vec<(String, String, Record)> {
     let mut out = Vec::new();
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(base.join("phases")).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(base.join("phases"))
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default();
     dirs.sort();
     for ndir in dirs {
         let name = name_of_path(&ndir);
@@ -5848,8 +7459,10 @@ fn running_cells(base: &Path) -> Vec<(String, String, Record)> {
             continue;
         }
         for ph in PHASE_NAMES {
-            let Some(record) = read_json(&ndir.join(format!("{ph}.status.json")))
-                .map(open_record) else { continue };
+            let Some(record) = read_json(&ndir.join(format!("{ph}.status.json"))).map(open_record)
+            else {
+                continue;
+            };
             let status = record.value();
             if status.get("state").and_then(CampaignField::text).as_deref() == Some("running") {
                 let cell = status.get("cell_id").map_or(Record::Null, open_value);
@@ -5868,19 +7481,31 @@ fn capture_pins(base: &Path) -> Record {
         .and_then(dict_of)
         .and_then(|r| r.field("values").filter(|v| v.is_truthy()))
         .cloned()
-        .or_else(|| decl.field("control_variables").filter(|v| v.is_truthy()).cloned())
+        .or_else(|| {
+            decl.field("control_variables")
+                .filter(|v| v.is_truthy())
+                .cloned()
+        })
         .unwrap_or_else(|| Record::Object(Fields::new()));
     let cells = base.join("cells");
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&cells).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&cells)
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default();
     dirs.sort();
     let mut images: Vec<Record> = Vec::new();
     for cdir in dirs {
-        if let Some(st) = read_json(&cdir.join("cell.status.json")).as_ref().and_then(dict_of) {
+        if let Some(st) = read_json(&cdir.join("cell.status.json"))
+            .as_ref()
+            .and_then(dict_of)
+        {
             if let Some(img) = get_dict(st, "image") {
                 if truthy(img.field("tag")) && truthy(img.field("digest")) {
                     let mut e = Fields::new();
                     e.set("tag", img.field("tag").cloned().unwrap_or(Record::Null));
-                    e.set("digest", img.field("digest").cloned().unwrap_or(Record::Null));
+                    e.set(
+                        "digest",
+                        img.field("digest").cloned().unwrap_or(Record::Null),
+                    );
                     let e = Record::Object(e);
                     if !images.iter().any(|x| py_equal(x, &e)) {
                         images.push(e);
@@ -5890,10 +7515,24 @@ fn capture_pins(base: &Path) -> Record {
         }
     }
     let mut d = Fields::new();
-    d.set("topology", declared_topology(base).as_deref().map(py).unwrap_or(Record::Null));
-    d.set("vllm_version", dict_of(&cur).and_then(|c| c.field("vllm_version").cloned()).unwrap_or(Record::Null));
+    d.set(
+        "topology",
+        declared_topology(base)
+            .as_deref()
+            .map(py)
+            .unwrap_or(Record::Null),
+    );
+    d.set(
+        "vllm_version",
+        dict_of(&cur)
+            .and_then(|c| c.field("vllm_version").cloned())
+            .unwrap_or(Record::Null),
+    );
     d.set("images", Record::Array(images));
-    d.set("source", py("campaign.yaml(현행 개정) · cells/*/cell.status.json#image"));
+    d.set(
+        "source",
+        py("campaign.yaml(현행 개정) · cells/*/cell.status.json#image"),
+    );
     Record::Object(d)
 }
 
@@ -5912,7 +7551,10 @@ fn image_digest(tag: &str) -> Option<String> {
 
 fn pin_drift(pins: &Record) -> Vec<String> {
     let mut drift = Vec::new();
-    for img in dict_of(pins).map(|p| list_or_empty(p.field("images"))).unwrap_or_default() {
+    for img in dict_of(pins)
+        .map(|p| list_or_empty(p.field("images")))
+        .unwrap_or_default()
+    {
         let Some(img) = dict_of(&img) else { continue };
         let (tag, digest) = (shown(img.field("tag")), shown(img.field("digest")));
         match image_digest(&tag) {
@@ -5924,7 +7566,12 @@ fn pin_drift(pins: &Record) -> Vec<String> {
     drift
 }
 
-fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], apply: bool) -> R<Vec<Record>> {
+fn release_resources(
+    ctx: &Ctx,
+    topology: Option<&str>,
+    releases: &[String],
+    apply: bool,
+) -> R<Vec<Record>> {
     if releases.is_empty() {
         return transition_refuse("보류는 자원을 반납한다 — `--release <config>`(반복) 로 이 캠페인이 띄운 서빙을 지목하거나, 띄운 것이 없으면 `--release none` 으로 그 사실을 선언하라(정상 차단: 침묵 skip 은 고아 서빙을 남긴다)");
     }
@@ -5941,11 +7588,19 @@ fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], app
         return Ok(vec![one(Record::Null, "none-declared", vec![])]);
     }
     if releases.iter().any(|r| r == "none") {
-        return transition_refuse("`--release none` 은 다른 --release 와 함께 올 수 없다(의도 모순)");
+        return transition_refuse(
+            "`--release none` 은 다른 --release 와 함께 올 수 없다(의도 모순)",
+        );
     }
     let (script, extra): (&str, &[&str]) = match topology {
-        Some("single") => (".claude/skills/upstream-version-watch/scripts/single_serve_down.sh", &[]),
-        Some("multi") => (".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh", &["--down"]),
+        Some("single") => (
+            ".claude/skills/upstream-version-watch/scripts/single_serve_down.sh",
+            &[],
+        ),
+        Some("multi") => (
+            ".claude/skills/upstream-version-watch/scripts/multinode_serve_smoke.sh",
+            &["--down"],
+        ),
         other => {
             return transition_refuse(format!(
                 "캠페인 토폴로지가 선언되지 않았다({}) — 어느 teardown 진입점을 쓸지 고를 수 없다",
@@ -5959,7 +7614,11 @@ fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], app
         if !apply {
             let mut cmd = vec![script_path.to_string_lossy().into_owned(), cfg.clone()];
             cmd.extend(extra.iter().map(|e| e.to_string()));
-            out.push(one(py(cfg), "dry-run", vec![("command", py(&cmd.join(" ")))]));
+            out.push(one(
+                py(cfg),
+                "dry-run",
+                vec![("command", py(&cmd.join(" ")))],
+            ));
             continue;
         }
         let output = std::process::Command::new("bash")
@@ -5971,7 +7630,11 @@ fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], app
             .map_err(|e| Stop::Refuse(format!("bash 를 시작할 수 없다: {e}")))?;
         let rc = output.status.code().unwrap_or(-1);
         if rc != 0 {
-            let both = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            let both = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             let tail600: String = {
                 let n = both.chars().count();
                 both.chars().skip(n.saturating_sub(600)).collect()
@@ -5981,18 +7644,33 @@ fn release_resources(ctx: &Ctx, topology: Option<&str>, releases: &[String], app
                 tail_chars(&tail600, 400)
             ));
         }
-        out.push(one(py(cfg), "released", vec![("script", py(script)), ("rc", integer(rc as i64))]));
+        out.push(one(
+            py(cfg),
+            "released",
+            vec![("script", py(script)), ("rc", integer(rc as i64))],
+        ));
     }
     Ok(out)
 }
 
 fn devlog_name(ctx: &Ctx, utc: &str, topic: &str) -> R<(PathBuf, String)> {
-    let owner = ctx.root.join(".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming");
+    let owner = ctx
+        .root
+        .join(".claude/skills/wiki-desk/rust/target/release/wiki-doc-naming");
     let ddir = ctx.root.join("docs").join("devlog");
-    let mut existing: Vec<String> = std::fs::read_dir(&ddir).map(|r| r.filter_map(Result::ok).map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    let mut existing: Vec<String> = std::fs::read_dir(&ddir)
+        .map(|r| {
+            r.filter_map(Result::ok)
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
     existing.sort();
     if !owner.is_file() {
-        return transition_refuse(format!("문서 명명 SSOT 를 적재하지 못했다: {}", ctx.rel(&owner)));
+        return transition_refuse(format!(
+            "문서 명명 SSOT 를 적재하지 못했다: {}",
+            ctx.rel(&owner)
+        ));
     }
     let arg = Record::Array(vec![py("devlog"), py(utc), py(topic), str_list(existing)])
         .compact_text()
@@ -6005,36 +7683,92 @@ fn devlog_name(ctx: &Ctx, utc: &str, topic: &str) -> R<(PathBuf, String)> {
         .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| Stop::Refuse(format!("wiki-doc-naming 을 시작할 수 없다: {e}")))?;
-    let out = read_record(&String::from_utf8_lossy(&output.stdout)).ok().and_then(|v| dict_of(&v).cloned()).unwrap_or_default();
+    let out = read_record(&String::from_utf8_lossy(&output.stdout))
+        .ok()
+        .and_then(|v| dict_of(&v).cloned())
+        .unwrap_or_default();
     if !truthy(out.field("ok")) {
         let why = match out.field("message").filter(|v| v.is_truthy()) {
             Some(m) => shown(Some(m)),
             None => tail_chars(&String::from_utf8_lossy(&output.stderr), 200),
         };
-        return transition_refuse(format!("문서 명명 SSOT 실패(rc={}): {why}", output.status.code().unwrap_or(-1)));
+        return transition_refuse(format!(
+            "문서 명명 SSOT 실패(rc={}): {why}",
+            output.status.code().unwrap_or(-1)
+        ));
     }
     let name = shown(out.field("value"));
     Ok((ddir.join(&name), name))
 }
 
 fn write_parked_devlog(ctx: &Ctx, camp: &str, event: &Fields, apply: bool) -> R<Option<String>> {
-    let slug: String = camp.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '.' { c } else { '_' }).collect();
+    let slug: String = camp
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let utc = shown(event.field("utc"));
     let (path, name) = devlog_name(ctx, &utc, &format!("PARKED_캠페인보류_{slug}"))?;
     if !apply {
         return Ok(Some(ctx.rel(&path)));
     }
-    let released: Vec<String> = list_or_empty(event.field("released")).iter().filter_map(dict_of).map(|r| shown(r.field("config"))).collect();
-    let released = if released.is_empty() { "없음".to_string() } else { released.join(", ") };
-    let nxt = event.field("next").filter(|v| v.is_truthy()).and_then(dict_of).cloned().unwrap_or_default();
-    let join_or_none = |key: &str| {
-        let items: Vec<String> = list_or_empty(event.field(key)).iter().map(|v| shown(Some(v))).collect();
-        if items.is_empty() { "없음".to_string() } else { items.join(", ") }
+    let released: Vec<String> = list_or_empty(event.field("released"))
+        .iter()
+        .filter_map(dict_of)
+        .map(|r| shown(r.field("config")))
+        .collect();
+    let released = if released.is_empty() {
+        "없음".to_string()
+    } else {
+        released.join(", ")
     };
-    let pins = event.field("pins").cloned().unwrap_or(Record::Null).compact_text().ok().and_then(|t| t.to_utf8()).unwrap_or_default();
-    let reason = match event.field("reason").filter(|v| v.is_truthy()) { Some(r) => shown(Some(r)), None => "(사유 미기재)".to_string() };
-    let preempted = match event.field("preempted_by").filter(|v| v.is_truthy()) { Some(p) => shown(Some(p)), None => "(없음 — 단독 보류)".to_string() };
-    let wait = if nxt.is_empty() { String::new() } else { format!(" · 개설 대기 {}@{}", shown(nxt.field("id")), shown(nxt.field("topology"))) };
+    let nxt = event
+        .field("next")
+        .filter(|v| v.is_truthy())
+        .and_then(dict_of)
+        .cloned()
+        .unwrap_or_default();
+    let join_or_none = |key: &str| {
+        let items: Vec<String> = list_or_empty(event.field(key))
+            .iter()
+            .map(|v| shown(Some(v)))
+            .collect();
+        if items.is_empty() {
+            "없음".to_string()
+        } else {
+            items.join(", ")
+        }
+    };
+    let pins = event
+        .field("pins")
+        .cloned()
+        .unwrap_or(Record::Null)
+        .compact_text()
+        .ok()
+        .and_then(|t| t.to_utf8())
+        .unwrap_or_default();
+    let reason = match event.field("reason").filter(|v| v.is_truthy()) {
+        Some(r) => shown(Some(r)),
+        None => "(사유 미기재)".to_string(),
+    };
+    let preempted = match event.field("preempted_by").filter(|v| v.is_truthy()) {
+        Some(p) => shown(Some(p)),
+        None => "(없음 — 단독 보류)".to_string(),
+    };
+    let wait = if nxt.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " · 개설 대기 {}@{}",
+            shown(nxt.field("id")),
+            shown(nxt.field("topology"))
+        )
+    };
     let body = vec![
         format!("# {}", name.strip_suffix(".md").unwrap_or(&name)),
         String::new(),
@@ -6078,18 +7812,27 @@ fn suspend_campaign(
     }
     let f = fold_lifecycle(ctx, &base, None);
     if f.state != "active" {
-        return transition_refuse(format!("{camp} 은 {} 다 — 보류는 active 캠페인에만 한다", f.state));
+        return transition_refuse(format!(
+            "{camp} 은 {} 다 — 보류는 active 캠페인에만 한다",
+            f.state
+        ));
     }
     let run = running_cells(&base);
     if !run.is_empty() && !preempt {
-        let list: Vec<String> = run.iter().map(|(n, p, c)| format!("{}({n}:{p})", shown(Some(c)))).collect();
+        let list: Vec<String> = run
+            .iter()
+            .map(|(n, p, c)| format!("{}({n}:{p})", shown(Some(c))))
+            .collect();
         return transition_refuse(format!(
             "진행 중인 셀이 있다 — {}. 협조 전환이 기본이다: 셀을 끝낸 뒤 전환하거나, 사람이 강제를 고르면 `--preempt` 로 다시 부른다(측정 중단 · 서빙 내림 · 그 셀은 interrupted — 부분 측정값은 증거로 쓰지 않는다). 정상 차단이다",
             list.join(", ")
         ));
     }
     let released = release_resources(ctx, f.topology.as_deref(), releases, apply)?;
-    let mut interrupted: Vec<String> = run.iter().filter_map(|(_, _, c)| text_of(c).filter(|t| !t.is_empty())).collect();
+    let mut interrupted: Vec<String> = run
+        .iter()
+        .filter_map(|(_, _, c)| text_of(c).filter(|t| !t.is_empty()))
+        .collect();
     interrupted.sort();
     interrupted.dedup();
     let mut event = match lifecycle_event(
@@ -6111,19 +7854,36 @@ fn suspend_campaign(
         _ => Fields::new(),
     };
     let parked = write_parked_devlog(ctx, camp, &event, apply)?;
-    event.set("parked_devlog", parked.as_deref().map(py).unwrap_or(Record::Null));
+    event.set(
+        "parked_devlog",
+        parked.as_deref().map(py).unwrap_or(Record::Null),
+    );
     let mut wrote = Vec::new();
     if apply {
         for (node, phase, cell) in &run {
             let mut pairs: Vec<(&str, String)> = vec![
-                ("--proof-predicate", format!("preempted — {} 로 강제 전환", preempted_by.unwrap_or("단독 보류"))),
+                (
+                    "--proof-predicate",
+                    format!(
+                        "preempted — {} 로 강제 전환",
+                        preempted_by.unwrap_or("단독 보류")
+                    ),
+                ),
                 ("--proof-source", "campaign_init --preempt".to_string()),
                 ("--ended-utc", utc.to_string()),
             ];
             if let Some(c) = text_of(cell) {
                 pairs.push(("--cell", c));
             }
-            write_phase(ctx, &base, &Args::synthetic(pairs), node, phase, "failed", text_of(cell).as_deref())?;
+            write_phase(
+                ctx,
+                &base,
+                &Args::synthetic(pairs),
+                node,
+                phase,
+                "failed",
+                text_of(cell).as_deref(),
+            )?;
             if cell.is_truthy() {
                 append_journey(
                     &base,
@@ -6153,14 +7913,20 @@ fn suspend_campaign(
 
 fn op_suspend(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let camp = args.get("--suspend").unwrap_or_default().to_string();
-    let mode = if args.has("--apply") { "APPLIED" } else { "DRY-RUN" };
+    let mode = if args.has("--apply") {
+        "APPLIED"
+    } else {
+        "DRY-RUN"
+    };
     require_transition_pair(args.get("--utc"), args.get("--approved-by"), "--suspend")?;
     let (event, wrote) = suspend_campaign(
         ctx,
         &camp,
         args.get("--utc").unwrap_or_default(),
         args.get("--approved-by").unwrap_or_default(),
-        args.get("--reason").filter(|r| !r.is_empty()).unwrap_or("단독 보류"),
+        args.get("--reason")
+            .filter(|r| !r.is_empty())
+            .unwrap_or("단독 보류"),
         args.all("--release"),
         args.has("--preempt"),
         None,
@@ -6181,22 +7947,42 @@ fn shown_repr(v: Option<&Record>) -> String {
 }
 
 fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let camp = args.get("--resume-campaign").unwrap_or_default().to_string();
+    let camp = args
+        .get("--resume-campaign")
+        .unwrap_or_default()
+        .to_string();
     let apply = args.has("--apply");
     let mode = if apply { "APPLIED" } else { "DRY-RUN" };
-    require_transition_pair(args.get("--utc"), args.get("--approved-by"), "--resume-campaign")?;
-    let (utc, approved_by) = (args.get("--utc").unwrap_or_default(), args.get("--approved-by").unwrap_or_default());
+    require_transition_pair(
+        args.get("--utc"),
+        args.get("--approved-by"),
+        "--resume-campaign",
+    )?;
+    let (utc, approved_by) = (
+        args.get("--utc").unwrap_or_default(),
+        args.get("--approved-by").unwrap_or_default(),
+    );
     let base = ctx.campaigns().join(&camp);
     if !is_dir(&base) {
         return transition_refuse(format!("인스턴스가 없다: campaigns/{camp}"));
     }
     let f = fold_lifecycle(ctx, &base, None);
     if f.state != "suspended" && f.state != "resume_pending" {
-        let tail = if f.state == "orphan" { " (orphan 은 재개할 수 없다 — `--abandon` 으로만 정리)" } else { "" };
-        return transition_refuse(format!("{camp} 은 {} 다 — 재개는 보류 캠페인에만 한다{tail}", f.state));
+        let tail = if f.state == "orphan" {
+            " (orphan 은 재개할 수 없다 — `--abandon` 으로만 정리)"
+        } else {
+            ""
+        };
+        return transition_refuse(format!(
+            "{camp} 은 {} 다 — 재개는 보류 캠페인에만 한다{tail}",
+            f.state
+        ));
     }
     let here = ctx.checkout_topology();
-    let want = dict_of(&f.suspended_pins).and_then(|p| get_text(p, "topology")).filter(|t| !t.is_empty()).or_else(|| f.topology.clone());
+    let want = dict_of(&f.suspended_pins)
+        .and_then(|p| get_text(p, "topology"))
+        .filter(|t| !t.is_empty())
+        .or_else(|| f.topology.clone());
     if want != here {
         return transition_refuse(format!(
             "토폴로지 불일치 — {camp} 은 topology={} 인데 체크아웃은 {} 다. 이것은 drift 가 아니라 4자일치 불변식 위반이다(--accept-drift 로 넘길 수 없다). 미커밋 0 을 확인하고 해당 브랜치로 전환한 뒤 재개하라(오배달 방지)",
@@ -6206,7 +7992,9 @@ fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let cur = ctx.active_id();
     if cur != BOOTSTRAP {
-        return transition_refuse(format!("활성 캠페인 {cur} 이 있다 — 먼저 그것을 보류하거나 종결하라(ACTIVE 슬롯은 하나다)"));
+        return transition_refuse(format!(
+            "활성 캠페인 {cur} 이 있다 — 먼저 그것을 보류하거나 종결하라(ACTIVE 슬롯은 하나다)"
+        ));
     }
     let drift = pin_drift(&f.suspended_pins);
     if !drift.is_empty() && !args.has("--accept-drift") {
@@ -6216,7 +8004,11 @@ fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         ));
     }
     if !apply {
-        let note = if drift.is_empty() { String::new() } else { format!(" (drift 수용 {}건)", drift.len()) };
+        let note = if drift.is_empty() {
+            String::new()
+        } else {
+            format!(" (drift 수용 {}건)", drift.len())
+        };
         print_messages(io, mode, &[format!("dry-run resume {camp}{note}")]);
         return Ok(0);
     }
@@ -6224,7 +8016,10 @@ fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     for cell in &f.interrupted_cells {
         let pairs: Vec<(&str, String)> = vec![
             ("--outcome", "pending".to_string()),
-            ("--next-intent", format!("preempt 로 중단된 셀 — 재개({utc})에 처음부터 재실행")),
+            (
+                "--next-intent",
+                format!("preempt 로 중단된 셀 — 재개({utc})에 처음부터 재실행"),
+            ),
             ("--utc", utc.to_string()),
         ];
         write_cell(ctx, &base, &Args::synthetic(pairs), cell, "pending")?;
@@ -6232,8 +8027,14 @@ fn op_resume_campaign(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let handoff = if truthy(pq.field("child")) {
         let mut h = Fields::new();
         h.set("child", pq.field("child").cloned().unwrap_or(Record::Null));
-        h.set("child_reason", pq.field("child_reason").cloned().unwrap_or(Record::Null));
-        h.set("pointers", pq.field("pointers").cloned().unwrap_or(Record::Null));
+        h.set(
+            "child_reason",
+            pq.field("child_reason").cloned().unwrap_or(Record::Null),
+        );
+        h.set(
+            "pointers",
+            pq.field("pointers").cloned().unwrap_or(Record::Null),
+        );
         vec![Record::Object(h)]
     } else {
         Vec::new()
@@ -6274,27 +8075,49 @@ fn abandoned_gate_reasons(ctx: &Ctx, camp: &str, summary: Option<&str>) -> Vec<S
         Some(_) => {}
     }
     let ep = read_json(&base.join("evidence_pointers.json"));
-    let ptrs: Vec<Fields> = ep.as_ref().and_then(dict_of).map(|d| list_or_empty(d.field("pointers"))).unwrap_or_default().iter().filter_map(dict_of).cloned().collect();
+    let ptrs: Vec<Fields> = ep
+        .as_ref()
+        .and_then(dict_of)
+        .map(|d| list_or_empty(d.field("pointers")))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(dict_of)
+        .cloned()
+        .collect();
     let cells = base.join("cells");
-    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&cells).map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect()).unwrap_or_default();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(&cells)
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).collect())
+        .unwrap_or_default();
     dirs.sort();
     for cdir in dirs {
         let name = name_of_path(&cdir);
-        let measured = read_json(&cdir.join("cell.status.json")).as_ref().and_then(dict_of).map(|st| get_text(st, "cell_outcome").as_deref() == Some("measured")).unwrap_or(false);
+        let measured = read_json(&cdir.join("cell.status.json"))
+            .as_ref()
+            .and_then(dict_of)
+            .map(|st| get_text(st, "cell_outcome").as_deref() == Some("measured"))
+            .unwrap_or(false);
         if !measured {
             continue;
         }
         let mine: Vec<&Fields> = ptrs
             .iter()
-            .filter(|p| get_text(p, "cell_id").as_deref() == Some(name.as_str()) && truthy(p.field("path")) && !shown(p.field("path")).contains(FILL))
+            .filter(|p| {
+                get_text(p, "cell_id").as_deref() == Some(name.as_str())
+                    && truthy(p.field("path"))
+                    && !shown(p.field("path")).contains(FILL)
+            })
             .collect();
         if mine.is_empty() {
-            reasons.push(format!("측정된 셀 {name} 의 증거 포인터가 없다 — 측정은 docs 평면에 도착해야 지울 수 있다"));
+            reasons.push(format!(
+                "측정된 셀 {name} 의 증거 포인터가 없다 — 측정은 docs 평면에 도착해야 지울 수 있다"
+            ));
         }
         for p in mine {
             let path = shown(p.field("path"));
             if !ctx.root.join(&path).exists() {
-                reasons.push(format!("측정된 셀 {name} 의 증거가 실재하지 않는다: {path}"));
+                reasons.push(format!(
+                    "측정된 셀 {name} 의 증거가 실재하지 않는다: {path}"
+                ));
             }
         }
     }
@@ -6306,9 +8129,14 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let apply = args.has("--apply");
     let mode = if apply { "APPLIED" } else { "DRY-RUN" };
     require_transition_pair(args.get("--utc"), args.get("--approved-by"), "--abandon")?;
-    let (utc, approved_by) = (args.get("--utc").unwrap_or_default(), args.get("--approved-by").unwrap_or_default());
+    let (utc, approved_by) = (
+        args.get("--utc").unwrap_or_default(),
+        args.get("--approved-by").unwrap_or_default(),
+    );
     let Some(reason) = args.get("--reason").filter(|r| !r.is_empty()) else {
-        return transition_refuse("--abandon 은 --reason 이 필요하다(사유 없는 포기는 종결이 아니라 증발이다)");
+        return transition_refuse(
+            "--abandon 은 --reason 이 필요하다(사유 없는 포기는 종결이 아니라 증발이다)",
+        );
     };
     let base = ctx.campaigns().join(&camp);
     if !is_dir(&base) {
@@ -6316,7 +8144,11 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let f = fold_lifecycle(ctx, &base, None);
     if f.state == "closed" || f.state == "unknown" {
-        let tail = if f.state == "unknown" { " (모르는 이벤트: 브랜치 공통층 동기화 필요)" } else { "" };
+        let tail = if f.state == "unknown" {
+            " (모르는 이벤트: 브랜치 공통층 동기화 필요)"
+        } else {
+            ""
+        };
         return transition_refuse(format!("{camp} 은 {} 다 — 포기할 수 없다{tail}", f.state));
     }
     let mut released: Vec<Record> = Vec::new();
@@ -6329,20 +8161,33 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let summary = args.get("--summary-testlog");
     let reasons = abandoned_gate_reasons(ctx, &camp, summary);
     if !reasons.is_empty() {
-        return transition_refuse(format!("abandoned 축소 게이트가 닫혀 있다:\n  - {}", reasons.join("\n  - ")));
+        return transition_refuse(format!(
+            "abandoned 축소 게이트가 닫혀 있다:\n  - {}",
+            reasons.join("\n  - ")
+        ));
     }
     if !apply {
         print_messages(io, mode, &[format!("dry-run abandon {camp}")]);
         return Ok(0);
     }
-    let main_node = list_of(read_declaration(&base).field("nodes").unwrap_or(&Record::Null))
-        .into_iter()
-        .flatten()
-        .filter_map(dict_of)
-        .find(|n| get_text(n, "role").as_deref() == Some("main") && !shown(n.field("node_id")).contains(FILL))
-        .and_then(|n| n.field("node_id").cloned());
+    let main_node = list_of(
+        read_declaration(&base)
+            .field("nodes")
+            .unwrap_or(&Record::Null),
+    )
+    .into_iter()
+    .flatten()
+    .filter_map(dict_of)
+    .find(|n| {
+        get_text(n, "role").as_deref() == Some("main") && !shown(n.field("node_id")).contains(FILL)
+    })
+    .and_then(|n| n.field("node_id").cloned());
     let summary_text = summary.unwrap_or_default();
-    let mut pairs: Vec<(&str, String)> = vec![("--kind", "testlog".to_string()), ("--path", summary_text.to_string()), ("--unfreeze", String::new())];
+    let mut pairs: Vec<(&str, String)> = vec![
+        ("--kind", "testlog".to_string()),
+        ("--path", summary_text.to_string()),
+        ("--unfreeze", String::new()),
+    ];
     if let Some(n) = main_node.as_ref().and_then(text_of) {
         pairs.push(("--node", n));
     }
@@ -6368,7 +8213,10 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         write_text(&ctx.active_pointer(), &format!("{BOOTSTRAP}\n"))?;
     }
     let sub_names: Vec<String> = subs.iter().filter_map(text_of).collect();
-    let mut out = vec![format!("closed(abandoned) {camp}{}", sub_close_hint(&camp, &sub_names, "abandon"))];
+    let mut out = vec![format!(
+        "closed(abandoned) {camp}{}",
+        sub_close_hint(&camp, &sub_names, "abandon")
+    )];
     if let Some(parent) = parent_on_close(ctx, &base, "abandoned", utc)? {
         out.push(format!("부모 {parent} 에 재개 미결(계기 a)"));
     }
@@ -6379,7 +8227,11 @@ fn op_abandon(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 fn pending_dispositions(table: &[(String, Fold)], exclude: &[&str]) -> Vec<String> {
     table
         .iter()
-        .filter(|(c, f)| !exclude.contains(&c.as_str()) && (f.state == "suspended" || f.state == "resume_pending") && !f.answered)
+        .filter(|(c, f)| {
+            !exclude.contains(&c.as_str())
+                && (f.state == "suspended" || f.state == "resume_pending")
+                && !f.answered
+        })
         .map(|(c, _)| c.clone())
         .collect()
 }
@@ -6393,7 +8245,10 @@ fn apply_dispositions(
     table: &[(String, Fold)],
     apply: bool,
 ) -> R<Vec<String>> {
-    let missing: Vec<&String> = need.iter().filter(|c| !dispositions.iter().any(|(d, _)| d == *c)).collect();
+    let missing: Vec<&String> = need
+        .iter()
+        .filter(|c| !dispositions.iter().any(|(d, _)| d == *c))
+        .collect();
     if !missing.is_empty() {
         return transition_refuse(format!(
             "무관한 캠페인 개설(계기 d) — 답이 없는 보류 캠페인의 처분이 필요하다: {}. 선언 확인 팝업에서 묻고 `--dispose <id>=keep` 로 전사하라. 포기는 먼저 `--abandon <id>` 로 종결 사유를 받는다(정상 차단 — 묻지 않고 넘어가면 보류가 잊힌다)",
@@ -6403,7 +8258,11 @@ fn apply_dispositions(
     let mut wrote = Vec::new();
     for (camp, decision) in dispositions {
         if decision != "keep" {
-            return transition_refuse(format!("--dispose 는 keep 만 받는다({}={}) — 포기는 `--abandon {camp}` 로 종결한다", camp, py_repr(decision)));
+            return transition_refuse(format!(
+                "--dispose 는 keep 만 받는다({}={}) — 포기는 `--abandon {camp}` 로 종결한다",
+                camp,
+                py_repr(decision)
+            ));
         }
         let found = table.iter().find(|(c, _)| c == camp).map(|(_, f)| f);
         match found {
@@ -6428,7 +8287,9 @@ fn apply_dispositions(
             other => {
                 return transition_refuse(format!(
                     "--dispose 대상 {camp} 은 보류 상태가 아니다({})",
-                    other.map(|f| py_repr(&f.state)).unwrap_or_else(|| "None".to_string())
+                    other
+                        .map(|f| py_repr(&f.state))
+                        .unwrap_or_else(|| "None".to_string())
                 ))
             }
         }
@@ -6447,11 +8308,18 @@ fn op_init(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let mut dispositions: Vec<(String, String)> = Vec::new();
     for kv in args.all("--dispose") {
         match kv.split_once('=') {
-            Some((k, v)) if !k.is_empty() => match dispositions.iter_mut().find(|(n, _)| n == k.trim()) {
-                Some(slot) => slot.1 = v.trim().to_string(),
-                None => dispositions.push((k.trim().to_string(), v.trim().to_string())),
-            },
-            _ => return transition_refuse(format!("--dispose 는 CAMP=keep 형식이다: {}", py_repr(kv))),
+            Some((k, v)) if !k.is_empty() => {
+                match dispositions.iter_mut().find(|(n, _)| n == k.trim()) {
+                    Some(slot) => slot.1 = v.trim().to_string(),
+                    None => dispositions.push((k.trim().to_string(), v.trim().to_string())),
+                }
+            }
+            _ => {
+                return transition_refuse(format!(
+                    "--dispose 는 CAMP=keep 형식이다: {}",
+                    py_repr(kv)
+                ))
+            }
         }
     }
     let messages = open_campaign(ctx, args, &new_id, plan_ref, dispositions)?;
@@ -6459,7 +8327,13 @@ fn op_init(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     Ok(0)
 }
 
-fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositions: Vec<(String, String)>) -> R<Vec<String>> {
+fn open_campaign(
+    ctx: &Ctx,
+    args: &Args,
+    new_id: &str,
+    plan_ref: &str,
+    dispositions: Vec<(String, String)>,
+) -> R<Vec<String>> {
     let apply = args.has("--apply");
     let utc = args.get("--utc");
     let mut approved_by: Option<String> = args.get("--approved-by").map(str::to_string);
@@ -6467,7 +8341,11 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
     let preempt = args.has("--preempt");
     let releases: Vec<String> = args.all("--release").to_vec();
     let purge_previous: Vec<String> = args.all("--purge-previous").to_vec();
-    let mut derived_from: Record = args.get("--derived-from").filter(|d| !d.is_empty()).map(py).unwrap_or(Record::Null);
+    let mut derived_from: Record = args
+        .get("--derived-from")
+        .filter(|d| !d.is_empty())
+        .map(py)
+        .unwrap_or(Record::Null);
     let cur = ctx.active_id();
     let table = lifecycle_table(ctx);
     let here = ctx.checkout_topology();
@@ -6476,14 +8354,23 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         Some(source) => Some(load_slice(source)?),
         None => None,
     };
-    let sub_slice = slice.as_ref().filter(|d| get_text(d, "self_role").as_deref() == Some("sub"));
+    let sub_slice = slice
+        .as_ref()
+        .filter(|d| get_text(d, "self_role").as_deref() == Some("sub"));
     if let Some(sd) = sub_slice {
         if !derived_from.is_truthy() {
-            derived_from = sd.field("_lifecycle_parent").cloned().unwrap_or(Record::Null);
+            derived_from = sd
+                .field("_lifecycle_parent")
+                .cloned()
+                .unwrap_or(Record::Null);
         }
     }
     let waiting = table.iter().find(|(_, f)| {
-        f.state == "suspended" && dict_of(&f.open_pending).and_then(|d| get_text(d, "id")).as_deref() == Some(new_id)
+        f.state == "suspended"
+            && dict_of(&f.open_pending)
+                .and_then(|d| get_text(d, "id"))
+                .as_deref()
+                == Some(new_id)
     });
     let mut target_arg: Option<String> = args.get("--target-topology").map(str::to_string);
     let mut need: Vec<String> = Vec::new();
@@ -6491,7 +8378,9 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         let pending = dict_of(&wf.open_pending).cloned().unwrap_or_default();
         let want = pending.field("topology").cloned().unwrap_or(Record::Null);
         if cur != BOOTSTRAP {
-            return transition_refuse(format!("개설 대기 {new_id} 를 이어받으려면 ACTIVE 가 비어 있어야 한다(현재 {cur})"));
+            return transition_refuse(format!(
+                "개설 대기 {new_id} 를 이어받으려면 ACTIVE 가 비어 있어야 한다(현재 {cur})"
+            ));
         }
         if text_of(&want) != here {
             return transition_refuse(format!(
@@ -6520,8 +8409,15 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         if derived_from.is_truthy() && sub_slice.is_none() {
             let parent = text_of(&derived_from).unwrap_or_default();
             let pf = table.iter().find(|(c, _)| *c == parent).map(|(_, f)| f);
-            let ok_states: &[&str] = if suspend_current && parent == cur { &["active"] } else { &["suspended", "resume_pending"] };
-            if !pf.map(|f| ok_states.contains(&f.state.as_str())).unwrap_or(false) {
+            let ok_states: &[&str] = if suspend_current && parent == cur {
+                &["active"]
+            } else {
+                &["suspended", "resume_pending"]
+            };
+            if !pf
+                .map(|f| ok_states.contains(&f.state.as_str()))
+                .unwrap_or(false)
+            {
                 return transition_refuse(format!(
                     "--derived-from {} 은 {} 다 — 파생 부모는 지금 보류되는 활성 캠페인이거나 보류 중인 캠페인이어야 한다",
                     shown(Some(&derived_from)),
@@ -6529,8 +8425,17 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
                 ));
             }
         }
-        need = if derived_from.is_truthy() || sub_slice.is_some() { Vec::new() } else { pending_dispositions(&table, &[cur.as_str()]) };
-        if suspend_current || utc.is_some() || approved_by.is_some() || !need.is_empty() || !dispositions.is_empty() {
+        need = if derived_from.is_truthy() || sub_slice.is_some() {
+            Vec::new()
+        } else {
+            pending_dispositions(&table, &[cur.as_str()])
+        };
+        if suspend_current
+            || utc.is_some()
+            || approved_by.is_some()
+            || !need.is_empty()
+            || !dispositions.is_empty()
+        {
             require_transition_pair(utc, approved_by.as_deref(), "수명 전이(--init)")?;
         }
     }
@@ -6548,11 +8453,25 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         return transition_refuse(format!("이미 있는 인스턴스다: campaigns/{new_id}"));
     }
     if RESERVED_IDS.contains(&new_id) {
-        return transition_refuse(format!("예약 id 로는 캠페인을 열 수 없다: {}", py_repr(new_id)));
+        return transition_refuse(format!(
+            "예약 id 로는 캠페인을 열 수 없다: {}",
+            py_repr(new_id)
+        ));
     }
-    let (utc_text, approved_text) = (utc.unwrap_or_default().to_string(), approved_by.clone().unwrap_or_default());
+    let (utc_text, approved_text) = (
+        utc.unwrap_or_default().to_string(),
+        approved_by.clone().unwrap_or_default(),
+    );
     if !need.is_empty() {
-        apply_dispositions(ctx, &dispositions, &need, &utc_text, &approved_text, &table, false)?;
+        apply_dispositions(
+            ctx,
+            &dispositions,
+            &need,
+            &utc_text,
+            &approved_text,
+            &table,
+            false,
+        )?;
     }
     let stage1_only = Some(target.as_str()) != here.as_deref();
     if suspend_current {
@@ -6562,7 +8481,10 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
             n.set("topology", py(&target));
             n.set("plan_ref", py(plan_ref));
             n.set("parent", derived_from.clone());
-            n.set("approved_by", approved_by.as_deref().map(py).unwrap_or(Record::Null));
+            n.set(
+                "approved_by",
+                approved_by.as_deref().map(py).unwrap_or(Record::Null),
+            );
             Some(Record::Object(n))
         } else {
             None
@@ -6573,7 +8495,9 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
             &cur,
             &utc_text,
             &approved_text,
-            args.get("--reason").filter(|r| !r.is_empty()).unwrap_or(&default_reason),
+            args.get("--reason")
+                .filter(|r| !r.is_empty())
+                .unwrap_or(&default_reason),
             &releases,
             preempt,
             Some(new_id),
@@ -6594,7 +8518,15 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         ));
     }
     if !need.is_empty() {
-        msgs.extend(apply_dispositions(ctx, &dispositions, &need, &utc_text, &approved_text, &table, apply)?);
+        msgs.extend(apply_dispositions(
+            ctx,
+            &dispositions,
+            &need,
+            &utc_text,
+            &approved_text,
+            &table,
+            apply,
+        )?);
     }
     if stage1_only {
         msgs.push(format!(
@@ -6641,7 +8573,9 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
             if get_text(sd, "id").as_deref() != Some(new_id) {
                 return refuse(format!(
                     "파생 선언의 id({})와 개설 이름({})이 다르다 — 이름이 곧 증거 연결이다",
-                    sd.field("id").map(Record::repr).unwrap_or_else(|| "None".to_string()),
+                    sd.field("id")
+                        .map(Record::repr)
+                        .unwrap_or_else(|| "None".to_string()),
                     py_repr(new_id)
                 ));
             }
@@ -6655,7 +8589,8 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         }
         write_json_ordered(&dest.join("campaign.yaml"), &Record::Object(doc))?;
         let ep_path = dest.join("evidence_pointers.json");
-        let ep = read_json(&ep_path).ok_or_else(|| Stop::Refuse("evidence_pointers.json 을 읽지 못했다".to_string()))?;
+        let ep = read_json(&ep_path)
+            .ok_or_else(|| Stop::Refuse("evidence_pointers.json 을 읽지 못했다".to_string()))?;
         let mut ep = without_notes(&ep);
         ep.set("campaign_id", py(new_id));
         if !ep.contains_key("pointers") {
@@ -6664,7 +8599,9 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
         write_json_ordered(&ep_path, &Record::Object(ep))?;
         write_text(&ctx.active_pointer(), &format!("{new_id}\n"))?;
         let mut doc = read_declaration(&dest);
-        let mut cv = get_dict(&doc, "control_variables").cloned().unwrap_or_default();
+        let mut cv = get_dict(&doc, "control_variables")
+            .cloned()
+            .unwrap_or_default();
         let unset = match cv.field("topology") {
             None => true,
             Some(v) => matches!(v, Record::Null) || text_of(v).as_deref() == Some(FILL),
@@ -6683,19 +8620,32 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
                     vec![
                         ("parent", derived_from.clone()),
                         ("topology", py(&target)),
-                        ("approved_by", approved_by.as_deref().map(py).unwrap_or(Record::Null)),
+                        (
+                            "approved_by",
+                            approved_by.as_deref().map(py).unwrap_or(Record::Null),
+                        ),
                         ("plan_ref", py(plan_ref)),
                     ],
                 ),
             )?;
         }
     }
-    let parent_note = if derived_from.is_truthy() { format!(" parent={}", shown(Some(&derived_from))) } else { String::new() };
-    msgs.push(format!("purge={} init=['campaigns/{new_id}']{parent_note}", py_list_repr(&removed)));
+    let parent_note = if derived_from.is_truthy() {
+        format!(" parent={}", shown(Some(&derived_from)))
+    } else {
+        String::new()
+    };
+    msgs.push(format!(
+        "purge={} init=['campaigns/{new_id}']{parent_note}",
+        py_list_repr(&removed)
+    ));
     if !swept.is_empty() {
         msgs.push(format!("_bootstrap/relay 정리 {}건", swept.len()));
     }
-    if suspend_current && cur != BOOTSTRAP && !sub_nodes_of(ctx, &ctx.campaigns().join(&cur)).is_empty() {
+    if suspend_current
+        && cur != BOOTSTRAP
+        && !sub_nodes_of(ctx, &ctx.campaigns().join(&cur)).is_empty()
+    {
         // plan_26111708 B L8: `relay.sh` is the live launcher (relay.py is retired).
         msgs.push(format!("서브 보류는 A2A 제어명령으로 전한다: relay.sh --campaign-control suspend --campaign-id {cur} --node <sub> … (echo 가 오기 전까지 '서브 미수렴' · 메인은 진행)"));
     }
@@ -6706,10 +8656,15 @@ fn open_campaign(ctx: &Ctx, args: &Args, new_id: &str, plan_ref: &str, dispositi
 
 fn op_reentry_decide(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let cell = args.get("--reentry-decide").unwrap_or_default().to_string();
-    let Some((base, camp)) = progress_prelude(ctx, args, io, "reentry_decide")? else { return Ok(0) };
+    let Some((base, camp)) = progress_prelude(ctx, args, io, "reentry_decide")? else {
+        return Ok(0);
+    };
     let decision = args.get("--decision");
     let route = args.get("--route");
-    let approved_by = args.get("--approved-by").map(str::trim).filter(|s| !s.is_empty());
+    let approved_by = args
+        .get("--approved-by")
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let utc = args.get("--utc").filter(|s| !s.is_empty());
     let decision = match decision {
         Some(d @ ("approve" | "decline")) => d,
@@ -6720,29 +8675,50 @@ fn op_reentry_decide(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             ))
         }
     };
-    let route_text = route.and_then(|r| REENTRY_ROUTES.iter().find(|(k, _)| *k == r).map(|(_, v)| *v));
+    let route_text = route.and_then(|r| {
+        REENTRY_ROUTES
+            .iter()
+            .find(|(k, _)| *k == r)
+            .map(|(_, v)| *v)
+    });
     if decision == "approve" && route_text.is_none() {
-        return refuse("승인에는 --route explorer|upstream 가 필요하다(누가 재발동하는가를 먼저 적는다)");
+        return refuse(
+            "승인에는 --route explorer|upstream 가 필요하다(누가 재발동하는가를 먼저 적는다)",
+        );
     }
     let (Some(approved_by), Some(utc)) = (approved_by, utc) else {
         return refuse("--reentry-decide 는 --approved-by(사람 발화 전사)와 --utc 가 필요하다");
     };
     let path = base.join("cells").join(&cell).join("cell.status.json");
-    let existing = if path.is_file() { read_json(&path) } else { None };
+    let existing = if path.is_file() {
+        read_json(&path)
+    } else {
+        None
+    };
     let mut doc = existing.as_ref().and_then(dict_of).cloned();
     let reentry = doc.as_ref().and_then(|d| get_dict(d, "reentry")).cloned();
-    let Some(mut reentry) = reentry.filter(|r| get_text(r, "status").as_deref() == Some("proposed")) else {
+    let Some(mut reentry) =
+        reentry.filter(|r| get_text(r, "status").as_deref() == Some("proposed"))
+    else {
         let status = doc
             .as_ref()
             .and_then(|d| get_dict(d, "reentry"))
-            .map(|r| r.field("status").map(Record::repr).unwrap_or_else(|| "None".to_string()))
+            .map(|r| {
+                r.field("status")
+                    .map(Record::repr)
+                    .unwrap_or_else(|| "None".to_string())
+            })
             .unwrap_or_else(|| "None".to_string());
         return refuse(format!(
             "셀 {cell} 에 대기 중인 재발동 제안이 없다(status={status}) — 제안은 lite ② 가 셀 상태에 실릴 때 생긴다(--cell-set --lite-raw)"
         ));
     };
     let mut doc_dict = doc.take().expect("reentry came from the document");
-    let status = if decision == "approve" { "approved" } else { "declined" };
+    let status = if decision == "approve" {
+        "approved"
+    } else {
+        "declined"
+    };
     reentry.set("status", py(status));
     let mut d = Fields::new();
     d.set("decision", py(decision));
@@ -6754,9 +8730,18 @@ fn op_reentry_decide(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     write_json(&path, &Record::Object(doc_dict.clone()))?;
     let mut entry = Fields::new();
     entry.set("utc", py(utc));
-    entry.set("node_id", doc_dict.field("node_id").cloned().unwrap_or(Record::Null));
+    entry.set(
+        "node_id",
+        doc_dict.field("node_id").cloned().unwrap_or(Record::Null),
+    );
     entry.set("cell_id", py(&cell));
-    entry.set("outcome", doc_dict.field("cell_outcome").cloned().unwrap_or(Record::Null));
+    entry.set(
+        "outcome",
+        doc_dict
+            .field("cell_outcome")
+            .cloned()
+            .unwrap_or(Record::Null),
+    );
     entry.set("reentry", py(status));
     entry.set("route", route_text.map(py).unwrap_or(Record::Null));
     entry.set("source", py("campaign_init --reentry-decide"));
@@ -6772,7 +8757,9 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse("--lockset-precheck 는 --cell 이 필요하다(셀 없는 출처는 없다)");
     };
     let camp_id = args.get("--campaign-id").filter(|s| !s.is_empty());
-    let camp = camp_id.map(str::to_string).unwrap_or_else(|| ctx.active_id());
+    let camp = camp_id
+        .map(str::to_string)
+        .unwrap_or_else(|| ctx.active_id());
     let mut verdict = Fields::new();
     if camp == BOOTSTRAP {
         let fact = if camp_id.is_none() {
@@ -6791,7 +8778,9 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
                 "{fact} → _bootstrap — 캠페인 셀 문맥이 없어 lockset 의 거처가 없다(writer no-op 과 같은 경계). 셀 출처 precheck 대상이 아니다"
             )),
         );
-        let line = Record::Object(verdict).compact_text().map_err(encode_refusal)?;
+        let line = Record::Object(verdict)
+            .compact_text()
+            .map_err(encode_refusal)?;
         io.say(&line.to_utf8().unwrap_or_default());
         io.warn(&format!(
             "[campaign_init] ⓘ 셀 출처 precheck 대상 아님 — {fact} → _bootstrap — 캠페인 셀 문맥이 없어 lockset 의 거처가 없다(writer no-op 과 같은 경계). 셀 출처 precheck 대상이 아니다"
@@ -6800,13 +8789,24 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     }
     let base = ctx.campaigns().join(&camp);
     if !is_dir(&base) {
-        return refuse(format!("인스턴스가 없다: campaigns/{camp} — 출처를 물을 셀이 없다"));
+        return refuse(format!(
+            "인스턴스가 없다: campaigns/{camp} — 출처를 물을 셀이 없다"
+        ));
     }
     let path = base.join("cells").join(cell).join("lockset.json");
     need_validator(ctx)?;
     let mut why = lockset_provenance_reason(ctx, &path);
-    let doc = if path.is_file() { read_json(&path) } else { None };
-    let prov = doc.as_ref().and_then(dict_of).and_then(|d| d.field("provenance")).filter(|v| text_of(v).is_some()).cloned();
+    let doc = if path.is_file() {
+        read_json(&path)
+    } else {
+        None
+    };
+    let prov = doc
+        .as_ref()
+        .and_then(dict_of)
+        .and_then(|d| d.field("provenance"))
+        .filter(|v| text_of(v).is_some())
+        .cloned();
     if let Some(reason) = why.as_mut() {
         if node_of_cell(&base, cell).is_none() {
             reason.push_str(&format!(
@@ -6821,7 +8821,9 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     verdict.set("lockset", py(&ctx.rel(&path)));
     verdict.set("provenance", prov.unwrap_or(Record::Null));
     verdict.set("reason", why.as_deref().map(py).unwrap_or(Record::Null));
-    let line = Record::Object(verdict).compact_text().map_err(encode_refusal)?;
+    let line = Record::Object(verdict)
+        .compact_text()
+        .map_err(encode_refusal)?;
     io.say(&line.to_utf8().unwrap_or_default());
     if let Some(reason) = why {
         io.warn(&format!("[campaign_init] 셀 출처 precheck 거부 — {reason}"));
@@ -6932,7 +8934,13 @@ fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         out
     };
     let mut d = Fields::new();
-    d.set("campaign_id", py(&base.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
+    d.set(
+        "campaign_id",
+        py(&base
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()),
+    );
     d.set("total", integer(rows.len() as i64));
     d.set("predicate_1_standing", integer(standing.len() as i64));
     d.set("host_plane_only", integer(host.len() as i64));
@@ -6968,7 +8976,11 @@ thread_local! {
 }
 
 fn group_target() -> Option<(PathBuf, String)> {
-    GROUP.with(|g| g.borrow().as_ref().map(|g| (g.base.clone(), g.camp.clone())))
+    GROUP.with(|g| {
+        g.borrow()
+            .as_ref()
+            .map(|g| (g.base.clone(), g.camp.clone()))
+    })
 }
 
 fn group_collect(paths: &[String]) -> bool {
@@ -6983,7 +8995,12 @@ fn group_collect(paths: &[String]) -> bool {
 
 /// The start of a progress write (`--phase-set` ... `--assign-set`) outside a writer run: the `_bootstrap` no-op and the
 /// lifecycle guard for that one operation.
-fn progress_prelude(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>, op: &str) -> R<Option<(PathBuf, String)>> {
+fn progress_prelude(
+    ctx: &Ctx,
+    args: &Args,
+    io: &mut Sinks<'_>,
+    op: &str,
+) -> R<Option<(PathBuf, String)>> {
     if let Some(target) = group_target() {
         return Ok(Some(target));
     }
@@ -7054,7 +9071,11 @@ fn op_writer_group(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             step(ctx, &current, io)?;
             // `a.node = node_of_cell(base, a.cell)`: the node the phase write derived is the node of every later writer.
             if name == "--phase-set" && !current.on("--node") {
-                if let Some(cell) = current.get("--cell").filter(|c| !c.is_empty()).map(str::to_string) {
+                if let Some(cell) = current
+                    .get("--cell")
+                    .filter(|c| !c.is_empty())
+                    .map(str::to_string)
+                {
                     if let Some(node) = node_of_cell(&base, &cell) {
                         current.set("--node", node);
                     }
@@ -7066,7 +9087,10 @@ fn op_writer_group(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let group = GROUP.with(|g| g.borrow_mut().take());
     result?;
     let wrote = group.map(|g| g.wrote).unwrap_or_default();
-    io.say(&format!("[campaign_init] wrote({camp}): {}", wrote.join(" ")));
+    io.say(&format!(
+        "[campaign_init] wrote({camp}): {}",
+        wrote.join(" ")
+    ));
     Ok(0)
 }
 
@@ -7117,7 +9141,9 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
     }
     let ops: [(&str, Step); 22] = [
         ("--resume-brief", op_resume_brief),
-        ("--warm-start-library", |ctx, _, io| op_warm_start_library(ctx, io)),
+        ("--warm-start-library", |ctx, _, io| {
+            op_warm_start_library(ctx, io)
+        }),
         ("--grounding-check", op_grounding_check),
         ("--lockset-precheck", op_lockset_precheck),
         ("--assigned-cells", op_assigned_cells),
@@ -7175,7 +9201,13 @@ pub fn run_argv(ctx: &Ctx, argv: &[String], io: &mut Sinks<'_>) -> Next {
             Next::Done(0)
         }
         crate::campaign_args::Parsed::Error(message) => {
-            let _ = write!(io.err, "{}{}: error: {}\n", crate::campaign_args::usage(), crate::campaign_args::PROG, message);
+            let _ = write!(
+                io.err,
+                "{}{}: error: {}\n",
+                crate::campaign_args::usage(),
+                crate::campaign_args::PROG,
+                message
+            );
             Next::Done(2)
         }
         crate::campaign_args::Parsed::Args(args) => dispatch(ctx, &args, io),

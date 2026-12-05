@@ -297,14 +297,7 @@ mod tests {
 
     #[test]
     fn a_text_that_does_not_fit_is_the_value_error_python_raises() {
-        let message = |text: &str| {
-            read(text)
-                .expect_err("refused")
-                .failure()
-                .message()
-                .into_utf8()
-                .expect("text")
-        };
+        let message = |text: &str| read(text).expect_err("refused").failure().message();
         assert_eq!(
             message("not-a-time"),
             "time data 'not-a-time' does not match format '%Y-%m-%dT%H:%M:%SZ'"

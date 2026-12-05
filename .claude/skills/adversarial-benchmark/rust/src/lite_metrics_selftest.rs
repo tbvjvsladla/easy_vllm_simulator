@@ -45,9 +45,8 @@ fn document(json: &str) -> Record {
 }
 
 fn verdict_of(raw: &Record) -> Result<(LiteVerdict, i64), String> {
-    let built = build(raw).map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
-    let judgement = judge_lite(raw, &built.to_value())
-        .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
+    let built = build(raw).map_err(|failure| failure.line())?;
+    let judgement = judge_lite(raw, &built.to_value()).map_err(|failure| failure.line())?;
     Ok((judgement.verdict, judgement.verdict.exit_code()))
 }
 
@@ -65,7 +64,7 @@ fn with(raw: &Record, key: &str, value: Record) -> Record {
 fn load_fixture(path: &Path) -> Result<Record, String> {
     let location = path.to_string_lossy().into_owned();
     let raw = load_json(&Record::string(&location))
-        .map_err(|failure| failure.line().to_utf8().unwrap_or_default())?
+        .map_err(|failure| failure.line())?
         .ok_or_else(|| format!("fixture {location} is not readable JSON"))?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let mut resolved = raw;

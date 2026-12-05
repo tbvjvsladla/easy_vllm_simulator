@@ -35,7 +35,7 @@ pub const FORBIDDEN_KEYS: [&str; 12] = [
 pub const FORBIDDEN_HEADERS: [&str; 6] = ["순위", "1위", "추천", "winner", "rank", "best"];
 
 fn render_error(message: &str) -> Failure {
-    Failure::Render(crate::wire_text::wire_text(message))
+    Failure::Render(message.to_owned())
 }
 
 /// Fails with `RenderError` when `payload` holds a ranking key anywhere (any depth, dict keys only).

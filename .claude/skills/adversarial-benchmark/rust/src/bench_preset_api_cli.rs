@@ -222,12 +222,7 @@ fn evaluate_arguments(
             let name = call.get("name");
             let name_text = match &name {
                 Record::String(text) => text.as_str().unwrap_or_default().to_owned(),
-                other => {
-                    return Err(Failure::Builtin(
-                        ErrorKind::KeyError,
-                        wire_text(&other.repr()),
-                    ))
-                }
+                other => return Err(Failure::Builtin(ErrorKind::KeyError, other.repr())),
             };
             Ok(dataset_shape_problem(&name_text, &call.get("value"))?
                 .map_or(Record::Null, record_points))
