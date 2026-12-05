@@ -272,31 +272,73 @@ struct Measured {
     mismatch: String,
 }
 
-/// `_norm_measured`: `None` is the measured default, so the token is `none`, never `NA`.
-fn normalise_measured(value: &str) -> String {
-    let stripped = PyStr::new(value).strip().to_utf8().unwrap_or_default();
-    if stripped == "None" {
-        "none".to_string()
-    } else {
-        agent_runtime_support::text::lowercase(&stripped)
+/// Existing checkpoint keys and measured labels preserve letters that had
+/// no case in Unicode 15. Such letters also act as boundaries for final sigma.
+fn lowercase_published_label(value: &str) -> String {
+    let new_case_letter = |character: char| {
+        !agent_runtime_support::text::is_printable(u32::from(character))
+            && (character.is_uppercase() || character.is_lowercase())
+    };
+    let mut lowered = String::with_capacity(value.len());
+    let mut start = 0;
+    for (index, letter) in value.match_indices(new_case_letter) {
+        lowered.push_str(&value[start..index].to_lowercase());
+        lowered.push_str(letter);
+        start = index + letter.len();
+    }
+    lowered.push_str(&value[start..].to_lowercase());
+    lowered
+}
+
+fn model_key(model_path: &str) -> String {
+    let basename = model_path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    lowercase_published_label(basename.trim_matches(agent_runtime_support::text::is_space))
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::{measured_first, model_key};
+
+    #[test]
+    fn checkpoint_keys_keep_existing_name_identity() {
+        assert_eq!(model_key("/models/DeepSeek-V4-FLASH/"), "deepseek-v4-flash");
+        assert_eq!(model_key("/models/ΟΣ"), "ος");
+        assert_eq!(model_key("/models/AᲉΣ"), "aᲉσ");
+        assert_ne!(model_key("/models/Ᲊ"), model_key("/models/ᲊ"));
+    }
+
+    #[test]
+    fn measured_labels_compare_with_their_declarations() {
+        for (observed, declared) in [("MXFP4", "mxfp4"), ("None", "NONE")] {
+            let result = measured_first(Some(observed), Some(declared));
+            assert_eq!(result.value, observed.to_ascii_lowercase());
+            assert_eq!(result.declared, declared);
+            assert_eq!(result.mismatch, "no");
+        }
     }
 }
 
 /// `_measured_first(meas, decl)`: a measurement wins and the declaration is kept beside it; a mismatch is only judged
 /// when both are known.
 fn measured_first(measured: Option<&str>, declared: Option<&str>) -> Measured {
-    let measured = measured.map(normalise_measured);
+    let measured = measured.map(|value| {
+        lowercase_published_label(value.trim_matches(agent_runtime_support::text::is_space))
+    });
     let declared = declared
-        .map(|own| PyStr::new(own).strip().to_utf8().unwrap_or_default())
-        .filter(|own| !own.is_empty());
+        .map(|value| value.trim_matches(agent_runtime_support::text::is_space))
+        .filter(|value| !value.is_empty());
     let (value, source) = match (&measured, &declared) {
         (Some(own), _) => (own.clone(), "measured(engine log)"),
-        (None, Some(own)) => (own.clone(), "declared(config yaml)"),
+        (None, Some(own)) => ((*own).to_owned(), "declared(config yaml)"),
         (None, None) => ("NA".to_string(), "absent(both)"),
     };
     let mismatch = match (&measured, &declared) {
         (Some(m), Some(d)) => {
-            if *m == agent_runtime_support::text::lowercase(d) {
+            if *m == lowercase_published_label(d) {
                 "no".to_string()
             } else {
                 format!("YES(measured={m} declared={d})")
@@ -307,7 +349,7 @@ fn measured_first(measured: Option<&str>, declared: Option<&str>) -> Measured {
     Measured {
         value,
         source,
-        declared: declared.unwrap_or_else(|| "NA".to_string()),
+        declared: declared.unwrap_or("NA").to_owned(),
         mismatch,
     }
 }
@@ -1199,17 +1241,14 @@ fn assemble_inner(
 
     // The model axis is derived from the checkpoint directory name; the operating name is its own axis.
     let model_path = scan::grep_yaml(&cfg_text, "model").unwrap_or_default();
-    let model_base = crate::ospath::basename(&PyStr::new(model_path.trim_end_matches('/')))
-        .strip()
-        .to_utf8()
-        .unwrap_or_default();
+    let model_base = model_key(&model_path);
     let serving_name = scan::grep_env(&env_text, "SERVING_MODEL_NAME");
     let serving_config = serving_name
         .as_deref()
         .map_or_else(|| cfg.clone(), pystr_of);
     let (model_key, model_source) = if !model_base.is_empty() {
         (
-            pystr_of(&agent_runtime_support::text::lowercase(&model_base)),
+            pystr_of(&model_base),
             "derived(model_path basename · lowercased)",
         )
     } else if let Some(name) = &serving_name {

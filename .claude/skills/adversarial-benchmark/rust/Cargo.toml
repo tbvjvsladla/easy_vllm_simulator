@@ -567,10 +567,6 @@ name = "sweep_meta_cases"
 path = "checks/sweep_meta_cases.rs"
 
 [[test]]
-name = "pylower_cases"
-path = "checks/pylower_cases.rs"
-
-[[test]]
 name = "node_identity_native"
 path = "checks/node_identity_native.rs"
 
