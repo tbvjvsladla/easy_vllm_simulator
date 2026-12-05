@@ -22,7 +22,7 @@ use crate::guidellm_release_selftest::self_test;
 use crate::json_stream::render_indented;
 use crate::report_support::ReportValue;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 
@@ -35,7 +35,7 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&failure).to_string());
+            text.push_str(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(console.io, &text);
             1
@@ -45,7 +45,7 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-fn traceback_line(failure: &Failure) -> WireText {
+fn traceback_line(failure: &Failure) -> String {
     let class = match failure {
         Failure::Builtin(ErrorKind::JsonDecodeError, _) => "json.decoder.JSONDecodeError",
         Failure::Builtin(ErrorKind::InvalidUrl, _) => "http.client.InvalidURL",
@@ -54,10 +54,10 @@ fn traceback_line(failure: &Failure) -> WireText {
         Failure::Builtin(ErrorKind::HttpError, _) => "urllib.error.HTTPError",
         _ => failure.class(),
     };
-    let mut text = wire_text(class);
+    let mut text = class.to_owned();
     if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_text(&crate::wire_text::wire_text(&failure.message()));
+        text.push_str(&failure.message());
     }
     text
 }
@@ -76,7 +76,7 @@ pub fn main_with(
             return Err(Failure::Exit(0));
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(RESOLVE_GUIDELLM.usage(terminal::columns()));
+            let mut text = RESOLVE_GUIDELLM.usage(terminal::columns()).to_owned();
             text.push_str(RESOLVE_GUIDELLM.prog);
             text.push_str(": error: ");
             text.push_str(&message);
@@ -105,18 +105,18 @@ pub fn main_with(
         None => match latest_resolution(&repo, transport) {
             Ok(res) => res,
             Err(failure) if is_os_error(&failure) => {
-                let mut message = wire_text(&format!(
+                let mut message = format!(
                     "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ",
                     failure.class(),
-                ));
-                message.push_text(&crate::wire_text::wire_text(&failure.message()));
+                );
+                message.push_str(&failure.message());
                 message.push_str(").\n  → 조용히 옛 버전으로 떨어지지 않는다. 쓸 버전을 선언하라: --version <x.y.z>\n");
                 console.error(&message);
                 return Ok(RC_UNRESOLVED);
             }
             Err(failure) if is_value_error(&failure) => {
-                let mut message = wire_text("[resolve_guidellm] ERROR ");
-                message.push_text(&crate::wire_text::wire_text(&failure.message()));
+                let mut message = "[resolve_guidellm] ERROR ".to_owned();
+                message.push_str(&failure.message());
                 message.push_str("\n");
                 console.error(&message);
                 return Ok(RC_ARGS);
@@ -135,9 +135,9 @@ pub fn main_with(
     }
     if matches.flag(arg::JSON) {
         let document = render_indented(&res, 2)?;
-        console.print(&document)?;
+        console.print_wire(&document)?;
     } else {
-        let mut summary = WireText::default();
+        let mut summary = String::new();
         for (prefix, field) in [
             ("guidellm ", "version"),
             (" (", "version_source"),
@@ -145,9 +145,7 @@ pub fn main_with(
             ("\n  ", "pull_command"),
         ] {
             summary.push_str(prefix);
-            summary.push_text(&crate::wire_text::wire_text(
-                &res.get_or_null(field)?.display(),
-            ));
+            summary.push_str(&res.get_or_null(field)?.display());
         }
         console.print(&summary)?;
     }

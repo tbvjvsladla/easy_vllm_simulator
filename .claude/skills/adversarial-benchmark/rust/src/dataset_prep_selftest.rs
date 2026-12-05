@@ -60,10 +60,10 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     let mut failures: Vec<String> = Vec::new();
     let mut check =
         |label: &str, condition: bool, console: &mut dyn Console| -> Result<(), Failure> {
-            console.print(&wire_text(&format!(
+            console.print(&format!(
                 "  [{}] {label}",
                 if condition { "PASS" } else { "FAIL" }
-            )))?;
+            ))?;
             if !condition {
                 failures.push(label.to_string());
             }
@@ -196,12 +196,9 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     drop(scratch);
     if !failures.is_empty() {
         let list = Record::Array(failures.iter().map(|label| Record::string(label)).collect());
-        console.error(&wire_text(&format!(
-            "[dataset_prep] self-test FAIL {}\n",
-            list.repr()
-        )));
+        console.error(&format!("[dataset_prep] self-test FAIL {}\n", list.repr()));
         return Ok(1);
     }
-    console.print(&wire_text("[dataset_prep] self-test PASS — T1~T7"))?;
+    console.print("[dataset_prep] self-test PASS — T1~T7")?;
     Ok(0)
 }

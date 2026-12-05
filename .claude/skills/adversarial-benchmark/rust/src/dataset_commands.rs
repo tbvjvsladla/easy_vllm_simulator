@@ -287,7 +287,7 @@ fn finish_slice(
     let document = pretty_document(&side)?;
     pyfs::write_text(&sidecar, &document)?;
     let line = cat!(format!("[dataset_prep] 런 {run_index}: {count} 행 · "), how);
-    console.print(&line)?;
+    console.print(&line.to_string())?;
     Ok(0)
 }
 
@@ -549,7 +549,7 @@ fn prepare(
                     .same_decoded_json(key.value())
                 {
                     let line = cat!("[dataset_prep] 캐시 재사용 — ", out_path);
-                    console.print(&line)?;
+                    console.print(&line.to_string())?;
                     return Ok(0);
                 }
             }
@@ -637,7 +637,7 @@ fn prepare(
         "MiB) → ",
         out_path,
     );
-    console.print(&banner)?;
+    console.print(&banner.to_string())?;
     // try / except TimeoutExpired / finally, in the original's order: the container is removed after a timeout and
     // again in the `finally`, and a failure of the last removal replaces whatever was pending.
     let code = if let Some(runner) = runner {
@@ -737,8 +737,8 @@ fn prepare(
             .map_err(|error| spawn_failure(&error, &out))?;
     }
     pyfs::write_text(&meta_path, &document)?;
-    console.print(&wire_text(&format!(
+    console.print(&format!(
         "[dataset_prep] 전처리 완료 — 행 {rows} (input_len 정확 {exact})"
-    )))?;
+    ))?;
     Ok(0)
 }

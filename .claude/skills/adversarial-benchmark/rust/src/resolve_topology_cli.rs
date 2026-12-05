@@ -16,7 +16,6 @@ use crate::resolve_topology::{
 };
 use crate::resolve_topology_selftest::{self_test, SelfTestSources};
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText};
 use std::ffi::OsString;
 
 /// What the command line needs besides its arguments: the interpreter of the parity owner and the sources of the
@@ -50,23 +49,13 @@ pub fn run_with(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i
         Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&failure).to_string());
+            text.push_str(&failure.line());
             text.push_str("\n");
             write_stderr(console.io, &text);
             1
         }
     };
     io.finish(status)
-}
-
-/// `Class: message` as the interpreter prints the last traceback line.
-fn traceback_line(failure: &Failure) -> WireText {
-    let mut text = wire_text(failure.class());
-    if !failure.message().is_empty() {
-        text.push_str(": ");
-        text.push_text(&crate::wire_text::wire_text(&failure.message()));
-    }
-    text
 }
 
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
@@ -82,7 +71,7 @@ pub fn main_with(
             return Err(Failure::Exit(0));
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(RESOLVE_TOPOLOGY.usage(terminal::columns()));
+            let mut text = RESOLVE_TOPOLOGY.usage(terminal::columns()).to_owned();
             text.push_str(RESOLVE_TOPOLOGY.prog);
             text.push_str(": error: ");
             text.push_str(&message);
@@ -97,27 +86,27 @@ pub fn main_with(
     let repo = match matches.path(arg::REPO) {
         Some(repo) if !repo.as_os_str().is_empty() => repo.to_path_buf(),
         _ => {
-            console.error(&wire_text(&format!("{TAG} ERROR --repo 가 필요하다\n")));
+            console.error(&format!("{TAG} ERROR --repo 가 필요하다\n"));
             return Ok(EXIT_USAGE);
         }
     };
     let outcome = resolve_repository(&runtime.resolve, || Ok(repo))?;
     if outcome.code == EXIT_OK {
         let topology = outcome.topology.value().display_text();
-        let mut origin = wire_text(&format!("{TAG} topology="));
-        origin.push_text(&crate::wire_text::wire_text(&topology));
+        let mut origin = format!("{TAG} topology=");
+        origin.push_str(&topology);
         origin.push_str(" ← ");
         origin.push_str(&outcome.why);
         origin.push_str("\n");
         console.error(&origin);
-        console.print(&crate::wire_text::wire_text(&topology))?;
+        console.print(&topology)?;
     } else {
         let label = if outcome.code == EXIT_UNTERRAFORMED {
             "미테라포밍"
         } else {
             "해소 불가"
         };
-        let mut refusal = wire_text(&format!("{TAG} {label} — "));
+        let mut refusal = format!("{TAG} {label} — ");
         refusal.push_str(&outcome.why);
         refusal.push_str("\n");
         console.error(&refusal);

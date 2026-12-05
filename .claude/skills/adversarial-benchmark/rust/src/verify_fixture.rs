@@ -579,7 +579,7 @@ impl<'a> Checks<'a> {
     pub fn check(&mut self, label: &str, condition: bool, detail: &str) -> Result<(), Raised> {
         let verdict = if condition { "PASS" } else { "FAIL" };
         self.console
-            .print(&wire_text(&format!("  {verdict} {label}")))
+            .print(&format!("  {verdict} {label}"))
             .map_err(from_failure)?;
         if !condition {
             self.failures.push(if detail.is_empty() {
@@ -596,12 +596,12 @@ impl<'a> Checks<'a> {
     }
 
     pub fn print(&mut self, line: &str) -> Result<(), Raised> {
-        self.console.print(&wire_text(line)).map_err(from_failure)
+        self.console.print(line).map_err(from_failure)
     }
 
     /// `print(line, file=sys.stderr)`.
     pub fn print_error(&mut self, line: &str) {
-        self.console.error(&wire_text(&format!("{line}\n")));
+        self.console.error(&format!("{line}\n"));
     }
 }
 

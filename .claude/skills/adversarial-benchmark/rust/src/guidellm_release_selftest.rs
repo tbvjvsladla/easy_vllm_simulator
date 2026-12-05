@@ -12,7 +12,7 @@ use crate::guidellm_release::{
 use crate::pyfs;
 use crate::repeat_api_cli::ascii_record;
 use crate::report_support::ReportValue;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{os_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::io::{Cursor, Read};
 
@@ -38,11 +38,10 @@ impl Report<'_> {
     /// `check(name, condition, detail="")`.
     fn check(&mut self, name: &str, condition: bool, detail: &str) -> Result<(), Failure> {
         if condition {
-            self.console.print(&wire_text(&format!("  [PASS] {name}")))
+            self.console.print(&format!("  [PASS] {name}"))
         } else {
             self.failures.push(name.to_string());
-            self.console
-                .print(&wire_text(&format!("  [FAIL] {name} {detail}")))
+            self.console.print(&format!("  [FAIL] {name} {detail}"))
         }
     }
 }
@@ -269,9 +268,9 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     )?;
 
     if report.failures.is_empty() {
-        report.console.print(&wire_text(
-            "[resolve_guidellm --self-test] OK — T1~T9 전부 통과",
-        ))?;
+        report
+            .console
+            .print("[resolve_guidellm --self-test] OK — T1~T9 전부 통과")?;
         Ok(0)
     } else {
         let listed = Record::Array(
@@ -286,7 +285,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             report.failures.len(),
             listed.repr()
         );
-        report.console.error(&wire_text(&message));
+        report.console.error(&message);
         Ok(1)
     }
 }

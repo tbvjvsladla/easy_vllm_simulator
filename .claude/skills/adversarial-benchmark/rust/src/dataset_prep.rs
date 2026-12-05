@@ -17,7 +17,7 @@ use crate::pyfs;
 use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_text::cat;
 use crate::report_support::{json_text, JsonText, ReportValue};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::encoding::decode_utf8;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::Value;
@@ -35,25 +35,40 @@ pub const OUTPUT_COUNT_COL: &str = "output_tokens_count";
 /// A target length farther than this from the requested one means the preprocessing missed it.
 const TARGET_TOLERANCE: i64 = 8;
 
-/// Where the original program writes `sys.stdout` and `sys.stderr` while a command runs.
+/// Text streams available to a benchmark command or self-test.
 pub trait Console {
-    /// `print(line)`: the text is encoded for the stream first, so a lone surrogate is a `UnicodeEncodeError`.
-    fn print(&mut self, line: &WireText) -> Result<(), Failure>;
-    /// `sys.stdout.write(text)`: the text as it is, no newline added (a partial line stays partial).
-    fn write(&mut self, text: &WireText) -> Result<(), Failure>;
-    /// `sys.stdout.flush()`.
+    /// Print one line, including its trailing newline.
+    fn print(&mut self, line: &str) -> Result<(), Failure>;
+    /// Write text without adding a newline.
+    fn write(&mut self, text: &str) -> Result<(), Failure>;
+    /// Flush stdout.
     fn flush(&mut self) -> Result<(), Failure>;
-    /// `parser.print_help()`: one write of the whole text.
+    /// Print the complete help text in one write.
     fn help(&mut self, text: &str);
-    /// `sys.stderr.write(text)`.
-    fn error(&mut self, text: &WireText);
+    /// Write a diagnostic as UTF-8.
+    fn error(&mut self, text: &str);
+
+    /// Write a serialized open JSON value followed by a newline.
+    fn print_wire(&mut self, line: &wire::Text<'_>) -> Result<(), Failure> {
+        let line = line.as_str().ok_or_else(|| invalid_wire_output(line))?;
+        self.print(line)
+    }
 }
 
-/// A console that keeps what was written (the transport and the self-test use it).
+fn invalid_wire_output(text: &wire::Text<'_>) -> Failure {
+    Failure::Builtin(
+        ErrorKind::UnicodeEncodeError,
+        crate::pyfs::strict_utf8(text)
+            .expect_err("non-scalar wire text")
+            .to_string(),
+    )
+}
+
+/// A console that records its UTF-8 output for the JSON API and self-tests.
 #[derive(Default)]
 pub struct Recorder {
-    pub stdout: WireText,
-    pub stderr: WireText,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl Console for Recorder {
@@ -61,26 +76,14 @@ impl Console for Recorder {
         Ok(())
     }
 
-    fn write(&mut self, text: &WireText) -> Result<(), Failure> {
-        if let Err(failure) = text.os_bytes() {
-            return Err(Failure::builtin(
-                ErrorKind::UnicodeEncodeError,
-                &failure.to_string(),
-            ));
-        }
-        self.stdout.push_text(text);
+    fn write(&mut self, text: &str) -> Result<(), Failure> {
+        self.stdout.push_str(text);
         Ok(())
     }
 
-    fn print(&mut self, line: &WireText) -> Result<(), Failure> {
-        if let Err(failure) = line.os_bytes() {
-            return Err(Failure::builtin(
-                ErrorKind::UnicodeEncodeError,
-                &failure.to_string(),
-            ));
-        }
-        self.stdout.push_text(line);
-        self.stdout.push_str("\n");
+    fn print(&mut self, line: &str) -> Result<(), Failure> {
+        self.stdout.push_str(line);
+        self.stdout.push('\n');
         Ok(())
     }
 
@@ -88,8 +91,8 @@ impl Console for Recorder {
         self.stdout.push_str(text);
     }
 
-    fn error(&mut self, text: &WireText) {
-        self.stderr.push_text(text);
+    fn error(&mut self, text: &str) {
+        self.stderr.push_str(text);
     }
 }
 
@@ -97,10 +100,7 @@ impl Console for Recorder {
 
 /// `_die(rc, msg)`: the message on standard error, then `SystemExit(rc)`.
 pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &WireText) -> Failure {
-    let mut text = wire_text("[dataset_prep] ");
-    text.push_text(message);
-    text.push_str("\n");
-    console.error(&text);
+    console.error(&format!("[dataset_prep] {message}\n"));
     Failure::Exit(rc)
 }
 

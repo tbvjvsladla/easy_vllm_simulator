@@ -23,7 +23,6 @@ use crate::resolve_topology::{
     capture_text, resolve, Resolution, ResolveContext, RunLimit, EXIT_UNRESOLVED,
     EXIT_UNTERRAFORMED, TAG,
 };
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{self, Record};
 
 /// The Rust launcher of the parity predicate, relative to a checkout.
@@ -336,7 +335,7 @@ impl Report<'_> {
         detail: impl FnOnce() -> Record,
     ) -> Result<(), Failure> {
         if condition {
-            return self.console.print(&wire_text(&format!("  [PASS] {name}")));
+            return self.console.print(&format!("  [PASS] {name}"));
         }
         self.failures.push(name.to_string());
         let shown = CampaignField::Open(&detail()).display_text();
@@ -344,7 +343,7 @@ impl Report<'_> {
             .chars()
             .skip(shown.chars().count().saturating_sub(DETAIL_TAIL))
             .collect();
-        let mut line = wire_text(&format!("  [FAIL] {name}  → "));
+        let mut line = format!("  [FAIL] {name}  → ");
         line.push_str(&tail);
         self.console.print(&line)
     }
@@ -408,20 +407,15 @@ pub fn self_test(
                 .map(|name| record_text(name))
                 .collect(),
         );
-        let mut text = wire_text(&format!(
-            "{TAG} --self-test FAIL {} 건: ",
-            report.failures.len()
-        ));
-        text.push_text(&crate::wire_text::wire_text(
-            &CampaignField::Open(&names).display_text(),
-        ));
+        let mut text = format!("{TAG} --self-test FAIL {} 건: ", report.failures.len());
+        text.push_str(&CampaignField::Open(&names).display_text());
         text.push_str("\n");
         report.console.error(&text);
         return Ok(1);
     }
-    report.console.print(&wire_text(&format!(
+    report.console.print(&format!(
         "{TAG} --self-test OK — R1~R7 · P1~P5 · S0·S0b~S11 전부 통과"
-    )))?;
+    ))?;
     Ok(0)
 }
 

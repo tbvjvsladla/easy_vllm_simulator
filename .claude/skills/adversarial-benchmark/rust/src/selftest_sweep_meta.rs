@@ -281,9 +281,9 @@ cuda_version: 132\n",
 /// at once (the order between the two is not observable, they are separate streams).
 pub fn replay_streams(console: &mut dyn Console, run: &ProducerRun) -> Result<(), Raised> {
     console
-        .write(&ProducerRun::text(&run.stdout)?.into())
+        .write(&ProducerRun::text(&run.stdout)?)
         .map_err(Raised::from_failure)?;
-    console.error(&ProducerRun::text(&run.stderr)?.into());
+    console.error(&ProducerRun::text(&run.stderr)?);
     Ok(())
 }
 
@@ -864,15 +864,10 @@ pub fn main(
     console: &mut dyn Console,
 ) -> Result<i32, Raised> {
     let say = |console: &mut dyn Console, line: &str| -> Result<(), Raised> {
-        console
-            .print(&wire_text(line))
-            .map_err(Raised::from_failure)
+        console.print(line).map_err(Raised::from_failure)
     };
     let Some(repo_root) = repo_root else {
-        console.error(&wire_text(&format!(
-            "{}\n",
-            repo_root_unknown_message(PROGRAM)
-        )));
+        console.error(&format!("{}\n", repo_root_unknown_message(PROGRAM)));
         return Ok(2);
     };
     let canonical = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
@@ -1095,7 +1090,7 @@ pub fn main(
         for failure in &failures {
             report.push_str(&format!("  - {failure}\n"));
         }
-        console.error(&wire_text(&report));
+        console.error(&report);
         return Ok(1);
     }
     say(

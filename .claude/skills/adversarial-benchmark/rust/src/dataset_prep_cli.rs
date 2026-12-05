@@ -13,7 +13,7 @@ use crate::argv::{
     dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_PREPARE_NATIVE,
     DATASET_SLICE, DATASET_SYNTHETIC_SIDECAR, DATASET_TOP,
 };
-use crate::cli::{Streams, TRACEBACK_HEADER};
+use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_commands::{
     cmd_prepare, cmd_prepare_native, cmd_slice, cmd_synthetic_sidecar, Namespace,
 };
@@ -46,31 +46,41 @@ fn print_failure(failure: &crate::cli::PrintFailure) -> Failure {
 }
 
 impl Console for StreamsConsole<'_, '_> {
-    fn print(&mut self, line: &WireText) -> Result<(), Failure> {
+    fn print(&mut self, line: &str) -> Result<(), Failure> {
         self.io
-            .print_wire(line)
+            .print(line)
             .map_err(|failure| print_failure(&failure))?;
         self.io
             .flush_if_terminal()
             .map_err(|failure| print_failure(&failure))
     }
 
-    /// `sys.stdout.write(text)`: on a terminal the stream is line-buffered, so text with a line break goes out at once.
-    fn write(&mut self, text: &WireText) -> Result<(), Failure> {
+    fn write(&mut self, text: &str) -> Result<(), Failure> {
         self.io
-            .write_wire(text)
+            .write_plain(text)
             .map_err(|failure| print_failure(&failure))?;
-        let breaks_line = text
-            .code_points()
-            .collect::<Vec<_>>()
-            .iter()
-            .any(|&point| point == u32::from('\n') || point == u32::from('\r'));
-        if breaks_line {
+        if text.contains(['\r', '\n']) {
             self.io
                 .flush_if_terminal()
                 .map_err(|failure| print_failure(&failure))?;
         }
         Ok(())
+    }
+
+    fn error(&mut self, text: &str) {
+        write_stderr(self.io, text);
+    }
+
+    fn print_wire(
+        &mut self,
+        line: &agent_runtime_support::json::wire::Text<'_>,
+    ) -> Result<(), Failure> {
+        self.io
+            .print_wire(line)
+            .map_err(|failure| print_failure(&failure))?;
+        self.io
+            .flush_if_terminal()
+            .map_err(|failure| print_failure(&failure))
     }
 
     fn flush(&mut self) -> Result<(), Failure> {
@@ -81,10 +91,6 @@ impl Console for StreamsConsole<'_, '_> {
 
     fn help(&mut self, text: &str) {
         self.io.print_help(text);
-    }
-
-    fn error(&mut self, text: &WireText) {
-        crate::cli::write_stderr_wire(self.io, text);
     }
 }
 
@@ -97,8 +103,8 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(Failure::Exit(status)) => status & 0xff,
         Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
-            let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&traceback_line(&failure));
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&traceback_line(&failure));
             text.push_str("\n");
             console.error(&text);
             1
@@ -108,15 +114,15 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-fn traceback_line(failure: &Failure) -> WireText {
+fn traceback_line(failure: &Failure) -> String {
     let class = match failure {
         Failure::Builtin(ErrorKind::JsonDecodeError, _) => "json.decoder.JSONDecodeError",
         _ => failure.class(),
     };
-    let mut text = wire_text(class);
+    let mut text = class.to_owned();
     if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_text(&crate::wire_text::wire_text(&failure.message()));
+        text.push_str(&failure.message());
     }
     text
 }
@@ -266,7 +272,7 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
             Err(Failure::Exit(0))
         }
         Dispatch::Error(spec, message) => {
-            let mut text = wire_text(spec.usage(terminal::columns()));
+            let mut text = spec.usage(terminal::columns()).to_owned();
             text.push_str(spec.prog);
             text.push_str(": error: ");
             text.push_str(&message);

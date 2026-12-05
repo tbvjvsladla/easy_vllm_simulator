@@ -21,7 +21,7 @@ use crate::bench_tool_pin::{
     PIN_PATH_ENV, RC_ABSENT, RC_ARGS, RC_OK,
 };
 use crate::bench_tool_selftest::self_test;
-use crate::campaign_record::{record_int, record_path, record_points, record_text, CampaignField};
+use crate::campaign_record::{record_int, record_path, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
@@ -136,10 +136,10 @@ fn dispatch(
 /// The record with the streams the call wrote to attached when they are not empty.
 fn with_streams(mut map: Record, streams: &Recorder) -> Record {
     if !streams.stderr.is_empty() {
-        map.set("stderr", record_points(streams.stderr.clone()));
+        map.set("stderr", record_text(&streams.stderr));
     }
     if !streams.stdout.is_empty() {
-        map.set("stdout", record_points(streams.stdout.clone()));
+        map.set("stdout", record_text(&streams.stdout));
     }
     map
 }

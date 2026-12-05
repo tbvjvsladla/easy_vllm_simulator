@@ -39,7 +39,7 @@ fn readers_and_digests_match_the_original_with_whole_trees() {
             }
             _ => false,
         };
-        let stderr_ok = streams.stderr.into_utf8().unwrap_or_default() == want_stderr;
+        let stderr_ok = streams.stderr == want_stderr;
         if !(agrees && stderr_ok) || scratch.snapshot() != after_tree(case) {
             failures.push(id);
         }

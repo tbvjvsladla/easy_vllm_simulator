@@ -73,14 +73,12 @@ impl<'a> BracketChecks<'a> {
     }
 
     pub fn print(&mut self, line: &str) -> Result<(), Raised> {
-        self.console
-            .print(&wire_text(line))
-            .map_err(Raised::from_failure)
+        self.console.print(line).map_err(Raised::from_failure)
     }
 
     /// `sys.stderr.write(text)` / `print(text, file=sys.stderr)`: `text` carries its own newline.
     pub fn write_error(&mut self, text: &str) {
-        self.console.error(&wire_text(text));
+        self.console.error(text);
     }
 
     /// `"[...] FAIL %d 건: %s" % (len(failures), failures)`: the list as Python shows it.
@@ -282,7 +280,7 @@ mod tests {
             .expect_err("an exception of the detail is the program's exception");
         assert_eq!(raised.failure().class(), "KeyError");
         drop(checks);
-        assert_eq!(console.stdout.to_utf8().expect("text"), "  [PASS] passes\n");
+        assert_eq!(console.stdout, "  [PASS] passes\n");
     }
 
     #[test]
@@ -294,7 +292,7 @@ mod tests {
             .expect("printed");
         assert_eq!(checks.failures(), ["bad"]);
         drop(checks);
-        let line = console.stdout.to_utf8().expect("text");
+        let line = console.stdout;
         assert_eq!(line, format!("  [FAIL] bad — {}\n", "x".repeat(900)));
     }
 
@@ -308,15 +306,15 @@ mod tests {
             })
             .expect("printed");
         drop(checks);
-        let line = console.stdout.to_utf8().expect("text");
+        let line = console.stdout;
         assert_eq!(line, format!("  [FAIL] bad — {}\n", "b".repeat(700)));
     }
 
     #[test]
     fn a_console_write_adds_no_newline() {
         let mut console = Recorder::default();
-        console.write(&wire_text("partial")).expect("written");
-        console.write(&wire_text("-tail")).expect("written");
-        assert_eq!(console.stdout.to_utf8().expect("text"), "partial-tail");
+        console.write("partial").expect("written");
+        console.write("-tail").expect("written");
+        assert_eq!(console.stdout, "partial-tail");
     }
 }

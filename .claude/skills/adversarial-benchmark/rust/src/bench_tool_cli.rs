@@ -70,7 +70,7 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
             text.push_str(": error: ");
             text.push_str(&message);
             text.push_str("\n");
-            console.error(&text.into());
+            console.error(&text);
             return Err(Failure::Exit(2));
         }
     };
@@ -88,7 +88,7 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
             let mut text = "[resolve_bench_tool] ERROR ".to_owned();
             text.push_str(&failure.message());
             text.push_str("\n");
-            console.error(&text.into());
+            console.error(&text);
             return Ok(RC_ARGS);
         }
         Err(failure) => return Err(failure),
@@ -121,7 +121,7 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
         );
         result.set("status", classification.resolution.status().into());
         let document = crate::json_stream::render_indented(&result.into_open(), 2)?;
-        console.print(&document)?;
+        console.print_wire(&document)?;
     }
 
     let code = classification.resolution.code();
@@ -130,14 +130,14 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
         let message = format!(
             "[resolve_bench_tool] ABSENT {image} 가 이 노드에 없다. 자동 pull 하지 않는다(airgap-safe 불변식). 사전 스테이징:\n  docker pull {image}\n",
         );
-        console.error(&message.into());
+        console.error(&message);
     } else if classification.matches_record == Some(false) {
         let observed = observed.unwrap_or("None");
         let recorded = recorded.unwrap_or("None");
         let message = format!(
             "[resolve_bench_tool] NOTE {image} 의 로컬 digest({observed})가 기록({recorded})과 다르다. 막지 않는다 — 실제로 돈 digest 를 결과·리포트에 적는다(측정 provenance). 기록을 갱신하려면 resolve_guidellm.sh --record 를 쓴다.\n",
         );
-        console.error(&message.into());
+        console.error(&message);
     }
     Ok(code)
 }

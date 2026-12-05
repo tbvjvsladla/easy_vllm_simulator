@@ -29,7 +29,7 @@ use crate::conformance_native::{
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::owner_signature;
-use crate::wire_text::{wire_text, WireText};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{Record, Text};
 
 use crate::repeat_api_cli::{
@@ -82,7 +82,7 @@ const MAIN: Signature = owner_signature!("main"; [], []);
 /// text it wrote to standard output, whichever way it ended.
 pub struct Evaluation {
     pub result: Result<Record, Failure>,
-    pub stdout: Option<WireText>,
+    pub stdout: Option<String>,
 }
 
 fn needs(context: Option<&Context>) -> Result<&Context, Failure> {
@@ -186,9 +186,9 @@ fn is_printing(operation: &str) -> bool {
     matches!(operation, "_emit" | "main")
 }
 
-fn with_stdout(mut record: Record, stdout: Option<WireText>) -> Record {
+fn with_stdout(mut record: Record, stdout: Option<String>) -> Record {
     if let Some(text) = stdout {
-        record.set("stdout", record_points(text));
+        record.set("stdout", record_text(&text));
     }
     record
 }

@@ -2,7 +2,7 @@
 //! (`data/conformance/helper_cases.json`, `transport_cases.json`), the decoding and newline rules of the readers
 //! against the interpreter's behaviour, and the early exit of `main` when a source is missing.
 
-use sweep_stop::wire_text::{wire_text, WireTextExt as _};
+use sweep_stop::wire_text::wire_text;
 #[path = "conformance_common.rs"]
 mod common;
 
@@ -30,7 +30,7 @@ fn outcome_record(result: Result<Record, Raised>, stdout: Option<&Recorder>) -> 
         }
     }
     if let Some(recorder) = stdout {
-        record.set("stdout", record_points(recorder.stdout.clone()));
+        record.set("stdout", record_text(&recorder.stdout));
     }
     record
 }
@@ -192,7 +192,7 @@ fn main_stops_after_the_existence_checks_when_a_source_is_missing() {
     let status = main(&tree.context(), &mut console).expect("main");
     assert_eq!(status, 1);
     assert_eq!(
-        console.stdout.to_utf8().unwrap(),
+        console.stdout,
         "PASS 파일 존재: sweep_bench.sh\nFAIL 파일 존재: render_report.sh\nPASS 파일 존재: publish_benchmark_record.sh\nPASS 파일 존재: lite_metrics_api.sh\n\nfull ⊇ lite conformance: 3/4 FAIL\n"
     );
 }

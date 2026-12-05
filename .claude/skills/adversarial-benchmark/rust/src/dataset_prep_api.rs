@@ -186,16 +186,16 @@ fn evaluate_arguments(
                 Record::Integer(number) => match number.parse::<i32>() {
                     Ok(code) => die(streams, code, &crate::wire_text::wire_text(&message)),
                     Err(_) => {
-                        streams.error(&wire_text(&format!(
+                        streams.error(&format!(
                             "[dataset_prep] {}\n",
                             agent_runtime_support::repr_text::exact::repr_str(&message)
-                        )));
+                        ));
                         Failure::ExitReason(number.to_string())
                     }
                 },
                 other => {
-                    let mut text = wire_text("[dataset_prep] ");
-                    text.push_text(&crate::wire_text::wire_text(&message));
+                    let mut text = "[dataset_prep] ".to_owned();
+                    text.push_str(&message);
                     text.push_str("\n");
                     streams.error(&text);
                     Failure::ExitReason(other.display().to_string())
@@ -217,10 +217,10 @@ fn evaluate_arguments(
 /// The record with the streams the call wrote to attached when they are not empty.
 fn with_streams(mut record: Record, streams: &Recorder) -> Record {
     if !streams.stderr.is_empty() {
-        record.set("stderr", Record::from_text(streams.stderr.clone()));
+        record.set("stderr", Record::string(&streams.stderr));
     }
     if !streams.stdout.is_empty() {
-        record.set("stdout", Record::from_text(streams.stdout.clone()));
+        record.set("stdout", Record::string(&streams.stdout));
     }
     record
 }

@@ -43,11 +43,10 @@ impl Report<'_> {
     /// `check(name, condition, detail="")`.
     fn check(&mut self, name: &str, condition: bool, detail: &str) -> Result<(), Failure> {
         if condition {
-            self.console.print(&wire_text(&format!("  [PASS] {name}")))
+            self.console.print(&format!("  [PASS] {name}"))
         } else {
             self.failures.push(name.to_string());
-            self.console
-                .print(&wire_text(&format!("  [FAIL] {name} {detail}")))
+            self.console.print(&format!("  [FAIL] {name} {detail}"))
         }
     }
 }
@@ -224,17 +223,14 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
 
     if !report.failures.is_empty() {
         let names: Vec<Record> = report.failures.iter().map(|name| text(name)).collect();
-        let mut line = wire_text(&format!(
-            "[resolve_bench_tool --self-test] FAIL {} 건: ",
-            names.len()
-        ));
+        let mut line = format!("[resolve_bench_tool --self-test] FAIL {} 건: ", names.len());
         line.push_str(&Record::Array(names).repr());
         line.push_str("\n");
         report.console.error(&line);
         return Ok(1);
     }
-    report.console.print(&wire_text(
-        "[resolve_bench_tool --self-test] OK — P1~P9 전부 통과",
-    ))?;
+    report
+        .console
+        .print("[resolve_bench_tool --self-test] OK — P1~P9 전부 통과")?;
     Ok(0)
 }

@@ -487,12 +487,10 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
     for item in record_items(results)? {
         let [name, good, detail] = unpack_triple(&item)?;
         let good = good.is_truthy();
-        let mut line = wire_text(if good { "PASS " } else { "FAIL " });
-        line.push_text(&crate::wire_text::wire_text(
-            &CampaignField::Open(&name).display_text(),
-        ));
+        let mut line = if good { "PASS " } else { "FAIL " }.to_owned();
+        line.push_str(&CampaignField::Open(&name).display_text());
         if detail.is_truthy() && !good {
-            let Some(text) = CampaignField::Open(&detail).text_points() else {
+            let Some(text) = CampaignField::Open(&detail).text() else {
                 return Err(Raised::new(
                     ErrorKind::TypeError,
                     &format!(
@@ -502,7 +500,7 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
                 ));
             };
             line.push_str("  — ");
-            line.push_text(&text);
+            line.push_str(&text);
         }
         console.print(&line).map_err(Raised::from_failure)?;
         all_good = all_good && good;
@@ -517,9 +515,7 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
         rows.len(),
         if all_good { "PASS" } else { "FAIL" }
     );
-    console
-        .print(&wire_text(&summary))
-        .map_err(Raised::from_failure)?;
+    console.print(&summary).map_err(Raised::from_failure)?;
     Ok(all_good)
 }
 
@@ -719,7 +715,7 @@ mod tests {
             &mut console,
         )
         .unwrap_err();
-        assert_eq!(console.stdout.as_str().unwrap(), "PASS a\n");
+        assert_eq!(console.stdout, "PASS a\n");
         assert_eq!(
             error.failure().message().as_str(),
             "not enough values to unpack (expected 3, got 2)"
@@ -734,7 +730,7 @@ mod tests {
             &mut console,
         )
         .unwrap_err();
-        assert_eq!(console.stdout.as_str().unwrap(), "PASS a\n");
+        assert_eq!(console.stdout, "PASS a\n");
         assert_eq!(error.failure().class(), "TypeError");
         assert_eq!(
             error.failure().message().as_str(),
@@ -753,7 +749,7 @@ mod tests {
         .unwrap();
         assert!(!verdict);
         assert_eq!(
-            console.stdout.as_str().unwrap(),
+            console.stdout,
             "PASS a\nFAIL n  — why\nPASS m\n\nfull ⊇ lite conformance: 2/3 FAIL\n"
         );
     }

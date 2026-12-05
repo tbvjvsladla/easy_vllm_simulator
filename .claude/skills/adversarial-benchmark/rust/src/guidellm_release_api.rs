@@ -273,10 +273,10 @@ fn with_extras(mut record: Record, streams: &Recorder, requests: &[ReleaseReques
         record.set("request", first.to_value());
     }
     if !streams.stderr.is_empty() {
-        record.set("stderr", Record::from_text(streams.stderr.clone()));
+        record.set("stderr", Record::string(&streams.stderr));
     }
     if !streams.stdout.is_empty() {
-        record.set("stdout", Record::from_text(streams.stdout.clone()));
+        record.set("stdout", Record::string(&streams.stdout));
     }
     record
 }
