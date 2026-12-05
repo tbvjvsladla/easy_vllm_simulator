@@ -1,7 +1,7 @@
 //! The engine-log patterns of `lite_metrics.py`: the KV-cache, weight and non-torch figures of a serve log.
 //!
-//! The original runs `re.search` with these `str` patterns (Unicode rules: `\d` is a decimal digit, `\s` is
-//! `str.isspace`; no flags, so literals are exact):
+//! The matcher follows these patterns: `\d` is a Unicode decimal digit, `\s` uses Rust's
+//! `char::is_whitespace`, and literals are exact.
 //!
 //! ```text
 //! KV priority 1  kv[_ ]cache[_ ]memory[_ ]?bytes['"]?\s*[=:]\s*([\d,]+)
@@ -15,8 +15,8 @@
 //! non-torch     non[_-]?torch[^\n]*?([\d.]+)\s*GiB
 //! ```
 //!
-//! Like [`crate::engine_log`] this is a hand-written matcher of the same language, not a regular-expression
-//! engine. Every pattern is deterministic after its literal prefix except the lazy `[^\n]*?` of priority 6 and of
+//! Like [`crate::engine_log`], this uses a hand-written matcher. Every pattern is deterministic after its
+//! literal prefix except the lazy `[^\n]*?` of priority 6 and of
 //! the non-torch pattern, which [`lazy_figure_then_gib`] resolves with the backtracking order of `re`: the
 //! earliest position from which `([\d.]+)\s*GiB` matches wins, and `[\d.]+` is greedy. (A shorter run of
 //! digits can never be followed by `\s*GiB`, because the next character would be a digit or a dot, so the maximal

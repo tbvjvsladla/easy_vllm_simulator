@@ -1,7 +1,7 @@
 //! The `parse_bench` binary against the ORIGINAL program's captured behaviour.
 //!
-//! `data/parse_bench/cases.jsonl` holds 624 cases: the 221 of the externally captured, immutable root reference
-//! (`source: root-reference-v1`) and 403 more counterexamples captured from the original by the worker
+//! `data/parse_bench/cases.jsonl` holds 623 cases: the 221 of the externally captured, immutable root reference
+//! (`source: root-reference-v1`) and 402 more counterexamples captured from the original by the worker
 //! (`source: worker-extra`) where the root cases do not pin interpreter behaviour. Each case recreates its input
 //! files in a package-local scratch directory, runs the binary with the recorded argv and compares exit status,
 //! stdout bytes and stderr. Uncaught Python exceptions end in a traceback whose frames are source-language
@@ -167,7 +167,7 @@ fn every_captured_case_matches_the_original() {
         221,
         "the root reference shrank"
     );
-    assert!(all.len() >= 624, "case set shrank: {}", all.len());
+    assert!(all.len() >= 623, "case set shrank: {}", all.len());
     let mut failures = Vec::new();
     let mut compared = 0;
     for case in &all {

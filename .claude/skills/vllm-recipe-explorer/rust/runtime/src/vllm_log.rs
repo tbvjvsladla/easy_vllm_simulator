@@ -184,10 +184,7 @@ impl Matcher<'_> {
         };
         match atom {
             Atom::Literal(c) => literal_matches(*c, found),
-            // Control separators can delimit measurement fields in the captured log.
-            Atom::Space => {
-                matches!(found, 0x1c..=0x1f) || char::from_u32(found).is_some_and(char::is_whitespace)
-            }
+            Atom::Space => char::from_u32(found).is_some_and(char::is_whitespace),
             Atom::Digit => char::from_u32(found).is_some_and(decimal::is_decimal),
             Atom::Any => found != u32::from('\n'),
             Atom::Class(items) => class_matches(items, found),

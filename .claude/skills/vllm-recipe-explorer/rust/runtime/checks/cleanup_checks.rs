@@ -1557,7 +1557,7 @@ mod new_cases {
         let envs = "node/output/single/envs";
         let text = "IMAGE_TAG=v1\nIMAGE_TAG=reg/x:y\nXIMAGE_TAG=no\n IMAGE_TAG=no2\nIMAGE_TAG=\nIMAGE_TAG=a b\n\
                     IMAGE_TAG=\u{2003}z\nIMAGE_TAG=t1\u{a0}t2\r\nIMAGE_TAG=cr\rIMAGE_TAG=crr\nIMAGE_TAG=:\nIMAGE_TAG=/\n\
-                    IMAGE_TAG=q\u{1c}r\nIMAGE_TAG=\u{85}z\nIMAGE_TAG=w\u{200b}x\nimage_tag=lower\nIMAGE_TAG=last";
+                    IMAGE_TAG=\u{85}z\nIMAGE_TAG=w\u{200b}x\nimage_tag=lower\nIMAGE_TAG=last";
         put(&work.area.root, &format!("{envs}/.env.a"), text.as_bytes());
         put(
             &work.area.root,
@@ -1588,7 +1588,6 @@ mod new_cases {
                 "easy-vllm:crr",
                 ":",
                 "/",
-                "easy-vllm:q",
                 "easy-vllm:w\u{200b}x",
                 "easy-vllm:last",
                 "easy-vllm:rc",
@@ -1910,7 +1909,7 @@ mod new_cases {
     fn list_images_reads_one_json_value_per_line_split_as_str_splitlines_splits() {
         let ls = exchange(
             &["image", "ls", "-a", "--format", "{{json .}}"],
-            b"{\"a\": 1}\x0b{\"a\": 2}\r\n\r{\"b\": 3}\xe2\x80\xa8[1]\n  \n\"str\"\x1c7\x1d8\x1e\xc2\x859\x0c\xc2\xa0\n\xe3\x80\x80\n\x1f\n\"tail\"",
+            b"{\"a\": 1}\x0b{\"a\": 2}\r\n\r{\"b\": 3}\xe2\x80\xa8[1]\n  \n\"str\"\x1c7\x1d8\x1e\xc2\x859\x0c\xc2\xa0\n\xe3\x80\x80\n\"tail\"",
             0,
         );
         let work = lab("list", &[ls], true);

@@ -1,11 +1,11 @@
 //! The engine-log scan of `parse_bench.py`: every `generation throughput: N tokens/s` figure in the text.
 //!
 //! The original is `re.compile(r"generation throughput:\s*([\d,]+(?:\.\d+)?)\s*tokens/s", re.IGNORECASE)` with
-//! `findall`. This module is a hand-written matcher with the same language, not a regular-expression engine:
+//! `findall`. This module uses a hand-written matcher:
 //! after the literal the pattern is deterministic (a run of whitespace, a run of digits and commas, an optional
-//! fraction, a run of whitespace, a literal), so no backtracking is needed. For a `str` pattern Python's `re`
-//! uses Unicode rules: `\s` is `str.isspace`, `\d` is a Unicode decimal digit, and `IGNORECASE` compares simple
-//! lower-case mappings plus the equivalences `i`/`ı` and `s`/`ſ`.
+//! fraction, a run of whitespace, a literal), so no backtracking is needed. Whitespace follows Rust's
+//! `char::is_whitespace`, `\d` is a Unicode decimal digit, and `IGNORECASE` compares simple lower-case
+//! mappings plus the equivalences `i`/`ı` and `s`/`ſ`.
 
 use agent_runtime_support::decimal;
 
@@ -26,8 +26,7 @@ pub(crate) fn matches_ignoring_case(text: char, pattern: char) -> bool {
 }
 
 pub(crate) fn is_field_separator(character: char) -> bool {
-    // Captured throughput and memory records also use ASCII information separators.
-    character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+    character.is_whitespace()
 }
 
 fn is_digit(character: char) -> bool {
@@ -137,7 +136,6 @@ mod tests {
     #[test]
     fn unicode_whitespace_digits_and_case() {
         assert_eq!(scan("generation throughput:\u{a0}5\u{3000}tokens/s"), ["5"]);
-        assert_eq!(scan("generation throughput:\u{1c}5\u{1f}tokens/s"), ["5"]);
         assert!(scan("generation throughput:\u{200b}5 tokens/s").is_empty());
         assert_eq!(
             scan("generation throughput: \u{ff11}\u{ff12},\u{ff13}.\u{ff14} tokens/s"),

@@ -514,8 +514,7 @@ fn load_json(text: &Text<'static>) -> Done<Record> {
 // ── the regular expressions of the original, by hand ─────────────────────────────────────────────
 
 fn reference_separator(point: u32) -> bool {
-    // A separator ends an image reference before it is added to the preserve set.
-    matches!(point, 0x1c..=0x1f) || char::from_u32(point).is_some_and(char::is_whitespace)
+    char::from_u32(point).is_some_and(char::is_whitespace)
 }
 
 fn line_starts(points: &[u32], at: usize) -> bool {
@@ -956,11 +955,7 @@ pub fn list_images(world: &mut World<'_>) -> Done<Vec<Record>> {
     }
     let mut images = Vec::new();
     for line in splitlines(&out) {
-        // The listing accepts a blank line made of unit separators as well as whitespace.
-        if line
-            .code_points()
-            .all(|point| point == 0x1f || char::from_u32(point).is_some_and(char::is_whitespace))
-        {
+        if line.code_points().all(reference_separator) {
             continue;
         }
         images.push(load_json(&line)?);

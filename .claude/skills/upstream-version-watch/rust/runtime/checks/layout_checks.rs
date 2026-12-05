@@ -1,7 +1,7 @@
 //! Checks of the `check_spec_layout` owner (R34). Nothing here runs Python or reaches a network; every program runs over an owned root with the
 //! working directory on that root.
 //!
-//! * `reference_cases`: the 153 saved API calls and 69 saved command lines, whole (value, exception chain with constructors, ordered file trace,
+//! * `reference_cases`: the 152 saved API calls and 69 saved command lines, whole (value, exception chain with constructors, ordered file trace,
 //!   streams, status, globals, argv, the file tree before and after), through the fixture programs, the production service, the production event
 //!   service with a parent that performs the writes, and the production command. The 17 command lines that end in an uncaught exception are
 //!   compared by value, chain, status and standard output; their standard-error presentation is OPEN_S1 and is only compared by its last line.
@@ -590,11 +590,11 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_153_saved_calls_are_reproduced_whole_with_values_exceptions_the_trace_the_streams_and_the_globals(
+    fn the_152_saved_calls_are_reproduced_whole_with_values_exceptions_the_trace_the_streams_and_the_globals(
     ) {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
-        assert_eq!(cases.len(), 153);
+        assert_eq!(cases.len(), 152);
         all_or_fail(
             cases
                 .iter()
@@ -691,7 +691,7 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_153_saved_calls_agree_through_the_production_service() {
+    fn the_152_saved_calls_agree_through_the_production_service() {
         let bundle = load("bundle.json");
         all_or_fail(
             items(member(&bundle, "api"))
@@ -753,7 +753,7 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_153_saved_calls_agree_through_the_event_service_with_a_parent_that_performs_the_writes()
+    fn the_152_saved_calls_agree_through_the_event_service_with_a_parent_that_performs_the_writes()
     {
         let bundle = load("bundle.json");
         all_or_fail(

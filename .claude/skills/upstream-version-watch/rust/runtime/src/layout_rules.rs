@@ -71,8 +71,7 @@ fn literal_at(points: &[u32], at: usize, literal: &str) -> Option<usize> {
 }
 
 fn config_separator(point: u32) -> bool {
-    // The flat config reader recognizes record delimiters around the speculative method.
-    matches!(point, 0x1c..=0x1f) || char::from_u32(point).is_some_and(char::is_whitespace)
+    char::from_u32(point).is_some_and(char::is_whitespace)
 }
 
 fn skip_space(points: &[u32], mut at: usize) -> usize {

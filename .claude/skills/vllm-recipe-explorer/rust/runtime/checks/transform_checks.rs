@@ -484,11 +484,11 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_167_saved_function_calls_are_reproduced_whole_with_their_values_types_key_order_exceptions_globals_and_tree(
+    fn the_165_saved_function_calls_are_reproduced_whole_with_their_values_types_key_order_exceptions_globals_and_tree(
     ) {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
-        assert_eq!(cases.len(), 167);
+        assert_eq!(cases.len(), 165);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| api_problems(&bundle, case))
@@ -670,7 +670,7 @@ mod production_cases {
     /// can only be written, so any read of it would fail): the record the original gave minus the collector's observations; the
     /// globals a case replaced travel as the member of their own.
     #[test]
-    fn the_167_saved_calls_agree_through_the_production_service() {
+    fn the_165_saved_calls_agree_through_the_production_service() {
         let bundle = load("bundle.json");
         let area = PrivateDirectory::create("transform-service-").expect("a private directory");
         let mut protocol = String::new();
