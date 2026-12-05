@@ -4,13 +4,23 @@
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{self, Value};
 use recipe_runtime::recipe_cmd::recipe_main;
+use std::path::Path;
+use std::process::Command;
 
 fn args(items: &[&str]) -> Vec<PyStr> {
     items.iter().map(|a| PyStr::new(a)).collect()
 }
 
-/// A skill root three directories below a directory that is not a git tree, so the repo root falls back to that directory
-/// (the original's abspath 3-up) and holds no `output/<topology>/manifest.yaml`.
+fn isolate_fixture_repo(root: &Path) {
+    let output = Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=single-node"])
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+}
+
+/// A checkout without `output/<topology>/manifest.yaml`.
 fn bare_skill_root() -> (std::path::PathBuf, PyStr) {
     // One directory per call: the tests run in parallel in one process and each removes its own base (a shared base raced).
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -18,6 +28,7 @@ fn bare_skill_root() -> (std::path::PathBuf, PyStr) {
     let base = std::env::temp_dir().join(format!("recipe_cmd_cases_{}_{n}", std::process::id()));
     let skill = base.join("x").join("y").join("z");
     std::fs::create_dir_all(&skill).unwrap();
+    isolate_fixture_repo(&base);
     let text = skill.to_str().unwrap().to_string();
     (base, PyStr::new(&text))
 }
@@ -297,8 +308,7 @@ fn candidate_tree(label: &str) -> GenerateTree {
     tree
 }
 
-/// A terraformed tree for `recipe generate`: the manifest (in the channel `topology_of` picks off-git: `output/single`), a model
-/// directory, a config and the estimate snapshot with one ranked candidate.
+/// A terraformed checkout with a manifest in `output/single`, a model, a config and an estimate snapshot.
 struct GenerateTree {
     base: std::path::PathBuf,
     skill: PyStr,
@@ -311,6 +321,7 @@ impl GenerateTree {
         let _ = std::fs::remove_dir_all(&base);
         let skill = base.join("x").join("y").join("z");
         std::fs::create_dir_all(skill.join("feedback")).unwrap();
+        isolate_fixture_repo(&base);
         std::fs::create_dir_all(base.join("output/single")).unwrap();
         let mut manifest = format!(
             "topology: {manifest_topology}\ngpus_per_node: 1\ngpu_model: \"NVIDIA GB10\"\nmodel_source: managed\nterraforming:\n  complete: true\n  branch_verified: true\n"
