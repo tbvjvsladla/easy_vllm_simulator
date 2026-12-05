@@ -285,12 +285,9 @@ fn a_malformed_manifest_ends_with_a_parser_error_and_never_hangs() {
     assert_eq!(status.code(), Some(2));
     let mut stderr = String::new();
     std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
-    assert!(
-        stderr.contains(
-            "ParserError: while parsing a flow node\nexpected the node content, but found '}'"
-        ),
-        "{stderr}"
-    );
+    assert!(stderr.contains("manifest 파싱 실패("), "{stderr}");
+    assert!(stderr.contains("YAMLError:"), "{stderr}");
+    assert!(stderr.contains("at line 1 column 13"), "{stderr}");
 }
 
 #[test]

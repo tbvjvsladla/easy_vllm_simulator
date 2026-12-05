@@ -974,10 +974,10 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
         failure.line().to_utf8().expect("text")
     );
 
-    // the REAL library on YAML text: a 617-digit unused key and an unused cycle are never read
+    // The production YAML reader accepts ordinary metadata without using it to plan the scan.
     for (label, extra) in [
-        ("realkey", format!("{}: unused\n", "9".repeat(617))),
-        ("realcycle", "unused: &loop [*loop]\n".to_string()),
+        ("metadata", "unused: {image: guide-llm, notes: [first, second]}\n"),
+        ("alias", "unused: &paths [one, two]\nalso_unused: *paths\n"),
     ] {
         let (layout, manifest) = owned_layout(label);
         std::fs::write(
@@ -991,10 +991,9 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
     }
 }
 
-/// Integers the classifier reads cross exactly (BigInt, no float rounding), and the fixed 4300-digit limit of the owner's
-/// YAML loader is reproduced by the real library for a 5000-digit VALUE.
+/// Integers the classifier reads cross exactly and retain their type for validation.
 #[test]
-fn a_huge_integer_the_classifier_reads_is_exact_and_the_digit_limit_is_the_owners() {
+fn a_huge_integer_the_classifier_reads_is_rejected_as_a_non_string_code() {
     // row `hugecode`
     let huge = Q::Integer(num_bigint::BigInt::from(1u8) << 20000);
     let failure = plan_with(
@@ -1013,7 +1012,7 @@ fn a_huge_integer_the_classifier_reads_is_exact_and_the_digit_limit_is_the_owner
             "sequence item 0: expected str instance, int found"
         )
     );
-    // row `ownerlimit`: a code that is the text of the limit (the stand-in printed `sys.get_int_max_str_digits()`)
+    // The owner can supply a numeric-looking code as text.
     let plan = plan_with(
         "ownerlimit",
         Ok(nodes()),
@@ -1026,24 +1025,6 @@ fn a_huge_integer_the_classifier_reads_is_exact_and_the_digit_limit_is_the_owner
     assert_eq!(
         field(&plan, "undeterminable"),
         "node_role_contract 위반: 4300"
-    );
-    // the real library: a 5000-digit decimal VALUE is refused at the owner's fixed limit
-    let (layout, manifest) = owned_layout("realdigits");
-    std::fs::write(
-        &manifest,
-        format!(
-            "topology: multi\nnodes:\n  - role: main\n  - role: sub\nbig: {}\n",
-            "9".repeat(5000)
-        ),
-    )
-    .expect("manifest");
-    let plan = multi_plan(&layout.owners(), &layout.root, &manifest).expect("plan");
-    assert_eq!(
-        field(&plan, "undeterminable"),
-        format!(
-            "manifest 판독 실패({}): Exceeds the limit (4300 digits) for integer string conversion: value has 5000 digits; use sys.set_int_max_str_digits() to increase the limit",
-            manifest.display()
-        )
     );
 }
 

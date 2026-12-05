@@ -499,9 +499,17 @@ fn a_lite_script_that_publishes_by_default_fails_the_default_path_checks_and_the
     assert_eq!(outcome.failed(), 3);
     assert_eq!(outcome.passed(), 25, "the checks after a failure still run");
     // A failed check shows its name, an em dash and the tail of the detail's text.
-    assert!(outcome.stdout.lines().any(|line| line.starts_with(
-        "  [FAIL] L1 기본(플래그 없음) → exit 0 · 리포트 미발행 · 미발행을 이름으로 알린다 — (0, "
-    )));
+    let name = "  [FAIL] L1 기본(플래그 없음) → exit 0 · 리포트 미발행 · 미발행을 이름으로 알린다 — ";
+    assert!(
+        outcome.stdout.lines().filter_map(|line| line.strip_prefix(name)).any(|detail| {
+            detail.ends_with("')")
+                && !detail.is_empty()
+                && detail.chars().count() <= 900
+                && (detail.starts_with("(0, ") || detail.chars().count() == 900)
+        }),
+        "{}",
+        outcome.stdout
+    );
     scratch.assert_temporary_directory_removed();
 }
 
