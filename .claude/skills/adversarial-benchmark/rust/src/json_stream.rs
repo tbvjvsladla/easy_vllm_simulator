@@ -17,13 +17,14 @@
 //!
 //! [`dump_indented`] knows nothing of files: chunks go to a [`ChunkSink`]. [`FileSink`] is the sink of a file
 //! opened the way `open(path, "w", encoding="utf-8")` does.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
+use crate::campaign_record::{dump_open, record_encode_failure};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
-use crate::pyfs::{os_error_class, os_string};
+use crate::pyfs::{os_error_kind, os_string};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
-use crate::campaign_record::{dump_open, record_encode_failure};
 use agent_runtime_support::json::wire::{Format, Record};
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -47,7 +48,10 @@ pub trait ChunkSink {
 
 /// `RecursionError("maximum recursion depth exceeded")`.
 pub fn recursion_error() -> Failure {
-    Failure::new("RecursionError", "maximum recursion depth exceeded")
+    Failure::builtin(
+        ErrorKind::RecursionError,
+        "maximum recursion depth exceeded",
+    )
 }
 
 /// Writes `value` as `json.dump(value, fp, ensure_ascii=False, indent=indent)` does. `top_frame` is the interpreter
@@ -267,11 +271,11 @@ pub fn open_for_writing(path: &WireText) -> Res<File> {
         .create(true)
         .truncate(true)
         .open(Path::new(&os))
-        .map_err(|error| Failure::new(os_error_class(&error), &os_error_text(&error, path)))
+        .map_err(|error| Failure::builtin(os_error_kind(&error), &os_error_text(&error, path)))
 }
 
 fn encode_failure(failure: &EncodeFailure) -> Failure {
-    Failure::new("UnicodeEncodeError", &failure.to_string())
+    Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
 }
 
 /// The exception of an operating-system error on an already open stream (no path in the message):
@@ -291,7 +295,7 @@ fn write_failure(error: &std::io::Error) -> Failure {
         Some(errno) => format!("[Errno {errno}] {message}"),
         None => message,
     };
-    Failure::new(os_error_class(error), &message)
+    Failure::builtin(os_error_kind(error), &message)
 }
 
 /// Writes one text in one `handle.write(text)`: encoded whole first (a lone surrogate fails with nothing written),
@@ -345,7 +349,8 @@ impl ChunkSink for FileSink {
 mod tests {
     use super::*;
     fn loads(text: &str) -> Result<Record, agent_runtime_support::json::wire::Error> {
-        agent_runtime_support::json::wire::from_str(text).map(|document| Record::decode(document.root()))
+        agent_runtime_support::json::wire::from_str(text)
+            .map(|document| Record::decode(document.root()))
     }
 
     struct Collect(Vec<String>);

@@ -11,9 +11,10 @@
 //! values are JSON types; a value of the wrong type fails the way the Python operation on it fails
 //! (`AttributeError` for `.get` on a non-mapping, `TypeError` for `len` of a number, and so on), and the command
 //! line decides which of those are `ValueError`s (exit 2) and which end the program (exit 1).
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::{float_from_int, round_to_two_places};
 
 use crate::report_support::ReportValue;
@@ -103,8 +104,8 @@ fn dict_get<'a>(parent: Option<JsonField<'a>>, key: &str) -> Outcome<Option<Json
     match parent {
         None => Ok(None),
         Some(object) if report_object(object) => Ok(object.get(key)),
-        Some(other) => Err(Failure::new(
-            "AttributeError",
+        Some(other) => Err(Failure::builtin(
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'get'", other.type_name()),
         )),
     }
@@ -134,9 +135,7 @@ fn optional_float(number: Option<f64>) -> JsonRecord {
 fn real_number(value: Option<JsonField<'_>>) -> Outcome<Option<f64>> {
     match value {
         Some(JsonField::Native(Value::Number(number))) if number.is_f64() => Ok(number.as_f64()),
-        Some(JsonField::Open(Record::Float(number))) => {
-            Ok(Some(*number))
-        }
+        Some(JsonField::Open(Record::Float(number))) => Ok(Some(*number)),
         other => other
             .and_then(report_integer)
             .as_ref()
@@ -236,7 +235,10 @@ impl ErrorSplit {
 
     pub fn to_value(&self) -> Record {
         Record::object([
-            ("tool_boundary", Record::Integer(self.tool_boundary.to_string())),
+            (
+                "tool_boundary",
+                Record::Integer(self.tool_boundary.to_string()),
+            ),
             ("server", Record::Integer(self.server.to_string())),
             (
                 "unclassified_samples",
@@ -467,8 +469,8 @@ fn rate_within(rate: f64, limit: JsonField<'_>) -> Outcome<bool> {
             num_traits::FromPrimitive::from_f64(rate.ceil())
                 .is_some_and(|ceiling: BigInt| ceiling <= limit)
         }),
-        None => Err(Failure::new(
-            "TypeError",
+        None => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "'<=' not supported between instances of 'float' and '{}'",
                 limit.type_name()
@@ -485,8 +487,8 @@ fn spec_enabled(accept_len: JsonField<'_>) -> Outcome<bool> {
     match Real::of(accept_len) {
         Some(Real::Float(number)) => Ok(number > 1.05),
         Some(Real::Int(number)) => Ok(number > BigInt::from(1)),
-        None => Err(Failure::new(
-            "TypeError",
+        None => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "'>' not supported between instances of '{}' and 'float'",
                 accept_len.type_name()
@@ -513,8 +515,8 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<Spe
         text
     };
     if !report_object(src) {
-        return Err(Failure::with_message(
-            "ValueError",
+        return Err(Failure::Builtin(
+            ErrorKind::ValueError,
             with_path("--accept-len-src 는 JSON 객체여야 한다: ", ""),
         ));
     }
@@ -530,8 +532,7 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<Spe
             ),
             None => String::new(),
         };
-        return Err(Failure::with_message(
-            "ValueError",
+        return Err(Failure::Builtin(ErrorKind::ValueError,
             with_path(
                 "--accept-len-src 가 `vllm bench serve` 결과가 아니다(수용길이 키도 completed 도 없다): ",
                 &hint,
@@ -542,8 +543,8 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<Spe
         (None, _) => Record::Null,
         (_, Some(number)) => Record::Float(number),
         (Some(other), None) => {
-            return Err(Failure::new(
-                "ValueError",
+            return Err(Failure::builtin(
+                ErrorKind::ValueError,
                 &format!(
                     "--accept-len-src 의 수용길이가 수가 아니다: {}",
                     other.repr()
@@ -595,8 +596,8 @@ impl Default for BuildRequest {
 /// in range.
 fn select_run(index: JsonField<'_>, length: usize) -> Outcome<BigInt> {
     let Some(number) = Real::of(index) else {
-        return Err(Failure::new(
-            "TypeError",
+        return Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "'<=' not supported between instances of 'int' and '{}'",
                 index.type_name()
@@ -612,28 +613,30 @@ fn select_run(index: JsonField<'_>, length: usize) -> Outcome<BigInt> {
         let shown = match &number {
             Real::Int(value) => value.to_string(),
             Real::Float(value) if value.is_nan() => {
-                return Err(Failure::new(
-                    "ValueError",
+                return Err(Failure::builtin(
+                    ErrorKind::ValueError,
                     "cannot convert float NaN to integer",
                 ))
             }
             Real::Float(value) if value.is_infinite() => {
-                return Err(Failure::new(
-                    "OverflowError",
+                return Err(Failure::builtin(
+                    ErrorKind::OverflowError,
                     "cannot convert float infinity to integer",
                 ))
             }
-            Real::Float(value) => agent_runtime_support::decimal::int_from_float(*value)?.to_string(),
+            Real::Float(value) => {
+                agent_runtime_support::decimal::int_from_float(*value)?.to_string()
+            }
         };
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("--benchmark-index {shown} 가 범위 밖이다(benchmarks {length}건)"),
         ));
     }
     match number {
         Real::Int(value) => Ok(value),
-        Real::Float(_) => Err(Failure::new(
-            "TypeError",
+        Real::Float(_) => Err(Failure::builtin(
+            ErrorKind::TypeError,
             "list indices must be integers or slices, not float",
         )),
     }
@@ -650,8 +653,8 @@ fn declared_concurrency(
         return Ok(None);
     };
     let length = streams.length().ok_or_else(|| {
-        Failure::new(
-            "TypeError",
+        Failure::builtin(
+            ErrorKind::TypeError,
             &format!("object of type '{}' has no len()", streams.type_name()),
         )
     })?;
@@ -676,7 +679,7 @@ fn declared_concurrency(
             .get(position)
             .map(|&point| JsonRecord::from_text(WireText::from_code_points(vec![point]))))
     } else {
-        Err(Failure::new("KeyError", position_repr))
+        Err(Failure::builtin(ErrorKind::KeyError, position_repr))
     }
 }
 
@@ -705,16 +708,16 @@ pub(crate) fn build_record(
     request: &BuildRequest<JsonField<'_>>,
 ) -> Outcome<JsonRecord> {
     if !report_object(doc) {
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             "benchmarks.json 은 JSON 객체여야 한다",
         ));
     }
     let runs = match doc.get("benchmarks").and_then(ReportList::of) {
         Some(runs) if runs.len() != 0 => runs,
         _ => {
-            return Err(Failure::new(
-                "ValueError",
+            return Err(Failure::builtin(
+                ErrorKind::ValueError,
                 "benchmarks[] 가 비었다 — 측정이 없다",
             ))
         }
@@ -725,8 +728,8 @@ pub(crate) fn build_record(
         .expect("checked index");
     let Some(metrics) = dict_get(Some(run), "metrics")?.filter(|value| report_object(*value))
     else {
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("benchmarks[{index}].metrics 가 없다"),
         ));
     };
@@ -763,8 +766,8 @@ pub(crate) fn build_record(
                 .engine_max
                 .number()
                 .ok_or_else(|| {
-                    Failure::new(
-                        "TypeError",
+                    Failure::builtin(
+                        ErrorKind::TypeError,
                         &format!(
                             "unsupported operand type(s) for /: '{}' and 'float'",
                             request.engine_max.type_name()

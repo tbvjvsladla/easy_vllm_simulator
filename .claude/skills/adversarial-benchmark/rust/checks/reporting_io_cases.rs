@@ -5,9 +5,9 @@
 #[path = "reporting_common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::Record;
 use common::*;
 use sweep_stop::bench_reporting_api::evaluate_operation;
-use agent_runtime_support::json::wire::Record;
 use sweep_stop::report_support::Diagnostics;
 
 #[test]
@@ -39,7 +39,9 @@ fn readers_identity_and_scan_match_the_original_with_whole_trees() {
                 let expected_stderr = want
                     .get("stderr")
                     .map(|t| text(&rebase(t, "@ROOT@", &scratch.text())));
-                failure.class() == text(field(want, "type"))
+                let reported_class = failure.class();
+                let expected_class = text(field(want, "type"));
+                reported_class == expected_class
                     && failure.message().into_utf8()
                         == Some(text(&rebase(
                             field(want, "message"),

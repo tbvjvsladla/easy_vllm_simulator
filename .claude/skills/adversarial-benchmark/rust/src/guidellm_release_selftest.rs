@@ -1,17 +1,18 @@
 //! The original's `--self-test` (T1..T9): the tag reader, the image reference, a latest-release resolution through a
 //! built-in stand-in for the network, a record merge on a scratch file, and the shape of the shipped pin record, each
 //! printed as `  [PASS] name` or `  [FAIL] name detail`.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::guidellm_release::{
     default_record_path, fetch_latest, image_ref, is_os_error, is_value_error, load_record,
     merge_record, resolution, version_from_tag, ReleaseRequest, ReleaseTransport, REPO_DEFAULT,
 };
-use crate::report_support::ReportValue;
-use crate::repeat_api_cli::ascii_record;
 use crate::pyfs;
+use crate::repeat_api_cli::ascii_record;
+use crate::report_support::ReportValue;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::io::{Cursor, Read};
 
@@ -64,8 +65,8 @@ impl ScratchFolder {
                 Ok(()) => return Ok(ScratchFolder(candidate)),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
-                    return Err(Failure::new(
-                        crate::pyfs::os_error_class(&error),
+                    return Err(Failure::builtin(
+                        crate::pyfs::os_error_kind(&error),
                         &error.to_string(),
                     ))
                 }
@@ -98,20 +99,26 @@ fn shipped_record_shape() -> Result<(bool, String), Failure> {
         };
         let default = guidellm.get_or_null("default_version")?;
         if matches!(default, Record::Array(_) | Record::Object(_)) {
-            return Err(Failure::new(
-                "TypeError", &format!("unhashable type: '{}'", default.type_name()),
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!("unhashable type: '{}'", default.type_name()),
             ));
         }
         Ok(default.text().is_some_and(|name| {
-            versions.iter().any(|(key, _)| key.code_points().eq(name.code_points()))
+            versions
+                .iter()
+                .any(|(key, _)| key.code_points().eq(name.code_points()))
         }))
     })();
     match outcome {
         Ok(found) => Ok((found, String::new())),
         Err(failure)
-            if is_os_error(failure.class())
-                || is_value_error(failure.class())
-                || matches!(failure.class(), "KeyError" | "TypeError") =>
+            if is_os_error(&failure)
+                || is_value_error(&failure)
+                || matches!(
+                    failure,
+                    Failure::Builtin(ErrorKind::KeyError | ErrorKind::TypeError, _)
+                ) =>
         {
             Ok((
                 false,
@@ -150,7 +157,10 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let name = format!("T3 형태가 아니면 거부({})", bad.repr());
         match version_from_tag(&bad) {
             Ok(_) => report.check(&name, false, "(예외가 나지 않았다)")?,
-            Err(failure) if is_value_error(failure.class()) || failure.class() == "TypeError" => {
+            Err(failure)
+                if is_value_error(&failure)
+                    || matches!(failure, Failure::Builtin(ErrorKind::TypeError, _)) =>
+            {
                 report.check(&name, true, "")?;
             }
             Err(failure) => return Err(failure),
@@ -182,9 +192,15 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     report.check(
         "T5 최신 릴리즈 해소 → 버전·이미지·출처",
         field(&res, "version").text_is("0.9.1")
-            && field(&res, "image_ref").text().and_then(|text| text.as_str()).is_some_and(|text| text.ends_with(":v0.9.1"))
+            && field(&res, "image_ref")
+                .text()
+                .and_then(|text| text.as_str())
+                .is_some_and(|text| text.ends_with(":v0.9.1"))
             && field(&res, "published_utc").text_is("2026-08-30T12:00:00Z")
-            && field(&res, "version_source").text().and_then(|text| text.as_str()).is_some_and(|text| text.starts_with("measured(")),
+            && field(&res, "version_source")
+                .text()
+                .and_then(|text| text.as_str())
+                .is_some_and(|text| text.starts_with("measured(")),
         "",
     )?;
     let declared = resolution(
@@ -235,7 +251,8 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let versions = guidellm.required("versions")?;
         report.check(
             "T7 기록 병합이 옛 버전을 지우지 않는다",
-            versions.checked_field("0.7.3")?.is_some() && versions.checked_field("0.9.1")?.is_some(),
+            versions.checked_field("0.7.3")?.is_some()
+                && versions.checked_field("0.9.1")?.is_some(),
             "",
         )?;
         let default_version = guidellm.required("default_version")?;
@@ -260,7 +277,13 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         ))?;
         Ok(0)
     } else {
-        let listed = Record::Array(report.failures.iter().map(|name| Record::string(name)).collect());
+        let listed = Record::Array(
+            report
+                .failures
+                .iter()
+                .map(|name| Record::string(name))
+                .collect(),
+        );
         let message = format!(
             "[resolve_guidellm --self-test] FAIL {} 건: {}\n",
             report.failures.len(),

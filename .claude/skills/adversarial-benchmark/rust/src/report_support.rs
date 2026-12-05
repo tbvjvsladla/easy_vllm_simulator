@@ -4,15 +4,16 @@
 //!
 //! Report values use ordered JSON records. A wrong-typed argument fails with the exception
 //! CPython raises, and text read from files keeps universal-newline translation and the decoder's error handling.
+use crate::error::ErrorKind;
 
 use agent_runtime_support::decimal;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{EncodeError, Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
@@ -190,7 +191,7 @@ fn format_json_text(
 
 /// `SystemExit(code)` as the failure the API transport reports (`type` `SystemExit`, `message` the code).
 pub fn system_exit(code: i32) -> Failure {
-    Failure::new("SystemExit", &code.to_string())
+    Failure::Exit(code)
 }
 
 /// What a program writes to `sys.stderr` while it runs. Kept apart from stdout so a failing call still reports
@@ -395,8 +396,8 @@ fn yaml_scalar_text(text: WireText) -> WireText {
 pub(crate) fn stat_path_argument(kind: &str) -> Res<()> {
     match kind {
         "int" | "bool" => Ok(()),
-        other => Err(Failure::new(
-            "TypeError",
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "stat: path should be string, bytes, os.PathLike or integer, not {}",
                 other
@@ -492,7 +493,7 @@ pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<WireText> {
     };
     match pyfs::read_bytes(&path) {
         Ok(bytes) => Ok(lossy_text_replacing_errors(&bytes)),
-        Err(failure) if failure.class() == "ValueError" => Err(failure),
+        Err(failure @ Failure::Builtin(ErrorKind::ValueError, _)) => Err(failure),
         Err(_) => Ok(WireText::default()),
     }
 }
@@ -503,7 +504,7 @@ pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<Wi
     let path = ospath::fspath_field(path.as_record_field())?;
     match pyfs::read_bytes(&path) {
         Ok(bytes) => crate::captured_process::captured_text(&bytes).map(Some),
-        Err(failure) if failure.class() == "ValueError" => Err(failure),
+        Err(failure @ Failure::Builtin(ErrorKind::ValueError, _)) => Err(failure),
         Err(_) => Ok(None),
     }
 }
@@ -554,13 +555,13 @@ pub(crate) fn load_json_or_exit(
 
 fn load_report_file<T>(path: &WireText, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
     let bytes = read_report_bytes(path).map_err(|failure| {
-        if failure.class() != "ValueError" {
+        if !matches!(failure, Failure::Builtin(ErrorKind::ValueError, _)) {
             // Keep the historical second read for the str(OSError) diagnostic.
             if let Some(error) = pyfs::os_string(path)
                 .ok()
                 .and_then(|os| std::fs::read(os).err())
             {
-                return Failure::new(failure.class(), &os_error_text(&error, path));
+                return failure.with_diagnostic(os_error_text(&error, path).into());
             }
         }
         failure
@@ -800,8 +801,8 @@ pub(crate) trait ReportValue: Clone + 'static {
         if self.is_object() {
             Ok(self.field(key))
         } else {
-            Err(Failure::new(
-                "AttributeError",
+            Err(Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'get'", self.type_name()),
             ))
         }
@@ -809,17 +810,22 @@ pub(crate) trait ReportValue: Clone + 'static {
 
     fn required(&self, key: &str) -> Res<&Self> {
         match self.type_name() {
-            "dict" => self.field(key).ok_or_else(|| Failure::new("KeyError", &agent_runtime_support::repr_text::exact::repr_str(key))),
-            "list" => Err(Failure::new(
-                "TypeError",
+            "dict" => self.field(key).ok_or_else(|| {
+                Failure::builtin(
+                    ErrorKind::KeyError,
+                    &agent_runtime_support::repr_text::exact::repr_str(key),
+                )
+            }),
+            "list" => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 "list indices must be integers or slices, not str",
             )),
-            "str" => Err(Failure::new(
-                "TypeError",
+            "str" => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 "string indices must be integers, not 'str'",
             )),
-            kind => Err(Failure::new(
-                "TypeError",
+            kind => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("'{kind}' object is not subscriptable"),
             )),
         }
@@ -968,8 +974,8 @@ impl ReportValue for Value {
                     .map(|ch| Value::String(ch.to_string()))
                     .collect(),
             )),
-            _ => Err(Failure::new(
-                "TypeError",
+            _ => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("'{}' object is not iterable", self.type_name()),
             )),
         }
@@ -1045,7 +1051,9 @@ impl ReportValue for Value {
                 CampaignField::Native(self)
                     .number()
                     .zip(CampaignField::Native(other).number())
-                    .is_some_and(|(left, right)| left.order(&right).is_some_and(std::cmp::Ordering::is_eq))
+                    .is_some_and(|(left, right)| {
+                        left.order(&right).is_some_and(std::cmp::Ordering::is_eq)
+                    })
             }
             _ => self == other,
         }
@@ -1165,8 +1173,8 @@ impl ReportValue for Record {
                     .map(|point| Self::String(Text::from_code_points(vec![point])))
                     .collect(),
             )),
-            _ => Err(Failure::new(
-                "TypeError",
+            _ => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("'{}' object is not iterable", self.type_name()),
             )),
         }
@@ -1202,7 +1210,8 @@ impl ReportValue for Record {
     }
 
     fn dumps(&self) -> Res<WireText> {
-        crate::campaign_record::dump_open(self, None, false, false).map_err(crate::campaign_record::record_encode_failure)
+        crate::campaign_record::dump_open(self, None, false, false)
+            .map_err(crate::campaign_record::record_encode_failure)
     }
 
     fn same_value(&self, other: &Self) -> bool {
@@ -1219,22 +1228,22 @@ impl ReportValue for Record {
 }
 
 fn decimal_type_error(kind: &str) -> Failure {
-    Failure::new(
-        "TypeError",
+    Failure::builtin(
+        ErrorKind::TypeError,
         &format!("%d format: a real number is required, not {kind}"),
     )
 }
 
 fn decimal_float(number: f64) -> Res<WireText> {
     if number.is_nan() {
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             "cannot convert float NaN to integer",
         ));
     }
     if number.is_infinite() {
-        return Err(Failure::new(
-            "OverflowError",
+        return Err(Failure::builtin(
+            ErrorKind::OverflowError,
             "cannot convert float infinity to integer",
         ));
     }
@@ -1256,11 +1265,11 @@ pub(crate) fn join_text(separator: &str, lines: impl IntoIterator<Item = WireTex
 pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> Res<WireText> {
     let items = value
         .items()
-        .map_err(|_| Failure::new("TypeError", "can only join an iterable"))?;
+        .map_err(|_| Failure::builtin(ErrorKind::TypeError, "can only join an iterable"))?;
     let strings = items.iter().enumerate().map(|(index, item)| {
         item.as_text().ok_or_else(|| {
-            Failure::new(
-                "TypeError",
+            Failure::builtin(
+                ErrorKind::TypeError,
                 &format!(
                     "sequence item {index}: expected str instance, {} found",
                     item.type_name()

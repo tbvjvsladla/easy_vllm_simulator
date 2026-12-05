@@ -6,7 +6,7 @@
 //! is a failure, not a skipped check. The transcript says on every line that it is a self-test; the figures are
 //! fixture values and unit arithmetic, never a measurement of a server.
 
-use crate::wire_text::WireTextExt as _;
+use crate::error::Failure;
 use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
@@ -16,8 +16,9 @@ use crate::lite_metrics::{
     LiteVerdict, RequestsCheck, LITE_EXIT_CODES, LITE_VERDICT_NAMES,
 };
 use crate::report_support::ReportValue;
-use agent_runtime_support::json::wire::{self, Record};
 use crate::selftest::SelfTestReport;
+use crate::wire_text::WireTextExt as _;
+use agent_runtime_support::json::wire::{self, Record};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -51,7 +52,11 @@ fn verdict_of(raw: &Record) -> Result<(LiteVerdict, i64), String> {
 }
 
 fn with(raw: &Record, key: &str, value: Record) -> Record {
-    let mut record = if raw.is_object() { raw.clone() } else { Record::Object(Vec::new()) };
+    let mut record = if raw.is_object() {
+        raw.clone()
+    } else {
+        Record::Object(Vec::new())
+    };
     record.set(key, value);
     record
 }
@@ -82,7 +87,8 @@ fn load_fixture(path: &Path) -> Result<Record, String> {
 }
 
 fn fixture_checks(rec: &mut Recorder, fixture: &Record) {
-    let cold_completed = fixture.get("bench_cold_json")
+    let cold_completed = fixture
+        .get("bench_cold_json")
         .and_then(|path| load_json(path).ok().flatten())
         .and_then(|bench| bench.get("completed").cloned());
     rec.check(
@@ -224,9 +230,10 @@ fn core_checks(rec: &mut Recorder) {
     );
     rec.check(
         "build refuses a missing topology or role instead of defaulting",
-        build(&document("{}")).is_err_and(|failure| failure.class() == "SystemExit")
+        build(&document("{}"))
+            .is_err_and(|failure| matches!(failure, Failure::Exit(_) | Failure::ExitReason(_)))
             && build(&document(r#"{"topology": "single", "nodes": [{}]}"#))
-                .is_err_and(|failure| failure.class() == "SystemExit"),
+                .is_err_and(|failure| matches!(failure, Failure::Exit(_) | Failure::ExitReason(_))),
     );
 }
 

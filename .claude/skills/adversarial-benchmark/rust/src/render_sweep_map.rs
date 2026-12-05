@@ -9,13 +9,12 @@
 //!
 //! The documents are dynamically typed JSON: missing fields stay `null`, and unexpected types fail the way the
 //! original's Python operations would.
+use crate::error::ErrorKind;
 
-use crate::wire_text::WireText;
 use crate::guidellm::Failure;
+use crate::wire_text::WireText;
 
 use crate::report_support::{join_report_items, join_text, py, ReportValue, Res};
-
-pub const RENDER_ERROR: &str = "RenderError";
 
 /// Keys no output may carry (a closed tripwire list; keys are compared lower-cased, values are not looked at).
 pub const FORBIDDEN_KEYS: [&str; 12] = [
@@ -36,7 +35,7 @@ pub const FORBIDDEN_KEYS: [&str; 12] = [
 pub const FORBIDDEN_HEADERS: [&str; 6] = ["순위", "1위", "추천", "winner", "rank", "best"];
 
 fn render_error(message: &str) -> Failure {
-    Failure::new(RENDER_ERROR, message)
+    Failure::Render(crate::wire_text::wire_text(message))
 }
 
 /// Fails with `RenderError` when `payload` holds a ranking key anywhere (any depth, dict keys only).
@@ -210,8 +209,8 @@ fn na(value: &impl ReportValue) -> WireText {
 
 fn length(value: &impl ReportValue) -> Res<usize> {
     value.length().ok_or_else(|| {
-        Failure::new(
-            "TypeError",
+        Failure::builtin(
+            ErrorKind::TypeError,
             &format!("object of type '{}' has no len()", value.type_name()),
         )
     })
@@ -343,13 +342,13 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
     ));
     out.add(WireText::from(""));
     out.add(WireText::from(
-        "> **이 문서는 순위를 만들지 않는다.** 셀은 **실행 순서**로 나열되며 성능 순서가 아니다."
+        "> **이 문서는 순위를 만들지 않는다.** 셀은 **실행 순서**로 나열되며 성능 순서가 아니다.",
     ));
     out.add(WireText::from(
-        "> 평가축이 여러 개이므로 상황에 맞는 레시피 선택과 의사결정은 사람이 한다 —"
+        "> 평가축이 여러 개이므로 상황에 맞는 레시피 선택과 의사결정은 사람이 한다 —",
     ));
     out.add(WireText::from(
-        "> 여기 실린 것은 레시피별 **진실된 측정 결과**뿐이다."
+        "> 여기 실린 것은 레시피별 **진실된 측정 결과**뿐이다.",
     ));
     out.add(WireText::from(""));
     out.add(WireText::from("| 항목 | 값 |"));

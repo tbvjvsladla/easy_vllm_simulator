@@ -13,9 +13,9 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `self-test` - native checks of the core operations and of the owner's D1 fixture (`LITE_METRICS_FIXTURE`).
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::repeat_api_cli::owner_signature;
+use crate::campaign_record::CampaignField;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::lite_metrics::{
@@ -26,13 +26,14 @@ use crate::lite_metrics::{
     VERDICT_SOURCE, WEIGHTS_PATTERN,
 };
 use crate::lite_metrics_selftest::run_self_test;
-use crate::campaign_record::CampaignField;
-use crate::report_support::ReportValue;
-use agent_runtime_support::json::wire::Record;
+use crate::repeat_api_cli::owner_signature;
 use crate::repeat_api_cli::{
-    ascii_record, print_failed, print_text, record_exception, record_operation_lines, record_result,
-    BoundRecords, RecordArguments, RequestRow, Signature,
+    ascii_record, print_failed, print_text, record_exception, record_operation_lines,
+    record_result, BoundRecords, RecordArguments, RequestRow, Signature,
 };
+use crate::report_support::ReportValue;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::Record;
 
 const NATIVE_HELP: &str = "lite_metrics_api Rust-only commands:\n  lite_metrics_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  lite_metrics_api constants        the module constants as one JSON object\n  lite_metrics_api self-test        native checks of the core operations and the owner's D1 fixture (LITE_METRICS_FIXTURE)\n  lite_metrics_api native-help      this text\n";
 
@@ -95,9 +96,11 @@ const GEN_TPS: Signature = owner_signature!("gen_tps_from_bench"; ["bench"], [])
 const ACCEPT_LEN: Signature = owner_signature!("accept_len_from_bench"; ["bench", "leg"], []);
 const COLD_TTFT: Signature = owner_signature!("cold_ttft_ms"; ["bench_cold"], []);
 const PARSE_ENGINE_LOG: Signature = owner_signature!("parse_engine_log"; ["path"], []);
-const NODE_CAPACITY: Signature = owner_signature!("node_capacity"; ["node", "engine", "is_master"], []);
+const NODE_CAPACITY: Signature =
+    owner_signature!("node_capacity"; ["node", "engine", "is_master"], []);
 const RENDER_SINGLE: Signature = owner_signature!("render_single"; ["gen", "gen_src", "ttft", "cap", "kv_gib", "gpu_total_gib"], []);
-const RENDER_MULTI: Signature = owner_signature!("render_multi"; ["gen", "ttft", "caps", "kv_gib"], []);
+const RENDER_MULTI: Signature =
+    owner_signature!("render_multi"; ["gen", "ttft", "caps", "kv_gib"], []);
 const BUILD: Signature = owner_signature!("build"; ["raw"], []);
 const JUDGE_LITE: Signature = owner_signature!("judge_lite"; ["raw", "built"], []);
 const READ_LITE_VERDICT: Signature = owner_signature!("read_lite_verdict"; ["raw"], []);
@@ -183,8 +186,10 @@ fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, F
         }
         "read_lite_verdict" => {
             let call = READ_LITE_VERDICT.bind_records(arguments)?;
-            Ok(read_lite_verdict_record(CampaignField::Open(&call.get("raw")))
-                .map_or(Record::Null, |verdict| Record::string(verdict.label())))
+            Ok(
+                read_lite_verdict_record(CampaignField::Open(&call.get("raw")))
+                    .map_or(Record::Null, |verdict| Record::string(verdict.label())),
+            )
         }
         "_load_json" => {
             let call = LOAD_JSON.bind_records(arguments)?;
@@ -206,8 +211,8 @@ fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, F
             CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }

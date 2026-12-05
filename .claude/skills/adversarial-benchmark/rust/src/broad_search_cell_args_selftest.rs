@@ -195,10 +195,10 @@ fn init_sweep(driver: &BroadSearchDriver, name: &str, authority: &str) -> Result
     ]));
     let run = driver.run(&[], arguments)?;
     if run.status != 0 {
-        return Err(Raised::new(
-            "SystemExit",
-            &format!("[{PROGRAM}] 픽스처 init 실패: {}", run.stderr),
-        ));
+        return Err(Raised::exit_reason(&format!(
+            "[{PROGRAM}] 픽스처 init 실패: {}",
+            run.stderr
+        )));
     }
     Ok(Sweep { state })
 }

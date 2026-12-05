@@ -23,6 +23,7 @@
 //! empty stdout). Here that case is reported like any other deferred failure (exit 120): a verdict whose output
 //! was lost must not look like a success. Output that fits the buffer matches the original exactly.
 
+use crate::error::ErrorKind;
 use std::fmt;
 use std::io::{self, Write};
 
@@ -85,7 +86,7 @@ impl StdoutProfile {
 /// A failed write as Python names it: the exception class and `str(exception)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputFailure {
-    pub class: &'static str,
+    pub(crate) kind: ErrorKind,
     pub message: String,
 }
 
@@ -93,21 +94,21 @@ impl OutputFailure {
     fn from_io(error: &io::Error) -> Self {
         let Some(errno) = error.raw_os_error() else {
             return OutputFailure {
-                class: "OSError",
+                kind: ErrorKind::OsError,
                 message: error.to_string(),
             };
         };
         let text = error.to_string();
         let strerror = text.split(" (os error").next().unwrap_or(&text);
         // The subclasses `OSError(errno, ...)` picks for the errors a closed or full output produces.
-        let class = match errno {
-            32 => "BrokenPipeError",
-            103 => "ConnectionAbortedError",
-            104 => "ConnectionResetError",
-            _ => "OSError",
+        let kind = match errno {
+            32 => ErrorKind::BrokenPipeError,
+            103 => ErrorKind::ConnectionAbortedError,
+            104 => ErrorKind::ConnectionResetError,
+            _ => ErrorKind::OsError,
         };
         OutputFailure {
-            class,
+            kind,
             message: format!("[Errno {errno}] {strerror}"),
         }
     }
@@ -115,7 +116,7 @@ impl OutputFailure {
 
 impl fmt::Display for OutputFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.class, self.message)
+        write!(f, "{}: {}", self.kind.class(), self.message)
     }
 }
 
@@ -302,7 +303,7 @@ mod tests {
         for body in [8191, 8192, 10456] {
             let mut model = StdoutModel::new(profile(4096));
             let failure = print(&mut model, &mut out, body).unwrap_err();
-            assert_eq!(failure.class, "OSError", "body {body}");
+            assert_eq!(failure.kind, ErrorKind::OsError, "body {body}");
         }
     }
 

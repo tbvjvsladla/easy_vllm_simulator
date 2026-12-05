@@ -13,6 +13,7 @@
 //!   reachable through `classify` (the decision) and `load_pin` (the record) alone.
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
 use crate::bench_tool_cli::main_with;
 use crate::bench_tool_pin::{
@@ -84,14 +85,14 @@ fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
                 Record::String(text) => {
                     Ok(WireText::from_code_points(text.code_points().collect()))
                 }
-                other => Err(Failure::new(
-                    "TypeError",
+                other => Err(Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!("argument of type '{}' is not iterable", other.type_name()),
                 )),
             })
             .collect(),
-        other => Err(Failure::new(
-            "TypeError",
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
@@ -143,8 +144,8 @@ fn dispatch(
             CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }

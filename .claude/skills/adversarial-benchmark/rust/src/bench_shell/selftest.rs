@@ -1,6 +1,7 @@
 //! `bench_shell --self-test`: a small start-up check of the program itself. It runs a few real operations on a private
 //! directory (a sweep opened and a cell recorded, the run counters, a claimed output directory, a refusal and an
 //! uncaught failure) and checks what came out. The full behaviour contract is the registered checks, not this.
+use crate::error::{ErrorKind, Failure};
 
 use super::{execute, Console, Context, Ending, Operation, PROGRAM};
 use crate::assemble_sweep_meta::MapEnv;
@@ -103,7 +104,7 @@ fn check_all(root: &Path) -> Result<usize, Vec<String>> {
     let (console, ended) = run_one(Operation::DatasetKind, &[&state], &env, "");
     expect(
         console.stdout_lines().is_empty()
-            && matches!(&ended, Ending::Raised(failure) if failure.class() == "KeyError"),
+            && matches!(&ended, Ending::Raised(failure) if matches!(failure, Failure::Builtin(ErrorKind::KeyError, _))),
         "a document without the member ends with the KeyError of the lookup",
     );
     let repo = root.to_string_lossy().into_owned();

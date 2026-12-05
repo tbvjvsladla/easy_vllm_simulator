@@ -6,6 +6,7 @@
 //! *before* the text is encoded, so text with a lone surrogate leaves an empty file; every document is
 //! `json.dumps(doc, ensure_ascii=False, indent=2) + "\n"`; `aggregate_level` is idempotent because it drops the
 //! keys it owns before it adds them again (at the end of the document, in a fixed order).
+use crate::error::ErrorKind;
 
 use agent_runtime_support::decimal;
 
@@ -31,8 +32,7 @@ const REPRESENTATIVE_RUN_RULE: &str =
 pub fn path_from_value(value: &Record) -> Result<WireText, Failure> {
     match CampaignField::Open(value).text_points() {
         Some(text) => Ok(pyfs::normalize(&text)),
-        None => Err(Failure::new(
-            "TypeError",
+        None => Err(Failure::builtin(ErrorKind::TypeError,
             &format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
                 value.type_name()
@@ -193,7 +193,7 @@ fn field_or_null(record: Option<CampaignField<'_>>, key: &str) -> Record {
 }
 
 fn index_error() -> Failure {
-    Failure::new("IndexError", "list index out of range")
+    Failure::builtin(ErrorKind::IndexError, "list index out of range")
 }
 
 /// What the aggregation asks of a level: the request the sweep recorded and the repeat kind.

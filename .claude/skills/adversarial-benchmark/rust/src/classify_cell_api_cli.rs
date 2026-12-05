@@ -26,9 +26,8 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `self-test` - the original's own checks, run for real against the installed owners.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::repeat_api_cli::owner_signature;
 use crate::campaign_record::CampaignField;
 use crate::classify_cell::{
     bench_mode_kind_field, bench_mode_record_path, classify, classify_bench_mode, constants,
@@ -41,14 +40,16 @@ use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
+use crate::repeat_api_cli::owner_signature;
+use crate::repeat_api_cli::{
+    ascii_record, print_failed, print_text, record_exception, record_operation_lines,
+    record_result, wire_load_failure, BoundRecords, RecordArguments, RequestRow, Signature,
+};
 use crate::report_support::ReportValue;
+use crate::utc::UtcInstant;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record};
-use crate::repeat_api_cli::{
-    ascii_record, print_failed, print_text, record_exception, record_operation_lines, record_result,
-    wire_load_failure, BoundRecords, RecordArguments, RequestRow, Signature,
-};
-use crate::utc::UtcInstant;
 
 const NATIVE_HELP: &str = "classify_cell_api Rust-only commands:\n  classify_cell_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  classify_cell_api constants        the module constants as one JSON object\n  classify_cell_api self-test        the original's own checks, run against the installed owners (CLASSIFY_CELL_SCRIPTS_DIR)\n  classify_cell_api native-help      this text\n";
 
@@ -90,7 +91,8 @@ const EVENTS_SCAN_SUMMARY: Signature = owner_signature!("events_scan_summary"; [
 const BENCH_MODE_RECORD_PATH: Signature =
     owner_signature!("bench_mode_record_path"; ["sweep_index_path"], []);
 const READ_BENCH_MODE_RECORD: Signature = owner_signature!("read_bench_mode_record"; ["sweep_index_path", "index_doc", "record_path": optional], []);
-const WRITE_BENCH_MODE_RECORD: Signature = owner_signature!("write_bench_mode_record"; ["sweep_index_path", "record"], []);
+const WRITE_BENCH_MODE_RECORD: Signature =
+    owner_signature!("write_bench_mode_record"; ["sweep_index_path", "record"], []);
 const READ_CELL_LITE: Signature = owner_signature!("read_cell_lite"; ["raw_path", "started"], []);
 const CLASSIFY_BENCH_MODE: Signature = owner_signature!("classify_bench_mode"; ["index", "event_lines", "events_scanned", "tolerance_s": optional, "node_scans": optional, "plan": optional, "cross_node_tolerance_s": optional, "cross_node_tolerance_source": optional], []);
 const DECLARED_LITE_RECORD: Signature = owner_signature!("declared_lite_record"; ["detail"], []);
@@ -102,7 +104,8 @@ const PATH_SEGMENT: Signature = owner_signature!("_path_segment"; ["value"], [])
 const UTC: Signature = owner_signature!("_utc"; ["value", "field"], []);
 const ISO: Signature = owner_signature!("_iso"; ["ts"], []);
 const NEWEST_EVENT_TS: Signature = owner_signature!("_newest_event_ts"; ["lines"], []);
-const MISS_SOURCE: Signature = owner_signature!("_miss_source"; ["correlation", "events_scanned"], []);
+const MISS_SOURCE: Signature =
+    owner_signature!("_miss_source"; ["correlation", "events_scanned"], []);
 const READ_EVENTS: Signature = owner_signature!("_read_events"; ["paths"], []);
 const SCAN_DESC: Signature = owner_signature!("_scan_desc"; ["scans", "plan"], []);
 const BENCH_MODE_RECORD: Signature = owner_signature!("_bench_mode_record"; ["mode", "source", "reason": optional, "reason_source": optional, "repetition": optional, "kill_hits": optional, "correlation": optional, "events_scan": optional], []);
@@ -258,9 +261,9 @@ fn dispatch(
         }
         "bench_mode_kind" => {
             let call = BENCH_MODE_KIND.bind_records(arguments)?;
-            Ok(Record::string(bench_mode_kind_field(
-                CampaignField::Open(&call.get("record")),
-            )))
+            Ok(Record::string(bench_mode_kind_field(CampaignField::Open(
+                &call.get("record"),
+            ))))
         }
         "events_node_plan" => {
             let call = EVENTS_NODE_PLAN.bind_records(arguments)?;
@@ -305,17 +308,17 @@ fn dispatch(
             }
             match datetime_argument(CampaignField::Open(&ts))? {
                 Moment::At(instant) => Ok(Record::string(&instant.evaluated_text())),
-                Moment::Other(type_name) => Err(Failure::new(
-                    "AttributeError",
+                Moment::Other(type_name) => Err(Failure::builtin(
+                    ErrorKind::AttributeError,
                     &format!("'{type_name}' object has no attribute 'strftime'"),
                 )),
             }
         }
         "_newest_event_ts" => {
             let call = NEWEST_EVENT_TS.bind_records(arguments)?;
-            Ok(instant_or_none(newest_event_field(
-                CampaignField::Open(&call.get("lines")),
-            )?))
+            Ok(instant_or_none(newest_event_field(CampaignField::Open(
+                &call.get("lines"),
+            ))?))
         }
         "_miss_source" => {
             let call = MISS_SOURCE.bind_records(arguments)?;
@@ -334,7 +337,10 @@ fn dispatch(
             let mut files: Vec<Record> = Vec::new();
             let scans = call.get("scans");
             for scan in ReportValue::items(&scans)?.iter() {
-                if let Some(found) = scan.checked_field("files")?.filter(|found| found.is_truthy()) {
+                if let Some(found) = scan
+                    .checked_field("files")?
+                    .filter(|found| found.is_truthy())
+                {
                     files.extend(ReportValue::items(found)?.iter().cloned());
                 }
             }
@@ -372,8 +378,8 @@ fn dispatch(
             CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
@@ -443,5 +449,7 @@ fn run_jsonl(owners: &Owners, io: &mut Streams<'_>) -> i32 {
 
 /// A row decoded for the timing harness: JSON text -> value (kept for symmetry with the other `*_api` programs).
 pub fn decode_row(line: &str) -> Result<Record, Failure> {
-    wire::from_str(line).map(|doc| Record::decode(doc.root())).map_err(|error| wire_load_failure(&error))
+    wire::from_str(line)
+        .map(|doc| Record::decode(doc.root()))
+        .map_err(|error| wire_load_failure(&error))
 }

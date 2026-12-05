@@ -13,18 +13,15 @@
 //! decided, a file is created before the text that fills it is encoded, and the campaign evidence registration of
 //! the certificate runs after the certificate exists. Exceptions the original does not catch end the program with
 //! the traceback marker and `Class: message` (status 1).
+use crate::error::ErrorKind;
 
 use agent_runtime_support::decimal;
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _};
 use crate::argv::{
     max_report_args, publish_args, render_report_args, sweep_map_args, PUBLISH_BENCHMARK_RECORD,
     RENDER_MAX_REPORT, RENDER_REPORT, RENDER_SWEEP_MAP,
 };
-use crate::bench_naming::{
-    filename_for_measurement, scan_bench_dir, NAMING_COLLISION_EXHAUSTED, NAMING_SOURCE_UNREADABLE,
-};
+use crate::bench_naming::{filename_for_measurement, scan_bench_dir};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::classify_cell::{read_bench_mode_record_for, BenchModeRead};
 use crate::cli::{on_large_stack, Streams};
@@ -34,17 +31,17 @@ use crate::lite_metrics::{build_reading, read_lite_verdict_record, LiteVerdict};
 use crate::ospath;
 use crate::pyfs;
 use crate::render_max_report;
-use crate::render_report::{
-    build_lite_md, build_md, lite_identity_with_environment, LITE_ONLY_ERROR_CLASS,
-};
-use crate::render_sweep_map::{assert_no_ranking_at, build, render_markdown, RENDER_ERROR};
+use crate::render_report::{build_lite_md, build_md, lite_identity_with_environment};
+use crate::render_sweep_map::{assert_no_ranking_at, build, render_markdown};
 use crate::report_cli::{finish, parse_or_finish, parser_error, Run};
 use crate::report_support::{
     load_report_record_or_exit, manifest_path_labels, py, read_report_record, repo_root,
     ReportValue, Res,
 };
 use crate::reporting_selftest::{run_naming_self_test, run_sweep_map_self_test};
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use std::process::{Command, Stdio};
 
 type Matches = crate::argv::Matches;
@@ -307,7 +304,8 @@ fn render_lite_report(
     let (lite, identity) = match built {
         Ok(pair) => pair,
         Err(failure)
-            if failure.class() == LITE_ONLY_ERROR_CLASS || failure.class() == "SystemExit" =>
+            if matches!(failure, Failure::LiteIdentity(_))
+                || matches!(failure, Failure::Exit(_) | Failure::ExitReason(_)) =>
         {
             let mut message = py("[render_report] ERROR 경량 리포트를 세울 수 없다: ");
             message.push_text(&failure.message());
@@ -346,8 +344,8 @@ fn publish_lite_report<V: ReportValue>(
     ) {
         Ok(name) => name,
         Err(failure)
-            if failure.class() == NAMING_COLLISION_EXHAUSTED
-                || failure.class() == NAMING_SOURCE_UNREADABLE =>
+            if matches!(failure, Failure::NamingCollisionExhausted(_))
+                || matches!(failure, Failure::NamingSourceUnreadable(_)) =>
         {
             let mut message =
                 py("[render_report] ERROR 명명 충돌 — 덮어쓰지도 새 접미를 발명하지도 않는다: ");
@@ -398,27 +396,35 @@ pub fn run_render_sweep_map(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
 
 /// `str(exc)` of an `OSError` or `ValueError` the map's input handler catches.
 fn is_input_error(failure: &Failure) -> bool {
-    failure.class() == RENDER_ERROR
-        || failure.class() == "ValueError"
-        || failure.class().ends_with("Error") && is_os_error_class(failure.class())
-        || matches!(failure.class(), "JSONDecodeError" | "UnicodeDecodeError")
+    matches!(failure, Failure::Render(_))
+        || matches!(failure, Failure::Builtin(ErrorKind::ValueError, _))
+        || is_os_error(failure)
+        || matches!(
+            failure,
+            Failure::Builtin(
+                ErrorKind::JsonDecodeError | ErrorKind::UnicodeDecodeError,
+                _
+            )
+        )
 }
 
-fn is_os_error_class(class: &str) -> bool {
+fn is_os_error(failure: &Failure) -> bool {
     matches!(
-        class,
-        "OSError"
-            | "FileNotFoundError"
-            | "IsADirectoryError"
-            | "NotADirectoryError"
-            | "PermissionError"
-            | "FileExistsError"
-            | "BlockingIOError"
-            | "ChildProcessError"
-            | "ConnectionError"
-            | "InterruptedError"
-            | "ProcessLookupError"
-            | "TimeoutError"
+        failure.kind(),
+        Some(
+            ErrorKind::OsError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::PermissionError
+                | ErrorKind::FileExistsError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::ConnectionError
+                | ErrorKind::InterruptedError
+                | ErrorKind::ProcessLookupError
+                | ErrorKind::TimeoutError
+        )
     )
 }
 
@@ -483,7 +489,7 @@ fn write_sweep_map(
     // refusal is a handled outcome (exit 3); a recursion failure ends the program like any uncaught exception.
     match assert_no_ranking_at(document, "$", 3) {
         Ok(()) => {}
-        Err(failure) if failure.class() == RENDER_ERROR => {
+        Err(failure @ Failure::Render(_)) => {
             let mut message = py("[render_sweep_map] ERROR ");
             message.push_text(&failure.message());
             message.push_str("\n");
@@ -586,7 +592,7 @@ pub fn run_publish_benchmark_record(args: &[Text<'_>], io: &mut Streams<'_>) -> 
         (run, outcome)
     });
     match outcome {
-        Err(failure) if failure.class() == "ArgumentError" => {
+        Err(failure @ Failure::Builtin(ErrorKind::ArgumentError, _)) => {
             let (text, status) = parser_error(
                 &PUBLISH_BENCHMARK_RECORD,
                 &failure.message().to_utf8().unwrap_or_default(),
@@ -616,8 +622,8 @@ fn publish_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     };
     if let Some(lite_raw) = &options.lite_raw_json {
         if options.sweep_index.is_some() || options.verdict_json.is_some() {
-            return Err(Failure::new(
-                "ArgumentError",
+            return Err(Failure::builtin(
+                ErrorKind::ArgumentError,
                 "--lite-raw-json 은 --sweep-index/--verdict-json 과 함께 줄 수 없다",
             ));
         }
@@ -625,8 +631,8 @@ fn publish_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     }
     let (Some(sweep_index), Some(verdict_json)) = (&options.sweep_index, &options.verdict_json)
     else {
-        return Err(Failure::new(
-            "ArgumentError",
+        return Err(Failure::builtin(
+            ErrorKind::ArgumentError,
             "full 경로는 --sweep-index 와 --verdict-json 이 필수다(lite-only 셀은 --lite-raw-json)",
         ));
     };
@@ -709,7 +715,7 @@ fn publish_lite_only(run: &mut Run, lite_raw: &WireText, options: &PublishOption
     let raw = raw.into_open();
     let meta = match lite_identity_with_environment(&raw, None) {
         Ok(meta) => meta,
-        Err(failure) if failure.class() == LITE_ONLY_ERROR_CLASS => {
+        Err(failure @ Failure::LiteIdentity(_)) => {
             let mut message = py("[publish_record] ERROR lite 인증서 강한 키를 세우지 못했다: ");
             message.push_text(&failure.message());
             message.push_str("\n");
@@ -962,8 +968,8 @@ fn register_campaign_evidence<V: ReportValue>(
     }
     command.current_dir(os_text(&root)).stdin(Stdio::inherit());
     let output = command.output().map_err(|error| {
-        Failure::new(
-            crate::pyfs::os_error_class(&error),
+        Failure::builtin(
+            crate::pyfs::os_error_kind(&error),
             &crate::cli::os_error_text(&error, &py("bash")),
         )
     })?;

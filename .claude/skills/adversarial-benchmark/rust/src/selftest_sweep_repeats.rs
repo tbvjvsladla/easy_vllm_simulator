@@ -19,8 +19,8 @@
 //! search wiring · O explicit new sweep paths · M multi-node. The groups of this file are N P R G F V A; B O M are
 //! in [`crate::sweep_repeats_broad`]. Every check is evaluated as the original evaluates it: the condition and then the
 //! detail, both eagerly, a failing detail propagating as the program's exception.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::bench_verify_support::{
     dict_of, float, get_eq, get_eq_text, get_or_empty, int, is_none, py_len, py_str, py_strip, st,
     starts_with, tuple, tuple_text, BracketChecks, DetailStyle,
@@ -33,6 +33,7 @@ use crate::verify_fixture::{
     contains, detail_json_ascii, exists, get, is_file, or_default, read_text,
     repo_root_unknown_message, run_text_within, tail, words, write_str, TextRun,
 };
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -160,7 +161,7 @@ fn number_above(value: &Record, limit: i64) -> Result<bool, Raised> {
         Record::Integer(number) => Ok(number.parse::<f64>().is_ok_and(|plain| plain > limit_value)),
         Record::Float(number) => Ok(*number > limit_value),
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!(
                 "'>' not supported between instances of '{}' and 'int'",
                 other.type_name()
@@ -773,7 +774,7 @@ fn with_key(value: &Record, key: &str, new: Record) -> Result<Record, Raised> {
             Ok(copy)
         }
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
@@ -798,17 +799,21 @@ impl Program<'_, '_> {
             && !exists(&pending)?;
         let Record::Object(map) = &knobs else {
             return Err(Raised::new(
-                "AttributeError",
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'items'", knobs.type_name()),
             ));
         };
-        let shown = map.iter().map(|(name, value)| {
-            Ok(format!(
-                "{}: {}",
-                Record::String(name.clone()).repr(),
-                tuple_text(vec![get(value, "source")?, get(value, "reason")?])
-            ))
-        }).collect::<Result<Vec<_>, Raised>>()?.join(", ");
+        let shown = map
+            .iter()
+            .map(|(name, value)| {
+                Ok(format!(
+                    "{}: {}",
+                    Record::String(name.clone()).repr(),
+                    tuple_text(vec![get(value, "source")?, get(value, "reason")?])
+                ))
+            })
+            .collect::<Result<Vec<_>, Raised>>()?
+            .join(", ");
         let preset = get(&knobs_record, "preset")?.repr();
         self.ck(
             "P1★ sweep_index.bench_knobs = 프리셋 이름 · levels Agent 선택+근거 코드 · 반복 수 캠페인 선언 · 기본값 출처 preset",

@@ -13,26 +13,26 @@
 //! `TURN_BUDGET_ROUTE_OBSERVER` names a file; an unwritable requested observer is also a control failure. Once the native business
 //! has started nothing is retried.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::argv::{self, turn_budget_args as arg, Outcome, TURN_BUDGET};
+use crate::campaign_record::encode_error_text;
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{PrintFailure, Streams};
 use crate::report_support::{json_text, JsonText};
 use crate::stdout::OutputFailure;
 use crate::terminal;
-use std::os::unix::ffi::OsStrExt;
+use crate::wire_text::{encode_profiled, push_owner_frame};
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::json::wire::EncodeError;
-use crate::campaign_record::encode_error_text;
 use agent_runtime_support::serde_json::Value;
 use role_contract::pyprofile::{self, EncodeFailure, Errors, TextProfile};
 use role_contract::topology::Frame;
-use crate::wire_text::{encode_profiled, push_owner_frame};
 use role_contract::turn_budget::{
     self as budget, Failure, PrintSite, Raised, SchemaCap, SelfTestStop,
 };
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 
 pub const OWNER_ENV: &str = "TURN_BUDGET_OWNER_PATH";
@@ -276,7 +276,7 @@ impl Stop {
     fn line(&self) -> (&'static str, WireText) {
         match self {
             Stop::Encode(failure) => ("UnicodeEncodeError", wire_text(&failure.message)),
-            Stop::Write(failure) => (failure.class, wire_text(&failure.message)),
+            Stop::Write(failure) => (failure.kind.class(), wire_text(&failure.message)),
             Stop::Absent => (
                 "AttributeError",
                 wire_text("'NoneType' object has no attribute 'write'"),
@@ -413,7 +413,9 @@ pub fn observe_event(
     let rendered = match line {
         CampaignRecord::Native(value) => json_text(&value, JsonText::AsciiWire),
         CampaignRecord::Open(value) => CampaignRecord::open_ascii(&value, false)
-            .map_err(encode_error_text)?.to_utf8().expect("ASCII JSON"),
+            .map_err(encode_error_text)?
+            .to_utf8()
+            .expect("ASCII JSON"),
     };
     std::fs::OpenOptions::new()
         .create(true)
@@ -615,7 +617,10 @@ fn dump_failed(
         }
         DumpStop::Value(error) => control_failure(
             io,
-            &format!("json.dump failed in a shape this program does not model: {}", encode_error_text(error)),
+            &format!(
+                "json.dump failed in a shape this program does not model: {}",
+                encode_error_text(error)
+            ),
         ),
     }
 }

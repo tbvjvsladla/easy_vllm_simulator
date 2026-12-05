@@ -54,7 +54,8 @@ pub fn run_with(_args: &[Text<'_>], context: Option<&Context>, io: &mut Streams<
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
 pub(crate) fn traceback_line(raised: &Raised) -> WireText {
     let failure = raised.failure();
-    let class = match raised.qualified_class().unwrap_or(failure.class()) {
+    let name = raised.qualified_class().unwrap_or(failure.class());
+    let class = match name {
         "JSONDecodeError" => "json.decoder.JSONDecodeError",
         "TimeoutExpired" => "subprocess.TimeoutExpired",
         "CalledProcessError" => "subprocess.CalledProcessError",

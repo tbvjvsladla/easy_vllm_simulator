@@ -1,13 +1,14 @@
 //! Ordered JSON records shared by campaign declarations and benchmark artifacts.
 //! Values outside the native JSON domain keep their original wire representation.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::guidellm::Failure;
-use agent_runtime_support::decimal::{
-    NumberError, float_from_int, float_from_code_points, float_from_text, int_from_float,
-    int_from_code_points, int_from_text,
-};
 use crate::report_support::{json_text, JsonText, ReportValue};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::{
+    float_from_code_points, float_from_int, float_from_text, int_from_code_points, int_from_float,
+    int_from_text, NumberError,
+};
 use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
 use agent_runtime_support::repr_text::exact;
 use agent_runtime_support::serde_json::{self, Map, Number, Value};
@@ -36,11 +37,17 @@ impl RecordNumber {
                 return None;
             }
             if float.is_infinite() {
-                return Some(if float.is_sign_positive() { Ordering::Less } else { Ordering::Greater });
+                return Some(if float.is_sign_positive() {
+                    Ordering::Less
+                } else {
+                    Ordering::Greater
+                });
             }
             let truncated = int_from_float(float).expect("finite float");
             Some(integer.cmp(&truncated).then_with(|| {
-                0.0_f64.partial_cmp(&float.fract()).expect("finite fraction")
+                0.0_f64
+                    .partial_cmp(&float.fract())
+                    .expect("finite fraction")
             }))
         };
         match (self, other) {
@@ -67,8 +74,7 @@ impl CampaignRecord {
                 return Ok(Self::Native(value));
             }
         }
-        wire::from_str(text)
-            .map(|document| Self::Open(Record::decode(document.root())))
+        wire::from_str(text).map(|document| Self::Open(Record::decode(document.root())))
     }
 
     /// A UTF-8 file uses universal newlines before decoding. Wire-decoded
@@ -83,8 +89,7 @@ impl CampaignRecord {
         if let Some(text) = text.to_utf8() {
             Self::parse(&text).map(Self::into_native_if_lossless)
         } else if let Ok(bytes) = text.os_bytes() {
-            wire::from_stdin(&bytes)
-                .map(|document| Self::Open(Record::decode(document.root())))
+            wire::from_stdin(&bytes).map(|document| Self::Open(Record::decode(document.root())))
         } else {
             wire::from_code_points(text.code_points(), false).map(Self::Open)
         }
@@ -147,7 +152,6 @@ impl CampaignRecord {
 
     pub(crate) fn into_native_if_lossless(self) -> Self {
         match self {
-
             Self::Open(value) => value.project().map_or(Self::Open(value), Self::Native),
             native => native,
         }
@@ -157,7 +161,6 @@ impl CampaignRecord {
         match self {
             Self::Native(value) => CampaignField::Native(value),
             Self::Open(value) => CampaignField::Open(value),
-
         }
     }
 
@@ -210,12 +213,10 @@ impl CampaignRecord {
         *self = Self::Open(Record::Object(fields));
     }
 
-
     pub(crate) fn into_open(self) -> Record {
         match self {
             Self::Native(value) => value.into(),
             Self::Open(value) => value,
-
         }
     }
 
@@ -225,7 +226,6 @@ impl CampaignRecord {
             Self::Open(value) => Ok(Self::open_ascii(value, false)?
                 .to_utf8()
                 .expect("ASCII JSON")),
-
         }
     }
 
@@ -233,7 +233,6 @@ impl CampaignRecord {
         match self {
             Self::Native(value) => Ok(json_text(value, JsonText::Pretty).into()),
             Self::Open(value) => dump_open(value, Some(2), false, false),
-
         }
     }
 
@@ -241,7 +240,6 @@ impl CampaignRecord {
         match self {
             Self::Native(value) => Ok(json_text(value, JsonText::Wire).into()),
             Self::Open(value) => dump_open(value, None, false, false),
-
         }
     }
 
@@ -249,7 +247,6 @@ impl CampaignRecord {
         match self {
             Self::Native(value) => crate::report_support::cli_pretty_json(value).map(Into::into),
             Self::Open(value) => dump_open(value, Some(2), false, false),
-
         }
     }
 
@@ -307,7 +304,9 @@ pub(crate) fn dump_open(
                 Record::Null => out.push_str("null"),
                 Record::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
                 Record::Integer(number) => {
-                    if number.trim_start_matches('-').len() > agent_runtime_support::decimal::MAX_INT_DIGITS {
+                    if number.trim_start_matches('-').len()
+                        > agent_runtime_support::decimal::MAX_INT_DIGITS
+                    {
                         return Err(EncodeError::IntegerTooLong);
                     }
                     out.push_str(number);
@@ -375,19 +374,21 @@ pub(crate) fn dump_open(
 
 pub(crate) fn record_encode_failure(error: EncodeError) -> Failure {
     match error {
-        EncodeError::IntegerTooLong => Failure::new(
-            "ValueError",
+        EncodeError::IntegerTooLong => Failure::builtin(ErrorKind::ValueError,
             &format!(
                 "Exceeds the limit ({} digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
                 agent_runtime_support::decimal::MAX_INT_DIGITS,
             ),
         ),
-        EncodeError::TooDeep => Failure::new("RecursionError", "maximum recursion depth exceeded"),
+        EncodeError::TooDeep => Failure::builtin(ErrorKind::RecursionError, "maximum recursion depth exceeded"),
     }
 }
 
 pub(crate) fn encode_error_text(error: EncodeError) -> String {
-    record_encode_failure(error).line().to_utf8().expect("JSON encoder error text")
+    record_encode_failure(error)
+        .line()
+        .to_utf8()
+        .expect("JSON encoder error text")
 }
 
 /// Serde checks the JSON grammar. Check the number tokens first because its
@@ -436,7 +437,7 @@ pub(crate) enum CampaignField<'a> {
 }
 
 fn type_error(message: &str) -> Failure {
-    Failure::new("TypeError", message)
+    Failure::builtin(ErrorKind::TypeError, message)
 }
 
 impl<'a> CampaignField<'a> {
@@ -446,7 +447,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => value.is_object(),
             Self::Open(value) => matches!(value, Record::Object(_)),
-
         }
     }
 
@@ -454,7 +454,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => value.is_array(),
             Self::Open(value) => matches!(value, Record::Array(_)),
-
         }
     }
 
@@ -465,7 +464,6 @@ impl<'a> CampaignField<'a> {
             Self::Open(Record::Array(items)) => Some(items.len()),
             Self::Open(Record::Object(fields)) => Some(fields.len()),
             Self::Open(_) => None,
-
         }
     }
 
@@ -473,7 +471,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => Ok(json_text(value, JsonText::Wire).into()),
             Self::Open(value) => dump_open(value, None, false, false),
-
         }
     }
 
@@ -481,7 +478,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => value.as_object()?.get(key).map(Self::Native),
             Self::Open(value) => value.get(key).map(Self::Open),
-
         }
     }
 
@@ -491,11 +487,10 @@ impl<'a> CampaignField<'a> {
                 .checked_field(key)
                 .map(|field| field.map(Self::Native)),
             Self::Open(value @ Record::Object(_)) => Ok(value.get(key).map(Self::Open)),
-            Self::Open(value) => Err(Failure::new(
-                "AttributeError",
+            Self::Open(value) => Err(Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'get'", value.type_name()),
             )),
-
         }
     }
 
@@ -503,7 +498,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => value.required(key).map(Self::Native),
             Self::Open(value) => value.required(key).map(Self::Open),
-
         }
     }
 
@@ -558,8 +552,6 @@ impl<'a> CampaignField<'a> {
     }
 
     fn same_json(self, other: Self, ordered: bool, shared_nan_literal: bool) -> bool {
-
-
         if self.is_array() && other.is_array() {
             return self.items().count() == other.items().count()
                 && self
@@ -575,9 +567,9 @@ impl<'a> CampaignField<'a> {
             }
             let keys_equal = |a: JsonKey<'_>, b: JsonKey<'_>| a.code_points().eq(b.code_points());
             return if ordered {
-                left()
-                    .zip(right())
-                    .all(|((a, v), (b, w))| keys_equal(a, b) && v.same_json(w, true, shared_nan_literal))
+                left().zip(right()).all(|((a, v), (b, w))| {
+                    keys_equal(a, b) && v.same_json(w, true, shared_nan_literal)
+                })
             } else {
                 left().all(|(a, v)| {
                     right()
@@ -597,7 +589,8 @@ impl<'a> CampaignField<'a> {
             (Some(RecordNumber::Float(a)), Some(RecordNumber::Float(b))) => {
                 a == b || (shared_nan_literal && a.is_nan() && b.is_nan())
             }
-            (Some(RecordNumber::Int(n)), Some(RecordNumber::Float(f))) | (Some(RecordNumber::Float(f)), Some(RecordNumber::Int(n))) => {
+            (Some(RecordNumber::Int(n)), Some(RecordNumber::Float(f)))
+            | (Some(RecordNumber::Float(f)), Some(RecordNumber::Int(n))) => {
                 !ordered
                     && f.is_finite()
                     && f.fract() == 0.0
@@ -611,7 +604,6 @@ impl<'a> CampaignField<'a> {
         let (native, open) = match self {
             Self::Native(value) => (value.as_object(), &[][..]),
             Self::Open(value) => (None, value.members()),
-
         };
         native
             .into_iter()
@@ -627,7 +619,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => ReportValue::type_name(value),
             Self::Open(value) => value.type_name(),
-
         }
     }
 
@@ -635,7 +626,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => value.as_str() == Some(expected),
             Self::Open(value) => value.text().and_then(Text::as_str) == Some(expected),
-
         }
     }
 
@@ -653,7 +643,6 @@ impl<'a> CampaignField<'a> {
             Self::Native(Value::String(text)) => exact::repr_str(text),
             Self::Native(value) => crate::report_support::display_json(value),
             Self::Open(value) => value.repr(),
-
         }
     }
 
@@ -675,17 +664,11 @@ impl<'a> CampaignField<'a> {
             Self::Open(Record::Integer(number)) => number.parse().ok().map(RecordNumber::Int),
             Self::Open(Record::Float(number)) => Some(RecordNumber::Float(*number)),
             Self::Open(_) => None,
-
-
-
-
         }
     }
 
     pub(crate) fn coerce_float(self) -> Result<f64, NumberError> {
-
         match self {
-
             Self::Native(Value::String(text)) => float_from_text(text),
             Self::Open(Record::String(text)) => float_from_code_points(text.code_points()),
             _ => match self.number() {
@@ -703,7 +686,6 @@ impl<'a> CampaignField<'a> {
     }
 
     pub(crate) fn coerce_integer(self) -> Result<BigInt, NumberError> {
-
         match self {
 
             Self::Native(Value::String(text)) => int_from_text(text),
@@ -738,7 +720,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => CampaignRecord::Native(value.clone()),
             Self::Open(value) => CampaignRecord::Open(value.clone()).into_native_if_lossless(),
-
         }
     }
 
@@ -746,7 +727,6 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => value.as_str().map(Cow::Borrowed),
             Self::Open(value) => value.text()?.as_str().map(Cow::Borrowed),
-
         }
     }
 
@@ -776,7 +756,6 @@ impl<'a> CampaignField<'a> {
                 Record::Array(items) => !items.is_empty(),
                 Record::Object(fields) => !fields.is_empty(),
             },
-
         }
     }
 
@@ -785,7 +764,6 @@ impl<'a> CampaignField<'a> {
             Self::Native(value) => value.as_i64(),
             Self::Open(Record::Integer(number)) => number.parse().ok(),
             Self::Open(_) => None,
-
         }
     }
 
@@ -798,7 +776,6 @@ impl<'a> CampaignField<'a> {
             Self::Native(value) => value.as_bool(),
             Self::Open(Record::Bool(flag)) => Some(*flag),
             Self::Open(_) => None,
-
         }
     }
 
@@ -806,21 +783,21 @@ impl<'a> CampaignField<'a> {
         match self {
             Self::Native(value) => value.is_null(),
             Self::Open(value) => matches!(value, Record::Null),
-
         }
     }
 
     pub(crate) fn items(self) -> impl DoubleEndedIterator<Item = Self> {
         let (native, open) = match self {
-            Self::Native(value) => (value.as_array().map(Vec::as_slice).unwrap_or_default(), &[][..]),
+            Self::Native(value) => (
+                value.as_array().map(Vec::as_slice).unwrap_or_default(),
+                &[][..],
+            ),
             Self::Open(value) => (&[][..], value.items().unwrap_or_default()),
-
         };
         native
             .iter()
             .map(Self::Native)
             .chain(open.iter().map(Self::Open))
-
     }
 
     /// JSON arrays yield values, objects yield keys and strings yield characters.
@@ -844,11 +821,10 @@ impl<'a> CampaignField<'a> {
                     Text::from_code_points(vec![point]),
                 )))
             }),
-            Self::Open(value) => Err(Failure::new(
-                "TypeError",
+            Self::Open(value) => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("'{}' object is not iterable", value.type_name()),
             )),
-
         }
     }
 
@@ -897,7 +873,6 @@ impl<'a> CampaignField<'a> {
                 })?;
                 Ok(joined)
             }
-
         }
     }
 
@@ -905,7 +880,6 @@ impl<'a> CampaignField<'a> {
         let (native, open) = match self {
             Self::Native(value) => (value.as_object(), &[][..]),
             Self::Open(value) => (None, value.members()),
-
         };
         native
             .into_iter()
@@ -925,7 +899,6 @@ impl<'a> CampaignField<'a> {
             Self::Open(value) => value
                 .text()
                 .map_or_else(|| Some(value.repr()), |t| t.as_str().map(str::to_owned)),
-
         }
         .unwrap_or_default()
     }
@@ -966,13 +939,23 @@ pub fn record_int(number: impl ToString) -> Record {
 }
 
 pub(crate) fn field_mut<'a>(record: &'a mut Record, key: &str) -> Option<&'a mut Record> {
-    let Record::Object(fields) = record else { return None };
-    fields.iter_mut().find(|(name, _)| name.as_str() == Some(key)).map(|(_, value)| value)
+    let Record::Object(fields) = record else {
+        return None;
+    };
+    fields
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == Some(key))
+        .map(|(_, value)| value)
 }
 
 pub(crate) fn set_field(record: &mut Record, key: Text<'static>, value: Record) {
-    let Record::Object(fields) = record else { unreachable!("field assignment requires an object") };
-    if let Some((_, current)) = fields.iter_mut().find(|(name, _)| name.code_points().eq(key.code_points())) {
+    let Record::Object(fields) = record else {
+        unreachable!("field assignment requires an object")
+    };
+    if let Some((_, current)) = fields
+        .iter_mut()
+        .find(|(name, _)| name.code_points().eq(key.code_points()))
+    {
         *current = value;
     } else {
         fields.push((key, value));

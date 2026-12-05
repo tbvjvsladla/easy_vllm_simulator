@@ -13,6 +13,7 @@
 //! * The original located itself by its file path (`SKILL_DIR`, `REPO_ROOT`). A native build has no such file: the
 //!   skill directory and the repository root are parameters ([`SkillDir`], [`RepoRoot`]), taken by the programs from
 //!   `BENCH_PRESET_SKILL_DIR` and `BENCH_PRESET_REPO_ROOT`, and an operation that needs one without it fails by name.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_points, record_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
@@ -53,10 +54,6 @@ pub const HUMAN_PIN_REASON: &str = "human_pin";
 pub const DEFAULT_REASON: &str = "preset_default";
 /// The verdict point (concurrency 1); `sweep_bench` reuses it.
 pub const VERDICT_LEVEL: i64 = 1;
-/// Exception class of the original's `PresetError` (a `ValueError`).
-pub const PRESET_ERROR: &str = "PresetError";
-/// Exception class when an operation needs the skill directory and none is configured.
-pub const CONFIGURATION_ERROR: &str = "BenchPresetConfigurationError";
 pub const SKILL_DIR_ENV: &str = "BENCH_PRESET_SKILL_DIR";
 pub const REPO_ROOT_ENV: &str = "BENCH_PRESET_REPO_ROOT";
 
@@ -335,15 +332,15 @@ fn is_dataset_knob(name: &str) -> bool {
 
 /// `PresetError(message)`.
 pub fn preset_error(message: WireText) -> Failure {
-    Failure::with_message(PRESET_ERROR, message)
+    Failure::Preset(message)
 }
 
 fn type_error(message: &str) -> Failure {
-    Failure::new("TypeError", message)
+    Failure::builtin(ErrorKind::TypeError, message)
 }
 
 fn key_error(key: &str) -> Failure {
-    Failure::with_message("KeyError", wire_text(&wire_text(key).repr()))
+    Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(key).repr()))
 }
 
 fn strs(names: &[&str]) -> Record {
@@ -708,10 +705,7 @@ impl SkillDir {
         match &self.0 {
             Location::Given(path) => Ok(path),
             Location::Invalid(message) => Err(type_error(message)),
-            Location::Unset => Err(Failure::new(
-                CONFIGURATION_ERROR,
-                &format!("the skill directory is not configured; set {SKILL_DIR_ENV} (the original derived it from its own file location)"),
-            )),
+            Location::Unset => Err(Failure::BenchPresetConfiguration(format!("the skill directory is not configured; set {SKILL_DIR_ENV} (the original derived it from its own file location)").into())),
         }
     }
 }
@@ -783,7 +777,7 @@ fn load_yaml(path: &WireText) -> Result<Value, Failure> {
     };
     let text = agent_runtime_support::encoding::decode_file_utf8(&bytes).map_err(|error| {
         let text = error.to_string();
-        Failure::new("UnicodeDecodeError", &text)
+        Failure::builtin(ErrorKind::UnicodeDecodeError, &text)
     })?;
     match agent_runtime_support::yaml::from_str(&text) {
         Ok(document) => Ok(document),
@@ -1274,8 +1268,8 @@ fn dataset_runtime<V: ResolveValue>(values: &V) -> Result<V, ResolveError> {
         return Err(preset_error(cat!("dataset_path 를 읽을 수 없다: ", path)).into());
     }
     let mut file = std::fs::File::open(&os).map_err(|error| {
-        Failure::new(
-            crate::pyfs::os_error_class(&error),
+        Failure::builtin(
+            crate::pyfs::os_error_kind(&error),
             &crate::cli::os_error_text(&error, &path),
         )
     })?;
@@ -1302,8 +1296,8 @@ fn dataset_runtime<V: ResolveValue>(values: &V) -> Result<V, ResolveError> {
     }
     let size = std::fs::metadata(&os)
         .map_err(|error| {
-            Failure::new(
-                crate::pyfs::os_error_class(&error),
+            Failure::builtin(
+                crate::pyfs::os_error_kind(&error),
                 &crate::cli::os_error_text(&error, &path),
             )
         })?
@@ -1326,7 +1320,7 @@ fn read_piece(file: &mut std::fs::File, buffer: &mut [u8]) -> Result<usize, Fail
                     Some(errno) => format!("[Errno {errno}] {message}"),
                     None => message.to_string(),
                 };
-                return Err(Failure::new(crate::pyfs::os_error_class(&error), &text));
+                return Err(Failure::builtin(crate::pyfs::os_error_kind(&error), &text));
             }
         }
     }
@@ -1993,7 +1987,7 @@ fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
     let spec = KNOB_SPECS.iter().find(|spec| name.is_text(spec.name));
     let Some(spec) = spec else {
         name.check_hashable()?;
-        return Err(Failure::with_message("KeyError", wire_text(&name.repr())).into());
+        return Err(Failure::Builtin(ErrorKind::KeyError, wire_text(&name.repr())).into());
     };
     let text = raw.display_text();
     if raw.is_null() || raw.type_name() == "str" && text.is_blank() {
@@ -2033,8 +2027,8 @@ fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
             Err(error) if !matches!(error, wire::Error::TooDeep { .. }) => Err(refused().into()),
             Err(error) => {
                 let text = error.to_string();
-                Err(Failure::new(
-                    "RecursionError",
+                Err(Failure::builtin(
+                    ErrorKind::RecursionError,
                     text.strip_prefix("RecursionError: ").unwrap_or(&text),
                 )
                 .into())
@@ -2509,8 +2503,8 @@ fn lookup<V: ResolveValue>(value: &V, key: &str) -> Result<V, Failure> {
 }
 
 fn no_method<V: ResolveValue>(value: &V, attribute: &str) -> Failure {
-    Failure::new(
-        "AttributeError",
+    Failure::builtin(
+        ErrorKind::AttributeError,
         &format!(
             "'{}' object has no attribute '{attribute}'",
             value.type_name()
@@ -3209,7 +3203,7 @@ fn resolve_with<V: ResolveValue>(
             };
             let resolved = match reads.repeats(request, repo_root) {
                 Ok(resolved) => resolved,
-                Err(failure) if failure.class() == "RepeatAxisError" => {
+                Err(failure @ Failure::RepeatAxis(_)) => {
                     return Err(preset_error(cat!("반복 수: ", failure.message())).into());
                 }
                 Err(failure) => return Err(failure.into()),

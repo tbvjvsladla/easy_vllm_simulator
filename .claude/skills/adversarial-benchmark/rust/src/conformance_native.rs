@@ -10,6 +10,7 @@
 //! Every call is a real child process (`bash` plus the launcher and the binary behind it); none is replaced by a
 //! call into this crate's own library, so a broken launcher or a missing binary shows up here as it does in the
 //! original.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
@@ -46,7 +47,7 @@ struct TextRun {
 /// The exception of a failed `subprocess.run`: a timeout carries the command and the limit as its arguments; an
 /// operating-system error carries `(errno, text)`.
 fn process_failure(failure: Failure, shown: &[WireText], limit_text: &str) -> Raised {
-    if failure.class() == "TimeoutExpired" {
+    if matches!(failure, Failure::Builtin(ErrorKind::TimeoutExpired, _)) {
         let command = crate::captured_process::command_repr(shown);
         return Raised::with_repr(failure, format!("TimeoutExpired({command}, {limit_text})"));
     }
@@ -122,7 +123,7 @@ fn child_limit() -> (Duration, String) {
 fn runtime_error(message: &WireText, prefix: &str) -> Raised {
     let mut text = wire_text(prefix);
     text.push_text(message);
-    Raised::from_failure(Failure::with_message("RuntimeError", text))
+    Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text))
 }
 
 // ── native_value ────────────────────────────────────────────────────────────────
@@ -249,7 +250,7 @@ impl ScratchDirectory {
         }
         Err(failure.unwrap_or_else(|| {
             Raised::new(
-                "FileExistsError",
+                ErrorKind::FileExistsError,
                 "No usable temporary directory name found",
             )
         }))
@@ -425,18 +426,18 @@ const BUILTIN_EXCEPTIONS: &[&str] = &[
 
 /// The classes the original's `except (RuntimeError, ValueError, KeyError, TypeError)` around the import catches,
 /// subclasses included.
-const IMPORT_CAUGHT: &[&str] = &[
-    "RuntimeError",
-    "RecursionError",
-    "NotImplementedError",
-    "ValueError",
-    "JSONDecodeError",
-    "UnicodeError",
-    "UnicodeDecodeError",
-    "UnicodeEncodeError",
-    "UnicodeTranslateError",
-    "KeyError",
-    "TypeError",
+const IMPORT_CAUGHT: &[ErrorKind] = &[
+    ErrorKind::RuntimeError,
+    ErrorKind::RecursionError,
+    ErrorKind::NotImplementedError,
+    ErrorKind::ValueError,
+    ErrorKind::JsonDecodeError,
+    ErrorKind::UnicodeError,
+    ErrorKind::UnicodeDecodeError,
+    ErrorKind::UnicodeEncodeError,
+    ErrorKind::UnicodeTranslateError,
+    ErrorKind::KeyError,
+    ErrorKind::TypeError,
 ];
 
 const REQUEST_ID: &str = "python-consumer";
@@ -492,8 +493,8 @@ impl LiteMetrics {
                 run.status
             ));
             message.push_text(&rstrip(&run.stderr));
-            return Err(Raised::from_failure(Failure::with_message(
-                "RuntimeError",
+            return Err(Raised::from_failure(Failure::Builtin(
+                ErrorKind::RuntimeError,
                 message,
             )));
         }
@@ -526,9 +527,13 @@ impl LiteMetrics {
             Ok(LiteBindings { verdicts, exit })
         };
         read().map_err(|error| {
-            if IMPORT_CAUGHT.contains(&error.failure().class()) {
-                Raised::from_failure(Failure::with_message(
-                    "ImportError",
+            if error
+                .failure()
+                .kind()
+                .is_some_and(|kind| IMPORT_CAUGHT.contains(&kind))
+            {
+                Raised::from_failure(Failure::Builtin(
+                    ErrorKind::ImportError,
                     error.failure().message().clone(),
                 ))
             } else {
@@ -557,7 +562,7 @@ impl LiteMetrics {
         let lines = splitlines(&answer);
         let [only] = lines.as_slice() else {
             return Err(Raised::new(
-                "RuntimeError",
+                ErrorKind::RuntimeError,
                 "lite metrics native transport did not return one record",
             ));
         };
@@ -566,7 +571,7 @@ impl LiteMetrics {
         let encoding = record_get(&record, "encoding")?;
         if !record_text_is(&id, REQUEST_ID) || !record_text_is(&encoding, RECORD_ENCODING) {
             return Err(Raised::new(
-                "RuntimeError",
+                ErrorKind::RuntimeError,
                 "lite metrics native binary lacks the required JSON transport; rebuild it",
             ));
         }
@@ -577,7 +582,7 @@ impl LiteMetrics {
                     read_record(&WireText::from_code_points(json.code_points().collect()))
                 }
                 other => Err(Raised::new(
-                    "TypeError",
+                    ErrorKind::TypeError,
                     &format!(
                         "the JSON object must be str, bytes or bytearray, not {}",
                         other.type_name()
@@ -587,7 +592,7 @@ impl LiteMetrics {
         }
         if !record_text_is(&kind, "exception") {
             return Err(Raised::new(
-                "RuntimeError",
+                ErrorKind::RuntimeError,
                 "lite metrics native transport returned an unknown record kind",
             ));
         }
@@ -624,7 +629,7 @@ fn reported_exception(record: &Record) -> Raised {
     };
     let Some(class_name) = CampaignField::Open(&name).text_points() else {
         return Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("attribute name must be string, not '{}'", name.type_name()),
         );
     };
@@ -636,7 +641,7 @@ fn reported_exception(record: &Record) -> Raised {
         text.push_text(&class_name);
         text.push_str(": ");
         text.push_text(&CampaignField::Open(&message).display_text());
-        return Raised::from_failure(Failure::with_message("RuntimeError", text));
+        return Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text));
     };
     if *class == "KeyError" {
         let argument = match &message {
@@ -647,12 +652,12 @@ fn reported_exception(record: &Record) -> Raised {
             other => other.clone(),
         };
         return Raised::with_repr(
-            Failure::new("KeyError", &argument.repr()),
+            Failure::builtin(ErrorKind::KeyError, &argument.repr()),
             format!("KeyError({})", argument.repr()),
         );
     }
     Raised::with_repr(
-        Failure::with_message(class, CampaignField::Open(&message).display_text()),
+        Failure::from_external(class, CampaignField::Open(&message).display_text()),
         format!("{class}({})", message.repr()),
     )
 }
@@ -750,8 +755,8 @@ mod tests {
     fn process_failures_keep_their_python_arguments() {
         let shown = [wire_text("bash"), wire_text("x.sh")];
         let timeout = process_failure(
-            Failure::new(
-                "TimeoutExpired",
+            Failure::builtin(
+                ErrorKind::TimeoutExpired,
                 "Command '...' timed out after 120 seconds",
             ),
             &shown,
@@ -759,8 +764,8 @@ mod tests {
         );
         assert_eq!(timeout.repr(), "TimeoutExpired(['bash', 'x.sh'], 120)");
         let missing = process_failure(
-            Failure::new(
-                "FileNotFoundError",
+            Failure::builtin(
+                ErrorKind::FileNotFoundError,
                 "[Errno 2] No such file or directory: 'bash'",
             ),
             &shown,

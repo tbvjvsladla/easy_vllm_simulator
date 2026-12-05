@@ -15,6 +15,7 @@
 //!
 //! The scripts directory (`SDIR`) is the one of the environment variable `CONFORMANCE_SCRIPTS_DIR`; an operation that
 //! needs it fails with a `RuntimeError` when it is not set. The checks launch the real launchers found there.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
@@ -86,8 +87,8 @@ pub struct Evaluation {
 
 fn needs(context: Option<&Context>) -> Result<&Context, Failure> {
     context.ok_or_else(|| {
-        Failure::new(
-            "RuntimeError",
+        Failure::builtin(
+            ErrorKind::RuntimeError,
             &format!(
                 "{SCRIPTS_DIR_ENV} is not set: the scripts directory of the checks is unknown"
             ),
@@ -165,8 +166,8 @@ fn dispatch(
                 stdout: Some(console.stdout),
             }
         }
-        other => silent(Err(Failure::new(
-            "ValueError",
+        other => silent(Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         ))),
     }

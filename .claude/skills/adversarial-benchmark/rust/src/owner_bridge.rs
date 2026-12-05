@@ -16,6 +16,7 @@
 //! shown qualified the way a traceback would print it for the module name the original verifier imported it under.
 //!
 //! Every call is a real call: results are never cached or shared between callers.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
@@ -26,9 +27,6 @@ use agent_runtime_support::json::wire::Record;
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;
 use hintlib::value::J;
-
-/// The class reported when a value of an owner cannot be carried into the verifiers' value model.
-const BRIDGE_ERROR: &str = "OwnerBridgeError";
 
 /// What the reader returned for a sweep report (`render_bench_section::parse_report`): the `level` of each parsed sweep
 /// row, the `truncated` value (`None` when the parsed report has no such key) and `repr(parsed)` for a failure detail.
@@ -46,31 +44,7 @@ fn py_text_of(value: &Record) -> String {
 }
 
 fn bridge_error(message: &str) -> Raised {
-    Raised::new(BRIDGE_ERROR, message)
-}
-
-/// The static class name of an exception an owner raised: the common names are fixed, any other is kept as it arrived
-/// (an error path only; the leaked text is small and lives as long as the process).
-fn exception_class(name: &str) -> &'static str {
-    const KNOWN: [&str; 12] = [
-        "AttributeError",
-        "BenchSectionFailure",
-        "IndexError",
-        "KeyError",
-        "OSError",
-        "OverflowError",
-        "RuntimeError",
-        "TypeError",
-        "UnicodeDecodeError",
-        "ValueError",
-        "ZeroDivisionError",
-        "FileNotFoundError",
-    ];
-    KNOWN
-        .iter()
-        .find(|known| **known == name)
-        .copied()
-        .unwrap_or_else(|| Box::leak(name.to_string().into_boxed_str()))
+    Raised::new(ErrorKind::OwnerBridgeError, message)
 }
 
 /// The `Raised` of a reader failure. `module` is the name the original verifier imported the reader under: a traceback
@@ -81,9 +55,12 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
         .strip_prefix("py:")
         .unwrap_or(&error.code)
         .to_string();
-    let failure = Failure::new(exception_class(&class), &error.message);
+    let failure = Failure::from_external(&class, wire_text(&error.message));
     let raised = Raised::from_failure(failure);
-    if class == "BenchSectionFailure" {
+    if matches!(
+        raised.failure(),
+        Failure::Builtin(ErrorKind::BenchSectionFailure, _)
+    ) {
         raised.with_qualified_class(format!("{module}.{class}"))
     } else {
         raised
@@ -229,7 +206,7 @@ impl OwnerBridge {
             "LITE_SECTION_TITLE" => Ok(record_text(rbs::LITE_SECTION_TITLE)),
             "REPORT_HEADER" => Ok(record_text(rbs::REPORT_HEADER)),
             other => Err(Raised::new(
-                "ValueError",
+                ErrorKind::ValueError,
                 &format!(
                     "not an owner constant of the reader: {}",
                     wire_text(other).repr()

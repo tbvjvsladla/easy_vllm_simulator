@@ -9,6 +9,7 @@
 //!   ends the self-test with the original's `FileNotFoundError`.
 //! * **G** writes and rereads real files (run boundaries, `measured.json` aggregation, idempotence, failure
 //!   injection). **H** and **B/P** are pure.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_points, record_text, CampaignField};
 use crate::cli::TRACEBACK_HEADER;
@@ -79,15 +80,15 @@ impl TempRoot {
                 Ok(()) => return Ok(TempRoot { path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {
-                    return Err(Failure::new(
-                        crate::pyfs::os_error_class(&error),
+                    return Err(Failure::builtin(
+                        crate::pyfs::os_error_kind(&error),
                         &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
                     ))
                 }
             }
         }
-        Err(Failure::new(
-            "FileExistsError",
+        Err(Failure::builtin(
+            ErrorKind::FileExistsError,
             "no unused temporary directory name",
         ))
     }
@@ -188,7 +189,7 @@ pub fn run_self_test(repo_root: &RepoRoot, owner: &dyn CampaignOwner) -> SelfTes
 fn refused<T>(outcome: Result<T, Failure>) -> Result<bool, Failure> {
     match outcome {
         Ok(_) => Ok(false),
-        Err(failure) if failure.class() == "RepeatAxisError" => Ok(true),
+        Err(Failure::RepeatAxis(_)) => Ok(true),
         Err(failure) => Err(failure),
     }
 }

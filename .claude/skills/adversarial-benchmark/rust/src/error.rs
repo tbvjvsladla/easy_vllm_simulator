@@ -1,100 +1,259 @@
-//! The failures the original program can raise, kept as distinct kinds so callers can map them to exit codes.
+//! Typed benchmark failures and their external diagnostic spelling.
 
-use crate::wire_text::WireText;
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::decimal::NumberError;
 use agent_runtime_support::json::wire::Text;
 use std::fmt;
 
-/// Failures shared by benchmark readers and their CLI adapters.
+macro_rules! error_kinds {
+    ($($kind:ident => $name:literal),+ $(,)?) => {
+        /// Standard and library errors carried by benchmark adapters.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum ErrorKind {
+            $($kind),+
+        }
+
+        impl ErrorKind {
+            pub(crate) fn from_external_class(class: &str) -> Option<Self> {
+                match class {
+                    $($name => Some(Self::$kind),)+
+                    _ => None,
+                }
+            }
+
+            pub(crate) fn class(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $name,)+
+                }
+            }
+        }
+    };
+}
+
+error_kinds! {
+    ArgumentError => "ArgumentError",
+    ArithmeticError => "ArithmeticError",
+    AssertionError => "AssertionError",
+    AttributeError => "AttributeError",
+    BenchSectionFailure => "BenchSectionFailure",
+    BlockingIOError => "BlockingIOError",
+    BrokenPipeError => "BrokenPipeError",
+    BufferError => "BufferError",
+    BytesWarning => "BytesWarning",
+    CalledProcessError => "CalledProcessError",
+    ChildProcessError => "ChildProcessError",
+    ConnectionAbortedError => "ConnectionAbortedError",
+    ConnectionError => "ConnectionError",
+    ConnectionRefusedError => "ConnectionRefusedError",
+    ConnectionResetError => "ConnectionResetError",
+    DeprecationWarning => "DeprecationWarning",
+    EofError => "EOFError",
+    EncodingWarning => "EncodingWarning",
+    EnvironmentError => "EnvironmentError",
+    Exception => "Exception",
+    ExceptionGroup => "ExceptionGroup",
+    FileExistsError => "FileExistsError",
+    FileNotFoundError => "FileNotFoundError",
+    FloatingPointError => "FloatingPointError",
+    FutureWarning => "FutureWarning",
+    HttpError => "HTTPError",
+    IoError => "IOError",
+    ImportError => "ImportError",
+    ImportWarning => "ImportWarning",
+    IncompleteRead => "IncompleteRead",
+    IndentationError => "IndentationError",
+    IndexError => "IndexError",
+    InterruptedError => "InterruptedError",
+    InvalidUrl => "InvalidURL",
+    IsADirectoryError => "IsADirectoryError",
+    JsonDecodeError => "JSONDecodeError",
+    KeyError => "KeyError",
+    LookupError => "LookupError",
+    MemoryError => "MemoryError",
+    ModuleNotFoundError => "ModuleNotFoundError",
+    NameError => "NameError",
+    NativeGuideLlmError => "NativeGuideLlmError",
+    NotADirectoryError => "NotADirectoryError",
+    NotImplementedError => "NotImplementedError",
+    OsError => "OSError",
+    OverflowError => "OverflowError",
+    OwnerBridgeError => "OwnerBridgeError",
+    PendingDeprecationWarning => "PendingDeprecationWarning",
+    PermissionError => "PermissionError",
+    ProcessLookupError => "ProcessLookupError",
+    RecursionError => "RecursionError",
+    ReferenceError => "ReferenceError",
+    ResourceWarning => "ResourceWarning",
+    RoleContractBridgeError => "RoleContractBridgeError",
+    RuntimeError => "RuntimeError",
+    RuntimeWarning => "RuntimeWarning",
+    SameFileError => "SameFileError",
+    StopAsyncIteration => "StopAsyncIteration",
+    StopIteration => "StopIteration",
+    SyntaxError => "SyntaxError",
+    SyntaxWarning => "SyntaxWarning",
+    SystemError => "SystemError",
+    TabError => "TabError",
+    TimeoutError => "TimeoutError",
+    TimeoutExpired => "TimeoutExpired",
+    TypeError => "TypeError",
+    UrlError => "URLError",
+    UnboundLocalError => "UnboundLocalError",
+    UnicodeDecodeError => "UnicodeDecodeError",
+    UnicodeEncodeError => "UnicodeEncodeError",
+    UnicodeError => "UnicodeError",
+    UnicodeTranslateError => "UnicodeTranslateError",
+    UnicodeWarning => "UnicodeWarning",
+    UnsupportedInput => "UnsupportedInput",
+    UserWarning => "UserWarning",
+    ValueError => "ValueError",
+    Warning => "Warning",
+    YamlError => "YAMLError",
+    ZeroDivisionError => "ZeroDivisionError",
+}
+
+/// Benchmark failures shared by readers and CLI adapters.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Failure {
-    InvalidValue(String),
-    InvalidType(String),
-    Exit(String),
-    Overflow(String),
-    Encode(String),
-    Decode(String),
-    Reported {
-        class: &'static str,
-        message: String,
-    },
-    Wire {
-        class: &'static str,
-        message: WireText,
-    },
+    Preset(WireText),
+    RepeatAxis(WireText),
+    Classify(WireText),
+    Render(WireText),
+    LiteIdentity(WireText),
+    NamingCollisionExhausted(WireText),
+    NamingSourceUnreadable(WireText),
+    Pin(WireText),
+    BenchPresetConfiguration(WireText),
+    ClassifyCellConfiguration(WireText),
+    RepeatAxisConfiguration(WireText),
+    ResolveTopologyConfiguration(WireText),
+    CampaignRouteObserver(WireText),
+    CampaignOwnerAdapter(WireText),
+    Exit(i32),
+    ExitReason(WireText),
+    Builtin(ErrorKind, WireText),
 }
 
 impl Failure {
-    pub fn new(class: &'static str, message: &str) -> Self {
-        Self::with_text(class, message.to_owned())
+    pub(crate) fn builtin(kind: ErrorKind, message: &str) -> Self {
+        Self::Builtin(kind, wire_text(message))
     }
 
-    fn with_text(class: &'static str, message: String) -> Self {
+    /// Translate a class supplied by an owner or a shared decoder at its boundary.
+    pub(crate) fn from_external(class: &str, message: WireText) -> Self {
         match class {
-            "ValueError" => Self::InvalidValue(message),
-            "TypeError" => Self::InvalidType(message),
-            "SystemExit" => Self::Exit(message),
-            "OverflowError" => Self::Overflow(message),
-            "UnicodeEncodeError" => Self::Encode(message),
-            "UnicodeDecodeError" => Self::Decode(message),
-            _ => Self::Reported { class, message },
-        }
-    }
-
-    pub fn with_message(class: &'static str, message: WireText) -> Self {
-        if message.as_str().is_some() {
-            Self::with_text(class, message.into_utf8().expect("checked UTF-8"))
-        } else {
-            Self::Wire { class, message }
+            "PresetError" => Self::Preset(message),
+            "RepeatAxisError" => Self::RepeatAxis(message),
+            "ClassifyError" => Self::Classify(message),
+            "RenderError" => Self::Render(message),
+            "LiteIdentityError" => Self::LiteIdentity(message),
+            "NamingCollisionExhausted" => Self::NamingCollisionExhausted(message),
+            "NamingSourceUnreadable" => Self::NamingSourceUnreadable(message),
+            "PinError" => Self::Pin(message),
+            "BenchPresetConfigurationError" => Self::BenchPresetConfiguration(message),
+            "ClassifyCellConfigurationError" => Self::ClassifyCellConfiguration(message),
+            "RepeatAxisConfigurationError" => Self::RepeatAxisConfiguration(message),
+            "ResolveTopologyConfigurationError" => Self::ResolveTopologyConfiguration(message),
+            "CampaignRouteObserverError" => Self::CampaignRouteObserver(message),
+            "CampaignOwnerAdapterError" => Self::CampaignOwnerAdapter(message),
+            "SystemExit" => Self::ExitReason(message),
+            _ => match ErrorKind::from_external_class(class) {
+                Some(kind) => Self::Builtin(kind, message),
+                None => Self::Builtin(
+                    ErrorKind::RuntimeError,
+                    format!("{class}: {message}").into(),
+                ),
+            },
         }
     }
 
     pub fn class(&self) -> &'static str {
         match self {
-            Self::InvalidValue(_) => "ValueError",
-            Self::InvalidType(_) => "TypeError",
-            Self::Exit(_) => "SystemExit",
-            Self::Overflow(_) => "OverflowError",
-            Self::Encode(_) => "UnicodeEncodeError",
-            Self::Decode(_) => "UnicodeDecodeError",
-            Self::Reported { class, .. } | Self::Wire { class, .. } => class,
+            Self::Preset(_) => "PresetError",
+            Self::RepeatAxis(_) => "RepeatAxisError",
+            Self::Classify(_) => "ClassifyError",
+            Self::Render(_) => "RenderError",
+            Self::LiteIdentity(_) => "LiteIdentityError",
+            Self::NamingCollisionExhausted(_) => "NamingCollisionExhausted",
+            Self::NamingSourceUnreadable(_) => "NamingSourceUnreadable",
+            Self::Pin(_) => "PinError",
+            Self::BenchPresetConfiguration(_) => "BenchPresetConfigurationError",
+            Self::ClassifyCellConfiguration(_) => "ClassifyCellConfigurationError",
+            Self::RepeatAxisConfiguration(_) => "RepeatAxisConfigurationError",
+            Self::ResolveTopologyConfiguration(_) => "ResolveTopologyConfigurationError",
+            Self::CampaignRouteObserver(_) => "CampaignRouteObserverError",
+            Self::CampaignOwnerAdapter(_) => "CampaignOwnerAdapterError",
+            Self::Exit(_) | Self::ExitReason(_) => "SystemExit",
+            Self::Builtin(kind, _) => kind.class(),
         }
     }
 
     pub fn message(&self) -> WireText {
-        self.text().into_owned()
+        match self {
+            Self::Preset(message)
+            | Self::RepeatAxis(message)
+            | Self::Classify(message)
+            | Self::Render(message)
+            | Self::LiteIdentity(message)
+            | Self::NamingCollisionExhausted(message)
+            | Self::NamingSourceUnreadable(message)
+            | Self::Pin(message)
+            | Self::BenchPresetConfiguration(message)
+            | Self::ClassifyCellConfiguration(message)
+            | Self::RepeatAxisConfiguration(message)
+            | Self::ResolveTopologyConfiguration(message)
+            | Self::CampaignRouteObserver(message)
+            | Self::CampaignOwnerAdapter(message)
+            | Self::ExitReason(message)
+            | Self::Builtin(_, message) => message.clone(),
+            Self::Exit(status) => wire_text(&status.to_string()),
+        }
     }
 
     pub fn text(&self) -> Text<'_> {
+        self.message()
+    }
+
+    pub(crate) fn kind(&self) -> Option<ErrorKind> {
         match self {
-            Self::InvalidValue(text)
-            | Self::InvalidType(text)
-            | Self::Exit(text)
-            | Self::Overflow(text)
-            | Self::Encode(text)
-            | Self::Decode(text)
-            | Self::Reported { message: text, .. } => Text::from(text.as_str()),
-            Self::Wire { message, .. } => message.clone(),
+            Self::Builtin(kind, _) => Some(*kind),
+            _ => None,
         }
     }
 
     pub fn is_value_error(&self) -> bool {
-        matches!(
-            self,
-            Self::InvalidValue(_)
-                | Self::Wire {
-                    class: "ValueError",
-                    ..
-                }
-        )
+        matches!(self, Self::Builtin(ErrorKind::ValueError, _))
+    }
+
+    pub(crate) fn with_diagnostic(mut self, diagnostic: WireText) -> Self {
+        match &mut self {
+            Self::Preset(message)
+            | Self::RepeatAxis(message)
+            | Self::Classify(message)
+            | Self::Render(message)
+            | Self::LiteIdentity(message)
+            | Self::NamingCollisionExhausted(message)
+            | Self::NamingSourceUnreadable(message)
+            | Self::Pin(message)
+            | Self::BenchPresetConfiguration(message)
+            | Self::ClassifyCellConfiguration(message)
+            | Self::RepeatAxisConfiguration(message)
+            | Self::ResolveTopologyConfiguration(message)
+            | Self::CampaignRouteObserver(message)
+            | Self::CampaignOwnerAdapter(message)
+            | Self::ExitReason(message)
+            | Self::Builtin(_, message) => *message = diagnostic,
+            Self::Exit(_) => {}
+        }
+        self
     }
 
     pub fn line(&self) -> WireText {
-        let mut line = WireText::from(self.class());
-        let text = self.text();
-        if !text.is_empty() {
+        let mut line = wire_text(self.class());
+        let message = self.message();
+        if !message.is_empty() {
             line.push_str(": ");
-            line.push_text(&text);
+            line.push_text(&message);
         }
         line
     }
@@ -102,7 +261,7 @@ impl Failure {
 
 impl From<NumberError> for Failure {
     fn from(error: NumberError) -> Self {
-        Self::with_text(error.class, error.message)
+        Self::from_external(error.class, error.message.into())
     }
 }
 

@@ -12,8 +12,6 @@
 //! with a traceback (only its final `Class: message` line is reproduced) and status 1. Warnings written while working
 //! come before whatever follows them, as in the original.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, classify_args as arg, Outcome, CLASSIFY_CELL};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::classify_cell::{
@@ -24,15 +22,17 @@ use crate::classify_cell::{
 use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, print_failed, write_stderr, Streams, TRACEBACK_HEADER};
-use crate::guidellm::Failure;
+use crate::error::{ErrorKind, Failure};
 use crate::ospath;
-use crate::repeat_text::cat;
-use crate::report_support::ReportValue;
 use crate::pyfs::os_string;
 use crate::repeat_api_cli::wire_load_failure;
-use agent_runtime_support::decimal::int_from_code_points;
-use agent_runtime_support::json::wire::{self, Record};
+use crate::repeat_text::cat;
+use crate::report_support::ReportValue;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::int_from_code_points;
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::json::wire::{self, Record};
 use num_bigint::BigInt;
 
 /// What the heavy part of a run hands back to the thread that owns the streams: the lines `print` is called with, in
@@ -169,9 +169,7 @@ fn error_text(
     diagnostics: &mut Diagnostics,
     message: &WireText,
 ) -> Result<(Vec<WireText>, i32), Failure> {
-    diagnostics.write(
-        &cat!("[classify_cell] ERROR ", message, "\n"),
-    );
+    diagnostics.write(&cat!("[classify_cell] ERROR ", message, "\n"));
     Ok((Vec::new(), 2))
 }
 
@@ -260,7 +258,8 @@ fn program(
             }
         };
         if !args.events.is_empty() {
-            let event_paths: Vec<Record> = args.events.iter().cloned().map(Record::from_text).collect();
+            let event_paths: Vec<Record> =
+                args.events.iter().cloned().map(Record::from_text).collect();
             let (lines, read) = read_events(&event_paths, diagnostics)?;
             let mut scan = Record::Object(Vec::new());
             scan.set("node", Record::string("explicit"));
@@ -368,7 +367,11 @@ fn program(
                     let map = dict_of(&made).expect("a dict");
                     let node = match map.get("self_node") {
                         Some(node) if node.is_truthy() => node.display(),
-                        _ => cat!("미해소(", (&or_none(map.get("self_node_source"))).display(), ")"),
+                        _ => cat!(
+                            "미해소(",
+                            (&or_none(map.get("self_node_source"))).display(),
+                            ")"
+                        ),
                     };
                     diagnostics.write(
                         &cat!(
@@ -505,17 +508,19 @@ fn program(
             {
                 let node = match map.get("self_node") {
                     Some(node) if node.is_truthy() => node.display(),
-                    _ => cat!("미해소(", (&or_none(map.get("self_node_source"))).display(), ")"),
-                };
-                diagnostics.write(
-                    &cat!(
-                        "[classify_cell] WARN 대조 대상 노드를 정하지 못했다 — ",
-                        (reason).display(),
-                        " (이 노드 ",
-                        &node,
-                        " 의 기록만 대조하고 나머지는 not-scanned 로 기록된다)\n",
+                    _ => cat!(
+                        "미해소(",
+                        (&or_none(map.get("self_node_source"))).display(),
+                        ")"
                     ),
-                );
+                };
+                diagnostics.write(&cat!(
+                    "[classify_cell] WARN 대조 대상 노드를 정하지 못했다 — ",
+                    (reason).display(),
+                    " (이 노드 ",
+                    &node,
+                    " 의 기록만 대조하고 나머지는 not-scanned 로 기록된다)\n",
+                ));
             }
         }
         plan = made;
@@ -528,7 +533,7 @@ fn program(
         .and_then(|started| parse_utc(&ended_text, "--ended-utc").map(|ended| (started, ended)));
     let (started, ended) = match bounds {
         Ok(bounds) => bounds,
-        Err(failure) if failure.class() == "ClassifyError" => {
+        Err(failure @ Failure::Classify(_)) => {
             return error_text(diagnostics, &failure.message());
         }
         Err(failure) => return Err(failure),
@@ -585,22 +590,24 @@ fn program(
     Ok((vec![json_print(&out)?], 0))
 }
 
-/// An `OSError` of the original (an `os_error_class` family name).
+/// An `OSError` of the original (an `os_error_kind` family name).
 fn is_os_error(failure: &Failure) -> bool {
     matches!(
-        failure.class(),
-        "OSError"
-            | "FileNotFoundError"
-            | "PermissionError"
-            | "IsADirectoryError"
-            | "NotADirectoryError"
-            | "FileExistsError"
-            | "BlockingIOError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "ConnectionError"
-            | "ProcessLookupError"
-            | "TimeoutError"
+        failure.kind(),
+        Some(
+            ErrorKind::OsError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::PermissionError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::FileExistsError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::InterruptedError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::ConnectionError
+                | ErrorKind::ProcessLookupError
+                | ErrorKind::TimeoutError
+        )
     )
 }
 
@@ -625,7 +632,9 @@ fn read_json_file(path: &WireText) -> Result<Record, ReadFailure> {
     })?;
     match CampaignRecord::parse_file(&bytes) {
         Ok(value) => Ok(value.into_open()),
-        Err(error @ wire::Error::TooDeep { .. }) => Err(ReadFailure::Raised(wire_load_failure(&error))),
+        Err(error @ wire::Error::TooDeep { .. }) => {
+            Err(ReadFailure::Raised(wire_load_failure(&error)))
+        }
         Err(error) => Err(ReadFailure::Unreadable(wire_text(&error.to_string()))),
     }
 }

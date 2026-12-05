@@ -22,9 +22,9 @@
 //! nested document and the `ValueError` of a malformed engine-log number) ends the program with status 1 and a
 //! traceback, of which only the text before it and the final `Class: message` line are reproduced; warnings
 //! already written stay. Engine-log read problems are warnings.
+use crate::error::ErrorKind;
+use crate::pyfs::os_error_kind;
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, guidellm_args as arg, Outcome, PARSE_GUIDELLM};
 use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord, RecordNumber};
 use crate::cli::{
@@ -37,11 +37,15 @@ use crate::guidellm::{
 };
 use crate::guidellm_selftest::run_self_test;
 use crate::repeat_api_cli::wire_load_failure;
-use agent_runtime_support::encoding::decode_file_utf8;
-use agent_runtime_support::decimal::{float_from_text, round_to_two_places};
-use crate::repeat_api_cli::{record_exception, record_operation_lines, record_result, PreparedArguments, RequestRow};
+use crate::repeat_api_cli::{
+    record_exception, record_operation_lines, record_result, PreparedArguments, RequestRow,
+};
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::{float_from_text, round_to_two_places};
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
@@ -122,34 +126,13 @@ fn diagnosed(failure: Failure) -> Termination {
     }
 }
 
-/// The `OSError` subclass Python raises for an operating-system error number (Linux numbering).
-fn os_error_class(error: &std::io::Error) -> &'static str {
-    match error.raw_os_error() {
-        Some(1 | 13) => "PermissionError",
-        Some(2) => "FileNotFoundError",
-        Some(3) => "ProcessLookupError",
-        Some(4) => "InterruptedError",
-        Some(10) => "ChildProcessError",
-        Some(11) => "BlockingIOError",
-        Some(17) => "FileExistsError",
-        Some(20) => "NotADirectoryError",
-        Some(21) => "IsADirectoryError",
-        Some(32 | 108) => "BrokenPipeError",
-        Some(103) => "ConnectionAbortedError",
-        Some(104) => "ConnectionResetError",
-        Some(110) => "TimeoutError",
-        Some(111) => "ConnectionRefusedError",
-        _ => "OSError",
-    }
-}
-
 /// `open(path, ...).read()`: the bytes, or the `OSError` class and `str(exception)`.
-fn read_file(path: &WireText) -> Result<Vec<u8>, (&'static str, String)> {
+fn read_file(path: &WireText) -> Result<Vec<u8>, (ErrorKind, String)> {
     let bytes = path
         .os_bytes()
-        .map_err(|failure| ("UnicodeEncodeError", failure.to_string()))?;
+        .map_err(|failure| (ErrorKind::UnicodeEncodeError, failure.to_string()))?;
     std::fs::read(std::ffi::OsString::from_vec(bytes))
-        .map_err(|error| (os_error_class(&error), os_error_text(&error, path)))
+        .map_err(|error| (os_error_kind(&error), os_error_text(&error, path)))
 }
 
 /// `_load`: the JSON document of a file, or the reason the original stops (status 2 with the label).
@@ -375,10 +358,8 @@ fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termina
     let prefix = load_prefix_cache(options.prefix_cache_json.as_ref(), stderr)?;
     measurement.set_record("prefix_cache_run", prefix);
     let mut json = measurement.dumps_pretty().map_err(|error| {
-        Failure::new(
-            crate::campaign_record::record_encode_failure(error).class(),
-            &crate::campaign_record::encode_error_text(error),
-        )
+        crate::campaign_record::record_encode_failure(error)
+            .with_diagnostic(crate::campaign_record::encode_error_text(error).into())
     })?;
     json.push_str("\n");
     Ok(json)
@@ -387,7 +368,7 @@ fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termina
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
 fn key_error(name: &str) -> Failure {
-    Failure::with_message("KeyError", wire_text(&wire_text(name).repr()))
+    Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(name).repr()))
 }
 
 fn evaluate_operation(
@@ -395,7 +376,12 @@ fn evaluate_operation(
     arguments: PreparedArguments<'_>,
 ) -> Result<Record, Failure> {
     let defaults = BuildRequest::default();
-    let optional = |name, default| arguments.record(name).map(JsonRecord::into_open).unwrap_or(default);
+    let optional = |name, default| {
+        arguments
+            .record(name)
+            .map(JsonRecord::into_open)
+            .unwrap_or(default)
+    };
     let record = |name| arguments.record(name).ok_or_else(|| key_error(name));
     match operation {
         "build" => {
@@ -433,8 +419,8 @@ fn evaluate_operation(
             )?;
             Ok(split.map_or(Record::Null, |split| split.to_value()))
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
@@ -501,17 +487,24 @@ impl WarmTarget {
             return Ok(WarmTarget::Path(path));
         }
         let Some(RecordNumber::Int(number)) = warm.number() else {
-            return Err(Failure::new(
-                "TypeError",
-                &format!("stat: path should be string, bytes, os.PathLike or integer, not {}", warm.type_name()),
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!(
+                    "stat: path should be string, bytes, os.PathLike or integer, not {}",
+                    warm.type_name()
+                ),
             ));
         };
         match number.to_i32() {
             Some(descriptor) => Ok(WarmTarget::Descriptor(descriptor)),
-            None if number > BigInt::zero() => {
-                Err(Failure::new("OverflowError", "fd is greater than maximum"))
-            }
-            None => Err(Failure::new("OverflowError", "fd is less than minimum")),
+            None if number > BigInt::zero() => Err(Failure::builtin(
+                ErrorKind::OverflowError,
+                "fd is greater than maximum",
+            )),
+            None => Err(Failure::builtin(
+                ErrorKind::OverflowError,
+                "fd is less than minimum",
+            )),
         }
     }
 
@@ -538,7 +531,7 @@ impl WarmTarget {
     }
 
     /// `json.load(open(target, encoding="utf-8"))`'s read: the bytes, or the `OSError` class and message.
-    fn read(&self) -> Result<Vec<u8>, (&'static str, String)> {
+    fn read(&self) -> Result<Vec<u8>, (ErrorKind, String)> {
         match self {
             WarmTarget::Path(path) => read_file(path),
             WarmTarget::Descriptor(number) => read_descriptor(*number),
@@ -555,7 +548,7 @@ impl WarmTarget {
 /// this process (`WarmTarget::status`), the process runs this on a single worker while the rest of the program
 /// holds no other handle to it (only the standard streams, which the standard library never closes), and the
 /// descriptor is consumed exactly once here - so ownership moves to the `File`, which closes it on drop.
-fn read_descriptor(number: i32) -> Result<Vec<u8>, (&'static str, String)> {
+fn read_descriptor(number: i32) -> Result<Vec<u8>, (ErrorKind, String)> {
     use std::io::Read;
     use std::os::fd::{FromRawFd, RawFd};
     // SAFETY: see the function documentation; `number` was verified open and is not used again afterwards.
@@ -573,7 +566,7 @@ fn read_descriptor(number: i32) -> Result<Vec<u8>, (&'static str, String)> {
             Some(errno) => format!("[Errno {errno}] {message}"),
             None => message,
         };
-        (os_error_class(&error), message)
+        (os_error_kind(&error), message)
     })?;
     Ok(bytes)
 }
@@ -587,8 +580,8 @@ fn spec_source(raw: &WireText) -> Result<WireText, SpecSourceStop> {
         .get("bench_warm_json")
         .unwrap_or(CampaignField::NULL);
     if !warm.truthy() {
-        return Err(SpecSourceStop::Exit(Failure::new(
-            "ValueError",
+        return Err(SpecSourceStop::Exit(Failure::builtin(
+            ErrorKind::ValueError,
             "lite raw 에 bench_warm_json 이 없다",
         )));
     }
@@ -596,8 +589,8 @@ fn spec_source(raw: &WireText) -> Result<WireText, SpecSourceStop> {
     if !target.is_usable() {
         let mut message = wire_text("bench_warm_json 부재/빈 파일: ");
         message.push_text(&warm.display_text());
-        return Err(SpecSourceStop::Exit(Failure::with_message(
-            "ValueError",
+        return Err(SpecSourceStop::Exit(Failure::Builtin(
+            ErrorKind::ValueError,
             message,
         )));
     }
@@ -626,10 +619,10 @@ fn read_json_file(path: &WireText) -> Result<JsonRecord, SpecSourceStop> {
 
 /// The decode and parse of what `open(...)` read, under the helper's `except (OSError, ValueError)`.
 fn read_json_bytes(
-    read: Result<Vec<u8>, (&'static str, String)>,
+    read: Result<Vec<u8>, (ErrorKind, String)>,
 ) -> Result<JsonRecord, SpecSourceStop> {
     let bytes =
-        read.map_err(|(class, message)| SpecSourceStop::Exit(Failure::new(class, &message)))?;
+        read.map_err(|(class, message)| SpecSourceStop::Exit(Failure::builtin(class, &message)))?;
     JsonRecord::parse_file(&bytes).map_err(|error| {
         if error.is_value_error() {
             SpecSourceStop::Exit(wire_load_failure(&error))

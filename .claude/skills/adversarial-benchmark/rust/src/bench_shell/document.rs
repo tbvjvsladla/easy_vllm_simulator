@@ -1,10 +1,11 @@
 //! The reading and writing of JSON documents as the originals did it (`json.load(open(path))`, `json.loads(text)`,
 //! `json.dump(value, open(path, "w"), ...)`), and the few Python expressions every operation shares.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
-use crate::pyfs::os_error_class;
+use crate::pyfs::os_error_kind;
 use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire;
 use std::io::Write;
@@ -46,19 +47,19 @@ pub(crate) fn set_member(
         return Ok(());
     }
     Err(match document.type_name() {
-        "list" => Failure::new(
-            "TypeError",
+        "list" => Failure::builtin(
+            ErrorKind::TypeError,
             "list indices must be integers or slices, not str",
         ),
-        type_name => Failure::new(
-            "TypeError",
+        type_name => Failure::builtin(
+            ErrorKind::TypeError,
             &format!("'{type_name}' object does not support item assignment"),
         ),
     })
 }
 
 fn write_failure(error: &std::io::Error, path: &WireText) -> Failure {
-    Failure::new(os_error_class(error), &os_error_text(error, path))
+    Failure::builtin(os_error_kind(error), &os_error_text(error, path))
 }
 
 /// `with open(path, "w", encoding="utf-8") as f: json.dump(value, f, ensure_ascii=False, indent=2)`, then optionally
@@ -114,7 +115,10 @@ pub(crate) fn write_compact(path: &WireText, value: CampaignField<'_>) -> Result
                 .map_err(|error| write_failure(&error, path))?;
             let failure = crate::pyfs::strict_utf8(&failing)
                 .expect_err("the failing chunk holds a lone surrogate");
-            Err(Failure::new("UnicodeEncodeError", &failure.to_string()))
+            Err(Failure::builtin(
+                ErrorKind::UnicodeEncodeError,
+                &failure.to_string(),
+            ))
         }
     }
 }

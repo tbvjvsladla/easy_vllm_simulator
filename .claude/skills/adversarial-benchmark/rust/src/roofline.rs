@@ -13,12 +13,14 @@
 
 use agent_runtime_support::decimal;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::decimal::{NumberError, float_from_int, int_from_points, round_to_places};
 use crate::report_support::ReportValue;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::{
+    float_from_int, int_from_points, round_to_places, NumberError,
+};
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::{BigInt, Sign};
@@ -97,8 +99,7 @@ pub enum AcceptLenState {
 
 /// `accept_len_state(raw)`: the single predicate. A `bool` is not a number here; `OverflowError` escapes.
 pub fn accept_len_state(raw: &Record) -> Result<AcceptLenState, NumberError> {
-    AcceptanceLength::read(JsonField::Open(raw))
-    .map(|state| match state {
+    AcceptanceLength::read(JsonField::Open(raw)).map(|state| match state {
         AcceptanceLength::Unset => AcceptLenState::Unset,
         AcceptanceLength::Invalid => AcceptLenState::Invalid(raw.clone()),
         AcceptanceLength::Valid(number) => AcceptLenState::Valid(number),
@@ -285,7 +286,9 @@ fn load_error(error: wire::Error) -> NumberError {
             NumberError::new("json.decoder.JSONDecodeError", error.to_string())
         }
         wire::Error::IntegerTooLong { .. } => NumberError::new("ValueError", error.to_string()),
-        wire::Error::Encoding(message) => NumberError::new("UnicodeDecodeError", message.to_string()),
+        wire::Error::Encoding(message) => {
+            NumberError::new("UnicodeDecodeError", message.to_string())
+        }
         wire::Error::DuplicateKey(_) => NumberError::new("ValueError", error.to_string()),
         wire::Error::TooDeep { .. } => {
             let text = error.to_string();
@@ -331,7 +334,9 @@ fn int_field(value: JsonField<'_>) -> Result<BigInt, NumberError> {
 }
 
 fn integer_or_flag(value: JsonField<'_>) -> Option<BigInt> {
-    value.plain_integer().or_else(|| value.boolean().map(|flag| u8::from(flag).into()))
+    value
+        .plain_integer()
+        .or_else(|| value.boolean().map(|flag| u8::from(flag).into()))
 }
 
 // ── model files ─────────────────────────────────────────────────────────────────
@@ -490,7 +495,9 @@ fn object_entries<'a>(
             ))
         }
     };
-    Ok(native.into_iter().flatten()
+    Ok(native
+        .into_iter()
+        .flatten()
         .map(|(key, value)| (lit(key), JsonField::Native(value)))
         .chain(open.iter().map(|(key, value)| {
             (
@@ -639,7 +646,10 @@ pub(crate) fn measure_moe_bytes(
         }
         Err(NumberError::new(
             "TypeError",
-            format!("'<=' not supported between instances of '{}' and 'int'", value.type_name()),
+            format!(
+                "'<=' not supported between instances of '{}' and 'int'",
+                value.type_name()
+            ),
         ))
     };
     if !num_experts.truthy() || nonpositive(num_experts)? {
@@ -740,7 +750,8 @@ pub fn total_bytes_dense(host_dir: &WireText, stderr: &mut String) -> Result<Big
             // The ratio coerces strings through float(), while the warning's division requires a number.
             let declared_gib = match total_size {
                 JsonField::Open(_) if integer_or_flag(total_size).is_some() => {
-                    float_from_int(&integer_or_flag(total_size).expect("integer metadata"))? / GIB as f64
+                    float_from_int(&integer_or_flag(total_size).expect("integer metadata"))?
+                        / GIB as f64
                 }
                 _ if integer_or_flag(total_size).is_some() || total_size.type_name() == "float" => {
                     declared / GIB as f64
@@ -890,8 +901,11 @@ fn load_manifest(path: &WireText) -> Result<Value, NumberError> {
 
 fn config_pick(tc: Option<JsonField<'_>>, cfg: JsonField<'_>, keys: &[&str]) -> JsonRecord {
     for key in keys {
-        if let Some(value) = tc.and_then(|nested| nested.get(key)).into_iter()
-            .chain(cfg.get(key)).find(|value| !value.is_null())
+        if let Some(value) = tc
+            .and_then(|nested| nested.get(key))
+            .into_iter()
+            .chain(cfg.get(key))
+            .find(|value| !value.is_null())
         {
             return value.to_record();
         }
@@ -900,21 +914,34 @@ fn config_pick(tc: Option<JsonField<'_>>, cfg: JsonField<'_>, keys: &[&str]) -> 
 }
 
 fn nested_text_config(cfg: JsonField<'_>) -> Result<Option<JsonField<'_>>, Failure> {
-    use recipe_runtime::model_config::{text_config_of_value, CONFIG_ATTRS_MAPPING, TEXT_CONFIG_KEYS};
+    use recipe_runtime::model_config::{
+        text_config_of_value, CONFIG_ATTRS_MAPPING, TEXT_CONFIG_KEYS,
+    };
 
     // The resolver needs key presence and object kind. Keep numeric and text
     // fields in the original record even when they cannot use ordinary JSON.
-    let shape = TEXT_CONFIG_KEYS.into_iter()
+    let shape = TEXT_CONFIG_KEYS
+        .into_iter()
         .chain(CONFIG_ATTRS_MAPPING.iter().map(|(old, _)| *old))
-        .filter_map(|key| cfg.get(key).map(|value| (key.to_owned(), if value.is_object() {
-            Value::Object(Default::default())
-        } else {
-            Value::Null
-        })))
+        .filter_map(|key| {
+            cfg.get(key).map(|value| {
+                (
+                    key.to_owned(),
+                    if value.is_object() {
+                        Value::Object(Default::default())
+                    } else {
+                        Value::Null
+                    },
+                )
+            })
+        })
         .collect();
     let resolved = text_config_of_value(&shape)
-        .map_err(|error| Failure::with_message(error.class(), error.wire_message()))?;
-    Ok(resolved.remapped_from.or(resolved.key).and_then(|key| cfg.get(key)))
+        .map_err(|error| Failure::from_external(error.class(), error.wire_message()))?;
+    Ok(resolved
+        .remapped_from
+        .or(resolved.key)
+        .and_then(|key| cfg.get(key)))
 }
 
 fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord, Stop> {
@@ -945,7 +972,11 @@ fn compute(options: &RooflineOptions, stderr: &mut String) -> Result<JsonRecord,
     let cfg_document = json_record(&config_path)?;
     let cfg = cfg_document.value();
     if !cfg.is_object() {
-        return Err(NumberError::new("AttributeError", format!("'{}' object has no attribute 'get'", cfg.type_name())).into());
+        return Err(NumberError::new(
+            "AttributeError",
+            format!("'{}' object has no attribute 'get'", cfg.type_name()),
+        )
+        .into());
     }
     // The nested language-model config through the config owner's one resolver (plan_26111708 B L9): `text_config` alone
     // missed an omni/VL config that nests it as `llm_config` (MoE undetected → full weights counted as active bytes). An
@@ -1298,7 +1329,10 @@ fn bandwidth(gpu_model: JsonField<'_>, override_value: Option<f64>) -> Result<(f
 /// Whether `value` is a number that Python would accept where the original calls `float()` on a count
 /// (used by the API layer's conversions).
 pub fn is_real_number(value: &Record) -> bool {
-    matches!(value, Record::Bool(_) | Record::Integer(_) | Record::Float(_))
+    matches!(
+        value,
+        Record::Bool(_) | Record::Integer(_) | Record::Float(_)
+    )
 }
 
 #[cfg(test)]

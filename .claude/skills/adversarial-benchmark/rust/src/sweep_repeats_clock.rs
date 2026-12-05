@@ -12,6 +12,7 @@
 #[cfg(test)]
 use crate::campaign_record::{record_int, record_text};
 use crate::conformance::Raised;
+use crate::error::ErrorKind;
 use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 
@@ -124,14 +125,14 @@ fn match_pattern(
 }
 
 fn value_error(message: &str) -> Raised {
-    Raised::new("ValueError", message)
+    Raised::new(ErrorKind::ValueError, message)
 }
 
 /// `datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")` for a loaded JSON value.
 pub fn strptime(value: &Record) -> Result<WholeSecondTime, Raised> {
     let Record::String(shown) = value else {
         return Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!(
                 "strptime() argument 1 must be str, not {}",
                 value.type_name()
@@ -184,7 +185,10 @@ impl WholeSecondTime {
         if (FIRST_YEAR..=LAST_YEAR).contains(&year) {
             Ok(moved)
         } else {
-            Err(Raised::new("OverflowError", "date value out of range"))
+            Err(Raised::new(
+                ErrorKind::OverflowError,
+                "date value out of range",
+            ))
         }
     }
 

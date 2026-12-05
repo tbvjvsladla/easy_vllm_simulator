@@ -5,11 +5,12 @@
 //! `surrogatepass` error handler - so a byte-order mark, UTF-16 and UTF-32 bodies are accepted, a lone surrogate
 //! survives into the text, and everything else that cannot be decoded is a `UnicodeDecodeError` with CPython's text.
 //! The decoded text is then parsed by the same decoder as every other JSON text of this crate.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _};
-use agent_runtime_support::json::wire::{self, Record};
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::wire_load_failure;
+use crate::wire_text::{WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::{self, Record};
 
 const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const BOM_UTF16_LE: [u8; 2] = [0xFF, 0xFE];
@@ -69,7 +70,8 @@ fn detect_encoding(bytes: &[u8]) -> Encoding {
 /// `json.loads(data)` for `bytes`: detect the encoding, decode with `surrogatepass`, parse. Failures are
 /// a `UnicodeDecodeError` or a parse error of the JSON decoder.
 pub fn loads_bytes(bytes: &[u8]) -> Result<Record, Failure> {
-    let text = decode_bytes(bytes).map_err(|message| Failure::new("UnicodeDecodeError", &message))?;
+    let text = decode_bytes(bytes)
+        .map_err(|message| Failure::builtin(ErrorKind::UnicodeDecodeError, &message))?;
     let document = if let Some(utf8) = text.to_utf8() {
         wire::from_str(&utf8).map(|document| Record::decode(document.root()))
     } else {

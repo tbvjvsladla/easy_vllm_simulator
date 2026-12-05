@@ -14,6 +14,7 @@
 //!   as compact ASCII JSON text in `value_json`), so the envelope never adds depth to a deep document.
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
 use crate::bench_preset::{
     campaign_pins, check_dataset_runtime, dataset_cross_problems, dataset_shape_problem,
@@ -221,7 +222,12 @@ fn evaluate_arguments(
             let name = call.get("name");
             let name_text = match &name {
                 Record::String(text) => text.as_str().unwrap_or_default().to_owned(),
-                other => return Err(Failure::with_message("KeyError", wire_text(&other.repr()))),
+                other => {
+                    return Err(Failure::Builtin(
+                        ErrorKind::KeyError,
+                        wire_text(&other.repr()),
+                    ))
+                }
             };
             Ok(dataset_shape_problem(&name_text, &call.get("value"))?
                 .map_or(Record::Null, record_points))
@@ -260,8 +266,8 @@ fn evaluate_arguments(
             let text = match call.get("text") {
                 Record::String(text) => WireText::from_code_points(text.code_points().collect()),
                 other => {
-                    return Err(Failure::new(
-                        "TypeError",
+                    return Err(Failure::builtin(
+                        ErrorKind::TypeError,
                         &format!(
                             "expected string or bytes-like object, got '{}'",
                             other.type_name()
@@ -321,8 +327,8 @@ fn evaluate_arguments(
             CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }

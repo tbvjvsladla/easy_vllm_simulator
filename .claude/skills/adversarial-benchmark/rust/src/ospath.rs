@@ -3,10 +3,11 @@
 //!
 //! Unlike [`crate::pyfs`] (which follows `pathlib`), these keep `os.path` semantics: `normpath` resolves `..` and `abspath`
 //! joins the working directory.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, wire_text, os_text};
 use crate::guidellm::Failure;
 use crate::pyfs::os_string;
+use crate::wire_text::{os_text, wire_text, WireText};
 use std::path::Path;
 
 const SLASH: u32 = '/' as u32;
@@ -24,8 +25,8 @@ pub(crate) fn fspath_field(
     value: crate::campaign_record::CampaignField<'_>,
 ) -> Result<WireText, Failure> {
     value.text_points().ok_or_else(|| {
-        Failure::new(
-            "TypeError",
+        Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "expected str, bytes or os.PathLike object, not {}",
                 value.type_name()
@@ -130,8 +131,8 @@ pub fn normpath(path: &WireText) -> WireText {
 fn current_directory() -> Result<WireText, Failure> {
     use std::os::unix::ffi::OsStrExt;
     let directory = std::env::current_dir().map_err(|error| {
-        Failure::new(
-            crate::pyfs::os_error_class(&error),
+        Failure::builtin(
+            crate::pyfs::os_error_kind(&error),
             &crate::cli::os_error_text(&error, &wire_text("")).replacen(": ''", "", 1),
         )
     })?;
@@ -151,7 +152,7 @@ pub fn abspath(path: &WireText) -> Result<WireText, Failure> {
 /// `posixpath.relpath(path, start)` for text arguments.
 pub fn relpath(path: &WireText, start: &WireText) -> Result<WireText, Failure> {
     if path.is_empty() {
-        return Err(Failure::new("ValueError", "no path specified"));
+        return Err(Failure::builtin(ErrorKind::ValueError, "no path specified"));
     }
     let start_abs = abspath(start)?;
     let path_abs = abspath(path)?;
@@ -307,7 +308,9 @@ mod tests {
             .collect();
         found.sort();
         assert_eq!(found, ["a.jsonl", "b.jsonl"]);
-        assert!(entries_ending_with(&text(&dir.join("absent").to_string_lossy()), ".jsonl").is_empty());
+        assert!(
+            entries_ending_with(&text(&dir.join("absent").to_string_lossy()), ".jsonl").is_empty()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

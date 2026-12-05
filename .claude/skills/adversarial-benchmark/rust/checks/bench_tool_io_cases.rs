@@ -35,7 +35,9 @@ fn readers_and_digests_match_the_original_with_whole_trees() {
                 key(&value) == key(&rebase(field(want, "value"), "@ROOT@", &scratch.text()))
             }
             (Err(failure), "exception") => {
-                failure.class() == text(field(want, "type"))
+                let reported_class = failure.class();
+                let expected_class = text(field(want, "type"));
+                reported_class == expected_class
                     && failure.message().into_utf8()
                         == Some(text(&rebase(
                             field(want, "message"),

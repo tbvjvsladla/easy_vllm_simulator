@@ -17,7 +17,8 @@ use sweep_stop::classify_cell::{
     bench_mode_record_path, events_node_plan, read_bench_mode_record, scan_node_events,
     write_bench_mode_record, Diagnostics,
 };
-use sweep_stop::classify_cell_owner::{Owners, BRIDGE_ERROR, CONFIGURATION_ERROR};
+use sweep_stop::classify_cell_owner::Owners;
+use sweep_stop::error::ErrorKind;
 use sweep_stop::role_bridge::{RoleFailure, RoleSource};
 use sweep_stop::typed_wire::{Argument as Q, Container, EntryKey};
 use sweep_stop::wire_text::{wire_text, WireText, WireTextExt as _};
@@ -522,7 +523,7 @@ fn an_unconfigured_scripts_directory_is_a_named_error_not_an_absent_owner() {
     let failure = owners
         .resolve_self_node(&s("/anywhere"))
         .expect_err("needs the scripts directory");
-    assert_eq!(failure.class(), CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), "ClassifyCellConfigurationError");
     let failure = events_node_plan(
         &s("single"),
         &Record::Null,
@@ -532,7 +533,7 @@ fn an_unconfigured_scripts_directory_is_a_named_error_not_an_absent_owner() {
         &owners,
     )
     .expect_err("a plan that asks the resolver needs it too");
-    assert_eq!(failure.class(), CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), "ClassifyCellConfigurationError");
 }
 
 /// A CHECK-ONLY role source: what the stand-in owners of the original's checks returned or raised, as typed values of the
@@ -607,8 +608,8 @@ fn other_key(fields: &mut Vec<(EntryKey, Q)>, key: Q, value: Q) {
     ));
 }
 
-fn raising(class: &'static str, message: &str) -> Result<Q, RoleFailure> {
-    Err(RoleFailure::new(class, message))
+fn raising(kind: ErrorKind, message: &str) -> Result<Q, RoleFailure> {
+    Err(RoleFailure::Builtin(kind, wire_text(message)))
 }
 
 /// `{'nodes': [{'role': r}, ...]}`
@@ -769,7 +770,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     // row `yamlraise`: load_yaml raised: the plan says so with the exception text.
     let (layout, manifest) = owned_layout("yamlraise");
     let owners = layout.owners().with_role_source(Arc::new(StandIn {
-        load: raising("ValueError", "bad yaml"),
+        load: raising(ErrorKind::ValueError, "bad yaml"),
         evaluate: Ok(clean()),
     }));
     let plan = multi_plan(&owners, &layout.root, &manifest).expect("plan");
@@ -892,8 +893,12 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     );
 
     // row `evalraise`: an exception of evaluate_manifest is not caught by the original: it propagates with its class and text.
-    let failure =
-        plan_with("evalraise", Ok(nodes()), raising("KeyError", "'x'")).expect_err("propagates");
+    let failure = plan_with(
+        "evalraise",
+        Ok(nodes()),
+        raising(ErrorKind::KeyError, "'x'"),
+    )
+    .expect_err("propagates");
     assert_eq!(
         (
             failure.class(),
@@ -966,7 +971,7 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
         .expect_err("a tuple role that contains itself cannot be materialised");
     assert_eq!(
         failure.class(),
-        BRIDGE_ERROR,
+        "RoleContractBridgeError",
         "{}",
         failure.line().to_utf8().expect("text")
     );

@@ -10,6 +10,7 @@
 //! nonfinite numbers and lone surrogates. Its adapter preserves those values and the original diagnostics.
 //!
 //! The file operations live in [`crate::repeat_fs`], the campaign declaration in [`crate::repeat_owner`].
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_points, CampaignField, RecordNumber};
 use crate::guidellm::Failure;
@@ -76,7 +77,7 @@ const CLAMP_WINDOW_RULE: &str =
 
 /// `RepeatAxisError`: the repeat-axis input does not hold; callers get the refusal instead of a default.
 pub fn repeat_axis_error(message: WireText) -> Failure {
-    Failure::with_message("RepeatAxisError", message)
+    Failure::RepeatAxis(message)
 }
 
 fn floor_value() -> BigInt {
@@ -188,8 +189,8 @@ fn finite_numbers(values: &Record) -> Result<Vec<f64>, Failure> {
         Record::Array(items) => items.as_slice(),
         Record::Object(_) | Record::String(_) => return Ok(Vec::new()),
         other => {
-            return Err(Failure::new(
-                "TypeError",
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("'{}' object is not iterable", other.type_name()),
             ))
         }
@@ -426,8 +427,8 @@ impl SummaryValue for Value {
             Value::Array(items) => Ok(items),
             Value::Object(_) | Value::String(_) => Ok(&[]),
             _ if !self.truthy() => Ok(&[]),
-            _ => Err(Failure::new(
-                "TypeError",
+            _ => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("'{}' object is not iterable", self.type_name()),
             )),
         }
@@ -467,8 +468,8 @@ impl SummaryValue for Value {
         numeric_order(self, &Value::from(2))
             .map(Ordering::is_lt)
             .ok_or_else(|| {
-                Failure::new(
-                    "TypeError",
+                Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!(
                         "'<' not supported between instances of '{}' and 'int'",
                         self.type_name()
@@ -540,8 +541,8 @@ fn record_number_order(left: &Record, right: &Record) -> Option<Option<Ordering>
 }
 
 fn less_than_error(left: &Record, right: &Record) -> Failure {
-    Failure::new(
-        "TypeError",
+    Failure::builtin(
+        ErrorKind::TypeError,
         &format!(
             "'<' not supported between instances of '{}' and '{}'",
             left.type_name(),
@@ -587,8 +588,8 @@ impl SummaryValue for Record {
             Self::Array(items) => Ok(items),
             Self::Object(_) | Self::String(_) => Ok(&[]),
             _ if !self.is_truthy() => Ok(&[]),
-            _ => Err(Failure::new(
-                "TypeError",
+            _ => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("'{}' object is not iterable", self.type_name()),
             )),
         }
@@ -734,8 +735,8 @@ struct LastRunByLevel<'a, V>(Vec<(V, &'a V)>);
 impl<'a, V: SummaryValue> LastRunByLevel<'a, V> {
     fn assign(&mut self, level: &V, run: &'a V) -> Result<(), Failure> {
         if level.array().is_some() || level.is_object() {
-            return Err(Failure::new(
-                "TypeError",
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("unhashable type: '{}'", level.type_name()),
             ));
         }

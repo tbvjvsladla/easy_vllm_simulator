@@ -8,14 +8,15 @@
 //! is: the launcher exports `PARSE_GUIDELLM_FIXTURE`; without it the owner layout is derived from the executable
 //! (`<skill>/rust/target/release/parse_guidellm` finds `<skill>/fixtures/...`). Neither being a file is the
 //! original's "fixture absent" failure.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::guidellm::{build, inherit_accept_len, p99, BuildRequest, Failure, SpecAxis};
 use crate::guidellm_cli::{prefix_cache_run, Termination};
 use crate::report_support::ReportValue;
-use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::encoding::decode_file_utf8;
 use crate::selftest::SelfTestReport;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::encoding::decode_file_utf8;
+use agent_runtime_support::json::wire::{self, Record};
 use num_bigint::BigInt;
 use std::path::PathBuf;
 
@@ -89,9 +90,13 @@ fn field<'a>(out: &'a Record, key: &str) -> &'a Record {
 
 fn equals_number(value: &Record, expected: f64) -> bool {
     let expected = crate::campaign_record::RecordNumber::Float(expected);
-    crate::campaign_record::CampaignField::Open(value).number().is_some_and(|number| {
-        number.order(&expected).is_some_and(std::cmp::Ordering::is_eq)
-    })
+    crate::campaign_record::CampaignField::Open(value)
+        .number()
+        .is_some_and(|number| {
+            number
+                .order(&expected)
+                .is_some_and(std::cmp::Ordering::is_eq)
+        })
 }
 
 fn is_bool(value: &Record, expected: bool) -> bool {
@@ -163,14 +168,15 @@ fn fixture_path() -> Option<PathBuf> {
 /// `json.load(open(sample))`: the real report, read now.
 fn load_fixture(path: &PathBuf) -> Result<Record, Failure> {
     let bytes = std::fs::read(path).map_err(|error| {
-        Failure::new(
-            "OSError",
+        Failure::builtin(
+            ErrorKind::OsError,
             &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
         )
     })?;
-    decode_file_utf8(&bytes).map_err(wire::Error::Encoding)
+    decode_file_utf8(&bytes)
+        .map_err(wire::Error::Encoding)
         .and_then(|text| loads(&text))
-        .map_err(|error| Failure::new("ValueError", &error.to_string()))
+        .map_err(|error| Failure::builtin(ErrorKind::ValueError, &error.to_string()))
 }
 
 enum Step {
@@ -495,7 +501,8 @@ fn scenarios(t: &mut Transcript) -> Run {
     t.check(
         "G27 measured 운반 · 키 닫힌 목록 · 높은 적중률 경고",
         equals_number(field(&record, "hit_rate_run"), 0.9)
-            && record.is_object() && record.get("junk").is_none()
+            && record.is_object()
+            && record.get("junk").is_none()
             && warnings.to_utf8().unwrap_or_default().contains("WARN"),
         &format!("({})", record.repr()),
     );
@@ -504,8 +511,11 @@ fn scenarios(t: &mut Transcript) -> Run {
     let record = carried(prefix_cache_run(Some(&wire_text(&observed)), &mut warnings))?;
     t.check(
         "G28 unobserved 는 값 없이 사유째 운반",
-        record.is_object() && record.members().len() == 2
-            && record.get("provenance").is_some_and(|value| value.text_is("unobserved"))
+        record.is_object()
+            && record.members().len() == 2
+            && record
+                .get("provenance")
+                .is_some_and(|value| value.text_is("unobserved"))
             && record.get("reason").is_some_and(|value| value.text_is("x")),
         &format!("({})", record.repr()),
     );
@@ -516,8 +526,8 @@ fn scenarios(t: &mut Transcript) -> Run {
 
     // G29: the real GuideLLM 0.7.3 report proves seconds from the request timestamps.
     let path = sample.ok_or_else(|| {
-        Failure::new(
-            "TypeError",
+        Failure::builtin(
+            ErrorKind::TypeError,
             "expected str, bytes or os.PathLike object, not NoneType",
         )
     })?;
@@ -526,7 +536,8 @@ fn scenarios(t: &mut Transcript) -> Run {
         let metrics = doc.get("benchmarks")?.items()?.first()?.get("metrics")?;
         metrics.is_object().then(|| metrics.clone())
     };
-    let metrics = metrics_of(&latency_doc).ok_or_else(|| Failure::new("KeyError", "'metrics'"))?;
+    let metrics = metrics_of(&latency_doc)
+        .ok_or_else(|| Failure::builtin(ErrorKind::KeyError, "'metrics'"))?;
     let p99_s = p99(&metrics, "request_latency")?;
     let requests = successful_requests(&latency_doc)?;
     let matching = requests
@@ -535,7 +546,7 @@ fn scenarios(t: &mut Transcript) -> Run {
             matches!((field(request, "request_latency"), p99_s),
             (Record::Float(latency), Some(expected)) if *latency == expected)
         })
-        .ok_or_else(|| Failure::new("StopIteration", ""))?;
+        .ok_or_else(|| Failure::builtin(ErrorKind::StopIteration, ""))?;
     let elapsed_s = number(field(matching, "request_end_time"))?
         - number(field(matching, "request_start_time"))?;
     let latency_out = absent(&latency_doc)?;
@@ -585,9 +596,11 @@ fn scenarios(t: &mut Transcript) -> Run {
 fn number(value: &Record) -> Result<f64, Failure> {
     match value {
         Record::Float(number) => Ok(*number),
-        Record::Integer(number) => Ok(agent_runtime_support::decimal::float_from_int(&number.parse::<BigInt>().expect("integer digits"))?),
-        _ => Err(Failure::new(
-            "TypeError",
+        Record::Integer(number) => Ok(agent_runtime_support::decimal::float_from_int(
+            &number.parse::<BigInt>().expect("integer digits"),
+        )?),
+        _ => Err(Failure::builtin(
+            ErrorKind::TypeError,
             "unsupported operand type(s) for -",
         )),
     }
@@ -595,11 +608,20 @@ fn number(value: &Record) -> Result<f64, Failure> {
 
 /// `latency_run["requests"]["successful"]`.
 fn successful_requests(doc: &Record) -> Result<Vec<Record>, Failure> {
-    let missing = |key: &str| Failure::new("KeyError", &wire_text(key).repr());
-    let run = doc.get("benchmarks").and_then(Record::items)
-        .and_then(|items| items.first()).ok_or_else(|| missing("benchmarks"))?;
-    let requests = run.get("requests").filter(|record| record.is_object()).ok_or_else(|| missing("requests"))?;
-    requests.get("successful").and_then(Record::items).map(<[Record]>::to_vec)
+    let missing = |key: &str| Failure::builtin(ErrorKind::KeyError, &wire_text(key).repr());
+    let run = doc
+        .get("benchmarks")
+        .and_then(Record::items)
+        .and_then(|items| items.first())
+        .ok_or_else(|| missing("benchmarks"))?;
+    let requests = run
+        .get("requests")
+        .filter(|record| record.is_object())
+        .ok_or_else(|| missing("requests"))?;
+    requests
+        .get("successful")
+        .and_then(Record::items)
+        .map(<[Record]>::to_vec)
         .ok_or_else(|| missing("successful"))
 }
 
@@ -607,7 +629,7 @@ fn carried(outcome: Result<Record, Termination>) -> Result<Record, Failure> {
     match outcome {
         Ok(value) => Ok(value),
         Err(Termination::Uncaught(failure)) => Err(failure),
-        Err(Termination::Handled(line)) => Err(Failure::with_message("SystemExit", line)),
+        Err(Termination::Handled(line)) => Err(Failure::ExitReason(line)),
     }
 }
 
@@ -623,7 +645,8 @@ impl ScratchDirectory {
             "parse_guidellm-selftest-{}-{unique}",
             std::process::id()
         ));
-        std::fs::create_dir(&path).map_err(|error| Failure::new("OSError", &error.to_string()))?;
+        std::fs::create_dir(&path)
+            .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
         Ok(ScratchDirectory(path))
     }
 
@@ -632,7 +655,8 @@ impl ScratchDirectory {
     }
 
     fn write(&self, path: &str, text: &str) -> Result<(), Failure> {
-        std::fs::write(path, text).map_err(|error| Failure::new("OSError", &error.to_string()))
+        std::fs::write(path, text)
+            .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))
     }
 }
 

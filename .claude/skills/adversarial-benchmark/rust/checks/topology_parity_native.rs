@@ -226,8 +226,9 @@ fn an_invalid_pythonutf8_value_fails_the_startup_profile() {
 const MARKER_OWNER: &str = "import json,sys\nprint(json.dumps({'verdict':'FAIL','topology':None,'reasons':['PYTHON-OWNER-RAN']}))\nsys.exit(5)\n";
 
 #[test]
-fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_interpreter_route() {
-    use sweep_stop::resolve_topology::{resolve, ResolveContext, CONFIGURATION_ERROR};
+fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_interpreter_route()
+{
+    use sweep_stop::resolve_topology::{resolve, ResolveContext};
     let root = fixture_checkout("route_native_only");
     let owner_dir = root.join(".claude/policies/runtime");
     std::fs::create_dir_all(&owner_dir).expect("owner dir");
@@ -244,7 +245,12 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
     assert!(without.topology.text().and_then(|text| text.as_str()) == Some("single"));
     // a stand-in owner in the checkout changes nothing: it is never run
     std::fs::write(owner_dir.join("topology_parity.sh"), MARKER_OWNER).expect("owner");
-    for falsy in [Record::Null, record_text(""), record_int(0), Record::Bool(false)] {
+    for falsy in [
+        Record::Null,
+        record_text(""),
+        record_int(0),
+        Record::Bool(false),
+    ] {
         let judged = resolve(&repo, &falsy, &native).expect("resolve");
         assert_eq!(judged.code, 0);
         assert!(!judged
@@ -254,8 +260,9 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
             .contains("PYTHON-OWNER-RAN"));
     }
     // a truthy interpreter argument asks for the retired route: a named configuration error, nothing runs
-    let refused = resolve(&repo, &record_text("python3"), &native).expect_err("named configuration error");
-    assert_eq!(refused.class(), CONFIGURATION_ERROR);
+    let refused =
+        resolve(&repo, &record_text("python3"), &native).expect_err("named configuration error");
+    assert_eq!(refused.class(), "ResolveTopologyConfigurationError");
     assert!(refused
         .message()
         .into_utf8()
@@ -264,7 +271,7 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
     // a missing helper is a named configuration error, not a Python fallback
     let missing = ResolveContext::native().with_native_helper(root.join("no_such_helper"));
     let failure = resolve(&repo, &Record::Null, &missing).expect_err("named configuration error");
-    assert_eq!(failure.class(), CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), "ResolveTopologyConfigurationError");
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -272,8 +279,17 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
 fn the_helper_answers_natively_whatever_the_owner_file_holds_and_refuses_the_retired_flags() {
     let root = fixture_checkout("helper_native_only");
     let repo = root.to_str().expect("UTF-8");
-    let reference = helper(&["evaluate", "--repo", repo, "--format", "json"], &[], Stdio::piped());
-    assert_eq!(reference.status.code(), Some(0), "{}", String::from_utf8_lossy(&reference.stderr));
+    let reference = helper(
+        &["evaluate", "--repo", repo, "--format", "json"],
+        &[],
+        Stdio::piped(),
+    );
+    assert_eq!(
+        reference.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&reference.stderr)
+    );
     // a changed owner program named as the logical source changes neither the route nor the answer
     let owner = root.join("changed_owner.py");
     std::fs::write(&owner, MARKER_OWNER).expect("owner");
@@ -296,13 +312,24 @@ fn the_helper_answers_natively_whatever_the_owner_file_holds_and_refuses_the_ret
     assert_eq!(changed.status.code(), Some(0));
     assert_eq!(changed.stdout, reference.stdout);
     let record = std::fs::read_to_string(&sidecar).expect("sidecar");
-    assert!(record.contains("\"route\": \"NativeCurrentSource\"") && record.contains("\"python_children\": 0"), "{record}");
+    assert!(
+        record.contains("\"route\": \"NativeCurrentSource\"")
+            && record.contains("\"python_children\": 0"),
+        "{record}"
+    );
     // the flags of the retired compatibility route are refused by name (status 2), never ignored
     for flag in ["--compat-owner", "--compat-python", "--compat-deadline-ms"] {
-        let refused = helper(&[flag, "x", "evaluate", "--repo", repo], &[], Stdio::piped());
+        let refused = helper(
+            &[flag, "x", "evaluate", "--repo", repo],
+            &[],
+            Stdio::piped(),
+        );
         assert_eq!(refused.status.code(), Some(2), "{flag}");
         assert!(refused.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("retired"), "{flag}");
+        assert!(
+            String::from_utf8_lossy(&refused.stderr).contains("retired"),
+            "{flag}"
+        );
     }
 }
 

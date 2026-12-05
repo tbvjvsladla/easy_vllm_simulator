@@ -22,7 +22,9 @@ fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {
         let agrees = match (got, text(field(want, "kind")).as_str()) {
             (Ok(value), "value") => key(&value) == key(field(want, "value")),
             (Err(failure), "exception") => {
-                failure.class() == text(field(want, "type"))
+                let reported_class = failure.class();
+                let expected_class = text(field(want, "type"));
+                reported_class == expected_class
                     && failure.message().into_utf8() == Some(text(field(want, "message")))
             }
             _ => false,

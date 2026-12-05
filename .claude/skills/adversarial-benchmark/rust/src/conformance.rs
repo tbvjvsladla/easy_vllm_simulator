@@ -10,14 +10,15 @@
 //!
 //! Failures are [`Raised`] values: the class and message that the transport reports, plus the `repr()` the original
 //! prints when it catches an exception and writes `repr(exc)` into a check's detail.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, wire_text, os_text};
 use crate::campaign_record::{record_int, CampaignField};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::typed_wire::bytes_repr;
-use agent_runtime_support::json::wire::{self, Record};
+use crate::wire_text::{os_text, wire_text, WireText};
 use agent_runtime_support::encoding::{decode_file_utf8, DecodeError};
+use agent_runtime_support::json::wire::{self, Record};
 use std::path::Path;
 
 /// The one environment variable that selects the scripts directory (`SDIR` of the original).
@@ -172,8 +173,12 @@ pub struct OwnerHierarchy {
 }
 
 impl Raised {
-    pub fn new(class: &'static str, message: &str) -> Raised {
-        Raised::from_failure(Failure::new(class, message))
+    pub fn new(kind: ErrorKind, message: &str) -> Raised {
+        Raised::from_failure(Failure::builtin(kind, message))
+    }
+
+    pub fn exit_reason(message: &str) -> Raised {
+        Raised::from_failure(Failure::ExitReason(wire_text(message)))
     }
 
     /// An exception built from one message argument: `Class('message')`.
@@ -202,8 +207,8 @@ impl Raised {
     /// An `OSError` of the file `path`: its message is `[Errno N] text: 'path'` and its arguments are
     /// `(errno, text)` (the file name is an attribute, not an argument).
     pub fn os_error(error: &std::io::Error, path: &WireText) -> Raised {
-        let failure = Failure::new(
-            crate::pyfs::os_error_class(error),
+        let failure = Failure::builtin(
+            crate::pyfs::os_error_kind(error),
             &crate::cli::os_error_text(error, path),
         );
         let detail = error.to_string();
@@ -224,7 +229,7 @@ impl Raised {
     /// The failure of decoding `bytes` (a stream or a file): a UTF-8 error carries its five arguments (codec,
     /// the bytes, start, end, reason) in its `repr()`; JSON errors are their class and message.
     pub fn decoding(bytes: &[u8], error: &DecodeError) -> Raised {
-        let failure = Failure::new("UnicodeDecodeError", &error.to_string());
+        let failure = Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string());
         match std::str::from_utf8(bytes) {
             Err(utf8) => {
                 let start = utf8.valid_up_to();
@@ -286,7 +291,10 @@ impl Raised {
         self.exit
             .as_deref()
             .cloned()
-            .unwrap_or_else(|| SystemExitOutcome::Message(self.failure.message()))
+            .unwrap_or_else(|| match &self.failure {
+                Failure::Exit(status) => SystemExitOutcome::Status(*status as u8),
+                _ => SystemExitOutcome::Message(self.failure.message()),
+            })
     }
 
     /// `isinstance(error, Exception)`: whether `except Exception` of the original catches it. The owner's fact when
@@ -305,7 +313,7 @@ impl Raised {
     pub fn is_system_exit(&self) -> bool {
         match self.owner {
             Some(hierarchy) => hierarchy.is_system_exit,
-            None => self.failure.class() == "SystemExit",
+            None => matches!(self.failure, Failure::Exit(_) | Failure::ExitReason(_)),
         }
     }
 
@@ -415,7 +423,7 @@ pub(crate) fn record_int_is(value: &Record, number: i64) -> bool {
 
 pub(crate) fn record_join_error(value: &Record) -> Raised {
     Raised::new(
-        "TypeError",
+        ErrorKind::TypeError,
         &format!(
             "join() argument must be str, bytes, or os.PathLike object, not '{}'",
             value.type_name(),
@@ -438,7 +446,7 @@ fn unpack_triple(item: &Record) -> Result<[Record; 3], Raised> {
         Record::Array(_) | Record::String(_) | Record::Object(_) => record_items(item)?,
         other => {
             return Err(Raised::new(
-                "TypeError",
+                ErrorKind::TypeError,
                 &format!("cannot unpack non-iterable {} object", other.type_name()),
             ))
         }
@@ -453,11 +461,11 @@ fn unpack_triple(item: &Record) -> Result<[Record; 3], Raised> {
             ])
         }
         count if count < 3 => Err(Raised::new(
-            "ValueError",
+            ErrorKind::ValueError,
             &format!("not enough values to unpack (expected 3, got {count})"),
         )),
         _ => Err(Raised::new(
-            "ValueError",
+            ErrorKind::ValueError,
             "too many values to unpack (expected 3)",
         )),
     }
@@ -480,7 +488,7 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
         if detail.is_truthy() && !good {
             let Some(text) = CampaignField::Open(&detail).text_points() else {
                 return Err(Raised::new(
-                    "TypeError",
+                    ErrorKind::TypeError,
                     &format!(
                         "can only concatenate str (not \"{}\") to str",
                         detail.type_name()
@@ -569,7 +577,7 @@ mod tests {
     #[test]
     fn an_owners_hierarchy_facts_override_the_class_name_and_a_rust_error_falls_back_to_it() {
         let named = |facts: Option<OwnerHierarchy>| {
-            let raised = Raised::new("SystemExit", "reason");
+            let raised = Raised::exit_reason("reason");
             match facts {
                 Some(hierarchy) => raised.with_owner_hierarchy(hierarchy),
                 None => raised,
@@ -607,8 +615,8 @@ mod tests {
         );
         // any other name built in Rust is an ordinary exception
         assert!(
-            Raised::new("KeyError", "k").is_exception()
-                && !Raised::new("KeyError", "k").is_system_exit()
+            Raised::new(ErrorKind::KeyError, "k").is_exception()
+                && !Raised::new(ErrorKind::KeyError, "k").is_system_exit()
         );
     }
     use super::*;
@@ -628,7 +636,10 @@ mod tests {
     fn python_equality_treats_numbers_and_containers_as_python_does() {
         assert!(record_eq(&rows("6"), &rows("6.0")));
         assert!(record_eq(&rows("true"), &rows("1")));
-        assert_ne!(crate::typed_wire::Argument::List(vec![]).type_name(), crate::typed_wire::Argument::Tuple(vec![]).type_name());
+        assert_ne!(
+            crate::typed_wire::Argument::List(vec![]).type_name(),
+            crate::typed_wire::Argument::Tuple(vec![]).type_name()
+        );
         assert!(record_eq(
             &rows("{\"a\": 1, \"b\": 2}"),
             &rows("{\"b\": 2.0, \"a\": 1}")

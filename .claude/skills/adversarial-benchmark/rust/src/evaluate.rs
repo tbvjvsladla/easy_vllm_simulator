@@ -5,13 +5,13 @@
 //! supplies a default budget. Validation order matters because only the first problem is reported, so the
 //! sequence of checks follows the original.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
-use crate::error::SweepError;
-use agent_runtime_support::json::wire::Record;
 use crate::error::Failure;
+use crate::error::SweepError;
 use crate::utc::{parse_utc_field, UtcInstant};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
+use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
@@ -131,10 +131,8 @@ impl Evaluation {
     /// Pretty-print the evaluation with its original output layout.
     pub fn render_pretty(&self) -> Result<WireText, Failure> {
         self.to_record().dumps_pretty().map_err(|error| {
-            Failure::new(
-                crate::campaign_record::record_encode_failure(error).class(),
-                &crate::campaign_record::encode_error_text(error),
-            )
+            crate::campaign_record::record_encode_failure(error)
+                .with_diagnostic(crate::campaign_record::encode_error_text(error).into())
         })
     }
 

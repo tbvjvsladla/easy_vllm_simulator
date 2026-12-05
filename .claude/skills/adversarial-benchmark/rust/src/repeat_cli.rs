@@ -285,7 +285,7 @@ fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
-        Err(failure) if failure.class() == "RepeatAxisError" => {
+        Err(failure @ Failure::RepeatAxis(_)) => {
             let mut text = wire_text("[repeat_axis] ERROR ");
             text.push_text(&failure.message());
             text.push_str("\n");

@@ -10,13 +10,14 @@
 //! yet (`node_identity.sh`, `node_role_contract.py`) are asked, never re-implemented ([`crate::classify_cell_owner`]).
 //!
 //! Names follow the original wire (`generated_by="classify_cell.py"`, the Korean notes, key order).
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::classify_cell_owner::{Descriptor, Owners};
 use crate::guidellm::{Failure, BENCH_TOOL};
 use crate::lite_metrics::{open_target, read_descriptor, read_lite_verdict_record, OpenTarget};
 use crate::ospath;
-use crate::pyfs::{os_error_class, os_string};
+use crate::pyfs::{os_error_kind, os_string};
 use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_axis::{repetition_field, summarize_record, SummarizeRequest};
 use crate::repeat_text::cat;
@@ -97,10 +98,6 @@ impl Diagnostics {
     }
 }
 
-fn failure(class: &'static str, message: WireText) -> Failure {
-    Failure::with_message(class, message)
-}
-
 fn text_value(text: WireText) -> Record {
     Record::from_text(text)
 }
@@ -129,8 +126,8 @@ fn join_values(separator: &str, values: &[Record]) -> Result<WireText, Failure> 
     let mut text = WireText::default();
     for (index, value) in values.iter().enumerate() {
         let value = value.as_text().ok_or_else(|| {
-            Failure::new(
-                "TypeError",
+            Failure::builtin(
+                ErrorKind::TypeError,
                 &format!(
                     "sequence item {index}: expected str instance, {} found",
                     value.type_name()
@@ -147,8 +144,8 @@ fn join_values(separator: &str, values: &[Record]) -> Result<WireText, Failure> 
 
 fn ensure_hashable(value: &Record) -> Result<(), Failure> {
     if matches!(value, Record::Array(_) | Record::Object(_)) {
-        return Err(Failure::new(
-            "TypeError",
+        return Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!("unhashable type: '{}'", value.type_name()),
         ));
     }
@@ -168,7 +165,7 @@ fn equals_zero(value: &Record) -> bool {
 }
 
 fn type_error(message: &str) -> Failure {
-    Failure::new("TypeError", message)
+    Failure::builtin(ErrorKind::TypeError, message)
 }
 
 fn fspath(value: &Record) -> Result<WireText, Failure> {
@@ -226,12 +223,15 @@ fn timedelta_seconds_micros(seconds: &Record) -> Result<i128, Failure> {
     if (&total % MICROS_PER_DAY).is_negative() {
         days -= 1;
     }
-    let days = days
-        .to_i32()
-        .ok_or_else(|| Failure::new("OverflowError", "Python int too large to convert to C int"))?;
+    let days = days.to_i32().ok_or_else(|| {
+        Failure::builtin(
+            ErrorKind::OverflowError,
+            "Python int too large to convert to C int",
+        )
+    })?;
     if i64::from(days).abs() > MAX_DAYS {
-        return Err(Failure::new(
-            "OverflowError",
+        return Err(Failure::builtin(
+            ErrorKind::OverflowError,
             &format!("days={days}; must have magnitude <= {MAX_DAYS}"),
         ));
     }
@@ -252,35 +252,30 @@ pub(crate) fn parse_event_utc(
     field: &str,
 ) -> Result<UtcInstant, Failure> {
     parse_instant_text(value.text_points().as_ref()).map_err(|why| match why {
-        InstantFailure::NotText => failure(
-            "ClassifyError",
-            cat!(
-                field,
-                " 는 ISO-8601 UTC 문자열이어야 한다(받은 값: ",
-                &value.repr(),
-                ")"
-            ),
-        ),
-        InstantFailure::Unreadable(reason) => failure(
-            "ClassifyError",
-            cat!(
-                field,
-                " 를 시각으로 읽을 수 없다(",
-                &value.repr(),
-                "): ",
-                &reason
-            ),
-        ),
-        InstantFailure::NoTimezone => failure(
-            "ClassifyError",
-            cat!(field, " 에 타임존이 없다(", &value.repr(), ")"),
-        ),
-        InstantFailure::OutOfRange => Failure::new("OverflowError", "date value out of range"),
+        InstantFailure::NotText => Failure::Classify(cat!(
+            field,
+            " 는 ISO-8601 UTC 문자열이어야 한다(받은 값: ",
+            &value.repr(),
+            ")"
+        )),
+        InstantFailure::Unreadable(reason) => Failure::Classify(cat!(
+            field,
+            " 를 시각으로 읽을 수 없다(",
+            &value.repr(),
+            "): ",
+            &reason
+        )),
+        InstantFailure::NoTimezone => {
+            Failure::Classify(cat!(field, " 에 타임존이 없다(", &value.repr(), ")"))
+        }
+        InstantFailure::OutOfRange => {
+            Failure::builtin(ErrorKind::OverflowError, "date value out of range")
+        }
     })
 }
 
 fn is_classify_error(failure: &Failure) -> bool {
-    failure.class() == "ClassifyError"
+    matches!(failure, Failure::Classify(_))
 }
 
 /// A value that stands where the original expects a `datetime`: an instant, or a value of another type whose first use
@@ -297,9 +292,9 @@ impl Moment {
     /// `moment + timedelta(microseconds=delta_micros)` (`operator` is `+` or `-` as the original wrote it).
     fn shifted(self, delta_micros: i128, operator: &str) -> Result<UtcInstant, Failure> {
         match self {
-            Moment::At(instant) => instant
-                .shifted_by_micros(delta_micros)
-                .ok_or_else(|| Failure::new("OverflowError", "date value out of range")),
+            Moment::At(instant) => instant.shifted_by_micros(delta_micros).ok_or_else(|| {
+                Failure::builtin(ErrorKind::OverflowError, "date value out of range")
+            }),
             Moment::Other(type_name) => Err(type_error(&format!(
                 "unsupported operand type(s) for {operator}: '{type_name}' and 'datetime.timedelta'"
             ))),
@@ -452,8 +447,8 @@ fn events_in_window_fields(
     let mut hits = Vec::new();
     lines.visit_items(|line| {
         let text = line.text_points().ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
+            Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'strip'", line.type_name()),
             )
         })?;
@@ -946,7 +941,7 @@ pub fn encode_record_file(record: &Record) -> Result<Vec<u8>, Failure> {
     let mut bytes: Vec<u8> = Vec::new();
     let mut emit = |chunk: WireText| -> Result<(), Failure> {
         let encoded = crate::pyfs::strict_utf8(&chunk)
-            .map_err(|error| Failure::new("UnicodeEncodeError", &error.to_string()))?;
+            .map_err(|error| Failure::builtin(ErrorKind::UnicodeEncodeError, &error.to_string()))?;
         bytes.extend_from_slice(&encoded);
         Ok(())
     };
@@ -976,8 +971,8 @@ pub fn write_bench_mode_record(
         drop(file);
         bytes?;
         written.map_err(|error| {
-            Failure::new(
-                os_error_class(&error),
+            Failure::builtin(
+                os_error_kind(&error),
                 &crate::cli::os_error_text(&error, &temporary),
             )
         })?;
@@ -1006,7 +1001,7 @@ fn replace(source: &WireText, destination: &WireText) -> Result<(), Failure> {
         let mut message = wire_text(&crate::cli::os_error_text(&error, source));
         message.push_str(" -> ");
         message.push_str(&destination.repr());
-        Failure::with_message(os_error_class(&error), message)
+        Failure::Builtin(os_error_kind(&error), message)
     })
 }
 
@@ -1035,15 +1030,15 @@ fn create_temporary(
             Ok(file) => return Ok((file, name)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
-                return Err(Failure::new(
-                    os_error_class(&error),
+                return Err(Failure::builtin(
+                    os_error_kind(&error),
                     &crate::cli::os_error_text(&error, &name),
                 ))
             }
         }
     }
-    Err(Failure::new(
-        "FileExistsError",
+    Err(Failure::builtin(
+        ErrorKind::FileExistsError,
         "No usable temporary file name found",
     ))
 }
@@ -1181,8 +1176,8 @@ pub fn declared_lite_record(detail: &Record) -> Result<Record, Failure> {
         WireText::default()
     };
     if text.is_empty() {
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             "declared_lite_record: 선언 출처 설명이 비었다 — 누가 lite 만 재기로 했는지 적는다",
         ));
     }
@@ -1243,8 +1238,8 @@ pub fn read_cell_lite(raw_path: &Record, started: Option<Moment>) -> Result<Reco
                 Ok(os) => os,
                 Err(error) => {
                     let raised = error.into_failure();
-                    return if raised.class() == "ValueError"
-                        || raised.class() == "UnicodeEncodeError"
+                    return if matches!(raised, Failure::Builtin(ErrorKind::ValueError, _))
+                        || matches!(raised, Failure::Builtin(ErrorKind::UnicodeEncodeError, _))
                     {
                         Ok(unreadable())
                     } else {
@@ -1263,7 +1258,7 @@ pub fn read_cell_lite(raw_path: &Record, started: Option<Moment>) -> Result<Reco
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(absent()),
             Err(_) => return Ok(unreadable()),
         },
-        Err(error) if error.class() == "ValueError" => return Ok(unreadable()),
+        Err(Failure::Builtin(ErrorKind::ValueError, _)) => return Ok(unreadable()),
         Err(error) => return Err(error),
     };
     let raw = match CampaignRecord::parse_file(&bytes) {
@@ -1871,8 +1866,8 @@ pub fn events_node_plan(
         // owner; only what the next lines read is fetched.
         let result = contract.evaluate_manifest("multi")??;
         if !result.is_dict() {
-            return Err(Failure::new(
-                "AttributeError",
+            return Err(Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'get'", result.type_name()),
             ));
         }
@@ -1882,8 +1877,8 @@ pub fn events_node_plan(
             let mut codes = Vec::new();
             for violation in contract.items(&violations)? {
                 if !violation.is_dict() {
-                    return Err(Failure::new(
-                        "AttributeError",
+                    return Err(Failure::builtin(
+                        ErrorKind::AttributeError,
                         &format!("'{}' object has no attribute 'get'", violation.type_name()),
                     ));
                 }
@@ -1895,8 +1890,8 @@ pub fn events_node_plan(
             let mut joined = WireText::default();
             for (index, code) in codes.iter().enumerate() {
                 let Argument::Text(points) = code.deref() else {
-                    return Err(Failure::new(
-                        "TypeError",
+                    return Err(Failure::builtin(
+                        ErrorKind::TypeError,
                         &format!(
                             "sequence item {index}: expected str instance, {} found",
                             code.type_name()
@@ -1930,7 +1925,7 @@ pub fn events_node_plan(
         }
         for role in &roles {
             role.ensure_hashable()
-                .map_err(|message| Failure::new("TypeError", &message))?;
+                .map_err(|message| Failure::builtin(ErrorKind::TypeError, &message))?;
         }
         let mut seen = std::collections::HashSet::new();
         let slugs = roles
@@ -2090,8 +2085,8 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             match scanned_txt.as_text() {
                 Some(text) => Record::Array(split_on_comma(&text)),
                 None => {
-                    return Err(Failure::new(
-                        "AttributeError",
+                    return Err(Failure::builtin(
+                        ErrorKind::AttributeError,
                         &format!(
                             "'{}' object has no attribute 'split'",
                             scanned_txt.type_name()

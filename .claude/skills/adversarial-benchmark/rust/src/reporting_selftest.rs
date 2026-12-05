@@ -7,17 +7,15 @@
 //!
 //! Both return the transcript the original prints, so a run is compared by its text and exit status, not by a
 //! printed "success".
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::bench_naming::{
-    bench_filename, gpu_key, kst_tokens, measurement_ts, scan_bench_dir,
-    NAMING_COLLISION_EXHAUSTED, NAMING_SOURCE_UNREADABLE,
-};
-use crate::guidellm::Failure;
+use crate::bench_naming::{bench_filename, gpu_key, kst_tokens, measurement_ts, scan_bench_dir};
 use crate::campaign_record::{record_int, record_text};
-use agent_runtime_support::json::wire::{self, Record};
+use crate::guidellm::Failure;
 use crate::render_sweep_map::{assert_no_ranking, build, render_markdown, FORBIDDEN_HEADERS};
 use crate::report_support::Res;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::{self, Record};
 
 /// What `render_sweep_map --self-test` printed and how it ended.
 pub struct SweepMapReport {
@@ -33,7 +31,11 @@ pub struct NamingReport {
 }
 
 fn json(text: &str) -> Record {
-    Record::decode(wire::from_str(text).expect("self-test document is JSON").root())
+    Record::decode(
+        wire::from_str(text)
+            .expect("self-test document is JSON")
+            .root(),
+    )
 }
 
 fn dict_set(value: &mut Record, path: &[&str], new: Record) {
@@ -72,7 +74,7 @@ fn text_of(value: &WireText) -> String {
 fn rank_error_has(result: Res<()>, needle: &str) -> bool {
     match result {
         Err(failure) => {
-            failure.class() == "RenderError" && text_of(&failure.message()).contains(needle)
+            matches!(failure, Failure::Render(_)) && text_of(&failure.message()).contains(needle)
         }
         Ok(()) => false,
     }
@@ -341,7 +343,7 @@ fn require(condition: bool, message: &str) -> Res<()> {
     if condition {
         Ok(())
     } else {
-        Err(Failure::new("AssertionError", message))
+        Err(Failure::builtin(ErrorKind::AssertionError, message))
     }
 }
 
@@ -367,11 +369,15 @@ fn tokens(utc: &Record) -> (String, String, String) {
 }
 
 /// Expects `result` to fail with `class`; a success is the self-test's `AssertionError(message)`.
-fn expect_failure(result: Res<String>, class: &str, message: &str) -> Res<()> {
+fn expect_failure(
+    result: Res<String>,
+    expected: impl FnOnce(&Failure) -> bool,
+    message: &str,
+) -> Res<()> {
     match result {
-        Err(failure) if failure.class() == class => Ok(()),
+        Err(failure) if expected(&failure) => Ok(()),
         Err(failure) => Err(failure),
-        Ok(_) => Err(Failure::new("AssertionError", message)),
+        Ok(_) => Err(Failure::builtin(ErrorKind::AssertionError, message)),
     }
 }
 
@@ -400,13 +406,16 @@ fn random_directory() -> Res<std::path::PathBuf> {
             return Ok(candidate);
         }
     }
-    Err(Failure::new("FileExistsError", "[Errno 17] File exists"))
+    Err(Failure::builtin(
+        ErrorKind::FileExistsError,
+        "[Errno 17] File exists",
+    ))
 }
 
 fn write_file(path: &std::path::Path, text: &str) -> Res<()> {
     std::fs::write(path, text).map_err(|error| {
-        Failure::new(
-            crate::pyfs::os_error_class(&error),
+        Failure::builtin(
+            crate::pyfs::os_error_kind(&error),
             &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
         )
     })
@@ -505,12 +514,12 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
                 (suffixed, Some("2026-01-01T00:00:00Z")),
             ]),
         ),
-        NAMING_COLLISION_EXHAUSTED,
+        |failure| matches!(failure, Failure::NamingCollisionExhausted(_)),
         "두 형태 모두 다른 측정에 점유 → NamingCollisionExhausted 기대",
     )?;
     expect_failure(
         report(&t2, &existing(&[(base, None)])),
-        NAMING_SOURCE_UNREADABLE,
+        |failure| matches!(failure, Failure::NamingSourceUnreadable(_)),
         "★음성대조 측정시각을 못 읽는 후보는 덮어쓰기/접미가 아니라 raise",
     )?;
     require(
@@ -525,7 +534,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
     )?;
     expect_failure(
         filename("nope", &meta, &t1, &none),
-        "ValueError",
+        Failure::is_value_error,
         "unknown kind must raise",
     )?;
 
@@ -543,12 +552,21 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
     let scanned = scan_bench_dir(&directory_text, &none)?;
     let lookup = |name: &str| scanned.get(name).cloned();
     require(
-        lookup(base).and_then(|v| v.text()?.as_str().map(str::to_owned)).as_deref() == Some(t1_text)
-            && lookup("benchmark_x.yaml").and_then(|v| v.text()?.as_str().map(str::to_owned)).as_deref() == Some(t1_text),
+        lookup(base)
+            .and_then(|v| v.text()?.as_str().map(str::to_owned))
+            .as_deref()
+            == Some(t1_text)
+            && lookup("benchmark_x.yaml")
+                .and_then(|v| v.text()?.as_str().map(str::to_owned))
+                .as_deref()
+                == Some(t1_text),
         "scan 이 본문에서 측정시각을 뽑는다(따옴표 포함)",
     )?;
     require(
-        matches!(lookup("bench_report_no_ts.md"), Some(agent_runtime_support::json::wire::Record::Null)),
+        matches!(
+            lookup("bench_report_no_ts.md"),
+            Some(agent_runtime_support::json::wire::Record::Null)
+        ),
         "시각 없는 파일은 None 으로 **표시**",
     )?;
     let filtered = scan_bench_dir(&directory_text, &s("benchmark"))?;
@@ -572,8 +590,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         report(&t2, &existing(&[(cert_base, Some(t1_text))]))? == suffixed,
         "★STEM_MISMATCH: 다른 kind base 가 다른 측정 → report 도 _MM_SS(옛 규칙은 base 반환)",
     )?;
-    let certificate =
-        |utc: &Record, existing: &Record| filename("benchmark", &meta, utc, existing);
+    let certificate = |utc: &Record, existing: &Record| filename("benchmark", &meta, utc, existing);
     require(
         certificate(&t2, &existing(&[(base, Some(t2_text))]))? == cert_base,
         "report base 가 같은 측정 → cert 도 base 로 짝 정렬",
@@ -598,12 +615,12 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
                 (cert_suffixed, Some("2026-07-24T16:10:00Z")),
             ]),
         ),
-        NAMING_COLLISION_EXHAUSTED,
+        |failure| matches!(failure, Failure::NamingCollisionExhausted(_)),
         "접미 슬롯이 다른 kind 의 다른 측정에 점유 → Exhausted 기대",
     )?;
     expect_failure(
         report(&t2, &existing(&[(cert_base, None)])),
-        NAMING_SOURCE_UNREADABLE,
+        |failure| matches!(failure, Failure::NamingSourceUnreadable(_)),
         "★음성대조 다른 kind 점유자의 시각 불독도 raise",
     )?;
     require(

@@ -12,21 +12,22 @@
 //!   `os.replace` — in that order and incrementally, see [`rewrite_raw_reading`] — and prints the table, a blank
 //!   line, the verdict line and one line per reason; the status stays 0 whatever the verdict (the caller derives
 //!   the exit code from the stored verdict).
+use crate::error::ErrorKind;
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, lite_args, Outcome, LITE_METRICS};
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{
     on_large_stack, os_error_text, print_failed, write_stderr, Streams, TRACEBACK_HEADER,
 };
 use crate::guidellm::Failure;
-use crate::lite_metrics::{build_reading, judge_measurement};
-use crate::pyfs::{os_error_class, os_string};
-use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use crate::json_stream::render_indented;
-use agent_runtime_support::json::wire::Record;
+use crate::lite_metrics::{build_reading, judge_measurement};
+use crate::pyfs::{os_error_kind, os_string};
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::encoding::EncodeError as EncodeFailure;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use std::io::Write;
 use std::path::Path;
 
@@ -49,8 +50,11 @@ impl Finished {
 
     /// The program ends on an uncaught exception, `SystemExit(message)` apart.
     fn raised(failure: &Failure) -> Finished {
-        if failure.class() == "SystemExit" {
-            let mut text = failure.message().clone();
+        if let Failure::Exit(status) = failure {
+            return Finished::fail(*status, WireText::default());
+        }
+        if let Failure::ExitReason(reason) = failure {
+            let mut text = reason.clone();
             text.push_str("\n");
             return Finished::fail(1, text);
         }
@@ -129,7 +133,8 @@ fn process(raw_path: &WireText, as_json: bool, judge: bool) -> Finished {
             Err(failure) => return Finished::raised(&failure),
         };
         let mut raw = raw.into_open();
-        if let (Record::Object(fields), Record::Object(verdict)) = (&mut raw, judgement.to_value()) {
+        if let (Record::Object(fields), Record::Object(verdict)) = (&mut raw, judgement.to_value())
+        {
             for (key, value) in verdict {
                 if let Some((_, current)) = fields.iter_mut().find(|(field, _)| field == &key) {
                     *current = value;
@@ -164,11 +169,12 @@ fn process(raw_path: &WireText, as_json: bool, judge: bool) -> Finished {
 }
 
 fn with_class_in_message(failure: Failure) -> Failure {
-    Failure::with_message(failure.class(), failure.line())
+    let line = failure.line();
+    failure.with_diagnostic(line)
 }
 
 fn os_failure(error: &std::io::Error, path: &WireText) -> Failure {
-    Failure::new(os_error_class(error), &os_error_text(error, path))
+    Failure::builtin(os_error_kind(error), &os_error_text(error, path))
 }
 
 fn is_surrogate(code_point: u32) -> bool {
@@ -243,7 +249,10 @@ fn rewrite_raw_reading(raw_path: &WireText, raw: &Record) -> Result<(), Failure>
     drop(file);
     written.map_err(|error| os_failure(&error, &temporary))?;
     if let Some(failure) = encoding_failure {
-        return Err(Failure::new("UnicodeEncodeError", &failure.to_string()));
+        return Err(Failure::builtin(
+            ErrorKind::UnicodeEncodeError,
+            &failure.to_string(),
+        ));
     }
     let raw_os = os_string(raw_path).map_err(to_failure)?;
     std::fs::rename(Path::new(&temporary_os), Path::new(&raw_os)).map_err(|error| {
@@ -251,6 +260,6 @@ fn rewrite_raw_reading(raw_path: &WireText, raw: &Record) -> Result<(), Failure>
         let mut message = single;
         message.push_str(" -> ");
         message.push_str(&raw_path.repr());
-        Failure::new(os_error_class(&error), &message)
+        Failure::builtin(os_error_kind(&error), &message)
     })
 }

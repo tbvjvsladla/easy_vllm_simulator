@@ -5,9 +5,8 @@
 //! Standard output is the interpreter's: block-buffered into a pipe or file (so output a child process writes
 //! straight to the shared descriptor comes first), flushed after every `print` when it is a terminal. An uncaught
 //! exception ends with a traceback marker and `Class: message` on standard error and status 1.
+use crate::error::ErrorKind;
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{
     self, dataset_prepare_args as prepare, dataset_slice_args as slice,
     dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_PREPARE_NATIVE,
@@ -21,9 +20,11 @@ use crate::dataset_prep::Console;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
 use crate::report_support::ReportValue;
-use agent_runtime_support::json::wire::Record;
 use crate::stdout::OutputFailure;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 
 /// The subcommands in the order `add_subparsers` registered them.
 const COMMANDS: [&str; 3] = ["prepare", "slice", "synthetic-sidecar"];
@@ -36,10 +37,10 @@ pub(crate) struct StreamsConsole<'a, 'b> {
 fn print_failure(failure: &crate::cli::PrintFailure) -> Failure {
     match failure {
         crate::cli::PrintFailure::Encode(encode) => {
-            Failure::new("UnicodeEncodeError", &encode.to_string())
+            Failure::builtin(ErrorKind::UnicodeEncodeError, &encode.to_string())
         }
-        crate::cli::PrintFailure::Write(OutputFailure { class, message }) => {
-            Failure::new(class, message)
+        crate::cli::PrintFailure::Write(OutputFailure { kind, message }) => {
+            Failure::builtin(*kind, message)
         }
     }
 }
@@ -93,7 +94,8 @@ pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
+        Err(Failure::Exit(status)) => status & 0xff,
+        Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = wire_text(TRACEBACK_HEADER);
             text.push_text(&traceback_line(&failure));
@@ -105,20 +107,11 @@ pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     io.finish(status)
 }
 
-/// `SystemExit(n)` as a process status: an integer is the status, anything else prints and exits 1.
-pub(crate) fn exit_status(failure: &Failure) -> i32 {
-    failure
-        .message()
-        .to_utf8()
-        .and_then(|text| text.parse::<i64>().ok())
-        .map_or(1, |code| (code & 0xff) as i32)
-}
-
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
 fn traceback_line(failure: &Failure) -> WireText {
-    let class = match failure.class() {
-        "JSONDecodeError" => "json.decoder.JSONDecodeError",
-        other => other,
+    let class = match failure {
+        Failure::Builtin(ErrorKind::JsonDecodeError, _) => "json.decoder.JSONDecodeError",
+        _ => failure.class(),
     };
     let mut text = wire_text(class);
     if !failure.message().is_empty() {
@@ -265,7 +258,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
     match dispatch(args) {
         Dispatch::Help(spec) => {
             console.help(spec.help(terminal::columns()));
-            Err(Failure::new("SystemExit", "0"))
+            Err(Failure::Exit(0))
         }
         Dispatch::Error(spec, message) => {
             let mut text = wire_text(spec.usage(terminal::columns()));
@@ -274,7 +267,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
             text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
-            Err(Failure::new("SystemExit", "2"))
+            Err(Failure::Exit(2))
         }
         Dispatch::Run(command, fields) => {
             let namespace = Namespace(&fields);

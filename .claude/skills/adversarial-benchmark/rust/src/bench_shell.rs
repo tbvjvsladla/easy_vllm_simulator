@@ -10,6 +10,7 @@
 //! The operations that apply a rule another native owner already holds call that owner (the bench-mode record
 //! reader, the events-scan summary, the lite-verdict reader, the GPU key, the dataset argument builders); no rule is
 //! restated here.
+use crate::error::ErrorKind;
 
 use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 mod broad;
@@ -239,14 +240,14 @@ impl Context<'_> {
     pub(crate) fn argument(&self, position: usize) -> Result<&WireText, Failure> {
         self.args
             .get(position)
-            .ok_or_else(|| Failure::new("IndexError", "list index out of range"))
+            .ok_or_else(|| Failure::builtin(ErrorKind::IndexError, "list index out of range"))
     }
 
     /// `os.environ[name]`.
     pub(crate) fn required(&self, name: &str) -> Result<WireText, Failure> {
-        self.env
-            .get(name)
-            .ok_or_else(|| Failure::with_message("KeyError", wire_text(&wire_text(name).repr())))
+        self.env.get(name).ok_or_else(|| {
+            Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(name).repr()))
+        })
     }
 
     /// `os.environ.get(name) or None`: unset and empty are both nothing.

@@ -5,11 +5,11 @@
 //! by `R42_IDENTITY_REFERENCE` (one directory per observed row with `execution.json`, `stdout.bin`, `stderr.bin`); it
 //! is skipped, loudly, when the variable is not set. The saved bytes are the oracle: nothing here executes the original.
 
-use sweep_stop::wire_text::{WireTextExt as _, wire_text};
+use agent_runtime_support::json::wire::{self, Record};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use sweep_stop::classify_cell_owner::{Owners, CONFIGURATION_ERROR};
-use agent_runtime_support::json::wire::{self, Record};
+use sweep_stop::classify_cell_owner::Owners;
+use sweep_stop::wire_text::{wire_text, WireTextExt as _};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_node_identity_resolve");
 
@@ -142,7 +142,7 @@ fn a_missing_helper_is_a_named_configuration_error_never_a_bash_or_python_fallba
     let failure = owners
         .resolve_self_node(&string(root.to_str().expect("UTF-8")))
         .expect_err("a named configuration error");
-    assert_eq!(failure.class(), CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), "ClassifyCellConfigurationError");
     let message = failure.message().into_utf8().expect("text");
     assert!(message.contains("node_identity_resolve"), "{message}");
 }

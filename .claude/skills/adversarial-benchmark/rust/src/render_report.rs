@@ -14,19 +14,18 @@
 //! Every renderer reads dynamically typed JSON: a missing or `null` field is `N/A`, and a field of an unexpected
 //! type fails with the exception Python would raise (usually `AttributeError` from a `.get` on a non-dict), so
 //! the renderers take ordered JSON and use the same layout for historical wire values.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, os_text};
 use crate::bench_naming::gpu_key_text;
 use crate::classify_cell::{bench_mode_kind, declared_lite_record, summarize_events_scan};
 use crate::guidellm::Failure;
+use crate::wire_text::{os_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::int_from_code_points;
 
-use agent_runtime_support::json::wire::Record;
 use crate::report_support::{
     grep_env, grep_yaml, join_text, py, read_text_or_empty, ReportValue, Res,
 };
-
-pub const LITE_ONLY_ERROR_CLASS: &str = "LiteIdentityError";
+use agent_runtime_support::json::wire::Record;
 
 pub const MEASUREMENT_CONFIG_TITLE: &str =
     "## 측정 구성 — bench_mode · 도구 · 반복 (기재 · 게이트 아님)";
@@ -98,8 +97,8 @@ impl Lines {
         let mut text = WireText::default();
         for (index, line) in self.0.into_iter().enumerate() {
             let line = line.map_err(|kind| {
-                Failure::new(
-                    "TypeError",
+                Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!("sequence item {index}: expected str instance, {kind} found"),
                 )
             })?;
@@ -310,7 +309,7 @@ pub(crate) fn repetition_section<V: ReportValue>(
             .fixed(WireText::from(" — "))
             .text(&na(get(stop, "detail")?))
             .fixed(WireText::from(
-                " (남은 반복·상위 레벨은 측정하지 않았다 · 조용히 자르지 않는다)"
+                " (남은 반복·상위 레벨은 측정하지 않았다 · 조용히 자르지 않는다)",
             ))
             .done());
     }
@@ -319,7 +318,7 @@ pub(crate) fn repetition_section<V: ReportValue>(
         add(Row::of(WireText::from("- ⚠ runs[] 가 없는 레벨: "))
             .val(unrecorded)
             .fixed(WireText::from(
-                " (집계 실패 또는 이전 산출물 — 완주 0 회로 읽지 말 것)"
+                " (집계 실패 또는 이전 산출물 — 완주 0 회로 읽지 말 것)",
             ))
             .done());
     }
@@ -372,7 +371,7 @@ pub(crate) fn repetition_section<V: ReportValue>(
         .fixed(WireText::from(" · 지표 "))
         .val(get_or_else(rep, "band_metric", &V::string("N/A"))?)
         .fixed(WireText::from(
-            " · 완주 run 만 · 2회 미만이면 정의되지 않는다(N/A) · 레벨 run 시도 합 "
+            " · 완주 run 만 · 2회 미만이면 정의되지 않는다(N/A) · 레벨 run 시도 합 ",
         ))
         .text(&na(get(rep, "runs_attempted")?))
         .fixed(WireText::from("._"))
@@ -513,16 +512,16 @@ fn label_path<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
         let parts = match pair.items() {
             Ok(parts) => parts,
             Err(_) => {
-                return Err(Failure::new(
-                    "TypeError",
+                return Err(Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!("cannot unpack non-iterable {} object", pair.type_name()),
                 ))
             }
         };
         let [prefix, label] = parts.as_ref() else {
             let got = parts.len();
-            return Err(Failure::new(
-                "ValueError",
+            return Err(Failure::builtin(
+                ErrorKind::ValueError,
                 &if got > 2 {
                     "too many values to unpack (expected 2)".to_string()
                 } else {
@@ -534,9 +533,7 @@ fn label_path<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
             return concatenate(label, text.code_point_len(), &text);
         }
         let Some(prefix_text) = prefix.as_text() else {
-            return Err(crate::bench_naming::concat_failure(
-                prefix.type_name(),
-            ));
+            return Err(crate::bench_naming::concat_failure(prefix.type_name()));
         };
         let mut with_slash = prefix_text.clone();
         with_slash.push_str("/");
@@ -554,9 +551,7 @@ fn label_path<V: ReportValue>(value: &V, labels: &V) -> Res<V> {
 /// `label + value[len(prefix):]`.
 fn concatenate<V: ReportValue>(label: &V, skip: usize, value: &WireText) -> Res<V> {
     let Some(mut text) = label.as_text() else {
-        return Err(crate::bench_naming::concat_failure(
-            label.type_name(),
-        ));
+        return Err(crate::bench_naming::concat_failure(label.type_name()));
     };
     text.push_text(&WireText::from_code_points(
         value.code_points().skip(skip).collect(),
@@ -781,7 +776,7 @@ pub(crate) fn build_md<V: ReportValue>(
     lines.add(WireText::from("> 단일 running serve 에 동시 요청 수만 변화(동시성 축). **동시성=1 행이 판정점**(verdict 재사용). request-rate=inf(각 레벨 포화 측정). config-space(batch×maxlen)는 이 스윕 밖(Max 모드/explorer 소관)."));
     lines.add(WireText::from(""));
     lines.add(WireText::from(
-        "| 동시성 | decode t/s | 출력 tok/s | 총 tok/s | TTFT p50(ms) | ITL p50(ms) | 완료/실패 |"
+        "| 동시성 | decode t/s | 출력 tok/s | 총 tok/s | TTFT p50(ms) | ITL p50(ms) | 완료/실패 |",
     ));
     lines.add(WireText::from("|---|---|---|---|---|---|---|"));
     let verdict_point = get(index, "verdict_point_level")?;
@@ -819,7 +814,7 @@ pub(crate) fn build_md<V: ReportValue>(
     let truncated = get_or(index, "truncated", V::empty_array())?;
     if truncated.truthy() {
         lines.add(WireText::from(
-            "**⚠ 절삭된 부하 레벨(적응 상한 클램프 — 조용히 자르지 않음):**"
+            "**⚠ 절삭된 부하 레벨(적응 상한 클램프 — 조용히 자르지 않음):**",
         ));
         for item in truncated.items()?.iter() {
             lines.add(Row::of(WireText::from("- ")).val(item).done());
@@ -837,7 +832,7 @@ pub(crate) fn build_md<V: ReportValue>(
     )?);
 
     lines.add(WireText::from(
-        "## 루프라인 컨텍스트 (결정론 상한 — 의심 임계, SLA 아님)"
+        "## 루프라인 컨텍스트 (결정론 상한 — 의심 임계, SLA 아님)",
     ));
     lines.add(WireText::from(""));
     let roofline_map = if roofline.truthy() {
@@ -924,7 +919,9 @@ pub(crate) fn build_md<V: ReportValue>(
 /// `lite_measurement_config()`: the configuration values of a cell declared lite-only (the record's shape is the
 /// classification owner's).
 pub(crate) fn lite_measurement_config<V: ReportValue>() -> Res<V> {
-    let record = declared_lite_record(&agent_runtime_support::json::wire::Record::string(LITE_DECLARED_DETAIL))?;
+    let record = declared_lite_record(&agent_runtime_support::json::wire::Record::string(
+        LITE_DECLARED_DETAIL,
+    ))?;
     Ok(V::object([
         (
             "bench_mode",
@@ -1012,7 +1009,7 @@ pub(crate) fn build_lite_md<V: ReportValue>(raw: &V, lite: &V, identity: &V) -> 
         lines.raw(table);
     } else {
         lines.add(WireText::from(
-            "> ⚠ lite 표 산정 실패 — 이 리포트는 lite 지표가 **결손**이다."
+            "> ⚠ lite 표 산정 실패 — 이 리포트는 lite 지표가 **결손**이다.",
         ));
     }
     lines.add(WireText::from(""));
@@ -1090,7 +1087,7 @@ fn replace_text(text: &WireText, from: char, to: &str) -> WireText {
 // ── lite identity ─────────────────────────────────────────────────────────────
 
 fn identity_failure(message: &str) -> Failure {
-    Failure::new(LITE_ONLY_ERROR_CLASS, message)
+    Failure::LiteIdentity(crate::wire_text::wire_text(message))
 }
 
 fn word_character(code_point: u32) -> bool {
@@ -1533,7 +1530,9 @@ pub(crate) fn manifest_path_labels_value(manifest_path: &Record) -> Res<Record> 
     Ok(Record::Array(
         crate::report_support::manifest_path_labels(manifest_path)?
             .into_iter()
-            .map(|(prefix, label)| Record::Array(vec![Record::from_text(prefix), Record::from_text(label)]))
+            .map(|(prefix, label)| {
+                Record::Array(vec![Record::from_text(prefix), Record::from_text(label)])
+            })
             .collect(),
     ))
 }

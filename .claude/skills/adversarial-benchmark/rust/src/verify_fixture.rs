@@ -8,6 +8,7 @@
 //! printed report ([`Checks`]) and the few Python behaviours the checks lean on (`dict.get`, `or`, `in`).
 //!
 //! Failures are [`Raised`] values: the exception class and message the original's traceback ends with.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::set_field;
 use crate::campaign_record::{record_int, record_text};
@@ -98,8 +99,8 @@ pub fn path_text(path: &Path) -> WireText {
 }
 
 fn os_failure(error: &std::io::Error, path: &Path) -> Raised {
-    Raised::from_failure(Failure::new(
-        pyfs::os_error_class(error),
+    Raised::from_failure(Failure::builtin(
+        pyfs::os_error_kind(error),
         &crate::cli::os_error_text(error, &path_text(path)),
     ))
 }
@@ -163,7 +164,12 @@ pub fn read_text(path: &Path) -> Result<String, Raised> {
     let bytes = pyfs::read_bytes(&path_text(path)).map_err(from_failure)?;
     agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(|text| text.into_owned())
-        .map_err(|error| from_failure(Failure::new("UnicodeDecodeError", &error.to_string())))
+        .map_err(|error| {
+            from_failure(Failure::builtin(
+                ErrorKind::UnicodeDecodeError,
+                &error.to_string(),
+            ))
+        })
 }
 
 /// `Path.read_bytes()`.
@@ -208,7 +214,7 @@ pub fn chmod(path: &Path, mode: u32) -> Result<(), Raised> {
 pub fn copy2(source: &Path, destination: &Path) -> Result<(), Raised> {
     if is_same_file(source, destination) {
         return Err(Raised::new(
-            "SameFileError",
+            ErrorKind::SameFileError,
             &format!(
                 "PosixPath({}) and PosixPath({}) are the same file",
                 path_text(source).repr(),
@@ -279,8 +285,8 @@ impl TemporaryDirectory {
                 Err(error) => return Err(os_failure(&error, &path)),
             }
         }
-        Err(from_failure(Failure::new(
-            "FileExistsError",
+        Err(from_failure(Failure::builtin(
+            ErrorKind::FileExistsError,
             "[Errno 17] No usable temporary directory name found",
         )))
     }
@@ -372,8 +378,8 @@ fn first_usable_temporary_root(candidates: &[PathBuf]) -> Result<PathBuf, Raised
             .map(|path| crate::campaign_record::record_points(path_text(path)))
             .collect(),
     );
-    Err(from_failure(Failure::new(
-        "FileNotFoundError",
+    Err(from_failure(Failure::builtin(
+        ErrorKind::FileNotFoundError,
         &format!(
             "[Errno 2] No usable temporary directory found in {}",
             shown.repr()
@@ -488,8 +494,8 @@ pub fn run_checked_inherited(command: &[OsString]) -> Result<(), Raised> {
         if remaining.is_zero() {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(from_failure(Failure::new(
-                "TimeoutExpired",
+            return Err(from_failure(Failure::builtin(
+                ErrorKind::TimeoutExpired,
                 &format!("Command '{shown_command}' timed out after {GIT_TIMEOUT_SECONDS} seconds"),
             )));
         }
@@ -499,8 +505,8 @@ pub fn run_checked_inherited(command: &[OsString]) -> Result<(), Raised> {
     if status.success() {
         return Ok(());
     }
-    Err(from_failure(Failure::new(
-        "CalledProcessError",
+    Err(from_failure(Failure::builtin(
+        ErrorKind::CalledProcessError,
         &called_process_message(&shown_command, status),
     )))
 }
@@ -709,7 +715,7 @@ pub fn without_key(document: Record, key: &str) -> Result<Record, Raised> {
             Ok(Record::Object(fields))
         }
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'pop'", other.type_name()),
         )),
     }
@@ -728,7 +734,7 @@ pub fn with_id(template: &Record, id: &str) -> Result<Record, Raised> {
         }
         Record::Array(items) if items.is_empty() => Ok(object(vec![("id", text(id))])),
         Record::String(_) => Err(Raised::new(
-            "ValueError",
+            ErrorKind::ValueError,
             "dictionary update sequence element #0 has length 1; 2 is required",
         )),
         Record::Array(items) => match &items[0] {
@@ -749,26 +755,26 @@ pub fn with_id(template: &Record, id: &str) -> Result<Record, Raised> {
                 Ok(map)
             }
             Record::Array(pair) => Err(Raised::new(
-                "ValueError",
+                ErrorKind::ValueError,
                 &format!(
                     "dictionary update sequence element #0 has length {}; 2 is required",
                     pair.len()
                 ),
             )),
             Record::String(own) => Err(Raised::new(
-                "ValueError",
+                ErrorKind::ValueError,
                 &format!(
                     "dictionary update sequence element #0 has length {}; 2 is required",
                     own.code_points().count()
                 ),
             )),
             _ => Err(Raised::new(
-                "TypeError",
+                ErrorKind::TypeError,
                 "cannot convert dictionary update sequence element #0 to a sequence",
             )),
         },
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
@@ -776,7 +782,7 @@ pub fn with_id(template: &Record, id: &str) -> Result<Record, Raised> {
 
 fn unsupported_dictionary_source() -> Raised {
     Raised::new(
-        "TypeError",
+        ErrorKind::TypeError,
         "a template that is a list of pairs is not a lockset document",
     )
 }
@@ -788,7 +794,7 @@ pub fn contains(value: &Record, needle: &str) -> Result<bool, Raised> {
         Record::Array(items) => Ok(items.iter().any(|item| is_text(item, needle))),
         Record::Object(_) => Ok(value.get(needle).is_some()),
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("argument of type '{}' is not iterable", other.type_name()),
         )),
     }

@@ -3,6 +3,7 @@
 //!
 //! The programs print one line per check, `  [PASS] name` or `  [FAIL] name <detail>`, and keep the failed names for
 //! the closing summary. They differ in how a failure's detail is shown ([`DetailStyle`]).
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_text};
 use crate::conformance::{record_eq, record_index, Raised};
@@ -162,7 +163,7 @@ pub fn starts_with(value: &Record, prefix: &str) -> Result<bool, Raised> {
     match value {
         Record::String(text) => Ok(text.as_str().is_some_and(|plain| plain.starts_with(prefix))),
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!(
                 "'{}' object has no attribute 'startswith'",
                 other.type_name()
@@ -178,7 +179,7 @@ pub fn greater_than_zero(value: &Record) -> Result<bool, Raised> {
         Record::Float(number) => Ok(*number > 0.0),
         Record::Bool(flag) => Ok(*flag),
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!(
                 "'>' not supported between instances of '{}' and 'int'",
                 other.type_name()
@@ -194,7 +195,7 @@ pub fn py_len(value: &Record) -> Result<usize, Raised> {
         Record::Array(items) => Ok(items.len()),
         Record::Object(map) => Ok(map.len()),
         other => Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("object of type '{}' has no len()", other.type_name()),
         )),
     }
@@ -279,7 +280,7 @@ mod tests {
         );
         let raised = checks
             .check("passes too", true, || -> Result<String, Raised> {
-                Err(Raised::new("KeyError", "'rubric'"))
+                Err(Raised::new(ErrorKind::KeyError, "'rubric'"))
             })
             .expect_err("an exception of the detail is the program's exception");
         assert_eq!(raised.failure().class(), "KeyError");

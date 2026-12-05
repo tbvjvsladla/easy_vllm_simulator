@@ -1,9 +1,10 @@
 //! Percent conversions for the single float argument accepted by reporting's `fnum`.
 //! Layout, width, and precision use Python code points so literal text retains lone surrogates.
+use crate::error::ErrorKind;
 
-use crate::wire_text::WireText;
-use crate::guidellm::Failure;
 use crate::campaign_record::RecordNumber;
+use crate::guidellm::Failure;
+use crate::wire_text::WireText;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::repr_text::{
     format_exponent_decimal, format_fixed_decimal, format_general_decimal,
@@ -26,7 +27,7 @@ struct Spec {
 }
 
 fn type_error(message: &str) -> Failure {
-    Failure::new("TypeError", message)
+    Failure::builtin(ErrorKind::TypeError, message)
 }
 
 /// `fmt % value` where `fmt` is a string and `value` one float.
@@ -42,7 +43,7 @@ pub(super) fn percent_float(layout: &WireText, value: f64) -> Result<WireText, F
             continue;
         }
         index += 1;
-        let incomplete = || Failure::new("ValueError", "incomplete format");
+        let incomplete = || Failure::builtin(ErrorKind::ValueError, "incomplete format");
         let mut current = *fmt.get(index).ok_or_else(incomplete)?;
         if current == u32::from('%') {
             out.push(current);
@@ -73,7 +74,7 @@ pub(super) fn percent_float(layout: &WireText, value: f64) -> Result<WireText, F
         while let Some(digit) = digit_value(current) {
             width = width.saturating_mul(10).saturating_add(digit);
             if width > i32::MAX as usize {
-                return Err(Failure::new("ValueError", "width too big"));
+                return Err(Failure::builtin(ErrorKind::ValueError, "width too big"));
             }
             index += 1;
             current = *fmt.get(index).ok_or_else(incomplete)?;
@@ -90,7 +91,7 @@ pub(super) fn percent_float(layout: &WireText, value: f64) -> Result<WireText, F
             while let Some(digit) = digit_value(current) {
                 digits = digits.saturating_mul(10).saturating_add(digit);
                 if digits > i32::MAX as usize {
-                    return Err(Failure::new("ValueError", "precision too big"));
+                    return Err(Failure::builtin(ErrorKind::ValueError, "precision too big"));
                 }
                 index += 1;
                 current = *fmt.get(index).ok_or_else(incomplete)?;
@@ -157,8 +158,8 @@ pub(super) fn percent_float(layout: &WireText, value: f64) -> Result<WireText, F
                     Some(letter) => format!("'{letter}' (0x{:x})", current),
                     None => format!("'\\ud800' (0x{current:x})"),
                 };
-                return Err(Failure::new(
-                    "ValueError",
+                return Err(Failure::builtin(
+                    ErrorKind::ValueError,
                     &format!("unsupported format character {shown} at index {position}"),
                 ));
             }
@@ -202,19 +203,18 @@ fn sign_text(negative: bool, flags: &Flags) -> &'static str {
 /// `int(value)` of a float as decimal text (`%d`): infinity and NaN cannot be converted.
 fn truncated_integer(value: f64) -> Result<String, Failure> {
     if value.is_nan() {
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             "cannot convert float NaN to integer",
         ));
     }
     if value.is_infinite() {
-        return Err(Failure::new(
-            "OverflowError",
+        return Err(Failure::builtin(
+            ErrorKind::OverflowError,
             "cannot convert float infinity to integer",
         ));
     }
-    let number = agent_runtime_support::decimal::int_from_float(value)
-        .map_err(|error| Failure::new(error.class, &error.message))?;
+    let number = agent_runtime_support::decimal::int_from_float(value).map_err(Failure::from)?;
     Ok(number.to_string())
 }
 
@@ -270,11 +270,12 @@ fn pad_number(out: &mut Vec<u32>, sign: &str, digits: &str, spec: &Spec) {
 
 /// `number % float` for a numeric left operand (`int`, `bool`, `float`): Python's floored float remainder.
 pub(super) fn float_remainder(left: &RecordNumber, right: f64) -> Result<f64, Failure> {
-    let dividend = left
-        .to_f64()
-        .map_err(|error| Failure::new(error.class, &error.message))?;
+    let dividend = left.to_f64().map_err(Failure::from)?;
     if right == 0.0 {
-        return Err(Failure::new("ZeroDivisionError", "float modulo"));
+        return Err(Failure::builtin(
+            ErrorKind::ZeroDivisionError,
+            "float modulo",
+        ));
     }
     let mut modulus = dividend % right;
     if modulus != 0.0 {

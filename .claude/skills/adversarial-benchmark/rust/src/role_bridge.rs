@@ -6,7 +6,7 @@
 //!
 //! **Failures.** An exception the library raises keeps its Python class and text (`ValueError`, `ParserError`, ...); a
 //! situation outside the library's named profile, a query on a value that is not what it was asked to be, and a
-//! self-referencing value that is materialised on demand are the named [`BRIDGE_ERROR`], never a business error and
+//! self-referencing value that is materialised on demand are the named [`ErrorKind::RoleContractBridgeError`], never a business error and
 //! never a fallback to a Python owner.
 //!
 //! **Check-only seam.** [`RoleSource`] is the two operations the classifier needs (`load_yaml`, `evaluate_manifest`).
@@ -14,9 +14,9 @@
 //! the classifier crafted typed values; no production path does.
 
 use crate::classify_cell_owner::{Descriptor, Raised};
-use crate::guidellm::Failure;
+use crate::error::{ErrorKind, Failure};
 use crate::typed_wire::Argument;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::serde_json::Value;
 use role_contract::load::LoadFailure;
 use std::ffi::OsStr;
@@ -25,25 +25,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
-/// Exception class reported when the role bridge cannot answer: a situation outside the library's profile, a query on
-/// the wrong kind of value, a self-referencing value that is materialised.
-pub const BRIDGE_ERROR: &str = "RoleContractBridgeError";
-
-/// An exception of the role owner: its Python class name and `str`.
-#[derive(Clone, Debug)]
-pub struct RoleFailure {
-    pub class: &'static str,
-    pub message: WireText,
-}
-
-impl RoleFailure {
-    pub fn new(class: &'static str, message: &str) -> Self {
-        RoleFailure {
-            class,
-            message: wire_text(message),
-        }
-    }
-}
+/// A typed failure of the role owner or its adapter.
+pub type RoleFailure = Failure;
 
 /// The two operations of the owner the classifier asks for. `load_yaml` answers the document, `evaluate_manifest` the
 /// result for a document and a topology (with the owner's default `role`).
@@ -61,27 +44,27 @@ pub trait RoleSource: Send + Sync + Debug {
 struct FixedRoleContract;
 
 fn bridge(message: &str) -> RoleFailure {
-    RoleFailure::new(BRIDGE_ERROR, message)
+    Failure::builtin(ErrorKind::RoleContractBridgeError, message)
 }
 
-fn errno_class(errno: i32) -> &'static str {
+fn errno_kind(errno: i32) -> ErrorKind {
     match errno {
-        2 => "FileNotFoundError",
-        13 => "PermissionError",
-        20 => "NotADirectoryError",
-        21 => "IsADirectoryError",
-        _ => "OSError",
+        2 => ErrorKind::FileNotFoundError,
+        13 => ErrorKind::PermissionError,
+        20 => ErrorKind::NotADirectoryError,
+        21 => ErrorKind::IsADirectoryError,
+        _ => ErrorKind::OsError,
     }
 }
 
 fn failure_of(failure: LoadFailure, path: &WireText) -> RoleFailure {
     match failure {
-        LoadFailure::EmbeddedNull => RoleFailure::new("ValueError", "embedded null byte"),
-        LoadFailure::Os { error, .. } => RoleFailure {
-            class: errno_class(error.raw_os_error().unwrap_or(0)),
-            message: wire_text(&crate::cli::os_error_text(&error, path)),
-        },
-        LoadFailure::Yaml(error) => RoleFailure::new("YAMLError", &error.to_string()),
+        LoadFailure::EmbeddedNull => Failure::builtin(ErrorKind::ValueError, "embedded null byte"),
+        LoadFailure::Os { error, .. } => Failure::builtin(
+            errno_kind(error.raw_os_error().unwrap_or(0)),
+            &crate::cli::os_error_text(&error, path),
+        ),
+        LoadFailure::Yaml(error) => Failure::builtin(ErrorKind::YamlError, &error.to_string()),
     }
 }
 
@@ -238,10 +221,6 @@ fn root_descriptor(root: &Arc<RoleDocument>) -> Result<Descriptor, RoleFailure> 
     })
 }
 
-fn failure(failure: RoleFailure) -> Failure {
-    Failure::with_message(failure.class, failure.message)
-}
-
 /// A loaded role owner: the queries of the original's code against `node_role_contract`. The outer `Err` of a method is
 /// a failure of the bridge; the inner `Err` of [`Raised`] is an exception the owner itself raised (class and `str`).
 pub struct NativeRole {
@@ -268,8 +247,8 @@ impl NativeRole {
         result: Result<Arc<RoleDocument>, RoleFailure>,
     ) -> Result<Raised<Descriptor>, Failure> {
         match result {
-            Ok(root) => root_descriptor(&root).map(Ok).map_err(failure),
-            Err(owner) => Ok(Err(failure(owner))),
+            Ok(root) => root_descriptor(&root).map(Ok),
+            Err(owner) => Ok(Err(owner)),
         }
     }
 
@@ -289,9 +268,9 @@ impl NativeRole {
     /// `contract.evaluate_manifest(doc, topology=topology)` on the document the last `load_yaml` returned.
     pub fn evaluate_manifest(&mut self, topology: &str) -> Result<Raised<Descriptor>, Failure> {
         let Some(document) = self.document.as_deref() else {
-            return Err(failure(bridge(
+            return Err(bridge(
                 "evaluate_manifest asked before a document was loaded",
-            )));
+            ));
         };
         let evaluated = match (document, &self.source) {
             (RoleDocument::Native(value), None) => Ok(RoleDocument::Native(
@@ -308,31 +287,25 @@ impl NativeRole {
     /// `value.get(key)` of a dict the owner holds (`None` when the key is absent).
     pub fn get(&mut self, value: &Descriptor, key: &str) -> Result<Option<Descriptor>, Failure> {
         let Descriptor::Container { node, kind, .. } = value else {
-            return Err(failure(bridge(
-                "get asked of a value that is not a container",
-            )));
+            return Err(bridge("get asked of a value that is not a container"));
         };
         if *kind != "dict" {
-            return Err(failure(bridge(&format!(
-                "get asked of a {kind}, not a dict"
-            ))));
+            return Err(bridge(&format!("get asked of a {kind}, not a dict")));
         }
         let Some(dict) = node.value() else {
-            return Err(failure(bridge("a held dict is no longer a dict")));
+            return Err(bridge("a held dict is no longer a dict"));
         };
         if dict.key(key).is_none() {
             return Ok(None);
         }
-        describe(node.child(Step::Key(key.to_string())))
-            .map(Some)
-            .map_err(failure)
+        describe(node.child(Step::Key(key.to_string()))).map(Some)
     }
 
     /// `for item in value`: a list's or tuple's elements, a dict's keys, as descriptors.
     pub fn items(&mut self, value: &Descriptor) -> Result<Vec<Descriptor>, Failure> {
         let sequence = |node: &Node, count| {
             (0..count)
-                .map(|at| describe(node.child(Step::Index(at))).map_err(failure))
+                .map(|at| describe(node.child(Step::Index(at))))
                 .collect()
         };
         match value {
@@ -345,8 +318,8 @@ impl NativeRole {
                     .iter()
                     .map(|&byte| Descriptor::Value(Argument::Integer(byte.into())))
                     .collect()),
-                _ => Err(Failure::new(
-                    "TypeError",
+                _ => Err(Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!("'{}' object is not iterable", scalar.type_name()),
                 )),
             },
@@ -370,12 +343,10 @@ impl NativeRole {
                         key.argument()
                             .cloned()
                             .map(Descriptor::Value)
-                            .ok_or_else(|| {
-                                failure(bridge("a dict key of a kind the document did not keep"))
-                            })
+                            .ok_or_else(|| bridge("a dict key of a kind the document did not keep"))
                     })
                     .collect(),
-                _ => Err(failure(bridge("a held container is no longer a container"))),
+                _ => Err(bridge("a held container is no longer a container")),
             },
         }
     }
@@ -388,12 +359,12 @@ impl NativeRole {
             ..
         } = value
         else {
-            return Err(failure(bridge("materialization requested for a non-tuple")));
+            return Err(bridge("materialization requested for a non-tuple"));
         };
         let Some(RoleField::Fixture(tuple @ Argument::Tuple(_))) = node.value() else {
-            return Err(failure(bridge("a held value is gone")));
+            return Err(bridge("a held value is gone"));
         };
-        check_materializable(tuple).map_err(failure)?;
+        check_materializable(tuple)?;
         Ok(tuple.clone())
     }
 }

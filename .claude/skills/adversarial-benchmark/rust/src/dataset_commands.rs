@@ -1,20 +1,21 @@
 //! The three commands of `dataset_prep.py` (`prepare`, `slice`, `synthetic-sidecar`) on an argparse-like namespace of
 //! dynamically typed values. Every statement of the original is kept in its order, because the order decides which
 //! exception is raised, which files already changed and what was already printed.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::dataset_prep::{
     child_path, column_mapper, count_equals, dataset_argument, die, dir_digest, ends_with_newline,
-    load_spec, path_name, path_text, prepared_count, pretty_document, read_json, select_prepared_rows,
-    text_lines, Console, RowSelection, PREP_META, PREP_NAME,
+    load_spec, path_name, path_text, prepared_count, pretty_document, read_json,
+    select_prepared_rows, text_lines, Console, RowSelection, PREP_META, PREP_NAME,
 };
 use crate::dataset_random::PythonRandom;
 use crate::guidellm::Failure;
 use crate::native_guidellm::Runner;
+use crate::pyfs;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
-use crate::pyfs;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::float_from_int;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
@@ -32,8 +33,8 @@ impl<'a> Namespace<'a> {
     /// `a.<name>`.
     fn attr(&self, name: &str) -> Result<&'a Record, Failure> {
         self.0.get(name).ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
+            Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!("'Namespace' object has no attribute '{name}'"),
             )
         })
@@ -128,7 +129,11 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
         ));
     }
     if selected.indices.is_empty() {
-        let message = cat!("input_len=", a.attr("input_len")?.display(), " 목표 길이 행이 없다");
+        let message = cat!(
+            "input_len=",
+            a.attr("input_len")?.display(),
+            " 목표 길이 행이 없다"
+        );
         return Err(die(console, 3, &message));
     }
     let pool_len = selected.indices.len();
@@ -140,16 +145,14 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
     let salt = a.attr("sweep_salt")?;
     let base = if salt.is_truthy() {
         let Some(text) = salt.as_text() else {
-            return Err(Failure::new(
-                "AttributeError",
-                &format!(
-                    "'{}' object has no attribute 'encode'",
-                    salt.type_name()
-                ),
+            return Err(Failure::builtin(
+                ErrorKind::AttributeError,
+                &format!("'{}' object has no attribute 'encode'", salt.type_name()),
             ));
         };
-        let encoded = pyfs::strict_utf8(&text)
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
+        let encoded = pyfs::strict_utf8(&text).map_err(|failure| {
+            Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
+        })?;
         let hash = digest(&SHA256, &encoded);
         let first: [u8; 8] = hash.as_ref()[..8]
             .try_into()
@@ -174,7 +177,9 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
             ))
         } else {
             cat!(
-                format!("contiguous(offset {base} + rows {start}..{last} mod {available} · 스윕 salt "),
+                format!(
+                    "contiguous(offset {base} + rows {start}..{last} mod {available} · 스윕 salt "
+                ),
                 salt.display(),
                 " · 다른 런과 겹치지 않음)",
             )
@@ -183,11 +188,12 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
     } else {
         let seed = spec.value().required("seed")?.display_text();
         let label = cat!(seed, format!(":{run_index}"));
-        let mut generator = PythonRandom::from_text(&label)
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
+        let mut generator = PythonRandom::from_text(&label).map_err(|failure| {
+            Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
+        })?;
         let rows_used = count
             .to_usize()
-            .ok_or_else(|| Failure::new("MemoryError", ""))?;
+            .ok_or_else(|| Failure::builtin(ErrorKind::MemoryError, ""))?;
         let pool_len = u64::try_from(pool_len).expect("a pool length fits 64 bits");
         let mut chosen: Vec<&WireText> = Vec::with_capacity(rows_used.min(1 << 20));
         for _ in 0..rows_used {
@@ -299,17 +305,22 @@ enum Finished {
 
 /// `os.fsencode(argument)` for one element of a command line.
 pub(crate) fn exec_argument(value: JsonField<'_>) -> Result<OsString, Failure> {
-    let text = value.text_points().ok_or_else(|| Failure::new(
-        "TypeError",
-        &format!("expected str, bytes or os.PathLike object, not {}", value.type_name()),
-    ))?;
+    let text = value.text_points().ok_or_else(|| {
+        Failure::builtin(
+            ErrorKind::TypeError,
+            &format!(
+                "expected str, bytes or os.PathLike object, not {}",
+                value.type_name()
+            ),
+        )
+    })?;
     pyfs::os_string(&text).map_err(pyfs::FsFailure::into_failure)
 }
 
 pub(crate) fn spawn_failure(error: &std::io::Error, program: &OsString) -> Failure {
     let name = os_text(std::os::unix::ffi::OsStrExt::as_bytes(program.as_os_str()));
-    Failure::new(
-        pyfs::os_error_class(error),
+    Failure::builtin(
+        pyfs::os_error_kind(error),
         &crate::cli::os_error_text(error, &name),
     )
 }
@@ -500,11 +511,7 @@ fn prepare(
     let tok = a.path("tokstage")?;
     let cache = a.path("cache")?;
     if !pyfs::is_file(&raw)? {
-        return Err(die(
-            console,
-            2,
-            &cat!("원본이 없다: ", raw),
-        ));
+        return Err(die(console, 2, &cat!("원본이 없다: ", raw)));
     }
     if !pyfs::is_dir(&tok)? {
         let message = cat!("토크나이저 스테이징 폴더가 없다: ", tok);
@@ -541,7 +548,11 @@ fn prepare(
     if pyfs::is_file(&meta_path)? && pyfs::is_file(&out_path)? {
         match read_json(&meta_path) {
             Ok(meta) => {
-                if meta.value().get_or_null("key")?.same_decoded_json(key.value()) {
+                if meta
+                    .value()
+                    .get_or_null("key")?
+                    .same_decoded_json(key.value())
+                {
                     let line = cat!("[dataset_prep] 캐시 재사용 — ", out_path);
                     console.print(&line)?;
                     return Ok(0);
@@ -563,7 +574,7 @@ fn prepare(
     {
         // `unlink(missing_ok=True)`
         if let Err(failure) = pyfs::unlink(path) {
-            if failure.class() != "FileNotFoundError" {
+            if !matches!(failure, Failure::Builtin(ErrorKind::FileNotFoundError, _)) {
                 return Err(failure);
             }
         }
@@ -601,7 +612,10 @@ fn prepare(
         )
     };
     let data_path = JsonRecord::from_text(data_path);
-    command.push(Record::from_text(dataset_argument(kind, data_path.value())?));
+    command.push(Record::from_text(dataset_argument(
+        kind,
+        data_path.value(),
+    )?));
     command.push(Record::from_text(prepared_path));
     command.push(Record::string("--tokenizer"));
     command.push(Record::from_text(tokenizer));
@@ -609,7 +623,9 @@ fn prepare(
     let strategy = spec.required("preprocess_strategy")?.display_text();
     let (input_len, output_len) = (a.int("input_len")?, a.int("output_len")?);
     command.push(Record::from_text(cat!(
-        "kind=", strategy, format!(",prompt_tokens={input_len},output_tokens={output_len}"),
+        "kind=",
+        strategy,
+        format!(",prompt_tokens={input_len},output_tokens={output_len}"),
     )));
     command.push(Record::string("--data-column-mapper"));
     command.push(Record::from_text(column_mapper(spec, false)?));
@@ -617,8 +633,12 @@ fn prepare(
     let seed = spec.required("seed")?.coerce_integer()?;
     command.push(Record::string(&format!("kind=static,value={seed}")));
     let banner = cat!(
-        "[dataset_prep] 전처리(오프라인 · ", tool.display(),
-        " · budget ", budget.display(), "MiB) → ", out_path,
+        "[dataset_prep] 전처리(오프라인 · ",
+        tool.display(),
+        " · budget ",
+        budget.display(),
+        "MiB) → ",
+        out_path,
     );
     console.print(&banner)?;
     // try / except TimeoutExpired / finally, in the original's order: the container is removed after a timeout and
@@ -641,7 +661,8 @@ fn prepare(
             Ok(Finished::TimedOut) => match remove_container(&name) {
                 Ok(()) => {
                     let message = cat!(
-                        "전처리가 ", a.attr("timeout_s")?.display(),
+                        "전처리가 ",
+                        a.attr("timeout_s")?.display(),
                         "s 안에 끝나지 않았다 — 측정을 시작하지 않는다",
                     );
                     Err(die(console, 3, &message))
@@ -705,7 +726,7 @@ fn prepare(
         // Invalidate the old key before replacing the rows, even if the copy is interrupted.
         for path in [&meta_path, &out_path] {
             if let Err(error) = pyfs::unlink(path) {
-                if error.class() != "FileNotFoundError" {
+                if !matches!(error, Failure::Builtin(ErrorKind::FileNotFoundError, _)) {
                     return Err(error);
                 }
             }

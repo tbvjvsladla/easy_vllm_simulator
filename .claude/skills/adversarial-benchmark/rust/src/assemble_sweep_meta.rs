@@ -17,18 +17,19 @@
 //!
 //! The environment is read through [`EnvSource`], and only the names the original reads (it never lists the
 //! environment). `SDIR` is not among them: the original used it to import its Python helpers.
+use crate::error::ErrorKind;
 
-use agent_runtime_support::decimal;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
+use crate::campaign_record::record_encode_failure as dump_failure;
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use agent_runtime_support::decimal::{int_from_code_points, int_from_text};
-use crate::campaign_record::record_encode_failure as dump_failure;
-use agent_runtime_support::json::wire::Record;
 use crate::repeat_axis::SummarizeRequest;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
 use crate::sweep_meta_scan as scan;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal;
+use agent_runtime_support::decimal::{int_from_code_points, int_from_text};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use std::os::unix::ffi::OsStrExt;
@@ -170,7 +171,7 @@ fn na() -> JsonRecord {
 }
 
 fn key_error(name: &str) -> Failure {
-    Failure::new("KeyError", &wire_text(name).repr())
+    Failure::builtin(ErrorKind::KeyError, &wire_text(name).repr())
 }
 
 fn required(env: &dyn EnvSource, name: &str) -> Flow<WireText> {
@@ -184,8 +185,8 @@ fn non_empty(env: &dyn EnvSource, name: &str) -> Option<WireText> {
 
 /// The `AttributeError` of `value.name` for a value that has no such attribute.
 fn attribute_error(value: JsonField<'_>, name: &str) -> Failure {
-    Failure::new(
-        "AttributeError",
+    Failure::builtin(
+        ErrorKind::AttributeError,
         &format!("'{}' object has no attribute '{name}'", value.type_name()),
     )
 }
@@ -249,11 +250,11 @@ pub(crate) fn is_digit_text(value: &WireText) -> bool {
 }
 
 fn int_failure(error: agent_runtime_support::decimal::NumberError) -> Failure {
-    Failure::new(error.class, &error.message)
+    Failure::from(error)
 }
 
 fn scan_failure(failure: scan::ScanFailure) -> Failure {
-    Failure::new(failure.class, &failure.message)
+    Failure::from_external(failure.class, failure.message.into())
 }
 
 /// `or "NA"` over an optional text that is nothing when absent or empty.
@@ -438,9 +439,10 @@ fn sorted_dumps(value: JsonField<'_>) -> Result<WireText, Failure> {
     }
     let mut record = value.to_record().into_open();
     sort_fields(&mut record);
-    JsonRecord::Open(record).dumps_compact().map_err(dump_failure)
+    JsonRecord::Open(record)
+        .dumps_compact()
+        .map_err(dump_failure)
 }
-
 
 /// The dataset-provenance sidecars of every completed level: the first one that is not empty, whether any run sampled
 /// with duplicates, and how many were read. Returns `None` when no sidecar exists.
@@ -511,7 +513,8 @@ fn lite_block(env: &dyn EnvSource) -> Flow<JsonRecord> {
     }
     match lite_attempt(&raw_path) {
         Ok(block) => Ok(block),
-        Err(failure) if failure.class() == "SystemExit" => Err(Stop::Reason(failure.message())),
+        Err(Failure::Exit(status)) => Err(Stop::Status(status)),
+        Err(Failure::ExitReason(reason)) => Err(Stop::Reason(reason)),
         Err(failure) => {
             let mut map = JsonRecord::object();
             map.set_record("raw_json", JsonRecord::from_text(raw_path));
@@ -1450,8 +1453,8 @@ pub(crate) fn write_pretty_document(
     let mut file = crate::json_stream::open_for_writing(path)?;
     let dumped = record.dumps_cli_pretty().map_err(dump_failure)?;
     let write_failure = |error: std::io::Error| {
-        Failure::new(
-            crate::pyfs::os_error_class(&error),
+        Failure::builtin(
+            crate::pyfs::os_error_kind(&error),
             &crate::cli::os_error_text(&error, path),
         )
     };
@@ -1469,7 +1472,10 @@ pub(crate) fn write_pretty_document(
             file.write_all(&prefix).map_err(write_failure)?;
             let failure = crate::pyfs::strict_utf8(&failing)
                 .expect_err("the failing chunk holds a lone surrogate");
-            Err(Failure::new("UnicodeEncodeError", &failure.to_string()))
+            Err(Failure::builtin(
+                ErrorKind::UnicodeEncodeError,
+                &failure.to_string(),
+            ))
         }
     }
 }
@@ -1485,7 +1491,9 @@ fn first_surrogate_is_list_element(value: &Record) -> Option<bool> {
         Record::Array(items) => {
             for item in items {
                 match item {
-                    Record::String(own) if own.code_points().any(is_surrogate) => return Some(true),
+                    Record::String(own) if own.code_points().any(is_surrogate) => {
+                        return Some(true)
+                    }
                     other => {
                         if let Some(found) = first_surrogate_is_list_element(other) {
                             return Some(found);
@@ -1501,7 +1509,9 @@ fn first_surrogate_is_list_element(value: &Record) -> Option<bool> {
                     return Some(false);
                 }
                 match member {
-                    Record::String(own) if own.code_points().any(is_surrogate) => return Some(false),
+                    Record::String(own) if own.code_points().any(is_surrogate) => {
+                        return Some(false)
+                    }
                     other => {
                         if let Some(found) = first_surrogate_is_list_element(other) {
                             return Some(found);

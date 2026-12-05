@@ -5,6 +5,7 @@
 //!
 //! Nothing here decides what a failure means: the callers map [`Failure`]s (`TimeoutExpired`, `OSError` classes) to
 //! the exception handling of their own original.
+use crate::error::ErrorKind;
 
 use crate::dataset_commands::spawn_failure;
 use crate::guidellm::Failure;
@@ -103,8 +104,8 @@ const PIPE_ATOMIC_WRITE: usize = 4096;
 
 pub(crate) fn pipe_failure(error: Errno) -> Failure {
     let io = std::io::Error::from(error);
-    Failure::new(
-        crate::pyfs::os_error_class(&io),
+    Failure::builtin(
+        crate::pyfs::os_error_kind(&io),
         &crate::cli::os_error_text(&io, &wire_text("pipe")),
     )
 }
@@ -265,8 +266,8 @@ fn run_child(
             let _ = child.wait();
             let cause = display_command();
             let limit_text = limit.map_or("", |(_, text)| text);
-            Err(Failure::new(
-                "TimeoutExpired",
+            Err(Failure::builtin(
+                ErrorKind::TimeoutExpired,
                 &format!("Command '{cause}' timed out after {limit_text} seconds"),
             ))
         }
@@ -378,7 +379,7 @@ fn captured(status: std::process::ExitStatus, stdout: Pipe, stderr: Pipe) -> Cap
 pub fn captured_text(bytes: &[u8]) -> Result<WireText, Failure> {
     agent_runtime_support::encoding::decode_file_utf8(bytes)
         .map(|text| wire_text(&text))
-        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
+        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))
 }
 
 #[cfg(test)]

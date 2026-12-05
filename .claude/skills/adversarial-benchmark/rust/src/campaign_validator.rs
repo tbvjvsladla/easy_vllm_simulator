@@ -4,16 +4,17 @@
 //!
 //! Output is the owner's: observation lines first on standard output (`  <note>`), then either `PASS` on standard output or
 //! `FAIL (n)` with one `  - <problem>` line each on standard error (status 1).
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::campaign_write::{
     assigned_cells_in, assignments_of, cell_serving_config, dict_of, get_text, list_of,
-    lockset_observable, lockset_provenance_reason, py, py_repr,
-    read_declaration_record, read_json, read_record, open_record, text_of, tuple_repr,
-    CampaignMembers, CampaignValue, Ctx, Fields, Sinks, FILL,
+    lockset_observable, lockset_provenance_reason, open_record, py, py_repr,
+    read_declaration_record, read_json, read_record, text_of, tuple_repr, CampaignMembers,
+    CampaignValue, Ctx, Fields, Sinks, FILL,
 };
-use agent_runtime_support::{schema, serde_json::Value};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::{schema, serde_json::Value};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,10 @@ const RESERVED_CELL_NAMES: [&str; 2] = ["_cell", "_node"];
 // source file, so they stay one literal each, one knob per line.
 pub const LOCKSET_PROVENANCE: [&str; 2] = ["explorer-phase2", "hand-authored"];
 pub const KNOB_SOURCES: [(&str, &[&str]); 3] = [
-    ("batch_source", &["declared-requirement", "kv-fit-measured", "hand-lever"]),
+    (
+        "batch_source",
+        &["declared-requirement", "kv-fit-measured", "hand-lever"],
+    ),
     ("gmu_source", &["target_gmu", "hand"]),
     ("kv_source", &["measured-clamp", "hand"]),
 ];
@@ -58,11 +62,17 @@ fn declared_node_ids(camp_dir: &Path, role: Option<&str>) -> Vec<String> {
 }
 
 fn sorted_json_files(dir: &Path, suffix: &str) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out: Vec<PathBuf> = read
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.file_name().map(|n| n.to_string_lossy().ends_with(suffix)).unwrap_or(false))
+        .filter(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().ends_with(suffix))
+                .unwrap_or(false)
+        })
         .collect();
     out.sort();
     out
@@ -88,7 +98,11 @@ fn first_start(doc: &Fields) -> Option<String> {
 fn relay_ledgers(camp_dir: &Path) -> Vec<Fields> {
     sorted_json_files(&camp_dir.join("relay"), ".json")
         .into_iter()
-        .filter(|p| p.file_name().map(|n| n != "pending_hitl.json").unwrap_or(true))
+        .filter(|p| {
+            p.file_name()
+                .map(|n| n != "pending_hitl.json")
+                .unwrap_or(true)
+        })
         .filter_map(|p| read_object(&p))
         .collect()
 }
@@ -129,8 +143,15 @@ fn predicate_p4(camp_dir: &Path) -> Vec<String> {
         let attempts: Vec<String> = build
             .iter()
             .flat_map(|l| {
-                let items = l.field("attempts").filter(|v| v.is_truthy()).and_then(list_of);
-                items.into_iter().flatten().filter_map(dict_of).filter_map(|a| get_text(a, "started_utc"))
+                let items = l
+                    .field("attempts")
+                    .filter(|v| v.is_truthy())
+                    .and_then(list_of);
+                items
+                    .into_iter()
+                    .flatten()
+                    .filter_map(dict_of)
+                    .filter_map(|a| get_text(a, "started_utc"))
             })
             .collect();
         let Some(first) = attempts.iter().min() else {
@@ -168,7 +189,10 @@ fn predicate_p5(camp_dir: &Path, briefs: &[PathBuf]) -> Vec<String> {
                 Some(_) => {}
             }
         }
-        let stamps: Vec<String> = docs.iter().filter_map(|(_, d)| get_text(d, "ended_utc")).collect();
+        let stamps: Vec<String> = docs
+            .iter()
+            .filter_map(|(_, d)| get_text(d, "ended_utc"))
+            .collect();
         if stamps.len() >= 2 && stamps.iter().all(|s| *s == stamps[0]) {
             problems.push(format!(
                 "P5 {sub_id}: phase {}건의 ended_utc 가 모두 {} 로 같다 — 같은 초에 통째로 저작된 진행표는 관측이 아니라 회고다",
@@ -192,14 +216,20 @@ fn predicate_p5(camp_dir: &Path, briefs: &[PathBuf]) -> Vec<String> {
         };
         let Some(doc) = dict_of(&doc) else { continue };
         if get_text(doc, "self_role").as_deref() != Some("sub") {
-            let role = doc.field("self_role").map(Record::repr).unwrap_or_else(|| "None".to_string());
+            let role = doc
+                .field("self_role")
+                .map(Record::repr)
+                .unwrap_or_else(|| "None".to_string());
             problems.push(format!(
                 "P5 brief {shown}: self_role={role} — 회수된 브리핑은 서브가 자기 인스턴스에서 낸 것이어야 한다"
             ));
         }
         if let Some(author) = get_text(doc, "authored_by") {
             if mains.contains(&author) {
-                problems.push(format!("P5 brief {shown}: authored_by={} 가 메인이다", py_repr(&author)));
+                problems.push(format!(
+                    "P5 brief {shown}: authored_by={} 가 메인이다",
+                    py_repr(&author)
+                ));
             }
         }
     }
@@ -212,28 +242,48 @@ fn discover_briefs(ctx: &Ctx, camp_dir: &Path) -> Vec<PathBuf> {
     if !mirror.is_dir() {
         return Vec::new();
     }
-    let name = camp_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let Ok(read) = std::fs::read_dir(mirror.join("logs")) else { return Vec::new() };
+    let name = camp_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let Ok(read) = std::fs::read_dir(mirror.join("logs")) else {
+        return Vec::new();
+    };
     let mut dirs: Vec<PathBuf> = read.filter_map(Result::ok).map(|e| e.path()).collect();
     dirs.sort();
     dirs.into_iter()
         .map(|d| d.join("campaign_brief.json"))
         .filter(|p| p.is_file())
-        .filter(|p| read_object(p).and_then(|d| get_text(&d, "campaign_id")).as_deref() == Some(name.as_str()))
+        .filter(|p| {
+            read_object(p)
+                .and_then(|d| get_text(&d, "campaign_id"))
+                .as_deref()
+                == Some(name.as_str())
+        })
         .collect()
 }
 
 fn knob_source_reasons(path: &Path) -> Vec<String> {
-    let Some(doc) = read_object(path) else { return Vec::new() };
+    let Some(doc) = read_object(path) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for (key, allowed) in KNOB_SOURCES {
-        let Some(value) = doc.field(key) else { continue };
+        let Some(value) = doc.field(key) else {
+            continue;
+        };
         if matches!(value, Record::Null) {
             continue;
         }
-        let known = text_of(value).map(|t| allowed.contains(&t.as_str())).unwrap_or(false);
+        let known = text_of(value)
+            .map(|t| allowed.contains(&t.as_str()))
+            .unwrap_or(false);
         if !known {
-            out.push(format!("{key}={} 가 목록 밖이다(허용 {})", value.repr(), tuple_repr(allowed)));
+            out.push(format!(
+                "{key}={} 가 목록 밖이다(허용 {})",
+                value.repr(),
+                tuple_repr(allowed)
+            ));
         }
     }
     out
@@ -278,7 +328,13 @@ fn p6_observations(ctx: &Ctx, camp_dir: &Path) -> (Vec<String>, Vec<String>) {
 // ── P1-P3: the instance predicates (the purge gate reads them) ──────────────────────────────
 
 const SWEEP_TO_CELL: [&str; 7] = [
-    "measured", "serve_failed", "build_failed", "void", "pending", "measurement_void", "not_measured",
+    "measured",
+    "serve_failed",
+    "build_failed",
+    "void",
+    "pending",
+    "measurement_void",
+    "not_measured",
 ];
 
 struct SweepCellRecord {
@@ -386,12 +442,17 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
     if !ep.is_file() {
         return problems;
     }
-    let Some(doc) = read_object(&ep) else { return problems };
+    let Some(doc) = read_object(&ep) else {
+        return problems;
+    };
     let nodes = declared_node_ids(camp_dir, None);
     let multi = nodes.len() > 1;
     let mut bench_nodes: Vec<(String, Vec<String>)> = Vec::new();
     let mut bench_total = 0usize;
-    let pointers = doc.field("pointers").filter(|v| v.is_truthy()).and_then(list_of);
+    let pointers = doc
+        .field("pointers")
+        .filter(|v| v.is_truthy())
+        .and_then(list_of);
     for ptr in pointers.into_iter().flatten().filter_map(dict_of) {
         let kind = ptr
             .field("kind")
@@ -437,7 +498,11 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
             (Vec::new(), "unknown")
         };
         if kind == "unknown" {
-            let declared = if nodes.is_empty() { "없음".to_string() } else { nodes.join(", ") };
+            let declared = if nodes.is_empty() {
+                "없음".to_string()
+            } else {
+                nodes.join(", ")
+            };
             problems.push(format!(
                 "P2 {node}: 벤치 증거 {}건의 노드 태그가 선언 노드({declared})에도 파생 측정축(cluster)에도 없다 — 어느 노드가 잰 것인지 해소할 수 없다(오타 또는 미선언 노드)",
                 paths.len()
@@ -451,7 +516,10 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
             if !status_path.is_file() {
                 continue;
             }
-            let parsed = std::fs::read(&status_path).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
+            let parsed = std::fs::read(&status_path)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .map(|t| read_record(&t));
             let st = match parsed {
                 Some(Ok(Record::Object(d))) => d,
                 Some(Ok(_)) => Fields::new(),
@@ -467,9 +535,16 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
                 }
             };
             let state = st.field("state").cloned().unwrap_or(Record::Null);
-            let proof_ok = dict_of(&st.field("proof").cloned().unwrap_or(Record::Null)).and_then(|p| p.field("ok").cloned()).unwrap_or(Record::Null);
-            seen.push(format!("{cand}(state={} proof.ok={})", state.repr(), proof_ok.repr()));
-            if text_of(&state).as_deref() == Some("done") && matches!(proof_ok, Record::Bool(true)) {
+            let proof_ok = dict_of(&st.field("proof").cloned().unwrap_or(Record::Null))
+                .and_then(|p| p.field("ok").cloned())
+                .unwrap_or(Record::Null);
+            seen.push(format!(
+                "{cand}(state={} proof.ok={})",
+                state.repr(),
+                proof_ok.repr()
+            ));
+            if text_of(&state).as_deref() == Some("done") && matches!(proof_ok, Record::Bool(true))
+            {
                 reflected = true;
                 break;
             }
@@ -503,16 +578,26 @@ fn predicate_p3(camp_dir: &Path) -> Vec<String> {
     if !path.is_file() {
         return problems;
     }
-    let Some(decl) = read_object(&path) else { return problems };
-    let nodes = decl.field("nodes").filter(|v| v.is_truthy()).and_then(list_of);
+    let Some(decl) = read_object(&path) else {
+        return problems;
+    };
+    let nodes = decl
+        .field("nodes")
+        .filter(|v| v.is_truthy())
+        .and_then(list_of);
     for node in nodes.into_iter().flatten().filter_map(dict_of) {
-        let Some(nid) = get_text(node, "node_id").filter(|n| !n.is_empty() && !n.contains(FILL)) else {
+        let Some(nid) = get_text(node, "node_id").filter(|n| !n.is_empty() && !n.contains(FILL))
+        else {
             continue;
         };
         let no_items = assignments_of(&decl)
             .into_iter()
             .find(|(n, _)| *n == nid)
-            .map(|(_, items)| list_of(&items).map(|l| l.iter().filter(|x| dict_of(x).is_some()).count()).unwrap_or(0))
+            .map(|(_, items)| {
+                list_of(&items)
+                    .map(|l| l.iter().filter(|x| dict_of(x).is_some()).count())
+                    .unwrap_or(0)
+            })
             .unwrap_or(0)
             == 0;
         if get_text(node, "topology").as_deref() == Some("multi")
@@ -585,7 +670,11 @@ fn find_fill_paths(node: CampaignField<'_>, path: &str) -> Vec<String> {
 }
 
 pub fn fill_rows(text: &str) -> Vec<usize> {
-    text.lines().enumerate().filter(|(_, l)| l.contains(FILL)).map(|(i, _)| i + 1).collect()
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(FILL))
+        .map(|(i, _)| i + 1)
+        .collect()
 }
 
 /// Applies declaration fields to a JSON template and emits the compact declaration.
@@ -598,9 +687,12 @@ pub fn render_declaration(
     use crate::error::Failure;
 
     let declaration = CampaignRecord::parse(template)
-        .map_err(|error| Failure::new("ValueError", &format!("{error:?}")))?;
+        .map_err(|error| Failure::builtin(ErrorKind::ValueError, &format!("{error:?}")))?;
     if !declaration.value().is_object() {
-        return Err(Failure::new("TypeError", "expected a JSON object"));
+        return Err(Failure::builtin(
+            ErrorKind::TypeError,
+            "expected a JSON object",
+        ));
     }
     let mut declaration = declaration.without_annotations();
     for (key, value) in fields {
@@ -608,7 +700,7 @@ pub fn render_declaration(
     }
     let text = declaration
         .dumps_compact()
-        .map_err(|error| Failure::new("TypeError", &format!("{error:?}")))?;
+        .map_err(|error| Failure::builtin(ErrorKind::TypeError, &format!("{error:?}")))?;
     Ok(text.into_utf8().unwrap_or_default())
 }
 
@@ -618,11 +710,19 @@ fn scan_fill_file(path: &Path) -> Vec<String> {
         Ok(Ok(t)) => t,
         _ => return vec!["(읽기 실패: unreadable)".to_string()],
     };
-    let rows = |t: &str| fill_rows(t).into_iter().map(|i| format!("{i}행")).collect::<Vec<_>>();
+    let rows = |t: &str| {
+        fill_rows(t)
+            .into_iter()
+            .map(|i| format!("{i}행"))
+            .collect::<Vec<_>>()
+    };
     if path.extension().map(|e| e == "json").unwrap_or(false) {
         return match CampaignRecord::parse(&text) {
             Err(_) => rows(&text),
-            Ok(doc) => find_fill_paths(doc.without_annotations().into_native_if_lossless().value(), ""),
+            Ok(doc) => find_fill_paths(
+                doc.without_annotations().into_native_if_lossless().value(),
+                "",
+            ),
         };
     }
     rows(&text)
@@ -757,16 +857,24 @@ pub(crate) fn config_binding_problem(
 }
 
 fn name_of(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// `validate_campaign(campaign_path, strict_paths)`.
 pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) -> V<Vec<String>> {
     let name = name_of(campaign_path);
     if !campaign_path.is_file() {
-        return Ok(vec![format!("campaign 선언 부재: {}", campaign_path.display())]);
+        return Ok(vec![format!(
+            "campaign 선언 부재: {}",
+            campaign_path.display()
+        )]);
     }
-    let raw = std::fs::read(campaign_path).ok().and_then(|b| String::from_utf8(b).ok()).ok_or(Failure::Owner)?;
+    let raw = std::fs::read(campaign_path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or(Failure::Owner)?;
     let doc = match CampaignRecord::parse(&raw) {
         Ok(d) => d,
         Err(error) => {
@@ -774,7 +882,11 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
             let mut out = vec![format!("{name}: JSON 파손 — {error}")];
             if !rows.is_empty() {
                 let shown: Vec<String> = rows.iter().take(10).map(|r| r.to_string()).collect();
-                out.push(format!("{name}: 플레이스홀더 {FILL} 가 {}행에 남아 있다(행 [{}])", rows.len(), shown.join(", ")));
+                out.push(format!(
+                    "{name}: 플레이스홀더 {FILL} 가 {}행에 남아 있다(행 [{}])",
+                    rows.len(),
+                    shown.join(", ")
+                ));
             }
             return Ok(out);
         }
@@ -797,10 +909,18 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
     if !schema_path.is_file() {
         return die(format!("campaign schema 부재: {}", schema_path.display()));
     }
-    let schema_text = std::fs::read(&schema_path).ok().and_then(|b| String::from_utf8(b).ok()).ok_or(Failure::Owner)?;
+    let schema_text = std::fs::read(&schema_path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .ok_or(Failure::Owner)?;
     let schema = match CampaignRecord::parse(&schema_text) {
         Ok(s) => s.into_native_if_lossless(),
-        Err(error) => return die(format!("campaign schema 파손({}): {error}", schema_path.display())),
+        Err(error) => {
+            return die(format!(
+                "campaign schema 파손({}): {error}",
+                schema_path.display()
+            ))
+        }
     };
     problems.extend(validate_schema(ctx, &doc_record, &schema, &name)?);
     if let Some(targets) = doc.get("hint_targets") {
@@ -812,7 +932,10 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
     let camp_id = doc.get("id").unwrap_or(CampaignField::NULL);
     let id_text = camp_id.text();
     if matches!(id_text.as_deref(), Some("_template" | "_bootstrap")) {
-        problems.push(format!("예약 id 는 캠페인 이름이 될 수 없다: {} (예약: ('_template', '_bootstrap'))", camp_id.repr()));
+        problems.push(format!(
+            "예약 id 는 캠페인 이름이 될 수 없다: {} (예약: ('_template', '_bootstrap'))",
+            camp_id.repr()
+        ));
     }
     let parent_name = campaign_path.parent().map(name_of).unwrap_or_default();
     if let Some(id) = id_text.as_deref().filter(|i| !i.is_empty()) {
@@ -824,8 +947,12 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
             ));
         }
     }
-    let node_ids: Vec<_> = doc.get("nodes").into_iter().flat_map(CampaignField::items)
-        .map(|node| node.get("node_id").unwrap_or(CampaignField::NULL)).collect();
+    let node_ids: Vec<_> = doc
+        .get("nodes")
+        .into_iter()
+        .flat_map(CampaignField::items)
+        .map(|node| node.get("node_id").unwrap_or(CampaignField::NULL))
+        .collect();
     let mut unique: Vec<CampaignField<'_>> = Vec::new();
     for &id in &node_ids {
         if !unique.iter().any(|prior| prior.same_declaration_value(id)) {
@@ -837,9 +964,14 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
     }
     let budgets = doc.get("budgets").unwrap_or(CampaignField::NULL);
     for key in ["smoke_budget_overhead_mib", "ready_max_seconds"] {
-        let ok = budgets.get(key).and_then(CampaignField::plain_integer).is_some_and(|n| n > 0.into());
+        let ok = budgets
+            .get(key)
+            .and_then(CampaignField::plain_integer)
+            .is_some_and(|n| n > 0.into());
         if !ok {
-            problems.push(format!("budgets.{key} 가 선언되지 않았다(0/기본값 금지 — 선언 없으면 무방비)"));
+            problems.push(format!(
+                "budgets.{key} 가 선언되지 않았다(0/기본값 금지 — 선언 없으면 무방비)"
+            ));
         }
     }
     let cv = doc.get("control_variables").unwrap_or(CampaignField::NULL);
@@ -850,15 +982,25 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
         }
     }
     problems.extend(hint_target_field_reasons(|key| doc.get(key)));
-    let cells_dir = campaign_path.parent().map(|p| p.join("cells")).unwrap_or_default();
-    let mut assigns = doc.get("assignments").into_iter().flat_map(CampaignField::members).peekable();
+    let cells_dir = campaign_path
+        .parent()
+        .map(|p| p.join("cells"))
+        .unwrap_or_default();
+    let mut assigns = doc
+        .get("assignments")
+        .into_iter()
+        .flat_map(CampaignField::members)
+        .peekable();
     if assigns.peek().is_none() {
         problems.push("assignments 가 비었다 — 배정이 없으면 어느 노드도 돌 것이 없다".to_string());
     }
     let mut owner: Vec<(String, String)> = Vec::new();
     for (node, items) in assigns {
         if !node_ids.iter().any(|n| n.text_is(&node)) {
-            problems.push(format!("assignments 의 노드 {} 가 nodes[] 에 없다", py_repr(&node)));
+            problems.push(format!(
+                "assignments 의 노드 {} 가 nodes[] 에 없다",
+                py_repr(&node)
+            ));
         }
         let item_count = items.items().count();
         for (i, item) in items.items().enumerate() {
@@ -869,9 +1011,18 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
                     item_count - 1 - i
                 ));
             }
-            let Some(cell) = item.get("cell").and_then(CampaignField::text).filter(|c| !c.is_empty()) else { continue };
+            let Some(cell) = item
+                .get("cell")
+                .and_then(CampaignField::text)
+                .filter(|c| !c.is_empty())
+            else {
+                continue;
+            };
             if RESERVED_CELL_NAMES.contains(&cell.as_ref()) {
-                problems.push(format!("assignments 에 틀 디렉터리 {} 가 들어 있다 — 틀은 실행 대상이 아니다", py_repr(&cell)));
+                problems.push(format!(
+                    "assignments 에 틀 디렉터리 {} 가 들어 있다 — 틀은 실행 대상이 아니다",
+                    py_repr(&cell)
+                ));
                 continue;
             }
             if let Some((_, prev)) = owner.iter().find(|(c, _)| c == cell.as_ref()) {
@@ -889,7 +1040,9 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
                 continue;
             }
             // plan_26111708 B L11: the cell id ↔ serving config binding is a declaration fact, not a materialize-time surprise.
-            if let Some(problem) = config_binding_problem(ctx, doc, &node, &cell, &cfg, strict_paths) {
+            if let Some(problem) =
+                config_binding_problem(ctx, doc, &node, &cell, &cfg, strict_paths)
+            {
                 problems.push(problem);
                 if !cfg.is_file() {
                     // The binding sentence names both missing pieces; the bare "입력이 없다" line would only repeat it.
@@ -897,7 +1050,11 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
                 }
             }
             if strict_paths && !cfg.is_file() {
-                problems.push(format!("배정된 셀 {} 입력이 없다: {}", py_repr(&cell), ctx.rel(&cfg)));
+                problems.push(format!(
+                    "배정된 셀 {} 입력이 없다: {}",
+                    py_repr(&cell),
+                    ctx.rel(&cfg)
+                ));
                 continue;
             }
             if !strict_paths {
@@ -914,7 +1071,12 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
                         "셀 {} 의 {fname} 에 {FILL} 가 {}곳 남아 있다({})",
                         py_repr(&cell),
                         where_.len(),
-                        where_.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+                        where_
+                            .iter()
+                            .take(5)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ));
                 }
             }
@@ -924,7 +1086,9 @@ pub fn validate_campaign(ctx: &Ctx, campaign_path: &Path, strict_paths: bool) ->
 }
 
 fn json_children(dir: &Path, pattern_dirs: bool, file: &str) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
     let mut out: Vec<PathBuf> = read
         .filter_map(Result::ok)
         .map(|e| e.path())
@@ -952,7 +1116,11 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
     }
     let mut statuses: Vec<PathBuf> = Vec::new();
     if let Ok(read) = std::fs::read_dir(camp_dir.join("phases")) {
-        for node_dir in read.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()) {
+        for node_dir in read
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+        {
             statuses.extend(sorted_json_files(&node_dir, ".status.json"));
         }
     }
@@ -963,7 +1131,10 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
             continue;
         }
         let fname = name_of(&status);
-        let parsed = std::fs::read(&status).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
+        let parsed = std::fs::read(&status)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|t| read_record(&t));
         let doc = match parsed {
             Some(Ok(d)) => d,
             Some(Err(e)) => {
@@ -982,22 +1153,31 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
         }
         let proof = doc.get("proof");
         let source_blank = field_is_blank(proof.and_then(|proof| proof.get("source")));
-        let ok_true = proof.and_then(|proof| proof.get("ok")).and_then(CampaignField::boolean) == Some(true);
+        let ok_true = proof
+            .and_then(|proof| proof.get("ok"))
+            .and_then(CampaignField::boolean)
+            == Some(true);
         if ok_true && source_blank {
             problems.push(format!("{parent}/{fname}: proof.ok=true 인데 source 가 비었다 — 출처 없는 판정은 단언이 검증을 대체한 것이다"));
         }
         if doc.get("state").and_then(CampaignField::text).as_deref() == Some("done") && !ok_true {
-            problems.push(format!("{parent}/{fname}: state=done 인데 proof.ok 가 참이 아니다"));
+            problems.push(format!(
+                "{parent}/{fname}: state=done 인데 proof.ok 가 참이 아니다"
+            ));
         }
     }
-    let mut cell_statuses: Vec<PathBuf> = json_children(&camp_dir.join("cells"), true, "cell.status.json");
+    let mut cell_statuses: Vec<PathBuf> =
+        json_children(&camp_dir.join("cells"), true, "cell.status.json");
     cell_statuses.sort();
     for cs in cell_statuses {
         let parent = cs.parent().map(name_of).unwrap_or_default();
         if RESERVED_CELL_NAMES.contains(&parent.as_str()) {
             continue;
         }
-        let parsed = std::fs::read(&cs).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
+        let parsed = std::fs::read(&cs)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|t| read_record(&t));
         let doc = match parsed {
             Some(Ok(d)) => d,
             Some(Err(e)) => {
@@ -1014,7 +1194,11 @@ pub fn validate_instance(ctx: &Ctx, camp_dir: &Path) -> V<Vec<String>> {
         if !doc.is_object() {
             return Err(Failure::Owner);
         }
-        if doc.get("cell_outcome").and_then(CampaignField::text).as_deref() == Some("void")
+        if doc
+            .get("cell_outcome")
+            .and_then(CampaignField::text)
+            .as_deref()
+            == Some("void")
             && field_is_blank(doc.get("void_reason_source"))
         {
             problems.push(format!("{parent}: void 인데 void_reason_source 가 비었다"));
@@ -1029,14 +1213,20 @@ fn field_is_blank(field: Option<CampaignField<'_>>) -> bool {
 }
 
 fn hint_schema_parity(schema_path: &Path) -> Vec<String> {
-    let parsed = std::fs::read(schema_path).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
+    let parsed = std::fs::read(schema_path)
+        .ok()
+        .and_then(|b| String::from_utf8(b).ok())
+        .map(|t| read_record(&t));
     let doc = match parsed {
         Some(Ok(d)) => d,
         Some(Err(e)) => return vec![format!("뼈대 campaign.schema.json 파손: {e}")],
         None => return vec!["뼈대 campaign.schema.json 파손: unreadable".to_string()],
     };
     if dict_of(&doc).is_none() {
-        return vec![format!("뼈대 campaign.schema.json 파손: '{}' object has no attribute 'get'", doc.type_name())];
+        return vec![format!(
+            "뼈대 campaign.schema.json 파손: '{}' object has no attribute 'get'",
+            doc.type_name()
+        )];
     }
     let record = open_record(doc);
     let definitions = record.value().get("definitions");
@@ -1044,22 +1234,30 @@ fn hint_schema_parity(schema_path: &Path) -> Vec<String> {
     let approval = definitions.and_then(|definitions| definitions.get("hint_approval"));
     let mut problems = Vec::new();
     let target_properties = target.and_then(|target| target.get("properties"));
-    if target_properties.and_then(|properties| properties.get("arch")).is_some() {
+    if target_properties
+        .and_then(|properties| properties.get("arch"))
+        .is_some()
+    {
         problems.push("뼈대 스키마 hint_target 에 폐기 키 'arch' 가 살아 있다".to_string());
     }
     if target.and_then(|target| target.get("additionalProperties")?.boolean()) != Some(false) {
         problems.push("뼈대 스키마 hint_target 의 additionalProperties 가 false 가 아니다 — 폐기 키가 조용히 통과한다".to_string());
     }
-    let min_items = target_properties.and_then(|properties| properties.get("cells")?.get("minItems")?.integer());
+    let min_items = target_properties
+        .and_then(|properties| properties.get("cells")?.get("minItems")?.integer());
     if min_items != Some(1) {
-        problems.push("뼈대 스키마 hint_target.cells 의 minItems 가 1 이 아니다 — 빈 목록이 백지 승인이 된다".to_string());
+        problems.push(
+            "뼈대 스키마 hint_target.cells 의 minItems 가 1 이 아니다 — 빈 목록이 백지 승인이 된다"
+                .to_string(),
+        );
     }
     let matches_strings = |field: Option<CampaignField<'_>>, expected: &[&str]| {
         field.is_some_and(|field| {
-            field
-                .items()
-                .map(CampaignField::text)
-                .eq(expected.iter().copied().map(std::borrow::Cow::Borrowed).map(Some))
+            field.items().map(CampaignField::text).eq(expected
+                .iter()
+                .copied()
+                .map(std::borrow::Cow::Borrowed)
+                .map(Some))
         })
     };
     let repr = |field: Option<CampaignField<'_>>| {
@@ -1088,10 +1286,19 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
     let template = ctx.root.join("campaigns/_template");
     let mut problems = Vec::new();
     for rel in [
-        "campaign.schema.json", "campaign.yaml", "evidence_pointers.json", "residue.json", "cells/_cell/config.yaml",
-        "cells/_cell/lockset.json", "cells/_cell/cell.status.json", "phases/_node/build.status.json",
-        "phases/_node/serve.status.json", "phases/_node/bench.status.json", "phases/_node/publish.status.json",
-        "relay/.gitkeep", "sweeps/.gitkeep",
+        "campaign.schema.json",
+        "campaign.yaml",
+        "evidence_pointers.json",
+        "residue.json",
+        "cells/_cell/config.yaml",
+        "cells/_cell/lockset.json",
+        "cells/_cell/cell.status.json",
+        "phases/_node/build.status.json",
+        "phases/_node/serve.status.json",
+        "phases/_node/bench.status.json",
+        "phases/_node/publish.status.json",
+        "relay/.gitkeep",
+        "sweeps/.gitkeep",
     ] {
         if !template.join(rel).exists() {
             problems.push(format!("뼈대 결손: campaigns/_template/{rel}"));
@@ -1099,14 +1306,22 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
     }
     let tpl = template.join("campaign.yaml");
     if tpl.is_file() {
-        let text = std::fs::read(&tpl).ok().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+        let text = std::fs::read(&tpl)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
         if fill_rows(&text).is_empty() {
-            problems.push("뼈대 campaign.yaml 에 <<FILL>> 이 하나도 없다 — 빈칸이 곧 계약이다".to_string());
+            problems.push(
+                "뼈대 campaign.yaml 에 <<FILL>> 이 하나도 없다 — 빈칸이 곧 계약이다".to_string(),
+            );
         }
     }
     let lock_tpl = template.join("cells/_cell/lockset.json");
     if lock_tpl.is_file() {
-        let parsed = std::fs::read(&lock_tpl).ok().and_then(|b| String::from_utf8(b).ok()).map(|t| read_record(&t));
+        let parsed = std::fs::read(&lock_tpl)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .map(|t| read_record(&t));
         match parsed {
             Some(Err(e)) => problems.push(format!("뼈대 lockset.json 파손: {e}")),
             None => problems.push("뼈대 lockset.json 파손: unreadable".to_string()),
@@ -1115,12 +1330,22 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
                 if d.and_then(|d| get_text(d, "provenance")).as_deref() != Some(FILL) {
                     problems.push("뼈대 lockset.json 의 provenance 가 빈칸(<<FILL>>)이 아니다 — 출처는 셀마다 사람이나 explorer 가 말해야 하며 뼈대가 기본값을 줄 수 없다".to_string());
                 }
-                let missing: Vec<String> = KNOB_SOURCES.iter().map(|(k, _)| k.to_string()).filter(|k| !d.map(|d| d.contains_key(k)).unwrap_or(false)).collect();
+                let missing: Vec<String> = KNOB_SOURCES
+                    .iter()
+                    .map(|(k, _)| k.to_string())
+                    .filter(|k| !d.map(|d| d.contains_key(k)).unwrap_or(false))
+                    .collect();
                 if !missing.is_empty() {
-                    problems.push(format!("뼈대 lockset.json 에 노브 출처 칸이 없다: {}", py_list_repr_v(&missing)));
+                    problems.push(format!(
+                        "뼈대 lockset.json 에 노브 출처 칸이 없다: {}",
+                        py_list_repr_v(&missing)
+                    ));
                 }
                 if let Some(d) = d {
-                    let mut expect: Vec<(String, Vec<&str>)> = vec![("_provenance_enum".to_string(), vec!["explorer-phase2", "hand-authored"])];
+                    let mut expect: Vec<(String, Vec<&str>)> = vec![(
+                        "_provenance_enum".to_string(),
+                        vec!["explorer-phase2", "hand-authored"],
+                    )];
                     for (k, v) in KNOB_SOURCES {
                         expect.push((format!("_{k}_enum"), v.to_vec()));
                     }
@@ -1140,7 +1365,10 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
     }
     problems.extend(hint_schema_parity(&template.join("campaign.schema.json")));
     if tpl.is_file() {
-        let parsed = std::fs::read(&tpl).ok().and_then(|b| String::from_utf8(b).ok()).and_then(|t| read_record(&t).ok());
+        let parsed = std::fs::read(&tpl)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| read_record(&t).ok());
         let empty_targets = parsed
             .as_ref()
             .and_then(dict_of)
@@ -1155,7 +1383,14 @@ pub fn validate_template(ctx: &Ctx) -> Vec<String> {
 }
 
 fn py_list_repr_v(items: &[String]) -> String {
-    format!("[{}]", items.iter().map(|s| py_repr(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| py_repr(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// `instance_notes(camp_dir)`: the non-blocking observation lines.
@@ -1165,9 +1400,15 @@ pub fn instance_notes(camp_dir: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let assignments = decl.get("assignments");
     for (node, _) in assignments.into_iter().flat_map(CampaignField::members) {
-        let cells: Vec<String> = assigned_cells_in(assignments, Some(&node)).into_iter().filter(|c| !RESERVED_CELL_NAMES.contains(&c.as_str())).collect();
+        let cells: Vec<String> = assigned_cells_in(assignments, Some(&node))
+            .into_iter()
+            .filter(|c| !RESERVED_CELL_NAMES.contains(&c.as_str()))
+            .collect();
         if !cells.is_empty() && !lockset_observable(decl, Some(&node)) {
-            out.push(format!("ⓘ 서브 자율 저작 · 관측 대상 밖(셀 입력은 서브 인스턴스 소관) node={node}: {}", cells.join(", ")));
+            out.push(format!(
+                "ⓘ 서브 자율 저작 · 관측 대상 밖(셀 입력은 서브 인스턴스 소관) node={node}: {}",
+                cells.join(", ")
+            ));
         }
     }
     out
@@ -1185,7 +1426,11 @@ pub struct Request {
 pub fn run_request(ctx: &Ctx, request: &Request, io: &mut Sinks<'_>) -> Result<i32, ()> {
     let step = || -> V<(Vec<String>, Vec<String>)> {
         let (mut problems, mut notes) = (Vec::new(), Vec::new());
-        if request.template || (request.campaign.is_none() && request.instance.is_none() && request.acceptance.is_none()) {
+        if request.template
+            || (request.campaign.is_none()
+                && request.instance.is_none()
+                && request.acceptance.is_none())
+        {
             problems.extend(validate_template(ctx));
         }
         if let Some(c) = &request.campaign {
@@ -1221,7 +1466,10 @@ pub fn run_request(ctx: &Ctx, request: &Request, io: &mut Sinks<'_>) -> Result<i
         io.say(&format!("  {n}"));
     }
     if !problems.is_empty() {
-        io.warn(&format!("[campaign_template_validator] FAIL ({})", problems.len()));
+        io.warn(&format!(
+            "[campaign_template_validator] FAIL ({})",
+            problems.len()
+        ));
         for p in &problems {
             io.warn(&format!("  - {p}"));
         }
@@ -1246,7 +1494,10 @@ pub fn acceptance(ctx: &Ctx, instance: &str, io: &mut Sinks<'_>) -> i32 {
         io.say("[campaign_template_validator] PASS");
         return 0;
     }
-    io.warn(&format!("[campaign_template_validator] FAIL ({})", problems.len()));
+    io.warn(&format!(
+        "[campaign_template_validator] FAIL ({})",
+        problems.len()
+    ));
     for problem in &problems {
         io.warn(&format!("  - {problem}"));
     }
@@ -1278,14 +1529,22 @@ pub fn hint_approval_reason(approval: &Record) -> Option<String> {
 
 fn hint_approval_field_reason(approval: CampaignField<'_>) -> Option<String> {
     if !approval.is_object() {
-        return Some("approval 이 없다 — 사람 승인의 전사가 없는 항목은 사전승인이 아니다".to_string());
+        return Some(
+            "approval 이 없다 — 사람 승인의 전사가 없는 항목은 사전승인이 아니다".to_string(),
+        );
     }
     let text = |field| approval.get(field).and_then(CampaignField::text);
     for field in APPROVAL_FIELDS {
         match text(field).filter(|v| !v.trim().is_empty()) {
-            None => return Some(format!("approval.{field} 가 비었다 — 반쪽 승인은 승인이 아니다")),
+            None => {
+                return Some(format!(
+                    "approval.{field} 가 비었다 — 반쪽 승인은 승인이 아니다"
+                ))
+            }
             Some(v) if v.contains(FILL) => {
-                return Some(format!("approval.{field} 에 {FILL} 이 남아 있다 — 모르는 값을 그럴듯하게 채우지 않는다"))
+                return Some(format!(
+                "approval.{field} 에 {FILL} 이 남아 있다 — 모르는 값을 그럴듯하게 채우지 않는다"
+            ))
             }
             Some(_) => {}
         }
@@ -1323,9 +1582,7 @@ pub fn hint_target_json_reasons(text: &str) -> Vec<String> {
     }
 }
 
-fn hint_target_field_reasons<'a>(
-    field: impl Fn(&str) -> Option<CampaignField<'a>>,
-) -> Vec<String> {
+fn hint_target_field_reasons<'a>(field: impl Fn(&str) -> Option<CampaignField<'a>>) -> Vec<String> {
     let mut problems: Vec<String> = Vec::new();
     let Some(targets) = field("hint_targets").filter(|v| !v.is_null()) else {
         return problems;
@@ -1352,10 +1609,19 @@ fn hint_target_field_reasons<'a>(
             }
         })
     };
-    if targets.items().next().is_some() && field("self_role").is_some_and(|value| value.text_is("sub")) {
-        if nodes.len() != 1 || !nodes[0].get("role").is_some_and(|field| field.text_is("sub")) {
+    if targets.items().next().is_some()
+        && field("self_role").is_some_and(|value| value.text_is("sub"))
+    {
+        if nodes.len() != 1
+            || !nodes[0]
+                .get("role")
+                .is_some_and(|field| field.text_is("sub"))
+        {
             problems.push("self_role=sub 인스턴스에 hint_targets 가 있는데 nodes[] 가 자기(role sub) 노드 하나가 아니다 — 파생 선언(emit_slice)은 그 서브 노드 하나만 싣는다".to_string());
-        } else if !nodes[0].get("topology").is_some_and(|field| field.text_is("single")) {
+        } else if !nodes[0]
+            .get("topology")
+            .is_some_and(|field| field.text_is("single"))
+        {
             problems.push(format!(
                 "self_role=sub 인스턴스에 hint_targets 가 있다 — topology {} 의 서브는 자체 발행하지 않는다(자체 발행 = ['single'] · 승인은 메인 선언에만)",
                 nodes[0].get("topology").unwrap_or(CampaignField::NULL).repr()
@@ -1381,7 +1647,10 @@ fn hint_target_field_reasons<'a>(
         }
         let nid = node_id(target);
         if !known_node(nid) {
-            problems.push(format!("hint_targets[{i}].node_id {} 가 nodes[] 에 없다", nid.repr()));
+            problems.push(format!(
+                "hint_targets[{i}].node_id {} 가 nodes[] 에 없다",
+                nid.repr()
+            ));
             continue;
         }
         let cells = target.get("cells").unwrap_or(CampaignField::NULL);
@@ -1393,8 +1662,14 @@ fn hint_target_field_reasons<'a>(
         let nid_text = nid.text().unwrap_or_default();
         let assigned_here = assigned_cells_in(field("assignments"), Some(&nid_text));
         for cell in cells.items() {
-            let Some(name) = cell.text().filter(|n| !n.trim().is_empty() && !n.contains(FILL)) else {
-                problems.push(format!("hint_targets[{i}].cells 에 빈 셀 이름 {} 이 있다", cell.repr()));
+            let Some(name) = cell
+                .text()
+                .filter(|n| !n.trim().is_empty() && !n.contains(FILL))
+            else {
+                problems.push(format!(
+                    "hint_targets[{i}].cells 에 빈 셀 이름 {} 이 있다",
+                    cell.repr()
+                ));
                 continue;
             };
             if !assigned_here.iter().any(|assigned| assigned == &name) {
@@ -1412,7 +1687,9 @@ fn hint_target_field_reasons<'a>(
                 None => approved_at.push((name.into_owned(), i)),
             }
         }
-        if let Some(why) = hint_approval_field_reason(target.get("approval").unwrap_or(CampaignField::NULL)) {
+        if let Some(why) =
+            hint_approval_field_reason(target.get("approval").unwrap_or(CampaignField::NULL))
+        {
             problems.push(format!("hint_targets[{i}] {why}"));
         }
     }
@@ -1426,10 +1703,18 @@ fn hint_target_field_reasons<'a>(
 pub fn selftest(io: &mut Sinks<'_>) -> i32 {
     let mut ok = true;
     let mut check = |io: &mut Sinks<'_>, label: &str, cond: bool| {
-        let _ = writeln!(io.out, "{}{label}", if cond { "  PASS " } else { "  FAIL " });
+        let _ = writeln!(
+            io.out,
+            "{}{label}",
+            if cond { "  PASS " } else { "  FAIL " }
+        );
         ok &= cond;
     };
-    let root = std::env::temp_dir().join(format!("campaign-validator-selftest-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let root = std::env::temp_dir().join(format!(
+        "campaign-validator-selftest-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     let _ = std::fs::remove_dir_all(&root);
     let put = |rel: &str, text: &str| {
         let path = root.join(rel);
@@ -1443,28 +1728,100 @@ pub fn selftest(io: &mut Sinks<'_>) -> i32 {
     put("campaigns/c/campaign.yaml", decl);
     let inst = root.join("campaigns/c");
 
-    check(io, "P3: 선언된 노드의 진행표가 없으면 사유로 센다", predicate_p3(&inst).len() == 2);
-    put("campaigns/c/phases/main/bench.status.json", "{\"first_started_utc\": \"2026-01-01T01:00:00Z\"}");
-    put("campaigns/c/phases/sub/bench.status.json", "{\"authored_by\": \"main\", \"ended_utc\": \"T\"}");
-    check(io, "★P3 진행표가 있으면 통과", predicate_p3(&inst).is_empty());
-    check(io, "★P5 메인이 서브 진행표를 적었으면 적색", predicate_p5(&inst, &[]).iter().any(|p| p.contains("메인이 서브의 진행표를 적었다")));
-    check(io, "P4 서브 빌드 원장이 없으면 적색", predicate_p4(&inst).iter().any(|p| p.contains("빌드 context 원장이 없다")));
+    check(
+        io,
+        "P3: 선언된 노드의 진행표가 없으면 사유로 센다",
+        predicate_p3(&inst).len() == 2,
+    );
+    put(
+        "campaigns/c/phases/main/bench.status.json",
+        "{\"first_started_utc\": \"2026-01-01T01:00:00Z\"}",
+    );
+    put(
+        "campaigns/c/phases/sub/bench.status.json",
+        "{\"authored_by\": \"main\", \"ended_utc\": \"T\"}",
+    );
+    check(
+        io,
+        "★P3 진행표가 있으면 통과",
+        predicate_p3(&inst).is_empty(),
+    );
+    check(
+        io,
+        "★P5 메인이 서브 진행표를 적었으면 적색",
+        predicate_p5(&inst, &[])
+            .iter()
+            .any(|p| p.contains("메인이 서브의 진행표를 적었다")),
+    );
+    check(
+        io,
+        "P4 서브 빌드 원장이 없으면 적색",
+        predicate_p4(&inst)
+            .iter()
+            .any(|p| p.contains("빌드 context 원장이 없다")),
+    );
     put("campaigns/c/relay/l.json", "{\"campaign_node\": \"sub\", \"campaign_context_kind\": \"build\", \"attempts\": [{\"started_utc\": \"2026-01-01T02:00:00Z\"}]}");
-    check(io, "★P4 서브 지시서가 메인 첫 착수보다 늦으면 적색", predicate_p4(&inst).iter().any(|p| p.contains("보다 늦다")));
+    check(
+        io,
+        "★P4 서브 지시서가 메인 첫 착수보다 늦으면 적색",
+        predicate_p4(&inst).iter().any(|p| p.contains("보다 늦다")),
+    );
     put("campaigns/c/relay/l.json", "{\"campaign_node\": \"sub\", \"campaign_context_kind\": \"build\", \"attempts\": [{\"started_utc\": \"2026-01-01T00:30:00Z\"}]}");
-    check(io, "P4 서브 지시서가 먼저 나갔으면 통과", predicate_p4(&inst).is_empty());
+    check(
+        io,
+        "P4 서브 지시서가 먼저 나갔으면 통과",
+        predicate_p4(&inst).is_empty(),
+    );
     let (problems, notes) = p6_observations(&ctx, &inst);
-    check(io, "P6 관측 가능한 셀의 lockset 부재는 적색, 서브 셀은 관측 대상 밖 기재", problems.len() == 1 && notes.len() == 1);
-    put("campaigns/c/cells/c1/lockset.json", "{\"provenance\": \"hand-authored\", \"gmu_source\": \"odd\"}");
+    check(
+        io,
+        "P6 관측 가능한 셀의 lockset 부재는 적색, 서브 셀은 관측 대상 밖 기재",
+        problems.len() == 1 && notes.len() == 1,
+    );
+    put(
+        "campaigns/c/cells/c1/lockset.json",
+        "{\"provenance\": \"hand-authored\", \"gmu_source\": \"odd\"}",
+    );
     let (problems, notes) = p6_observations(&ctx, &inst);
-    check(io, "★P6 손작성 표시는 통과, 노브 출처 어휘 밖 값은 적색이 아니라 기재", problems.is_empty() && notes.iter().any(|n| n.contains("gmu_source")));
+    check(
+        io,
+        "★P6 손작성 표시는 통과, 노브 출처 어휘 밖 값은 적색이 아니라 기재",
+        problems.is_empty() && notes.iter().any(|n| n.contains("gmu_source")),
+    );
 
-    put("campaigns/c/sweeps/s.json", "{\"cells\": [{\"cell_key\": \"c1\", \"cell_outcome\": \"measured\"}]}");
-    check(io, "P1 sweep 은 measured 인데 cell.status 가 없으면 적색", predicate_p1(&ctx, &inst).iter().any(|p| p.contains("cell.status.json 이 없다")));
-    put("campaigns/c/cells/c1/cell.status.json", "{\"cell_outcome\": \"pending\"}");
-    check(io, "★P1 sweep 과 cell.status 가 갈라지면 적색", predicate_p1(&ctx, &inst).iter().any(|p| p.contains("불일치")));
-    put("campaigns/c/evidence_pointers.json", "{\"pointers\": [{\"kind\": \"certificate\", \"path\": \"x\"}]}");
-    check(io, "★P2 노드 태그 없는 벤치 증거는 다노드 캠페인에서 적색(공허 통과 ✗)", predicate_p2(&inst).iter().any(|p| p.contains("노드 태그 없는 벤치 증거")));
+    put(
+        "campaigns/c/sweeps/s.json",
+        "{\"cells\": [{\"cell_key\": \"c1\", \"cell_outcome\": \"measured\"}]}",
+    );
+    check(
+        io,
+        "P1 sweep 은 measured 인데 cell.status 가 없으면 적색",
+        predicate_p1(&ctx, &inst)
+            .iter()
+            .any(|p| p.contains("cell.status.json 이 없다")),
+    );
+    put(
+        "campaigns/c/cells/c1/cell.status.json",
+        "{\"cell_outcome\": \"pending\"}",
+    );
+    check(
+        io,
+        "★P1 sweep 과 cell.status 가 갈라지면 적색",
+        predicate_p1(&ctx, &inst)
+            .iter()
+            .any(|p| p.contains("불일치")),
+    );
+    put(
+        "campaigns/c/evidence_pointers.json",
+        "{\"pointers\": [{\"kind\": \"certificate\", \"path\": \"x\"}]}",
+    );
+    check(
+        io,
+        "★P2 노드 태그 없는 벤치 증거는 다노드 캠페인에서 적색(공허 통과 ✗)",
+        predicate_p2(&inst)
+            .iter()
+            .any(|p| p.contains("노드 태그 없는 벤치 증거")),
+    );
 
     let approval = |utc: &str, source: &str| {
         let mut d = Fields::new();
@@ -1473,26 +1830,73 @@ pub fn selftest(io: &mut Sinks<'_>) -> i32 {
         d.set("source", py(source));
         Record::Object(d)
     };
-    check(io, "hint 승인: 완결된 승인은 통과", hint_approval_reason(&approval("2026-01-01T00:00:00Z", "declaration-popup")).is_none());
-    check(io, "★hint 승인: 주입 시각 모양이 아니면 거부", hint_approval_reason(&approval("T", "declaration-popup")).is_some());
-    check(io, "★hint 승인: 출처 어휘 밖이면 거부", hint_approval_reason(&approval("2026-01-01T00:00:00Z", "zz")).is_some());
-    check(io, "★hint 승인: 반쪽 승인(approval 없음)은 승인이 아니다", hint_approval_reason(&Record::Null).is_some());
+    check(
+        io,
+        "hint 승인: 완결된 승인은 통과",
+        hint_approval_reason(&approval("2026-01-01T00:00:00Z", "declaration-popup")).is_none(),
+    );
+    check(
+        io,
+        "★hint 승인: 주입 시각 모양이 아니면 거부",
+        hint_approval_reason(&approval("T", "declaration-popup")).is_some(),
+    );
+    check(
+        io,
+        "★hint 승인: 출처 어휘 밖이면 거부",
+        hint_approval_reason(&approval("2026-01-01T00:00:00Z", "zz")).is_some(),
+    );
+    check(
+        io,
+        "★hint 승인: 반쪽 승인(approval 없음)은 승인이 아니다",
+        hint_approval_reason(&Record::Null).is_some(),
+    );
 
     let schema = agent_runtime_support::serde_json::json!({"type": "object", "required": ["a"], "properties": {"a": {"type": "integer", "minimum": 1}}, "additionalProperties": false});
     let schema = CampaignRecord::Native(schema);
     let verdict = |doc: &str| {
         let d = CampaignRecord::Native(agent_runtime_support::serde_json::from_str(doc).unwrap());
-        schema_violations(&d, &schema).unwrap().into_iter().map(|(c, _)| c).collect::<Vec<_>>()
+        schema_violations(&d, &schema)
+            .unwrap()
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect::<Vec<_>>()
     };
-    check(io, "스키마 엔진: 적합한 문서는 위반 0", verdict("{\"a\": 2}").is_empty());
-    check(io, "★스키마 엔진: 필수 키 부재·모르는 키·최소값 위반을 코드로 가른다", verdict("{\"b\": 1}") == ["SCHEMA_MISSING_REQUIRED_KEY:a", "SCHEMA_UNKNOWN_PROPERTY:b"] && verdict("{\"a\": 0}") == ["SCHEMA_MINIMUM_VIOLATION:a"]);
-    check(io, "★스키마 엔진: bool 은 integer 가 아니다", verdict("{\"a\": true}") == ["SCHEMA_TYPE_MISMATCH:a"]);
+    check(
+        io,
+        "스키마 엔진: 적합한 문서는 위반 0",
+        verdict("{\"a\": 2}").is_empty(),
+    );
+    check(
+        io,
+        "★스키마 엔진: 필수 키 부재·모르는 키·최소값 위반을 코드로 가른다",
+        verdict("{\"b\": 1}") == ["SCHEMA_MISSING_REQUIRED_KEY:a", "SCHEMA_UNKNOWN_PROPERTY:b"]
+            && verdict("{\"a\": 0}") == ["SCHEMA_MINIMUM_VIOLATION:a"],
+    );
+    check(
+        io,
+        "★스키마 엔진: bool 은 integer 가 아니다",
+        verdict("{\"a\": true}") == ["SCHEMA_TYPE_MISMATCH:a"],
+    );
 
-    check(io, "뼈대가 없는 체크아웃은 뼈대 결손으로 적색", validate_template(&ctx).iter().any(|p| p.contains("뼈대 결손: campaigns/_template/campaign.schema.json")));
-    check(io, "★선언 부재는 위반 목록(예외 아님)", matches!(validate_campaign(&ctx, &root.join("none/campaign.yaml"), true), Ok(v) if v.len() == 1));
+    check(
+        io,
+        "뼈대가 없는 체크아웃은 뼈대 결손으로 적색",
+        validate_template(&ctx)
+            .iter()
+            .any(|p| p.contains("뼈대 결손: campaigns/_template/campaign.schema.json")),
+    );
+    check(
+        io,
+        "★선언 부재는 위반 목록(예외 아님)",
+        matches!(validate_campaign(&ctx, &root.join("none/campaign.yaml"), true), Ok(v) if v.len() == 1),
+    );
 
     let _ = std::fs::remove_dir_all(&root);
-    let _ = writeln!(io.out, "[campaign_template_validator] {}", if ok { "PASS" } else { "FAIL" });
+    let _ = writeln!(
+        io.out,
+        "[campaign_template_validator] {}",
+        if ok { "PASS" } else { "FAIL" }
+    );
     if ok {
         0
     } else {

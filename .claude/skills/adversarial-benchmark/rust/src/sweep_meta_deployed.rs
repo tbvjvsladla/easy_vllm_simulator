@@ -26,7 +26,7 @@ const OVERRIDE_NAME: &str = "ASSEMBLE_SWEEP_META_BIN";
 const PRODUCER_SECONDS: u64 = 60;
 
 fn system_exit(program: &str, message: &str) -> Raised {
-    Raised::new("SystemExit", &format!("[{program}] {message}"))
+    Raised::exit_reason(&format!("[{program}] {message}"))
 }
 
 /// Every `python3 - <<'PY'` program embedded in the script (the text between an opening marker and the next closing

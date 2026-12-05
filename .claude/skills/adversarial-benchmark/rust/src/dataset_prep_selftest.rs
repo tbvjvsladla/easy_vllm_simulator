@@ -1,15 +1,15 @@
 //! The original's `--self-test` (T1..T7): the length-target rule, the JSON-object arguments and the sweep offset of
 //! `slice`, each printed as `  [PASS] label` / `  [FAIL] label`.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
+use crate::campaign_record::CampaignField;
 use crate::dataset_commands::{cmd_slice, Namespace};
 use crate::dataset_prep::{
     column_mapper, dataset_argument, target_rows, Console, Recorder, OUTPUT_COUNT_COL, PREP_META,
     PREP_NAME, PROMPT_COUNT_COL,
 };
 use crate::guidellm::Failure;
-use crate::campaign_record::CampaignField;
 use crate::report_support::ReportValue;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::{json, Value};
 use std::path::PathBuf;
@@ -40,8 +40,8 @@ impl ScratchDir {
         let path =
             std::env::temp_dir().join(format!("dataset_prep_{}_{stamp}", std::process::id()));
         std::fs::create_dir(&path).map_err(|error| {
-            Failure::new(
-                crate::pyfs::os_error_class(&error),
+            Failure::builtin(
+                crate::pyfs::os_error_kind(&error),
                 &crate::cli::os_error_text(&error, &wire_text(&path.display().to_string())),
             )
         })?;
@@ -94,7 +94,10 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         found.pool.is_empty(),
         console,
     )?;
-    let spec = dict(&[("column_map", dict(&[("text_column", Record::string("article"))]))]);
+    let spec = dict(&[(
+        "column_map",
+        dict(&[("text_column", Record::string("article"))]),
+    )]);
     let mapper = parsed(&column_mapper(CampaignField::Open(&spec), true)?);
     let data = parsed(&dataset_argument(
         CampaignField::Open(&Record::string("json_file")),
@@ -102,14 +105,24 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     )?);
     let expected_mappings = dict(&[
         ("text_column", Record::string("article")),
-        ("prompt_tokens_count_column", Record::string(PROMPT_COUNT_COL)),
-        ("output_tokens_count_column", Record::string(OUTPUT_COUNT_COL)),
+        (
+            "prompt_tokens_count_column",
+            Record::string(PROMPT_COUNT_COL),
+        ),
+        (
+            "output_tokens_count_column",
+            Record::string(OUTPUT_COUNT_COL),
+        ),
     ]);
     let split = dict(&[("split", Record::string("train"))]);
     check(
         "T4 데이터·매퍼 인자는 JSON 객체(쉼표 분할 회피)",
-        mapper.get("column_mappings").is_some_and(|found| found.same_value(&expected_mappings))
-            && data.get("load_kwargs").is_some_and(|found| found.same_value(&split)),
+        mapper
+            .get("column_mappings")
+            .is_some_and(|found| found.same_value(&expected_mappings))
+            && data
+                .get("load_kwargs")
+                .is_some_and(|found| found.same_value(&split)),
         console,
     )?;
 
@@ -118,8 +131,8 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     let folder = scratch.0.clone();
     let write = |name: &str, text: String| {
         std::fs::write(folder.join(name), text).map_err(|error| {
-            Failure::new(
-                crate::pyfs::os_error_class(&error),
+            Failure::builtin(
+                crate::pyfs::os_error_kind(&error),
                 &crate::cli::os_error_text(&error, &wire_text(name)),
             )
         })

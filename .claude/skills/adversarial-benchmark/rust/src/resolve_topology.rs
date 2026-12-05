@@ -25,6 +25,7 @@
 //!
 //! The owner's JSON verdict is read as an ordered record. The legacy API and its diagnostic projections
 //! also accept extended wire values and report type failures at the original operation.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_points};
 use crate::campaign_record::{CampaignField, CampaignRecord};
@@ -67,8 +68,6 @@ pub const DEFAULT_PYTHON: &str = "python3";
 pub const RUN_TIMEOUT_SECONDS: u32 = 60;
 /// How many trailing characters of the owner's error text a refusal quotes (`[-300:]`).
 const QUOTED_TAIL: usize = 300;
-/// The class of an input outside what this port models (the original accepts any Python object).
-pub const UNSUPPORTED_INPUT: &str = "UnsupportedInput";
 
 // ── context ─────────────────────────────────────────────────────────────────────
 
@@ -83,9 +82,6 @@ pub struct ResolveContext {
     outer_ms: u64,
 }
 
-/// Exception class of a configuration failure of this module (the native helper is not installed, or the retired
-/// interpreter route was asked for).
-pub const CONFIGURATION_ERROR: &str = "ResolveTopologyConfigurationError";
 /// File name of the private native helper that runs the parity predicate.
 pub const HELPER_NAME: &str = "topology_parity";
 /// Environment variable naming the helper program explicitly (a launcher or check names the installed binary; a missing
@@ -142,13 +138,10 @@ impl ResolveContext {
 
 /// The configuration error of a request for the retired Python owner route.
 fn retired_route(named: &WireText) -> Failure {
-    Failure::new(
-        CONFIGURATION_ERROR,
-        &format!(
+    Failure::ResolveTopologyConfiguration(format!(
             "the Python owner route is retired (plan_26111615): the parity predicate is the native helper `{HELPER_NAME}`; an interpreter ({}) is not used - unset {PYTHON_ENV} / pass no `python`",
             named.repr()
-        ),
-    )
+        ).into())
 }
 
 /// The helper next to the running program (`.../target/<profile>/topology_parity`; a test or bench binary under `deps/`
@@ -273,8 +266,8 @@ pub(crate) fn manifest_topology_field(
     path: CampaignField<'_>,
 ) -> Result<Option<WireText>, Failure> {
     match path.type_name() {
-        "int" | "bool" => Err(Failure::new(
-            UNSUPPORTED_INPUT,
+        "int" | "bool" => Err(Failure::builtin(
+            ErrorKind::UnsupportedInput,
             "an integer is a file descriptor to open(); only a path string is modelled",
         )),
         _ => first_topology_line(&ospath::fspath_field(path)?),
@@ -328,7 +321,7 @@ impl RunLimit {
     /// The limit a caller's `timeout` value means. An `int` or a finite `float`; zero and negative values are an
     /// already expired deadline (the child starts, is killed and `TimeoutExpired` follows, as in the original).
     pub fn from_value(timeout: &Record) -> Result<RunLimit, Failure> {
-        let unsupported = |message: &str| Failure::new(UNSUPPORTED_INPUT, message);
+        let unsupported = |message: &str| Failure::builtin(ErrorKind::UnsupportedInput, message);
         let (seconds, text) = match timeout {
             Record::Integer(number) => (
                 number
@@ -382,8 +375,8 @@ struct CommandLine {
 
 fn command_line(argv: &Record) -> Result<CommandLine, Failure> {
     let Record::Array(items) = argv else {
-        return Err(Failure::new(
-            UNSUPPORTED_INPUT,
+        return Err(Failure::builtin(
+            ErrorKind::UnsupportedInput,
             "argv must be a list (a string command line and other types are not modelled)",
         ));
     };
@@ -392,7 +385,10 @@ fn command_line(argv: &Record) -> Result<CommandLine, Failure> {
         .map(|argument| exec_argument(crate::campaign_record::CampaignField::Open(argument)))
         .collect::<Result<Vec<_>, _>>()?;
     if words.is_empty() {
-        return Err(Failure::new("IndexError", "list index out of range"));
+        return Err(Failure::builtin(
+            ErrorKind::IndexError,
+            "list index out of range",
+        ));
     }
     Ok(CommandLine {
         words,
@@ -562,7 +558,7 @@ fn unresolved(why: WireText) -> TopologyResolution {
 /// No manifest at all is "not terraformed" (3); a predicate that cannot judge, a RED verdict or one without a topology
 /// is "unresolved" (5); a verdict whose manifest leg is not `ok` is "not terraformed" (3). Reads only. The predicate is
 /// the native helper whether or not the checkout holds `topology_parity.py`. A truthy `python` (or a context built from
-/// a non-empty [`PYTHON_ENV`]) asks for the retired interpreter route and is a [`CONFIGURATION_ERROR`].
+/// a non-empty [`PYTHON_ENV`]) asks for the retired interpreter route and is a [`Failure::ResolveTopologyConfiguration`].
 pub fn resolve(
     repo: &Record,
     python: &Record,
@@ -607,12 +603,9 @@ pub(crate) fn resolve_repository(
         )));
     }
     let Some(helper) = context.helper_path() else {
-        return Err(Failure::new(
-            CONFIGURATION_ERROR,
-            &format!(
+        return Err(Failure::ResolveTopologyConfiguration(format!(
                 "the native topology helper `{HELPER_NAME}` is not installed next to this program; build the package's normal binaries (it is the Rust owner of `topology_parity.sh`; nothing else is tried)"
-            ),
-        ));
+            ).into()));
     };
     let argv = [
         os_text(helper.as_os_str().as_bytes()),

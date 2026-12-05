@@ -8,6 +8,7 @@
 //!
 //! The installed resolver reads native JSON and carries a selected pin and observed digests into classification.
 //! The public value functions also serve callers of the original Python-shaped API.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_points, CampaignField, CampaignRecord};
 use crate::captured_process::{
@@ -37,8 +38,6 @@ pub const DIGEST_SOURCE: &str = "measured(docker image inspect .RepoDigests)";
 /// Environment variable naming the default pin file. The launcher sets it to the file that ships beside the
 /// scripts; a direct run of the binary falls back to the pin file of the crate's parent folder in the node's tree.
 pub const PIN_PATH_ENV: &str = "BENCH_TOOL_PIN_PATH";
-/// The class of every refusal of a malformed pin record (`PinError(ValueError)`).
-pub const PIN_ERROR: &str = "PinError";
 
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -56,27 +55,27 @@ pub fn default_pin_path() -> WireText {
 }
 
 fn pin_error(message: WireText) -> Failure {
-    Failure::with_message(PIN_ERROR, message)
+    Failure::Pin(message)
 }
 
 /// `except PinError`: the failures [`load_pin`] raises for a record that cannot be judged.
 pub fn is_pin_error(failure: &Failure) -> bool {
-    failure.class() == PIN_ERROR
+    matches!(failure, Failure::Pin(_))
 }
 
 // ── dict(...) ───────────────────────────────────────────────────────────────────
 
 fn sequence_error(index: usize, length: usize) -> Failure {
-    Failure::new(
-        "ValueError",
+    Failure::builtin(
+        ErrorKind::ValueError,
         &format!("dictionary update sequence element #{index} has length {length}; 2 is required"),
     )
 }
 
 fn ensure_hashable(value: CampaignField<'_>) -> Result<(), Failure> {
     if value.is_array() || value.is_object() {
-        return Err(Failure::new(
-            "TypeError",
+        return Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!("unhashable type: '{}'", value.type_name()),
         ));
     }
@@ -131,8 +130,8 @@ fn pin_row(value: CampaignField<'_>) -> Result<Record, Failure> {
     let mut entries: Vec<(Option<String>, Text<'static>, Record)> = Vec::new();
     for (index, element) in elements(&value)?.iter().enumerate() {
         let pair = elements(element).map_err(|_| {
-            Failure::new(
-                "TypeError",
+            Failure::builtin(
+                ErrorKind::TypeError,
                 &format!(
                     "cannot convert dictionary update sequence element #{index} to a sequence"
                 ),
@@ -167,12 +166,12 @@ fn pin_row(value: CampaignField<'_>) -> Result<Record, Failure> {
 fn pin_path_text(path: &Record) -> Result<WireText, Failure> {
     match path {
         Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
-        Record::Integer(_) | Record::Bool(_) => Err(Failure::new(
-            "NotImplementedError",
+        Record::Integer(_) | Record::Bool(_) => Err(Failure::builtin(
+            ErrorKind::NotImplementedError,
             "an integer file descriptor as the pin path is not modelled",
         )),
-        other => Err(Failure::new(
-            "TypeError",
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "expected str, bytes or os.PathLike object, not {}",
                 other.type_name()
@@ -188,7 +187,7 @@ fn read_pin_document(path: &WireText) -> Result<CampaignRecord, Failure> {
             .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
     });
     match read {
-        Err(failure) if is_os_or_value_error(failure.class()) => Err(pin_error(cat!(
+        Err(failure) if is_os_or_value_error(&failure) => Err(pin_error(cat!(
             "기록 파일을 읽을 수 없다(",
             path,
             "): ",
@@ -533,14 +532,14 @@ fn observed_digests(repo_digests: CampaignField<'_>) -> Result<BTreeSet<Vec<u32>
                 Ok(())
             })?;
             if holds_at {
-                return Err(Failure::new(
-                    "AttributeError",
+                return Err(Failure::builtin(
+                    ErrorKind::AttributeError,
                     &format!("'{}' object has no attribute 'split'", item.type_name()),
                 ));
             }
         } else {
-            return Err(Failure::new(
-                "TypeError",
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("argument of type '{}' is not iterable", item.type_name()),
             ));
         }

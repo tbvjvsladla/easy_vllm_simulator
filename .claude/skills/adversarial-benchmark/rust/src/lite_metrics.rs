@@ -7,19 +7,20 @@
 //!
 //! Metric values remain typed through table rendering and judgement. The
 //! command line and JSONL adapter own the historical output spelling.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
+use crate::campaign_record::RecordNumber;
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
 use crate::pyfs::{self, FsFailure};
+use crate::report_support::ReportValue;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::{
     float_from_text, int_from_text, round_to_places, round_to_two_places,
 };
-use crate::campaign_record::RecordNumber;
-use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Value};
@@ -66,10 +67,6 @@ pub const VERDICT_SOURCE: &str = "lite_metrics.judge_lite(raw)";
 
 const NO_GPU_FIGURE: &str = "N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)";
 const PROBE_FAILED: &str = "— (SSH probe 실패)";
-
-fn failure(class: &'static str, message: impl AsRef<str>) -> Failure {
-    Failure::new(class, message.as_ref())
-}
 
 #[derive(Clone, Copy)]
 enum LiteInput<'a> {
@@ -118,9 +115,9 @@ impl<'a> LiteInput<'a> {
         if self.is_object() {
             Ok(self.field(key).unwrap_or(default))
         } else {
-            Err(failure(
-                "AttributeError",
-                format!("'{}' object has no attribute 'get'", self.type_name()),
+            Err(Failure::builtin(
+                ErrorKind::AttributeError,
+                &format!("'{}' object has no attribute 'get'", self.type_name()),
             ))
         }
     }
@@ -129,7 +126,7 @@ impl<'a> LiteInput<'a> {
         let error = match self.type_name() {
             "dict" => {
                 return self.field(key).ok_or_else(|| {
-                    Failure::with_message("KeyError", wire_text(&wire_text(key).repr()))
+                    Failure::Builtin(ErrorKind::KeyError, wire_text(&wire_text(key).repr()))
                 })
             }
             "list" => "list indices must be integers or slices, not str".into(),
@@ -138,7 +135,7 @@ impl<'a> LiteInput<'a> {
             "bytes" => "byte indices must be integers or slices, not str".into(),
             other => format!("'{other}' object is not subscriptable"),
         };
-        Err(failure("TypeError", error))
+        Err(Failure::builtin(ErrorKind::TypeError, &error))
     }
 
     fn type_name(self) -> &'static str {
@@ -213,13 +210,13 @@ impl<'a> LiteInput<'a> {
     fn format_places(self, places: u32) -> Result<String, Failure> {
         match self.number() {
             Some(number) => Ok(format_fixed_decimal(number.to_f64()?, places)),
-            None if self.type_name() == "str" => Err(failure(
-                "ValueError",
+            None if self.type_name() == "str" => Err(Failure::builtin(
+                ErrorKind::ValueError,
                 "Unknown format code 'f' for object of type 'str'",
             )),
-            None => Err(failure(
-                "TypeError",
-                format!(
+            None => Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!(
                     "unsupported format string passed to {}.__format__",
                     self.type_name()
                 ),
@@ -230,10 +227,12 @@ impl<'a> LiteInput<'a> {
     fn decimal_text(self) -> Result<String, Failure> {
         match self.number() {
             Some(RecordNumber::Int(number)) => Ok(number.to_string()),
-            Some(RecordNumber::Float(number)) => Ok(agent_runtime_support::decimal::int_from_float(number)?.to_string()),
-            None => Err(failure(
-                "TypeError",
-                format!(
+            Some(RecordNumber::Float(number)) => {
+                Ok(agent_runtime_support::decimal::int_from_float(number)?.to_string())
+            }
+            None => Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!(
                     "%d format: a real number is required, not {}",
                     self.type_name()
                 ),
@@ -247,19 +246,19 @@ impl<'a> LiteInput<'a> {
             Self::Float(_) => None,
         }
     }
-
 }
 
 fn numbers_equal(left: LiteInput<'_>, right: LiteInput<'_>) -> bool {
-    left.number().zip(right.number())
+    left.number()
+        .zip(right.number())
         .is_some_and(|(left, right)| left.order(&right).is_some_and(std::cmp::Ordering::is_eq))
 }
 
 fn kv_share(kv: LiteInput<'_>, total: LiteInput<'_>) -> Result<f64, Failure> {
     let error = |operator: &str, left: &str, right: &str| {
-        failure(
-            "TypeError",
-            format!("unsupported operand type(s) for {operator}: '{left}' and '{right}'"),
+        Failure::builtin(
+            ErrorKind::TypeError,
+            &format!("unsupported operand type(s) for {operator}: '{left}' and '{right}'"),
         )
     };
     let kv = match kv.number() {
@@ -282,7 +281,10 @@ fn kv_share(kv: LiteInput<'_>, total: LiteInput<'_>) -> Result<f64, Failure> {
         (a, b) => {
             let (a, b) = (a.to_f64()?, b.to_f64()?);
             if b == 0.0 {
-                Err(failure("ZeroDivisionError", "float division by zero"))
+                Err(Failure::builtin(
+                    ErrorKind::ZeroDivisionError,
+                    "float division by zero",
+                ))
             } else {
                 Ok(a / b)
             }
@@ -293,7 +295,10 @@ fn kv_share(kv: LiteInput<'_>, total: LiteInput<'_>) -> Result<f64, Failure> {
 /// `int / int`: the correctly rounded quotient (CPython's `long_true_divide`), exact beyond 2**53.
 fn integer_ratio(numerator: &BigInt, denominator: &BigInt) -> Result<f64, Failure> {
     if denominator.is_zero() {
-        return Err(failure("ZeroDivisionError", "division by zero"));
+        return Err(Failure::builtin(
+            ErrorKind::ZeroDivisionError,
+            "division by zero",
+        ));
     }
     let exact_limit = BigInt::from(1u64 << 53);
     if numerator.magnitude() <= exact_limit.magnitude()
@@ -333,8 +338,8 @@ fn integer_ratio(numerator: &BigInt, denominator: &BigInt) -> Result<f64, Failur
     }
     value *= 2f64.powi(exponent as i32);
     if value.is_infinite() {
-        return Err(failure(
-            "OverflowError",
+        return Err(Failure::builtin(
+            ErrorKind::OverflowError,
             "integer division result too large for a float",
         ));
     }
@@ -380,15 +385,22 @@ pub(crate) fn open_target(path: CampaignField<'_>) -> Result<OpenTarget, Failure
     if let Some(RecordNumber::Int(number)) = path.number() {
         if let Some(descriptor) = number.to_i32() {
             return if descriptor < 0 {
-                Err(failure("ValueError", "negative file descriptor"))
+                Err(Failure::builtin(
+                    ErrorKind::ValueError,
+                    "negative file descriptor",
+                ))
             } else {
                 Ok(OpenTarget::Descriptor(descriptor))
             };
         }
     }
-    Err(failure("TypeError", format!(
-        "expected str, bytes or os.PathLike object, not {}", path.type_name(),
-    )))
+    Err(Failure::builtin(
+        ErrorKind::TypeError,
+        &format!(
+            "expected str, bytes or os.PathLike object, not {}",
+            path.type_name(),
+        ),
+    ))
 }
 
 /// `open(fd, encoding=...).read()` for a descriptor number named by a raw reading: the bytes from the **current
@@ -446,8 +458,9 @@ fn load_lite_document(path: LiteInput<'_>) -> Result<Option<CampaignRecord>, Fai
 fn open_input(path: LiteInput<'_>) -> Result<OpenTarget, Failure> {
     match path {
         LiteInput::Record(field) => open_target(field),
-        LiteInput::Float(_) => Err(failure(
-            "TypeError", "expected str, bytes or os.PathLike object, not float",
+        LiteInput::Float(_) => Err(Failure::builtin(
+            ErrorKind::TypeError,
+            "expected str, bytes or os.PathLike object, not float",
         )),
     }
 }
@@ -459,7 +472,7 @@ fn read_json_input(path: LiteInput<'_>) -> Result<Option<Vec<u8>>, Failure> {
     match open_input(path) {
         Ok(OpenTarget::Path(text)) => Ok(pyfs::read_optional_json_bytes(&text)),
         Ok(OpenTarget::Descriptor(descriptor)) => Ok(read_descriptor(descriptor).ok()),
-        Err(error) if error.class() == "ValueError" => Ok(None),
+        Err(Failure::Builtin(ErrorKind::ValueError, _)) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -1033,7 +1046,7 @@ impl LiteMetrics {
 }
 
 fn system_exit(message: String) -> Failure {
-    Failure::with_message("SystemExit", wire_text(&message))
+    Failure::ExitReason(wire_text(&message))
 }
 
 fn declared_topology(raw: LiteInput<'_>) -> Result<Topology, Failure> {
@@ -1080,13 +1093,19 @@ fn nodes_of(value: LiteInput<'_>) -> Result<Vec<LiteInput<'_>>, Failure> {
         }
         if field.is_object() || field.type_name() == "str" {
             return if field.truthy() {
-                Err(failure("AttributeError", "'str' object has no attribute 'get'"))
+                Err(Failure::builtin(
+                    ErrorKind::AttributeError,
+                    "'str' object has no attribute 'get'",
+                ))
             } else {
                 Ok(Vec::new())
             };
         }
     }
-    Err(failure("TypeError", format!("'{}' object is not iterable", value.type_name())))
+    Err(Failure::builtin(
+        ErrorKind::TypeError,
+        &format!("'{}' object is not iterable", value.type_name()),
+    ))
 }
 
 /// `build(raw)`: the five metrics and their table from one raw reading. The topology and every node's role must be
@@ -1246,7 +1265,13 @@ impl Judgement {
         verdict_fields(
             Record::string(self.verdict.label()),
             self.verdict.exit_code(),
-            Record::Array(self.reasons.iter().cloned().map(Record::from_text).collect()),
+            Record::Array(
+                self.reasons
+                    .iter()
+                    .cloned()
+                    .map(Record::from_text)
+                    .collect(),
+            ),
         )
     }
 }
@@ -1263,10 +1288,16 @@ fn verdict_fields(verdict: Record, code: i64, reasons: Record) -> Record {
 /// `_verdict(v, reasons)` for any verdict and reasons a caller passes.
 pub fn verdict_record(verdict: &Record, reasons: &Record) -> Result<Record, Failure> {
     if matches!(verdict, Record::Array(_) | Record::Object(_)) {
-        return Err(failure("TypeError", format!("unhashable type: '{}'", verdict.type_name())));
+        return Err(Failure::builtin(
+            ErrorKind::TypeError,
+            &format!("unhashable type: '{}'", verdict.type_name()),
+        ));
     }
-    let Some((_, code)) = LITE_EXIT_CODES.iter().find(|(name, _)| verdict.text_is(name)) else {
-        return Err(failure("KeyError", verdict.repr()));
+    let Some((_, code)) = LITE_EXIT_CODES
+        .iter()
+        .find(|(name, _)| verdict.text_is(name))
+    else {
+        return Err(Failure::builtin(ErrorKind::KeyError, &verdict.repr()));
     };
     Ok(verdict_fields(verdict.clone(), *code, reasons.clone()))
 }

@@ -6,6 +6,7 @@
 //! default preset and the bindings), the real campaign schema and the real campaign owner, copied into a temporary
 //! directory where the checks change files; nothing in the installation is touched. A missing installed file is a
 //! failure of the suite, not a skipped check.
+use crate::error::ErrorKind;
 
 use crate::bench_preset::{
     self, dumps_sorted, load_bindings, load_preset, resolve_text, resolve_transport, serving_caps,
@@ -216,7 +217,7 @@ impl Suite {
 fn rejected<T>(result: Result<T, Failure>) -> Result<bool, Failure> {
     match result {
         Ok(_) => Ok(false),
-        Err(failure) if failure.class() == bench_preset::PRESET_ERROR => Ok(true),
+        Err(Failure::Preset(_)) => Ok(true),
         Err(other) => Err(other),
     }
 }
@@ -231,7 +232,8 @@ impl Scratch {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_nanos());
         let path = base.join(format!("bench-preset.{}.{nanos}", std::process::id()));
-        std::fs::create_dir(&path).map_err(|error| Failure::new("OSError", &error.to_string()))?;
+        std::fs::create_dir(&path)
+            .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
         Ok(Scratch(path))
     }
 
@@ -248,17 +250,23 @@ impl Drop for Scratch {
 }
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), Failure> {
-    std::fs::create_dir_all(to).map_err(|error| Failure::new("OSError", &error.to_string()))?;
-    let entries = std::fs::read_dir(from)
-        .map_err(|error| Failure::new("OSError", &format!("{}: {error}", from.display())))?;
+    std::fs::create_dir_all(to)
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
+    let entries = std::fs::read_dir(from).map_err(|error| {
+        Failure::builtin(ErrorKind::OsError, &format!("{}: {error}", from.display()))
+    })?;
     for entry in entries {
-        let entry = entry.map_err(|error| Failure::new("OSError", &error.to_string()))?;
+        let entry =
+            entry.map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
         let target = to.join(entry.file_name());
         if entry.path().is_dir() {
             copy_tree(&entry.path(), &target)?;
         } else {
             std::fs::copy(entry.path(), &target).map_err(|error| {
-                Failure::new("OSError", &format!("{}: {error}", entry.path().display()))
+                Failure::builtin(
+                    ErrorKind::OsError,
+                    &format!("{}: {error}", entry.path().display()),
+                )
             })?;
         }
     }
@@ -266,7 +274,8 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), Failure> {
 }
 
 fn write(path: &Path, text: &str) -> Result<(), Failure> {
-    std::fs::write(path, text).map_err(|error| Failure::new("OSError", &error.to_string()))
+    std::fs::write(path, text)
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))
 }
 
 fn to_path(text: &WireText) -> PathBuf {
@@ -280,7 +289,7 @@ fn to_path(text: &WireText) -> PathBuf {
 /// module `bench_preset` (the original imports it, whether run standalone or through `--self-test`), so a
 /// `PresetError` that escapes it is shown with that module name; every other class is shown as it is.
 fn uncaught_line(failure: &Failure) -> WireText {
-    if failure.class() != bench_preset::PRESET_ERROR {
+    if !matches!(failure, Failure::Preset(_)) {
         return failure.line();
     }
     let mut line = wire_text("bench_preset.");
@@ -629,16 +638,20 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     // the campaign owner is its native launcher (the retired campaign_init.py may be absent)
     let owner_copy = root_path.join(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
     std::fs::create_dir_all(owner_copy.parent().expect("owner path has a parent"))
-        .map_err(|error| Failure::new("OSError", &error.to_string()))?;
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
     let installed_owner = pyfs::join_text(
         runtime.repo_root.get()?,
         &wire_text(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
     );
     std::fs::copy(to_path(&installed_owner), &owner_copy).map_err(|error| {
-        Failure::new("OSError", &format!("{}: {error}", installed_owner.repr()))
+        Failure::builtin(
+            ErrorKind::OsError,
+            &format!("{}: {error}", installed_owner.repr()),
+        )
     })?;
     let camps = root_path.join("campaigns");
-    std::fs::create_dir(&camps).map_err(|error| Failure::new("OSError", &error.to_string()))?;
+    std::fs::create_dir(&camps)
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
     let repo_root = RepoRoot::given(root.clone());
     let owner: &ConfiguredCampaignOwner = &runtime.owner;
 
@@ -648,7 +661,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
             return Ok(());
         };
         std::fs::create_dir_all(camps.join("camp-x"))
-            .map_err(|error| Failure::new("OSError", &error.to_string()))?;
+            .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
         let document = dict(vec![("id", s("camp-x")), ("budgets", budgets)]);
         write(
             &camps.join("camp-x/campaign.yaml"),
@@ -1094,7 +1107,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     );
     let raw = scratch.text("raw.parquet");
     std::fs::write(to_path(&raw), b"cnn-fixture")
-        .map_err(|error| Failure::new("OSError", &error.to_string()))?;
+        .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
     let digest = digest(&SHA256, b"cnn-fixture");
     let good_sha: String = digest
         .as_ref()

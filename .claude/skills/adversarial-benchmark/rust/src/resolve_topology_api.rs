@@ -12,6 +12,7 @@
 //!   compact ASCII JSON text in `value_json`). There is no network access and no dispatch to any other name.
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
@@ -132,8 +133,8 @@ fn dispatch(
             CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }

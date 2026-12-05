@@ -16,6 +16,7 @@
 //! report and a lite-grade certificate with the same stem · K5 the publisher refuses a missing, out-of-vocabulary or
 //! non-pass verdict (exit 3) · K6 the exit status is derived from the raw verdict · K7 native serving requires
 //! `--engine-log` · K8 the β raw is kept apart from α · K9 campaign cell bench phase.
+use crate::error::ErrorKind;
 
 use crate::bench_verify_support::{
     dict_of, eq, int, py_len, py_str, st, tuple_text, BracketChecks, DetailStyle,
@@ -276,7 +277,7 @@ fn run_cases(
     let derived = match read_lite_verdict_record(crate::campaign_record::CampaignField::Open(&raw))
     {
         Some(verdict) => verdict.exit_code(),
-        None => return Err(Raised::new("KeyError", "None")),
+        None => return Err(Raised::new(ErrorKind::KeyError, "None")),
     };
     let cond = derived == run.status && record_eq(&int(run.status), &get(&raw, "lite_exit")?);
     checks.check(

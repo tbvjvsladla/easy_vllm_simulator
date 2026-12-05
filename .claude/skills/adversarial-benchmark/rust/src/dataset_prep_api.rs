@@ -15,11 +15,9 @@
 //!   result as compact ASCII JSON text in `value_json`).
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::repeat_api_cli::owner_signature;
 use crate::campaign_record::CampaignField;
-use crate::report_support::ReportValue;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_commands::{cmd_prepare, cmd_slice, cmd_synthetic_sidecar, Namespace};
 use crate::dataset_prep::{
@@ -29,11 +27,14 @@ use crate::dataset_prep::{
 use crate::dataset_prep_cli::main_with;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
-use agent_runtime_support::json::wire::Record;
+use crate::repeat_api_cli::owner_signature;
 use crate::repeat_api_cli::{
     ascii_record, print_failed, record_exception, record_operation_lines, record_result,
     BoundRecords, RecordArguments, RequestRow, Signature,
 };
+use crate::report_support::ReportValue;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::Record;
 
 const NATIVE_HELP: &str = "dataset_prep_api Rust-only commands:\n  dataset_prep_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  dataset_prep_api constants        the module constants as one JSON object\n  dataset_prep_api native-help      this text\n";
 
@@ -68,7 +69,8 @@ pub fn constants() -> Record {
 
 const LOAD_SPEC: Signature = owner_signature!("_load_spec"; ["path"], []);
 const DIR_DIGEST: Signature = owner_signature!("_dir_digest"; ["d"], []);
-const COLUMN_MAPPER_ARG: Signature = owner_signature!("column_mapper_arg"; ["spec", "with_counts"], []);
+const COLUMN_MAPPER_ARG: Signature =
+    owner_signature!("column_mapper_arg"; ["spec", "with_counts"], []);
 const DATA_ARG: Signature = owner_signature!("data_arg"; ["kind", "path"], []);
 const TARGET_ROWS: Signature = owner_signature!("target_rows"; ["rows", "input_len"], []);
 const COMMAND_PREPARE: Signature = owner_signature!("cmd_prepare"; ["a"], []);
@@ -87,8 +89,8 @@ fn with_namespace(
 ) -> Result<Record, Failure> {
     match call.get("a") {
         fields @ Record::Object(_) => Ok(Record::int(command(&Namespace(&fields))?.into())),
-        other => Err(Failure::new(
-            "AttributeError",
+        other => Err(Failure::builtin(
+            ErrorKind::AttributeError,
             &format!(
                 "'{}' object has no attribute '{first_attribute}'",
                 other.type_name()
@@ -101,14 +103,19 @@ fn with_namespace(
 fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
     match value {
         Record::Null => Ok(Vec::new()),
-        Record::Array(items) => items.iter().map(|item| {
-            item.as_text().ok_or_else(|| Failure::new(
-                "TypeError",
-                &format!("argument of type '{}' is not iterable", item.type_name()),
-            ))
-        }).collect(),
-        other => Err(Failure::new(
-            "TypeError",
+        Record::Array(items) => items
+            .iter()
+            .map(|item| {
+                item.as_text().ok_or_else(|| {
+                    Failure::builtin(
+                        ErrorKind::TypeError,
+                        &format!("argument of type '{}' is not iterable", item.type_name()),
+                    )
+                })
+            })
+            .collect(),
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
@@ -121,7 +128,11 @@ pub fn evaluate_operation(
     arguments: &Record,
     streams: &mut Recorder,
 ) -> Result<Record, Failure> {
-    evaluate_arguments(operation, RecordArguments::Records(arguments.members()), streams)
+    evaluate_arguments(
+        operation,
+        RecordArguments::Records(arguments.members()),
+        streams,
+    )
 }
 
 fn evaluate_arguments(
@@ -136,7 +147,9 @@ fn evaluate_arguments(
         }
         "_dir_digest" => {
             let call = DIR_DIGEST.bind_records(arguments)?;
-            Ok(Record::string(&dir_digest(CampaignField::Open(&call.get("d")))?))
+            Ok(Record::string(&dir_digest(CampaignField::Open(
+                &call.get("d"),
+            ))?))
         }
         "column_mapper_arg" => {
             let call = COLUMN_MAPPER_ARG.bind_records(arguments)?;
@@ -191,7 +204,7 @@ fn evaluate_arguments(
                     Ok(code) => die(streams, code, &message),
                     Err(_) => {
                         streams.error(&wire_text(&format!("[dataset_prep] {}\n", message.repr())));
-                        Failure::new("SystemExit", &number.to_string())
+                        Failure::ExitReason(number.to_string().into())
                     }
                 },
                 other => {
@@ -199,7 +212,7 @@ fn evaluate_arguments(
                     text.push_text(&message);
                     text.push_str("\n");
                     streams.error(&text);
-                    Failure::with_message("SystemExit", other.display())
+                    Failure::ExitReason(other.display())
                 }
             };
             Err(failure)
@@ -208,8 +221,8 @@ fn evaluate_arguments(
             CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }

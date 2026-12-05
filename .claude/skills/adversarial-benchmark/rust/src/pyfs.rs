@@ -5,12 +5,13 @@
 //! Failures are returned as [`Failure`]s carrying the exception class and `str(exception)` the original raises.
 //! Mutation order matters and is kept: `write_text` creates or truncates the file *before* it encodes the text, so
 //! text that cannot be encoded leaves an empty file behind, exactly as the original does.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
-use agent_runtime_support::json::wire::{self, Record};
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
+use agent_runtime_support::json::wire::{self, Record};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -36,10 +37,12 @@ impl FsFailure {
     pub fn into_failure(self) -> Failure {
         match self {
             FsFailure::Os { error, path } => {
-                Failure::new(os_error_class(&error), &os_error_text(&error, &path))
+                Failure::builtin(os_error_kind(&error), &os_error_text(&error, &path))
             }
-            FsFailure::EmbeddedNul => Failure::new("ValueError", "embedded null byte"),
-            FsFailure::Encode(failure) => Failure::new("UnicodeEncodeError", &failure.to_string()),
+            FsFailure::EmbeddedNul => Failure::builtin(ErrorKind::ValueError, "embedded null byte"),
+            FsFailure::Encode(failure) => {
+                Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
+            }
         }
     }
 
@@ -55,23 +58,23 @@ impl FsFailure {
 }
 
 /// The `OSError` subclass Python raises for an operating-system error number (Linux numbering).
-pub fn os_error_class(error: &std::io::Error) -> &'static str {
+pub fn os_error_kind(error: &std::io::Error) -> ErrorKind {
     match error.raw_os_error() {
-        Some(1 | 13) => "PermissionError",
-        Some(2) => "FileNotFoundError",
-        Some(3) => "ProcessLookupError",
-        Some(4) => "InterruptedError",
-        Some(10) => "ChildProcessError",
-        Some(11) => "BlockingIOError",
-        Some(17) => "FileExistsError",
-        Some(20) => "NotADirectoryError",
-        Some(21) => "IsADirectoryError",
-        Some(32 | 108) => "BrokenPipeError",
-        Some(103) => "ConnectionAbortedError",
-        Some(104) => "ConnectionResetError",
-        Some(110) => "TimeoutError",
-        Some(111) => "ConnectionRefusedError",
-        _ => "OSError",
+        Some(1 | 13) => ErrorKind::PermissionError,
+        Some(2) => ErrorKind::FileNotFoundError,
+        Some(3) => ErrorKind::ProcessLookupError,
+        Some(4) => ErrorKind::InterruptedError,
+        Some(10) => ErrorKind::ChildProcessError,
+        Some(11) => ErrorKind::BlockingIOError,
+        Some(17) => ErrorKind::FileExistsError,
+        Some(20) => ErrorKind::NotADirectoryError,
+        Some(21) => ErrorKind::IsADirectoryError,
+        Some(32 | 108) => ErrorKind::BrokenPipeError,
+        Some(103) => ErrorKind::ConnectionAbortedError,
+        Some(104) => ErrorKind::ConnectionResetError,
+        Some(110) => ErrorKind::TimeoutError,
+        Some(111) => ErrorKind::ConnectionRefusedError,
+        _ => ErrorKind::OsError,
     }
 }
 
@@ -225,7 +228,7 @@ pub fn write_text(path: &WireText, text: &WireText) -> Result<(), Failure> {
         .open(Path::new(&os))
         .map_err(|error| os_failure(error, path).into_failure())?;
     let bytes = strict_utf8(text)
-        .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
+        .map_err(|failure| Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string()))?;
     file.write_all(&bytes).map_err(|error| {
         let detail = error.to_string();
         let message = detail
@@ -237,7 +240,7 @@ pub fn write_text(path: &WireText, text: &WireText) -> Result<(), Failure> {
             Some(errno) => format!("[Errno {errno}] {message}"),
             None => message,
         };
-        Failure::new(os_error_class(&error), &text)
+        Failure::builtin(os_error_kind(&error), &text)
     })
 }
 
@@ -310,8 +313,8 @@ pub(crate) fn optional_json<T>(decoded: Result<T, wire::Error>) -> Result<Option
         Ok(value) => Ok(Some(value)),
         Err(error @ wire::Error::TooDeep { .. }) => {
             let text = error.to_string();
-            Err(Failure::new(
-                "RecursionError",
+            Err(Failure::builtin(
+                ErrorKind::RecursionError,
                 text.strip_prefix("RecursionError: ").unwrap_or(&text),
             ))
         }
@@ -334,8 +337,8 @@ pub(crate) fn read_bytes_utf8(path: &str) -> Result<Vec<u8>, Failure> {
     }
     read_bytes_at(Path::new(path)).map_err(|error| {
         let repr = agent_runtime_support::repr_text::exact::repr_str(path);
-        Failure::new(
-            os_error_class(&error),
+        Failure::builtin(
+            os_error_kind(&error),
             &crate::cli::os_error_text_for_repr(&error, &repr),
         )
     })

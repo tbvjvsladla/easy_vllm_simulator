@@ -12,15 +12,16 @@
 //!   middle leaves exactly what had been written (see [`crate::json_stream`]).
 //!
 //! Wherever the original raises, [`Failure`] carries the same exception class and text.
+use crate::error::ErrorKind;
 
-use agent_runtime_support::decimal::is_decimal;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::json_bytes::loads_bytes;
 use crate::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
-use crate::pyfs::{os_error_class, read_bytes};
+use crate::pyfs::{os_error_kind, read_bytes};
 use crate::report_support::ReportValue;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::is_decimal;
 use agent_runtime_support::json::wire::{self, Record, Text};
 use std::io::Read;
 use std::time::Duration;
@@ -66,51 +67,57 @@ pub fn default_record_path() -> WireText {
 }
 
 /// `except (URLError, OSError, TimeoutError)`: the classes this port can raise that are `OSError`s.
-pub fn is_os_error(class: &str) -> bool {
-    os_error_class_named(class).is_some()
+pub fn is_os_error(failure: &Failure) -> bool {
+    failure.kind().is_some_and(is_release_os_kind)
 }
 
-/// The `OSError` class a name stands for, if it is one this port can raise.
-pub fn os_error_class_named(name: &str) -> Option<&'static str> {
-    const CLASSES: &[&str] = &[
-        "OSError",
-        "URLError",
-        "HTTPError",
-        "TimeoutError",
-        "ConnectionError",
-        "ConnectionRefusedError",
-        "ConnectionResetError",
-        "ConnectionAbortedError",
-        "BrokenPipeError",
-        "FileNotFoundError",
-        "FileExistsError",
-        "PermissionError",
-        "IsADirectoryError",
-        "NotADirectoryError",
-        "InterruptedError",
-        "BlockingIOError",
-        "ChildProcessError",
-        "ProcessLookupError",
-    ];
-    CLASSES.iter().copied().find(|class| *class == name)
+/// Decode the OSError kind supplied by a fixture.
+pub fn os_error_class_named(name: &str) -> Option<ErrorKind> {
+    ErrorKind::from_external_class(name).filter(|&kind| is_release_os_kind(kind))
 }
 
-/// `except ValueError`: `ValueError` itself and its subclasses this port can raise.
-pub fn is_value_error(class: &str) -> bool {
+fn is_release_os_kind(kind: ErrorKind) -> bool {
     matches!(
-        class,
-        "ValueError"
-            | "JSONDecodeError"
-            | "UnicodeDecodeError"
-            | "UnicodeEncodeError"
-            | "UnicodeError"
+        kind,
+        ErrorKind::OsError
+            | ErrorKind::UrlError
+            | ErrorKind::HttpError
+            | ErrorKind::TimeoutError
+            | ErrorKind::ConnectionError
+            | ErrorKind::ConnectionRefusedError
+            | ErrorKind::ConnectionResetError
+            | ErrorKind::ConnectionAbortedError
+            | ErrorKind::BrokenPipeError
+            | ErrorKind::FileNotFoundError
+            | ErrorKind::FileExistsError
+            | ErrorKind::PermissionError
+            | ErrorKind::IsADirectoryError
+            | ErrorKind::NotADirectoryError
+            | ErrorKind::InterruptedError
+            | ErrorKind::BlockingIOError
+            | ErrorKind::ChildProcessError
+            | ErrorKind::ProcessLookupError
+    )
+}
+
+/// Whether the release resolver catches this as a value error.
+pub fn is_value_error(failure: &Failure) -> bool {
+    matches!(
+        failure.kind(),
+        Some(
+            ErrorKind::ValueError
+                | ErrorKind::JsonDecodeError
+                | ErrorKind::UnicodeDecodeError
+                | ErrorKind::UnicodeEncodeError
+                | ErrorKind::UnicodeError
+        )
     )
 }
 
 // ── tag → version, image reference, resolution ──────────────────────────────────
 
 fn missing_tag() -> Failure {
-    Failure::new("ValueError", "릴리즈 응답에 tag_name 이 없다")
+    Failure::builtin(ErrorKind::ValueError, "릴리즈 응답에 tag_name 이 없다")
 }
 
 /// Whether `text` matches `^\d+(?:\.\d+){1,3}(?:[-.a-zA-Z0-9]*)$` of the original (`\d` is any Unicode decimal digit; the
@@ -180,7 +187,7 @@ pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<WireText, Fai
             "태그 {} 에서 버전을 읽지 못했다(명명 스킴 변경 가능성 — 사람이 확인)",
             text.repr()
         );
-        return Err(Failure::new("ValueError", &message));
+        return Err(Failure::builtin(ErrorKind::ValueError, &message));
     }
     Ok(WireText::from_code_points(version.to_vec()))
 }
@@ -235,14 +242,19 @@ pub struct ReleaseRequest {
 impl ReleaseRequest {
     /// `{url, method, headers: {lowercase name: value}, timeout}` - what a transport was asked for.
     pub fn to_value(&self) -> Record {
-        let headers = self.headers.iter().map(|(name, value)| {
-            (name.to_ascii_lowercase().into(), Record::string(value))
-        }).collect();
+        let headers = self
+            .headers
+            .iter()
+            .map(|(name, value)| (name.to_ascii_lowercase().into(), Record::string(value)))
+            .collect();
         Record::object([
             ("url", Record::from_text(self.full_url.clone())),
             ("method", Record::string(self.method)),
             ("headers", Record::Object(headers)),
-            ("timeout", Record::Integer(self.timeout.as_secs().to_string())),
+            (
+                "timeout",
+                Record::Integer(self.timeout.as_secs().to_string()),
+            ),
         ])
     }
 }
@@ -265,7 +277,7 @@ fn check_selector(selector: &[u32]) -> Result<(), Failure> {
             WireText::from_code_points(selector.to_vec()).repr(),
             WireText::from_code_points(vec![found]).repr()
         );
-        return Err(Failure::new("InvalidURL", &message));
+        return Err(Failure::builtin(ErrorKind::InvalidUrl, &message));
     }
     if let Some(first) = selector.iter().position(|&p| p > 0x7F) {
         const REQUEST_LINE_PREFIX: usize = "GET ".len();
@@ -280,7 +292,7 @@ fn check_selector(selector: &[u32]) -> Result<(), Failure> {
             format!("characters in position {start}-{}", start + run - 1)
         };
         let message = format!("'ascii' codec can't encode {subject}: ordinal not in range(128)");
-        return Err(Failure::new("UnicodeEncodeError", &message));
+        return Err(Failure::builtin(ErrorKind::UnicodeEncodeError, &message));
     }
     Ok(())
 }
@@ -351,13 +363,13 @@ pub fn read_failure(error: &std::io::Error) -> Failure {
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<IncompleteRead>())
     {
-        return Failure::new("IncompleteRead", &incomplete.to_string());
+        return Failure::builtin(ErrorKind::IncompleteRead, &incomplete.to_string());
     }
     if matches!(
         error.kind(),
         std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
     ) {
-        return Failure::new("TimeoutError", "The read operation timed out");
+        return Failure::builtin(ErrorKind::TimeoutError, "The read operation timed out");
     }
     let detail = error.to_string();
     let message = detail
@@ -366,8 +378,10 @@ pub fn read_failure(error: &std::io::Error) -> Failure {
         .unwrap_or(&detail)
         .to_string();
     match error.raw_os_error() {
-        Some(errno) => Failure::new(os_error_class(error), &format!("[Errno {errno}] {message}")),
-        None => Failure::new("OSError", &message),
+        Some(errno) => {
+            Failure::builtin(os_error_kind(error), &format!("[Errno {errno}] {message}"))
+        }
+        None => Failure::builtin(ErrorKind::OsError, &message),
     }
 }
 
@@ -400,25 +414,30 @@ fn read_document(response: &mut dyn Read) -> Result<Record, Failure> {
 // ── merging into the record ─────────────────────────────────────────────────────
 
 fn text_path(path: &Record) -> Result<WireText, Failure> {
-    path.as_text().ok_or_else(|| Failure::new(
-        "TypeError",
-        &format!("expected str, bytes or os.PathLike object, not {}", path.type_name()),
-    ))
+    path.as_text().ok_or_else(|| {
+        Failure::builtin(
+            ErrorKind::TypeError,
+            &format!(
+                "expected str, bytes or os.PathLike object, not {}",
+                path.type_name()
+            ),
+        )
+    })
 }
 
 /// `json.load(open(path, encoding="utf-8"))`.
 pub fn load_record(path: &WireText) -> Result<Record, Failure> {
     let bytes = read_bytes(path)?;
     let text = agent_runtime_support::encoding::decode_file_utf8(&bytes)
-        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?;
+        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))?;
     wire::from_str(&text)
         .map(|document| Record::decode(document.root()))
         .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
 }
 
 fn no_attribute(value: &Record, name: &str) -> Failure {
-    Failure::new(
-        "AttributeError",
+    Failure::builtin(
+        ErrorKind::AttributeError,
         &format!("'{}' object has no attribute '{name}'", value.type_name()),
     )
 }
@@ -428,7 +447,9 @@ fn setdefault_empty<'a>(container: &'a mut Record, key: &str) -> Result<&'a mut 
     let Record::Object(fields) = container else {
         return Err(no_attribute(container, "setdefault"));
     };
-    let index = fields.iter().position(|(field, _)| field.as_str() == Some(key));
+    let index = fields
+        .iter()
+        .position(|(field, _)| field.as_str() == Some(key));
     Ok(empty_entry(fields, index, key.to_owned().into()))
 }
 
@@ -453,13 +474,14 @@ fn version_entry<'a>(
 ) -> Result<&'a mut Record, Failure> {
     match version {
         Record::String(key) => {
-            let index = fields.iter().position(|(current, _)| {
-                current.code_points().eq(key.code_points())
-            });
+            let index = fields
+                .iter()
+                .position(|(current, _)| current.code_points().eq(key.code_points()));
             Ok(empty_entry(fields, index, key.clone()))
         }
-        Record::Array(_) | Record::Object(_) => Err(Failure::new(
-            "TypeError", &format!("unhashable type: '{}'", version.type_name()),
+        Record::Array(_) | Record::Object(_) => Err(Failure::builtin(
+            ErrorKind::TypeError,
+            &format!("unhashable type: '{}'", version.type_name()),
         )),
         scalar => {
             let key = crate::repeat_api_cli::ascii_record(scalar)?;
@@ -475,12 +497,12 @@ fn assign(target: &mut Record, key: &str, value: Record) -> Result<(), Failure> 
             target.set(key, value);
             Ok(())
         }
-        Record::Array(_) => Err(Failure::new(
-            "TypeError",
+        Record::Array(_) => Err(Failure::builtin(
+            ErrorKind::TypeError,
             "list indices must be integers or slices, not str",
         )),
-        other => Err(Failure::new(
-            "TypeError",
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "'{}' object does not support item assignment",
                 other.type_name()

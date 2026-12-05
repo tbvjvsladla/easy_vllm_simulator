@@ -14,20 +14,16 @@
 //! hand it whatever a JSON document held: every wrong-type call fails with the class and message CPython raises.
 //! The two naming exceptions are plain [`Failure`]s whose `class` is the exception name, which is the identity a
 //! bridge re-exports.
+use crate::error::ErrorKind;
 
-use agent_runtime_support::decimal;
-use crate::wire_text::{WireText, WireTextExt as _};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
+use crate::report_support::{lossy_text_ignoring_errors, py, stat_path_argument, ReportValue};
+use crate::wire_text::{WireText, WireTextExt as _};
+use agent_runtime_support::decimal;
 use agent_runtime_support::json::wire::{Record, Text};
-use crate::report_support::{
-    lossy_text_ignoring_errors, py, stat_path_argument, ReportValue,
-};
 use std::sync::LazyLock;
-
-pub const NAMING_COLLISION_EXHAUSTED: &str = "NamingCollisionExhausted";
-pub const NAMING_SOURCE_UNREADABLE: &str = "NamingSourceUnreadable";
 
 /// `(kind, default extension)` in the original's dict order.
 pub const KIND_DEFAULT_EXTENSIONS: [(&str, &str); 3] = [
@@ -214,8 +210,8 @@ pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<WireText>> {
         return Ok(None);
     }
     let Some(text_value) = text.as_text() else {
-        return Err(Failure::new(
-            "TypeError",
+        return Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "expected string or bytes-like object, got '{}'",
                 text.type_name()
@@ -306,20 +302,17 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
 /// `value + "_"` for a value that is not a string.
 pub(crate) fn concat_failure(kind: &str) -> Failure {
     match kind {
-        "list" => Failure::new(
-            "TypeError",
+        "list" => Failure::builtin(
+            ErrorKind::TypeError,
             "can only concatenate list (not \"str\") to list",
         ),
-        "tuple" => Failure::new(
-            "TypeError",
+        "tuple" => Failure::builtin(
+            ErrorKind::TypeError,
             "can only concatenate tuple (not \"str\") to tuple",
         ),
-        other => Failure::new(
-            "TypeError",
-            &format!(
-                "unsupported operand type(s) for +: '{}' and 'str'",
-                other
-            ),
+        other => Failure::builtin(
+            ErrorKind::TypeError,
+            &format!("unsupported operand type(s) for +: '{}' and 'str'", other),
         ),
     }
 }
@@ -417,25 +410,22 @@ fn non_dict_failure(existing: &impl ReportValue, name: &WireText) -> Failure {
         _ => None,
     };
     match contains {
-        None => Failure::new(
-            "TypeError",
+        None => Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "argument of type '{}' is not iterable",
                 existing.type_name()
             ),
         ),
-        Some(true) => Failure::new(
-            "TypeError",
+        Some(true) => Failure::builtin(
+            ErrorKind::TypeError,
             &match existing.type_name() {
                 "str" => "string indices must be integers, not 'str'".to_string(),
-                other => format!(
-                    "{} indices must be integers or slices, not str",
-                    other
-                ),
+                other => format!("{} indices must be integers or slices, not str", other),
             },
         ),
-        Some(false) => Failure::new(
-            "AttributeError",
+        Some(false) => Failure::builtin(
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'items'", existing.type_name()),
         ),
     }
@@ -480,7 +470,10 @@ fn slot_occupants<'a, V>(
                         && s.iter().copied().eq(second.code_points()) => {}
                 _ => return None,
             }
-            Some(Occupant { name, stamp: *stamp })
+            Some(Occupant {
+                name,
+                stamp: *stamp,
+            })
         })
         .collect()
 }
@@ -504,25 +497,19 @@ fn align_or_fail<V: ReportValue>(
     for occupant in occupants {
         ensure_hashable(occupant.stamp)?;
     }
-    if occupants
-        .iter()
-        .any(|occupant| occupant.stamp.is_null())
-    {
+    if occupants.iter().any(|occupant| occupant.stamp.is_null()) {
         let unreadable: Vec<String> = occupants
             .iter()
             .filter(|occupant| occupant.stamp.is_null())
             .map(|occupant| occupant.name.repr())
             .collect();
-        return Err(Failure::with_message(
-            NAMING_SOURCE_UNREADABLE,
-            message(&[
-                "bench_filename: ",
-                &slot_description.to_utf8().unwrap_or_default(),
-                " 슬롯 점유 파일 [",
-                &unreadable.join(", "),
-                "] 의 측정시각을 읽지 못한다 — 같은 측정인지 판정 불가라 덮어쓰기·접미 모두 거부",
-            ]),
-        ));
+        return Err(Failure::NamingSourceUnreadable(message(&[
+            "bench_filename: ",
+            &slot_description.to_utf8().unwrap_or_default(),
+            " 슬롯 점유 파일 [",
+            &unreadable.join(", "),
+            "] 의 측정시각을 읽지 못한다 — 같은 측정인지 판정 불가라 덮어쓰기·접미 모두 거부",
+        ])));
     }
     let same = occupants
         .iter()
@@ -544,7 +531,10 @@ fn stamp_equals(stamp: &impl ReportValue, generated: &WireText) -> bool {
 
 fn ensure_hashable(value: &impl ReportValue) -> Res<()> {
     match value.type_name() {
-        kind @ ("list" | "dict" | "set") => Err(Failure::new("TypeError", &format!("unhashable type: '{kind}'"))),
+        kind @ ("list" | "dict" | "set") => Err(Failure::builtin(
+            ErrorKind::TypeError,
+            &format!("unhashable type: '{kind}'"),
+        )),
         "tuple" => value.items()?.iter().try_for_each(ensure_hashable),
         _ => Ok(()),
     }
@@ -556,8 +546,8 @@ fn ensure_hashable(value: &impl ReportValue) -> Res<()> {
 /// (absent ones read as the literal `NA`); `existing` is a [`scan_bench_dir`] result (or nothing for stdout mode);
 /// `ext` overrides the kind's default extension.
 ///
-/// Fails with `ValueError` for an unknown kind, [`NAMING_SOURCE_UNREADABLE`] when a file that would have to be
-/// overwritten or suffixed holds no readable measurement time, and [`NAMING_COLLISION_EXHAUSTED`] when both the
+/// Fails with `ValueError` for an unknown kind, [`Failure::NamingSourceUnreadable`] when a file that would have to be
+/// overwritten or suffixed holds no readable measurement time, and [`Failure::NamingCollisionExhausted`] when both the
 /// unsuffixed name and the one `_MM_SS` candidate belong to other measurements.
 pub(crate) fn bench_filename<V: ReportValue>(
     kind: &V,
@@ -580,8 +570,8 @@ pub(crate) fn bench_filename<V: ReportValue>(
                 .iter()
                 .map(|(known, _)| format!("'{known}'"))
                 .collect();
-            return Err(Failure::new(
-                "ValueError",
+            return Err(Failure::builtin(
+                ErrorKind::ValueError,
                 &format!(
                     "bench_filename: kind must be one of ({}), got {}",
                     known.join(", "),
@@ -657,9 +647,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
         .filter(|_| existing_map.iter().any(|(name, _)| name == &base));
     if let Some(stamp) = base_stamp {
         if stamp.is_null() {
-            return Err(Failure::with_message(
-                NAMING_SOURCE_UNREADABLE,
-                message(&[
+            return Err(Failure::NamingSourceUnreadable(message(&[
                     "bench_filename: ",
                     &base.repr(),
                     " exists but its measurement timestamp is unreadable — cannot decide same-vs-different measurement, refusing to overwrite or suffix",
@@ -706,35 +694,34 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     let suffixed = name_of(Some((&minute, &second)));
     if let Some((_, stamp2)) = existing_map.iter().find(|(name, _)| name == &suffixed) {
         if stamp2.is_null() {
-            return Err(Failure::with_message(
-                NAMING_SOURCE_UNREADABLE,
-                message(&[
-                    "bench_filename: ",
-                    &suffixed.repr(),
-                    " exists but its measurement timestamp is unreadable",
-                ]),
-            ));
+            return Err(Failure::NamingSourceUnreadable(message(&[
+                "bench_filename: ",
+                &suffixed.repr(),
+                " exists but its measurement timestamp is unreadable",
+            ])));
         }
         if stamp_equals(*stamp2, &generated) {
             return Ok(suffixed);
         }
         let first = base_stamp.map_or_else(|| WireText::from("-"), ReportValue::display);
-        return Err(Failure::with_message(
-            NAMING_COLLISION_EXHAUSTED,
-            message(&[
-                "bench_filename: both ",
-                &base.repr(),
-                " and ",
-                &suffixed.repr(),
-                " are occupied by OTHER measurements (",
-                &first.to_utf8().unwrap_or_default(),
-                ", ",
-                &stamp2.display().to_utf8().unwrap_or_default(),
-                ") — canon permits only unsuffixed or a single _MM_SS suffix",
-            ]),
-        ));
+        return Err(Failure::NamingCollisionExhausted(message(&[
+            "bench_filename: both ",
+            &base.repr(),
+            " and ",
+            &suffixed.repr(),
+            " are occupied by OTHER measurements (",
+            &first.to_utf8().unwrap_or_default(),
+            ", ",
+            &stamp2.display().to_utf8().unwrap_or_default(),
+            ") — canon permits only unsuffixed or a single _MM_SS suffix",
+        ])));
     }
-    let occupants = slot_occupants(&existing_map, &token, &combination, Some((&minute, &second)));
+    let occupants = slot_occupants(
+        &existing_map,
+        &token,
+        &combination,
+        Some((&minute, &second)),
+    );
     let slot = py(&format!(
         "suffix({}_{}_{},{})",
         token.to_utf8().unwrap_or_default(),
@@ -749,12 +736,9 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
         return Ok(suffixed);
     }
     let names: Vec<String> = occupants.iter().map(|o| o.name.repr()).collect();
-    Err(Failure::new(
-        NAMING_COLLISION_EXHAUSTED,
-        &format!(
+    Err(Failure::NamingCollisionExhausted(format!(
             "bench_filename: suffix slot {} is occupied by OTHER measurement(s) [{}] of a sibling kind — canon permits only unsuffixed or a single _MM_SS suffix",
             suffixed.repr(),
             names.join(", ")
-        ),
-    ))
+        ).into()))
 }

@@ -6,13 +6,13 @@
 //! `sys.stdout` (as the two kinds of write the original uses) and to `sys.stderr`; [`finish`] then writes both,
 //! which keeps everything written before a failure visible, as it is in the original.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, Outcome, Spec};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::report_support::Diagnostics;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::Text;
 
 /// One write to `sys.stdout`.
 pub enum StdoutWrite {
@@ -46,30 +46,20 @@ impl Run {
 /// How a run that ended with `failure` leaves the process: a `SystemExit` is its code (a text message is printed and
 /// is status 1); any other exception is the traceback marker and `Class: message`, status 1.
 fn status_of(run: &mut Run, failure: &Failure) -> i32 {
-    if failure.class() == "SystemExit" {
-        return match failure
-            .message()
-            .to_utf8()
-            .and_then(|m| m.parse::<i32>().ok())
-        {
-            Some(code) => code,
-            None => {
-                if failure.message().matches_text("None") {
-                    0
-                } else {
-                    run.diagnostics.write(&failure.message());
-                    run.diagnostics.write_str("\n");
-                    1
-                }
-            }
-        };
+    match failure {
+        Failure::Exit(status) => return *status,
+        Failure::ExitReason(reason) => {
+            run.diagnostics.write(reason);
+            run.diagnostics.write_str("\n");
+            return 1;
+        }
+        _ => {}
     }
     run.diagnostics.write_str(TRACEBACK_HEADER);
     // Exceptions defined in the imported naming module print with the module's name; those of `__main__` do not.
     if matches!(
-        failure.class(),
-        crate::bench_naming::NAMING_COLLISION_EXHAUSTED
-            | crate::bench_naming::NAMING_SOURCE_UNREADABLE
+        failure,
+        Failure::NamingCollisionExhausted(_) | Failure::NamingSourceUnreadable(_)
     ) {
         run.diagnostics.write_str("doc_naming.");
     }

@@ -13,19 +13,20 @@
 //! that does not start ends the check before any scenario; nothing here falls back to another implementation.
 //!
 //! [`SweepMeta::build_meta`] is also what the lite report check (`selftest_lite_report`, L8) uses.
+use crate::error::{ErrorKind, Failure};
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::bench_verify_support::{py_str, py_strip, st};
+use crate::campaign_record::{record_int, record_text};
 use crate::captured_process::{run_captured_in, ChildSettings};
 use crate::conformance::{record_eq, splitlines, Raised};
 use crate::dataset_prep::Console;
-use agent_runtime_support::json::wire::Record;
-use crate::campaign_record::{record_int, record_text};
 use crate::sweep_meta_deployed::{DeployedProducer, ProducerRun};
 use crate::verify_fixture::{
     dumps, get, is_file, load_json, read_text, repo_root_unknown_message, write_str, write_text,
     TemporaryDirectory,
 };
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -66,7 +67,7 @@ INFO 08-23 12:20:30 [flashinfer.py:1] FlashInfer resolved backend, \
 kv_cache_dtype=torch.float8_e4m3fn, arch=sm121\n";
 
 fn system_exit(message: &str) -> Raised {
-    Raised::new("SystemExit", message)
+    Raised::exit_reason(message)
 }
 
 /// `re.search(r"# >>> spec-axis-args[^\n]*\n(.*?)# <<< spec-axis-args\n", text, re.S)` with the group-contains check.
@@ -263,7 +264,7 @@ cuda_version: 132\n",
         replay_streams(console, &run)?;
         if run.status != 0 {
             return Err(Raised::new(
-                "RuntimeError",
+                ErrorKind::RuntimeError,
                 &format!(
                     "생성부가 비정상 종료했다(rc={}): {}",
                     run.status,
@@ -763,9 +764,10 @@ fn run_spec_axis(
     if let Some(document) = &case.raw_document {
         let mut copy = document.clone();
         if let map @ Record::Object(_) = &mut copy {
-            if map.get("bench_warm_json").is_some_and(
-                |value| crate::verify_fixture::is_text(value, "<WARM>"),
-            ) {
+            if map
+                .get("bench_warm_json")
+                .is_some_and(|value| crate::verify_fixture::is_text(value, "<WARM>"))
+            {
                 map.set("bench_warm_json", st(&warm.to_string_lossy()));
             }
         }
@@ -808,7 +810,7 @@ fn run_spec_axis(
             .to_utf8()
             .unwrap_or_default();
         return Err(Raised::new(
-            "RuntimeError",
+            ErrorKind::RuntimeError,
             &format!(
                 "함수 실행이 set -e 아래에서 죽었다(rc={}): {}",
                 captured.status,
@@ -1013,7 +1015,7 @@ pub fn main(
     ) {
         Ok(_) => failures
             .push("W1 음성대조: 포인터 문서가 승계원으로 수용됐다(조용한 None 승계)".to_string()),
-        Err(failure) if failure.class() == "ValueError" => {}
+        Err(Failure::Builtin(ErrorKind::ValueError, _)) => {}
         Err(failure) => return Err(Raised::from_failure(failure)),
     }
 

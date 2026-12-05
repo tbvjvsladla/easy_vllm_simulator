@@ -12,6 +12,7 @@
 //! root of the parity owner and the configuration, the directory of the caller scripts, the directory of the
 //! other native programs, and this program's own binaries); a source that is not configured is an error that ends
 //! the run, never a shorter run. Printed check names are the original's. Nothing replays a transcript.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::captured_process::ChildSettings;
@@ -41,8 +42,6 @@ pub const RUNTIME_DIR_ENV: &str = "RESOLVE_TOPOLOGY_RUNTIME_DIR";
 pub const CLI_BINARY_ENV: &str = "RESOLVE_TOPOLOGY_BIN";
 /// This program's API binary.
 pub const API_BINARY_ENV: &str = "RESOLVE_TOPOLOGY_API_BIN";
-/// Configuration error class: a source the checks need is not configured.
-pub const CONFIGURATION_ERROR: &str = "ResolveTopologyConfigurationError";
 
 const CLI_NAME: &str = "resolve_topology";
 const API_NAME: &str = "resolve_topology_api";
@@ -183,10 +182,7 @@ impl SelfTestSources {
         env: &str,
     ) -> Result<&'a Path, Failure> {
         value.as_deref().ok_or_else(|| {
-            Failure::new(
-                CONFIGURATION_ERROR,
-                &format!("{what} is not configured; set {env} (the original derived it from its own file location)"),
-            )
+            Failure::ResolveTopologyConfiguration(format!("{what} is not configured; set {env} (the original derived it from its own file location)").into())
         })
     }
 }
@@ -207,8 +203,8 @@ fn path_value(path: &Path) -> Record {
 }
 
 fn os_failure(error: &std::io::Error, path: &Path) -> Failure {
-    Failure::new(
-        pyfs::os_error_class(error),
+    Failure::builtin(
+        pyfs::os_error_kind(error),
         &crate::cli::os_error_text(error, &path_text(path)),
     )
 }
@@ -235,8 +231,8 @@ impl TempDir {
                 Err(error) => return Err(os_failure(&error, &path)),
             }
         }
-        Err(Failure::new(
-            "FileExistsError",
+        Err(Failure::builtin(
+            ErrorKind::FileExistsError,
             "no unused temporary directory name",
         ))
     }
@@ -296,7 +292,7 @@ fn read_text(path: &Path) -> Result<WireText, Failure> {
     let bytes = std::fs::read(path).map_err(|error| os_failure(&error, path))?;
     agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(|text| wire_text(&text))
-        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
+        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))
 }
 
 /// `shutil.which(name)`: the first executable regular file named `name` along `PATH`.
@@ -650,7 +646,7 @@ impl CallerCheckout {
         let last = text
             .lines()
             .last()
-            .ok_or_else(|| Failure::new("IndexError", "list index out of range"))?;
+            .ok_or_else(|| Failure::builtin(ErrorKind::IndexError, "list index out of range"))?;
         let tokens: Vec<&str> = last.split_whitespace().collect();
         let Some(at) = tokens.iter().position(|token| *token == "--topology") else {
             return Ok(None);
@@ -658,7 +654,7 @@ impl CallerCheckout {
         tokens
             .get(at + 1)
             .map(|token| Some((*token).to_string()))
-            .ok_or_else(|| Failure::new("IndexError", "list index out of range"))
+            .ok_or_else(|| Failure::builtin(ErrorKind::IndexError, "list index out of range"))
     }
 
     fn state_topology(&self) -> Result<Record, Failure> {
@@ -670,8 +666,8 @@ impl CallerCheckout {
             .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?;
         match document {
             value @ Record::Object(_) => Ok(value.get("topology").cloned().unwrap_or(Record::Null)),
-            other => Err(Failure::new(
-                "AttributeError",
+            other => Err(Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'get'", other.type_name()),
             )),
         }

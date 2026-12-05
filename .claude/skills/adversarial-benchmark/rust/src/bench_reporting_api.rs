@@ -16,16 +16,14 @@
 //!   result as compact ASCII JSON text in `value_json`).
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::repeat_api_cli::owner_signature;
 use crate::bench_naming::{
     bench_filename, gpu_key, kst_tokens, measurement_ts, scan_bench_dir, KIND_DEFAULT_EXTENSIONS,
 };
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use agent_runtime_support::json::wire::Record;
 use crate::render_max_report;
 use crate::render_report::{
     bench_mode_view, build_lite_md, build_md, full_measurement_config, label_path_value,
@@ -37,6 +35,7 @@ use crate::render_report::{
 use crate::render_sweep_map::{
     assert_no_ranking, build, render_markdown, FORBIDDEN_HEADERS, FORBIDDEN_KEYS,
 };
+use crate::repeat_api_cli::owner_signature;
 use crate::repeat_api_cli::{
     ascii_record, print_failed, record_exception, record_operation_lines, record_result,
     RecordArguments, RequestRow,
@@ -45,8 +44,10 @@ use crate::report_support::{
     format_numeric, grep_env, grep_yaml, load_json_or_exit, read_text_or_empty, repo_root,
     Diagnostics, ReportValue,
 };
-use agent_runtime_support::repr_text::exact;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact;
 use std::ffi::OsString;
 
 const NATIVE_HELP: &str = "bench_reporting_api Rust-only commands:\n  bench_reporting_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_reporting_api constants        the module constants as one JSON object\n  bench_reporting_api native-help      this text\n";
@@ -153,7 +154,10 @@ pub fn evaluate_operation(
     diagnostics: &mut Diagnostics,
 ) -> Result<Record, Failure> {
     let Record::Object(fields) = arguments else {
-        return Err(Failure::new("TypeError", "arguments must be an object"));
+        return Err(Failure::builtin(
+            ErrorKind::TypeError,
+            "arguments must be an object",
+        ));
     };
     dispatch(operation, RecordArguments::Records(fields), diagnostics)
 }
@@ -164,8 +168,8 @@ fn dispatch(
     diagnostics: &mut Diagnostics,
 ) -> Result<Record, Failure> {
     let (owner, function) = operation.split_once('.').ok_or_else(|| {
-        Failure::new(
-            "ValueError",
+        Failure::builtin(
+            ErrorKind::ValueError,
             &format!(
                 "operation {} is not <owner>.<function>",
                 wire_text(operation).repr()
@@ -208,8 +212,12 @@ fn dispatch(
                 .bind_records(arguments)?;
             let fmt = call.get_or("fmt", Record::string("%.2f"));
             let suffix = call.get_or("suffix", Record::string(""));
-            format_numeric(CampaignField::Open(&call.get("v")), CampaignField::Open(&fmt), CampaignField::Open(&suffix))
-                .map(CampaignRecord::into_open)
+            format_numeric(
+                CampaignField::Open(&call.get("v")),
+                CampaignField::Open(&fmt),
+                CampaignField::Open(&suffix),
+            )
+            .map(CampaignRecord::into_open)
         }
         ("render_report", "_cell") => {
             let call = owner_signature!("_cell"; ["v"], []).bind_records(arguments)?;
@@ -230,8 +238,8 @@ fn dispatch(
             let (body, key) = (call.get("text"), call.get("key"));
             // `re.escape(key)` runs before `re.search(..., text)`.
             let Some(key_text) = key.as_text() else {
-                return Err(Failure::new(
-                    "TypeError",
+                return Err(Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!(
                         "decoding to str: need a bytes-like object, {} found",
                         key.type_name()
@@ -239,8 +247,8 @@ fn dispatch(
                 ));
             };
             let Some(body_text) = body.as_text() else {
-                return Err(Failure::new(
-                    "TypeError",
+                return Err(Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!(
                         "expected string or bytes-like object, got '{}'",
                         body.type_name()
@@ -259,20 +267,22 @@ fn dispatch(
             Ok(str_result(read_text_or_empty(&call.get("path"))?))
         }
         ("render_report", "manifest_path_labels") => {
-            let call =
-                owner_signature!("manifest_path_labels"; ["manifest_path"], []).bind_records(arguments)?;
+            let call = owner_signature!("manifest_path_labels"; ["manifest_path"], [])
+                .bind_records(arguments)?;
             manifest_path_labels_value(&call.get("manifest_path"))
         }
         ("render_report", "_label_path") => {
-            let call = owner_signature!("_label_path"; ["value", "labels"], []).bind_records(arguments)?;
+            let call =
+                owner_signature!("_label_path"; ["value", "labels"], []).bind_records(arguments)?;
             reporting_call!(label_path_value, std::convert::identity;
                 value = call.get("value"),
                 labels = call.get("labels"),
             )
         }
         ("render_report", "_bench_mode_view") => {
-            let call = owner_signature!("_bench_mode_view"; ["index", "record", "record_status"], [])
-                .bind_records(arguments)?;
+            let call =
+                owner_signature!("_bench_mode_view"; ["index", "record", "record_status"], [])
+                    .bind_records(arguments)?;
             reporting_call!(bench_mode_view, str_result;
                 record = call.get("record"),
                 status = call.get("record_status"),
@@ -288,8 +298,8 @@ fn dispatch(
             )
         }
         ("render_report", "measurement_config_section") => {
-            let call =
-                owner_signature!("measurement_config_section"; ["values"], []).bind_records(arguments)?;
+            let call = owner_signature!("measurement_config_section"; ["values"], [])
+                .bind_records(arguments)?;
             reporting_call!(measurement_config_section, lines_value; values = call.get("values"))
         }
         ("render_report", "full_measurement_config") => {
@@ -309,8 +319,7 @@ fn dispatch(
             let call = owner_signature!("build_md"; ["index", "verdict", "roofline", "bench_mode_record": optional, "bench_mode_status": optional, "path_labels": optional], [])
             .bind_records(arguments)?;
             let record = call.get("bench_mode_record");
-            let status =
-                call.get_or("bench_mode_status", Record::string(DEFAULT_RECORD_STATUS));
+            let status = call.get_or("bench_mode_status", Record::string(DEFAULT_RECORD_STATUS));
             let labels = call.get("path_labels");
             reporting_call!(build_md, str_result;
                 index = call.get("index"),
@@ -342,7 +351,10 @@ fn dispatch(
                 .bind_records(arguments)?;
             let path = call.get_or("path", Record::string("$"));
             let Some(path) = path.as_text() else {
-                return Err(Failure::new("TypeError", "path must be a string"));
+                return Err(Failure::builtin(
+                    ErrorKind::TypeError,
+                    "path must be a string",
+                ));
             };
             let path = path.to_utf8().unwrap_or_default();
             let payload = call.get("payload");
@@ -362,10 +374,13 @@ fn dispatch(
         }
         ("render_max_report", "build_md") => {
             let call = owner_signature!("build_md"; ["idx"], []).bind_records(arguments)?;
-            Ok(str_result(render_max_report::render(CampaignField::Open(&call.get("idx")))?))
+            Ok(str_result(render_max_report::render(CampaignField::Open(
+                &call.get("idx"),
+            ))?))
         }
         ("publish_benchmark_record", "build_yaml") => {
-            let call = owner_signature!("build_yaml"; ["index", "verdict"], []).bind_records(arguments)?;
+            let call =
+                owner_signature!("build_yaml"; ["index", "verdict"], []).bind_records(arguments)?;
             reporting_call!(crate::publish_record::build_yaml, str_result;
                 index = call.get("index"),
                 verdict = call.get("verdict"),
@@ -383,7 +398,8 @@ fn dispatch(
             )
         }
         ("doc_naming", "kst_tokens") => {
-            let call = owner_signature!("kst_tokens"; ["generated_utc"], []).bind_records(arguments)?;
+            let call =
+                owner_signature!("kst_tokens"; ["generated_utc"], []).bind_records(arguments)?;
             let (token, minute, second) = kst_tokens(&call.get("generated_utc"));
             Ok(Record::Array(vec![
                 str_result(token),
@@ -418,8 +434,8 @@ fn dispatch(
                 &ext,
             )?))
         }
-        _ => Err(Failure::new(
-            "ValueError",
+        _ => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", exact::repr_str(operation)),
         )),
     }
@@ -431,12 +447,7 @@ fn load_operation(
     diagnostics: &mut Diagnostics,
 ) -> Result<Record, Failure> {
     let call = owner_signature!("load"; ["path", "label"], []).bind_records(arguments)?;
-    load_json_or_exit(
-        &call.get("path"),
-        tag,
-        &call.get("label"),
-        diagnostics,
-    )
+    load_json_or_exit(&call.get("path"), tag, &call.get("label"), diagnostics)
 }
 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────

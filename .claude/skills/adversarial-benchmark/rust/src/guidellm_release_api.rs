@@ -17,26 +17,27 @@
 //!   (a Python callable) has no wire form and is refused.
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::repeat_api_cli::owner_signature;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
 use crate::guidellm_release::{
-    default_record_path, fetch_latest, image_ref, merge_record, os_error_class_named,
-    resolution, version_from_tag, ReleaseRequest, ReleaseTransport, API_ORIGIN, DIGEST_SOURCE,
-    IMAGE_HOST, RC_ARGS, RC_OK, RC_UNRESOLVED, RECORD_PATH_ENV, REPO_DEFAULT, REQUEST_ACCEPT,
+    default_record_path, fetch_latest, image_ref, merge_record, os_error_class_named, resolution,
+    version_from_tag, ReleaseRequest, ReleaseTransport, API_ORIGIN, DIGEST_SOURCE, IMAGE_HOST,
+    RC_ARGS, RC_OK, RC_UNRESOLVED, RECORD_PATH_ENV, REPO_DEFAULT, REQUEST_ACCEPT,
     REQUEST_USER_AGENT,
 };
 use crate::guidellm_release_cli::main_with;
 use crate::guidellm_release_selftest::self_test;
-use crate::report_support::ReportValue;
-use agent_runtime_support::json::wire::Record;
+use crate::repeat_api_cli::owner_signature;
 use crate::repeat_api_cli::{
     ascii_record, print_failed, record_exception, record_operation_lines, record_result,
     RecordArguments, RequestRow, Signature,
 };
+use crate::report_support::ReportValue;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::Record;
 use std::cell::RefCell;
 use std::io::{Cursor, Read};
 
@@ -85,8 +86,10 @@ pub fn constants() -> Record {
 const VERSION_FROM_TAG: Signature = owner_signature!("version_from_tag"; ["tag"], []);
 const IMAGE_REF: Signature = owner_signature!("image_ref"; ["version", "repo": optional], []);
 const RESOLUTION: Signature = owner_signature!("resolution"; ["version", "source", "repo": optional, "published_utc": optional], []);
-const FETCH_LATEST: Signature = owner_signature!("fetch_latest"; ["repo": optional, "opener": optional], []);
-const MERGE_RECORD: Signature = owner_signature!("merge_record"; ["path", "res", "digest": optional], []);
+const FETCH_LATEST: Signature =
+    owner_signature!("fetch_latest"; ["repo": optional, "opener": optional], []);
+const MERGE_RECORD: Signature =
+    owner_signature!("merge_record"; ["path", "res", "digest": optional], []);
 const MAIN: Signature = owner_signature!("main"; ["argv": optional], []);
 const SELF_TEST: Signature = owner_signature!("_self_test"; [], []);
 const CONSTANTS: Signature = owner_signature!("constants"; [], []);
@@ -96,8 +99,8 @@ pub struct RefusedTransport;
 
 impl ReleaseTransport for RefusedTransport {
     fn open(&self, _request: &ReleaseRequest) -> Result<Box<dyn Read>, Failure> {
-        Err(Failure::new(
-            "RuntimeError",
+        Err(Failure::builtin(
+            ErrorKind::RuntimeError,
             "the API transport has no network: give the row a fetch_fixture",
         ))
     }
@@ -134,7 +137,7 @@ impl ReleaseTransport for FixtureTransport {
 }
 
 fn fixture_error(message: &str) -> Failure {
-    Failure::new("TypeError", &format!("fetch_fixture: {message}"))
+    Failure::builtin(ErrorKind::TypeError, &format!("fetch_fixture: {message}"))
 }
 
 fn hex_bytes(text: &WireText) -> Result<Vec<u8>, Failure> {
@@ -157,9 +160,9 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
         return Err(fixture_error("must be an object"));
     }
     match (fixture.get("response_hex"), fixture.get("failure")) {
-        (Some(hex), None) if hex.text().is_some() => {
-            Ok(FixtureTransport::new(Ok(hex_bytes(&hex.as_text().expect("checked text"))?)))
-        }
+        (Some(hex), None) if hex.text().is_some() => Ok(FixtureTransport::new(Ok(hex_bytes(
+            &hex.as_text().expect("checked text"),
+        )?))),
         (None, Some(failure)) if failure.is_object() => {
             let (Some(class), Some(message)) = (
                 failure.get("type").and_then(ReportValue::as_text),
@@ -175,10 +178,7 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
                         "failure.type must be an OSError class (URLError, TimeoutError, ...)",
                     )
                 })?;
-            Ok(FixtureTransport::new(Err(Failure::with_message(
-                class,
-                message,
-            ))))
+            Ok(FixtureTransport::new(Err(Failure::Builtin(class, message))))
         }
         _ => Err(fixture_error(
             "needs exactly one of response_hex (string) and failure (object)",
@@ -190,14 +190,19 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
 fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
     match value {
         Record::Null => Ok(Vec::new()),
-        Record::Array(items) => items.iter().map(|item| {
-            item.as_text().ok_or_else(|| Failure::new(
-                "TypeError",
-                &format!("argument of type '{}' is not iterable", item.type_name()),
-            ))
-        }).collect(),
-        other => Err(Failure::new(
-            "TypeError",
+        Record::Array(items) => items
+            .iter()
+            .map(|item| {
+                item.as_text().ok_or_else(|| {
+                    Failure::builtin(
+                        ErrorKind::TypeError,
+                        &format!("argument of type '{}' is not iterable", item.type_name()),
+                    )
+                })
+            })
+            .collect(),
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!("'{}' object is not iterable", other.type_name()),
         )),
     }
@@ -250,8 +255,8 @@ fn dispatch(
         "fetch_latest" => {
             let call = FETCH_LATEST.bind_records(arguments)?;
             if !matches!(call.get("opener"), Record::Null) {
-                return Err(Failure::new(
-                    "TypeError",
+                return Err(Failure::builtin(
+                    ErrorKind::TypeError,
                     "an opener callable has no wire form: give the row a fetch_fixture",
                 ));
             }
@@ -274,8 +279,8 @@ fn dispatch(
             CONSTANTS.bind_records(arguments)?;
             Ok(constants())
         }
-        other => Err(Failure::new(
-            "ValueError",
+        other => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }

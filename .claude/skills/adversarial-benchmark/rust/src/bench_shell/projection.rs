@@ -1,8 +1,8 @@
 //! The operations that read one JSON document (a file, an argument or standard input) and print a value from it or
 //! derive a line or a file from it. Each is one former inline program; the document's shape is whatever the
 //! program tolerated, so a document of an unexpected type fails exactly where the original's expression did.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::document::{
     left_justified, load_failure, load_record, set_member, starts_with, write_compact, write_pretty,
 };
@@ -13,6 +13,7 @@ use crate::guidellm::Failure;
 use crate::native_guidellm::Runner;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::serde_json::Value;
 use num_traits::Signed;
 
@@ -89,8 +90,8 @@ pub(super) fn event_reason(context: &Context<'_>, console: &mut Console) -> Done
     let source = record.get_or_null("void_reason_source")?;
     let text = if source.truthy() {
         source.text_points().ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
+            Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!(
                     "'{}' object has no attribute 'startswith'",
                     source.type_name()
@@ -208,7 +209,9 @@ pub(super) fn authority(context: &Context<'_>, console: &mut Console) -> Done {
 
 /// `print(json.dumps(sys.stdin.read()))`: the text as one ASCII JSON string.
 pub(super) fn json_escape_stdin(context: &Context<'_>, console: &mut Console) -> Done {
-    let escaped = crate::repeat_api_cli::ascii_record(&crate::campaign_record::record_points(context.stdin.clone()))?;
+    let escaped = crate::repeat_api_cli::ascii_record(&crate::campaign_record::record_points(
+        context.stdin.clone(),
+    ))?;
     console.print(wire_text(&escaped));
     Ok(())
 }
@@ -232,7 +235,10 @@ pub(super) fn dataset_kind(context: &Context<'_>, console: &mut Console) -> Done
 /// The sidecar of the measuring tool: the pin document from standard input plus the request format and where it came
 /// from, written beside the run.
 pub(super) fn tool_sidecar(context: &Context<'_>) -> Done {
-    write_tool_sidecar(context, JsonRecord::parse_text(&context.stdin).map_err(load_failure)?)
+    write_tool_sidecar(
+        context,
+        JsonRecord::parse_text(&context.stdin).map_err(load_failure)?,
+    )
 }
 
 fn write_tool_sidecar(context: &Context<'_>, mut document: JsonRecord) -> Done {
@@ -250,8 +256,8 @@ fn write_tool_sidecar(context: &Context<'_>, mut document: JsonRecord) -> Done {
 pub(super) fn native_tool_installation(context: &Context<'_>, console: &mut Console) -> Done {
     let arg = |index| {
         context.argument(index)?.to_utf8().ok_or_else(|| {
-            Failure::new(
-                "NativeGuideLlmError",
+            Failure::builtin(
+                ErrorKind::NativeGuideLlmError,
                 "managed installation paths and version must be UTF-8",
             )
         })
@@ -261,7 +267,7 @@ pub(super) fn native_tool_installation(context: &Context<'_>, console: &mut Cons
         std::path::Path::new(&arg(1)?),
         &arg(2)?,
     )
-    .map_err(|e| Failure::new("NativeGuideLlmError", &e))?;
+    .map_err(|e| Failure::builtin(ErrorKind::NativeGuideLlmError, &e))?;
     console.print(wire_text(
         install
             .client
@@ -285,8 +291,8 @@ pub(super) fn native_tool_version(context: &Context<'_>, console: &mut Console) 
         .to_utf8()
         .is_none_or(|requested| !requested.is_empty() && requested != expected)
     {
-        return Err(Failure::new(
-            "NativeGuideLlmError",
+        return Err(Failure::builtin(
+            ErrorKind::NativeGuideLlmError,
             "requested Native GuideLLM version differs from the tracked pin",
         )
         .into());
@@ -303,8 +309,8 @@ pub(super) fn native_tool_sidecar(context: &Context<'_>) -> Done {
         .required("metadata")?
         .required("guidellm_version")?;
     if reported.text_points().as_ref() != Some(installed) {
-        return Err(Failure::new(
-            "NativeGuideLlmError",
+        return Err(Failure::builtin(
+            ErrorKind::NativeGuideLlmError,
             &format!(
                 "GuideLLM report version {} differs from the installed version {}",
                 reported.repr(),
@@ -330,7 +336,7 @@ pub(super) fn native_tool_sidecar(context: &Context<'_>) -> Done {
     );
     let pin: Value =
         agent_runtime_support::json::from_str_unique(crate::native_guidellm_install::PIN)
-            .map_err(|e| Failure::new("NativeGuideLlmError", &e.to_string()))?;
+            .map_err(|e| Failure::builtin(ErrorKind::NativeGuideLlmError, &e.to_string()))?;
     document.set("tool_origin", pin["origin"].clone());
     document.set("native_supervisor", pin["supervisor"].clone());
     document.set_record("version", JsonRecord::from_text(installed.clone()));
@@ -402,14 +408,17 @@ pub(super) fn dry_knobs(context: &Context<'_>, console: &mut Console) -> Done {
             }
         }
         other => {
-            return Err(Failure::new(
-                "AttributeError",
+            return Err(Failure::builtin(
+                ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'items'", other.type_name()),
             )
             .into());
         }
     };
-    let dataset = record.get_or_null("dataset")?.dumps_compact().map_err(dump_failure)?;
+    let dataset = record
+        .get_or_null("dataset")?
+        .dumps_compact()
+        .map_err(dump_failure)?;
     console.print(cat!("  dataset          = ", dataset));
     Ok(())
 }

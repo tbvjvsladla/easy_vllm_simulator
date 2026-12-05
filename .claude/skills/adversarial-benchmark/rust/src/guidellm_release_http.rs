@@ -25,6 +25,7 @@
 //! (at most 10 redirects are followed, then the last redirect response is an `HTTPError`), a proxy scheme other than
 //! `http`, a `no_proxy` entry that applies to a host reached by a redirect, and the byte count of an `IncompleteRead` of a
 //! *chunked* body (the bytes received, where `http.client` counts only the complete chunks).
+use crate::error::ErrorKind;
 
 use crate::guidellm::Failure;
 use crate::guidellm_release::{IncompleteRead, ReleaseRequest, ReleaseTransport};
@@ -184,8 +185,8 @@ impl ReleaseTransport for HttpsTransport {
         let status = response.status();
         if !(200..300).contains(&status.as_u16()) {
             let reason = status.canonical_reason().unwrap_or("");
-            return Err(Failure::new(
-                "HTTPError",
+            return Err(Failure::builtin(
+                ErrorKind::HttpError,
                 &format!("HTTP Error {}: {reason}", status.as_u16()),
             ));
         }
@@ -283,11 +284,11 @@ fn https_proxy(environment: &HttpEnvironment) -> Result<Option<Proxy>, Failure> 
     }
     Proxy::new(setting)
         .map(Some)
-        .map_err(|_| Failure::new("URLError", "<urlopen error invalid proxy URL>"))
+        .map_err(|_| Failure::builtin(ErrorKind::UrlError, "<urlopen error invalid proxy URL>"))
 }
 
 fn url_error(detail: &str) -> Failure {
-    Failure::new("URLError", &format!("<urlopen error {detail}>"))
+    Failure::builtin(ErrorKind::UrlError, &format!("<urlopen error {detail}>"))
 }
 
 /// `[Errno N] text` of an operating-system error, as `OSError` prints it.
@@ -307,7 +308,9 @@ fn open_failure(error: &Error) -> Failure {
         Error::Timeout(
             Timeout::Resolve | Timeout::Connect | Timeout::SendRequest | Timeout::PerWrite,
         ) => url_error("timed out"),
-        Error::Timeout(_) => Failure::new("TimeoutError", "The read operation timed out"),
+        Error::Timeout(_) => {
+            Failure::builtin(ErrorKind::TimeoutError, "The read operation timed out")
+        }
         Error::HostNotFound => url_error("[Errno -2] Name or service not known"),
         Error::Io(io) => url_error(&errno_text(io)),
         Error::Tls(detail) => url_error(&format!("TLS error: {detail}")),

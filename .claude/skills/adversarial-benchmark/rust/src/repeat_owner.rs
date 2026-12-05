@@ -12,6 +12,7 @@
 //! side, regardless of the bytes in the launcher
 //! (2026-11-16 · plan_26111615: the former `REPEAT_AXIS_CAMPAIGN_ADAPTER` / `REPEAT_AXIS_PYTHON` /
 //! `REPEAT_AXIS_COMPAT_ADAPTER` settings and the adapter `repeat_axis_owner_query.py` are no longer used).
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_points, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
@@ -33,20 +34,13 @@ pub const CAMPAIGN_LAUNCHER_REL: &str = ".claude/skills/terraforming_node/script
 /// Environment variable naming a private file that receives one JSON line per owner open (route evidence outside the
 /// business output). Unset: nothing is recorded.
 pub const ROUTE_OBSERVER_ENV: &str = "REPEAT_AXIS_ROUTE_OBSERVER";
-/// Exception class reported when a requested route observation cannot be written.
-pub const ROUTE_OBSERVER_ERROR: &str = "CampaignRouteObserverError";
-/// Exception class reported when the owner exists but cannot be queried. It is not an exception of the original
-/// program; the original had no such path.
-pub const ADAPTER_ERROR: &str = "CampaignOwnerAdapterError";
 
 fn adapter_error(message: String) -> Failure {
-    Failure::new(ADAPTER_ERROR, &message)
+    Failure::CampaignOwnerAdapter(crate::wire_text::wire_text(&message))
 }
 
 /// Environment variable naming the repository root the owner and the schema are read under.
 pub const REPO_ROOT_ENV: &str = "REPEAT_AXIS_REPO_ROOT";
-/// Exception class reported when a path that needs the repository root runs without one.
-pub const CONFIGURATION_ERROR: &str = "RepeatAxisConfigurationError";
 
 /// The repository root of a run. The original's default was the location of its own file; a native build has no
 /// such file, so the root is given (parameter or [`REPO_ROOT_ENV`]) and an operation that needs it without one
@@ -95,11 +89,8 @@ impl RepoRoot {
     pub fn get(&self) -> Result<&WireText, Failure> {
         match &self.0 {
             RootState::Given(path) => Ok(path),
-            RootState::Invalid(message) => Err(Failure::new("TypeError", message)),
-            RootState::Unset => Err(Failure::new(
-                CONFIGURATION_ERROR,
-                &format!("the repository root is not configured; set {REPO_ROOT_ENV} (the original derived it from its own file location)"),
-            )),
+            RootState::Invalid(message) => Err(Failure::builtin(ErrorKind::TypeError, message)),
+            RootState::Unset => Err(Failure::RepeatAxisConfiguration(format!("the repository root is not configured; set {REPO_ROOT_ENV} (the original derived it from its own file location)").into())),
         }
     }
 }
@@ -130,7 +121,7 @@ pub trait CampaignOwner {
 
 /// The exception a read-side function raised, as the adapter relays it: the class name and `str(exception)`.
 fn failure_of(crash: &Crash) -> Failure {
-    Failure::with_message(crash.class, wire_text(&crash.message))
+    Failure::from_external(crash.class, wire_text(&crash.message))
 }
 
 /// Classify the supplied campaign id before asking the read-side owner.
@@ -308,16 +299,15 @@ impl ConfiguredCampaignOwner {
             },
         );
         let text = crate::repeat_api_cli::ascii_record(&line.into_open())
-            .map_err(|error| Failure::with_message(ROUTE_OBSERVER_ERROR, error.line()))?;
+            .map_err(|error| Failure::CampaignRouteObserver(error.line()))?;
         std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(path)
             .and_then(|mut file| writeln!(file, "{text}"))
             .map_err(|error| {
-                Failure::new(
-                    ROUTE_OBSERVER_ERROR,
-                    &format!("the route observation cannot be written: {error}"),
+                Failure::CampaignRouteObserver(
+                    format!("the route observation cannot be written: {error}").into(),
                 )
             })
     }
@@ -380,8 +370,8 @@ fn contains(container: &Record, item: &Record) -> Result<bool, Failure> {
                         .windows(needle.len())
                         .any(|window| window == needle))
             }
-            other => Err(Failure::new(
-                "TypeError",
+            other => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!(
                     "'in <string>' requires string as left operand, not {}",
                     other.type_name()
@@ -389,8 +379,8 @@ fn contains(container: &Record, item: &Record) -> Result<bool, Failure> {
             )),
         },
         Record::Object(map) => match item {
-            Record::Array(_) | Record::Object(_) => Err(Failure::new(
-                "TypeError",
+            Record::Array(_) | Record::Object(_) => Err(Failure::builtin(
+                ErrorKind::TypeError,
                 &format!("unhashable type: '{}'", item.type_name()),
             )),
             Record::String(key) => Ok(map
@@ -398,8 +388,8 @@ fn contains(container: &Record, item: &Record) -> Result<bool, Failure> {
                 .any(|(own, _)| own.code_points().eq(key.code_points()))),
             _ => Ok(false),
         },
-        other => Err(Failure::new(
-            "TypeError",
+        other => Err(Failure::builtin(
+            ErrorKind::TypeError,
             &format!("argument of type '{}' is not iterable", other.type_name()),
         )),
     }

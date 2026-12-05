@@ -2,8 +2,8 @@
 //! of the same [`Program`] the normal-path groups run in. See [`crate::selftest_sweep_repeats`] for the shape of the
 //! whole program; this file keeps the original's order: B1 init, B6, B1/B2 cell (from the broad wiring), O1–O6
 //! (new output paths, including the concurrent claim), then B3, B8, B4, B5, B7 and finally M1, M2.
+use crate::error::ErrorKind;
 
-use crate::wire_text::wire_text;
 use crate::bench_verify_support::{dict_of, float, int, st, tuple_text};
 use crate::campaign_record::field_mut;
 use crate::conformance::{record_items, Raised};
@@ -16,6 +16,7 @@ use crate::sweep_repeats_fixture::{Sandbox, CAMPAIGN, KNOB_REASONS, LEVEL_REASON
 use crate::verify_fixture::{
     contains, exists, get, is_file, or_default, read_bytes, read_text, write_str, TextRun,
 };
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -158,9 +159,11 @@ fn collect_files(
 }
 
 fn rows_text(rows: &[TextRun]) -> Record {
-    let details = rows.iter()
+    let details = rows
+        .iter()
         .map(|run| tuple_text(vec![status(run), tl(&run.stderr, 200)]))
-        .collect::<Vec<_>>().join(", ");
+        .collect::<Vec<_>>()
+        .join(", ");
     st(&format!("[{details}]"))
 }
 
@@ -614,7 +617,7 @@ impl Program<'_, '_> {
             Some(document) => document,
             None => {
                 return Err(Raised::new(
-                    "AttributeError",
+                    ErrorKind::AttributeError,
                     "'NoneType' object has no attribute 'update'",
                 ))
             }
@@ -682,8 +685,12 @@ impl Program<'_, '_> {
 
     fn legacy_state_without_repeats(&mut self, state: &Path) -> Outcome {
         let legacy = self.sb.campaign_dir().join("sweeps").join("legacy.json");
-        let mut document = Sandbox::load(state)
-            .ok_or_else(|| Raised::new("TypeError", "'NoneType' object is not subscriptable"))?;
+        let mut document = Sandbox::load(state).ok_or_else(|| {
+            Raised::new(
+                ErrorKind::TypeError,
+                "'NoneType' object is not subscriptable",
+            )
+        })?;
         remove_from_declared_budget(&mut document, &["repeats", "repeats_source"])?;
         update_keys(
             &mut document,
@@ -1216,7 +1223,7 @@ fn update_keys(document: &mut Record, entries: Vec<(&str, Record)>) -> Result<()
             Ok(())
         }
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'update'", other.type_name()),
         )),
     }
@@ -1225,12 +1232,12 @@ fn update_keys(document: &mut Record, entries: Vec<(&str, Record)>) -> Result<()
 fn remove_from_declared_budget(document: &mut Record, keys: &[&str]) -> Result<(), Raised> {
     let map @ Record::Object(_) = document else {
         return Err(Raised::new(
-            "TypeError",
+            ErrorKind::TypeError,
             &format!("'{}' object is not subscriptable", document.type_name()),
         ));
     };
     let Some(budget) = field_mut(map, "declared_budget") else {
-        return Err(Raised::new("KeyError", "'declared_budget'"));
+        return Err(Raised::new(ErrorKind::KeyError, "'declared_budget'"));
     };
     for key in keys {
         *budget = pop_required(budget, key)?;
@@ -1243,9 +1250,9 @@ fn pop_required(value: &Record, key: &str) -> Result<Record, Raised> {
         Record::Object(_) if value.get(key).is_some() => {
             crate::verify_fixture::without_key(value.clone(), key)
         }
-        Record::Object(_) => Err(Raised::new("KeyError", &wire_text(key).repr())),
+        Record::Object(_) => Err(Raised::new(ErrorKind::KeyError, &wire_text(key).repr())),
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute 'pop'", other.type_name()),
         )),
     }

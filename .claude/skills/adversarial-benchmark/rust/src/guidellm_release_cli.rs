@@ -7,15 +7,11 @@
 //! network; an empty one means "none declared". Any other exception ends the program with a traceback marker and
 //! `Class: message` on standard error and status 1.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, resolve_guidellm_args as arg, Outcome, RESOLVE_GUIDELLM};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
-use crate::json_stream::render_indented;
 use crate::dataset_prep::Console;
-use crate::report_support::ReportValue;
-use agent_runtime_support::json::wire::Record;
-use crate::dataset_prep_cli::{exit_status, StreamsConsole};
+use crate::dataset_prep_cli::StreamsConsole;
+use crate::error::ErrorKind;
 use crate::guidellm::Failure;
 use crate::guidellm_release::{
     default_record_path, fetch_latest, is_os_error, is_value_error, merge_record, resolution,
@@ -23,14 +19,20 @@ use crate::guidellm_release::{
 };
 use crate::guidellm_release_http::HttpsTransport;
 use crate::guidellm_release_selftest::self_test;
+use crate::json_stream::render_indented;
+use crate::report_support::ReportValue;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 
 /// Runs the program with the production HTTPS transport and returns its exit status. `args` excludes the program name.
 pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console, &HttpsTransport::from_process()) {
         Ok(status) => status,
-        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
+        Err(Failure::Exit(status)) => status & 0xff,
+        Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = wire_text(TRACEBACK_HEADER);
             text.push_text(&traceback_line(&failure));
@@ -44,13 +46,13 @@ pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
 fn traceback_line(failure: &Failure) -> WireText {
-    let class = match failure.class() {
-        "JSONDecodeError" => "json.decoder.JSONDecodeError",
-        "InvalidURL" => "http.client.InvalidURL",
-        "IncompleteRead" => "http.client.IncompleteRead",
-        "URLError" => "urllib.error.URLError",
-        "HTTPError" => "urllib.error.HTTPError",
-        other => other,
+    let class = match failure {
+        Failure::Builtin(ErrorKind::JsonDecodeError, _) => "json.decoder.JSONDecodeError",
+        Failure::Builtin(ErrorKind::InvalidUrl, _) => "http.client.InvalidURL",
+        Failure::Builtin(ErrorKind::IncompleteRead, _) => "http.client.IncompleteRead",
+        Failure::Builtin(ErrorKind::UrlError, _) => "urllib.error.URLError",
+        Failure::Builtin(ErrorKind::HttpError, _) => "urllib.error.HTTPError",
+        _ => failure.class(),
     };
     let mut text = wire_text(class);
     if !failure.message().is_empty() {
@@ -71,7 +73,7 @@ pub fn main_with(
         Outcome::Run(matches) => matches,
         Outcome::Help => {
             console.help(RESOLVE_GUIDELLM.help(terminal::columns()));
-            return Err(Failure::new("SystemExit", "0"));
+            return Err(Failure::Exit(0));
         }
         Outcome::Error(message) => {
             let mut text = wire_text(RESOLVE_GUIDELLM.usage(terminal::columns()));
@@ -80,7 +82,7 @@ pub fn main_with(
             text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
-            return Err(Failure::new("SystemExit", "2"));
+            return Err(Failure::Exit(2));
         }
     };
     if matches.flag(arg::SELF_TEST) {
@@ -103,7 +105,7 @@ pub fn main_with(
         ),
         None => match latest_resolution(&repo, transport) {
             Ok(res) => res,
-            Err(failure) if is_os_error(failure.class()) => {
+            Err(failure) if is_os_error(&failure) => {
                 let mut message = wire_text(&format!(
                     "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ",
                     failure.class(),
@@ -113,7 +115,7 @@ pub fn main_with(
                 console.error(&message);
                 return Ok(RC_UNRESOLVED);
             }
-            Err(failure) if is_value_error(failure.class()) => {
+            Err(failure) if is_value_error(&failure) => {
                 let mut message = wire_text("[resolve_guidellm] ERROR ");
                 message.push_text(&failure.message());
                 message.push_str("\n");
@@ -129,11 +131,7 @@ pub fn main_with(
             .value(arg::RECORD_PATH)
             .cloned()
             .unwrap_or_else(default_record_path);
-        let recorded = merge_record(
-            &Record::from_text(record_path),
-            &res,
-            &Record::Null,
-        )?;
+        let recorded = merge_record(&Record::from_text(record_path), &res, &Record::Null)?;
         res.set("record_path", recorded);
     }
     if matches.flag(arg::JSON) {

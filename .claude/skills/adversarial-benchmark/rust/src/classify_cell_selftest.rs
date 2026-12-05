@@ -14,8 +14,8 @@
 //! wrong - and `F00` then fails as well.
 //!
 //! The figures are unit fixtures (invented timestamps and codes), never a measurement.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::classify_cell::{
     bench_mode_kind, bench_mode_record_path, classify, classify_bench_mode, declared_lite_record,
     events_node_plan, kill_events_in_window, parse_utc, read_bench_mode_record, read_cell_lite,
@@ -33,13 +33,14 @@ use crate::classify_cell_selftest_names::CHECK_NAMES;
 use crate::cli::Streams;
 use crate::guidellm::Failure;
 use crate::ospath;
-use crate::report_support::ReportValue;
 use crate::repeat_api_cli::ascii_record;
-use agent_runtime_support::encoding::decode_file_utf8;
-use agent_runtime_support::json::wire::{self, Record};
+use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
 use crate::stdout::StdoutProfile;
 use crate::utc::UtcInstant;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::encoding::decode_file_utf8;
+use agent_runtime_support::json::wire::{self, Record};
 use std::path::{Path, PathBuf};
 
 // ── recorder ─────────────────────────────────────────────────────────────────────
@@ -127,7 +128,9 @@ fn starts_with(value: &Record, prefix: &str) -> bool {
     match value {
         Record::String(text) => {
             let prefix: Vec<u32> = prefix.chars().map(u32::from).collect();
-            text.code_points().take(prefix.len()).eq(prefix.iter().copied())
+            text.code_points()
+                .take(prefix.len())
+                .eq(prefix.iter().copied())
         }
         _ => false,
     }
@@ -138,7 +141,9 @@ fn contains(value: &Record, needle: &str) -> bool {
         Record::String(text) => {
             let needle: Vec<u32> = needle.chars().map(u32::from).collect();
             needle.is_empty()
-                || text.code_points().collect::<Vec<_>>()
+                || text
+                    .code_points()
+                    .collect::<Vec<_>>()
                     .windows(needle.len())
                     .any(|window| window == needle.as_slice())
         }
@@ -271,7 +276,9 @@ fn plain_index(levels: Vec<Record>) -> Record {
 }
 
 fn with_key(doc: &Record, key: &str, value: Record) -> Record {
-    let mut map = dict_of(doc).cloned().unwrap_or_else(|| Record::Object(Vec::new()));
+    let mut map = dict_of(doc)
+        .cloned()
+        .unwrap_or_else(|| Record::Object(Vec::new()));
     map.set(key, value);
     map
 }
@@ -411,7 +418,7 @@ fn record_of(pair: &Record) -> Record {
 }
 
 fn io_failure(error: &std::io::Error) -> Failure {
-    Failure::new("OSError", &error.to_string())
+    Failure::builtin(ErrorKind::OsError, &error.to_string())
 }
 
 // ── `K-mirror`: the fetch script's default destination ───────────────────────────
@@ -716,9 +723,11 @@ fn lite_checks(
         ("lite_verdict_source", Record::Null),
         ("lite_raw_status", s("absent")),
     ]);
-    rec.check("L6", crate::classify_cell::equals(&absent, &expected), || {
-        shown(&absent)
-    });
+    rec.check(
+        "L6",
+        crate::classify_cell::equals(&absent, &expected),
+        || shown(&absent),
+    );
     let out = classify(&n(0), &n(0), &no_hits, &s("none"), &none, &server_failed)?;
     rec.check(
         "L7",
@@ -987,7 +996,8 @@ fn bench_mode_checks(rec: &mut Recorder) -> Result<(), Failure> {
     let keys = |value: &Record| -> Vec<String> {
         let mut found: Vec<String> = dict_of(value)
             .map(|map| {
-                map.members().iter()
+                map.members()
+                    .iter()
                     .map(|(key, _)| key.as_str().unwrap_or_default().to_owned())
                     .collect()
             })
@@ -1539,8 +1549,8 @@ fn multi_scenarios(
             .iter()
             .find(|entry| eq_text(&g(entry, "node"), "sub"))
             .cloned()
-            .ok_or_else(|| Failure::new("StopIteration", ""))?,
-        _ => return Err(Failure::new("StopIteration", "")),
+            .ok_or_else(|| Failure::builtin(ErrorKind::StopIteration, ""))?,
+        _ => return Err(Failure::builtin(ErrorKind::StopIteration, "")),
     };
     rec.check(
         "F5",
@@ -1973,7 +1983,7 @@ fn k_mirror(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
     let bytes = crate::pyfs::read_bytes(&fetch)?;
     let source = decode_file_utf8(&bytes)
         .map(|text| wire_text(&text))
-        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?
+        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))?
         .to_utf8()
         .unwrap_or_default();
     let chars: Vec<char> = source.chars().collect();

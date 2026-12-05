@@ -1,3 +1,4 @@
+use crate::error::ErrorKind;
 use agent_runtime_support::{json, serde_json::Value};
 use rustix::process::{kill_process, set_dumpable_behavior, DumpableBehavior, Pid, Signal};
 use std::io::{self, Read};
@@ -10,7 +11,7 @@ use std::time::Duration;
 use crate::guidellm::Failure;
 
 fn configuration_error(message: &str) -> Failure {
-    Failure::new("NativeGuideLlmError", message)
+    Failure::builtin(ErrorKind::NativeGuideLlmError, message)
 }
 
 pub(crate) fn executable(path: &Path) -> bool {

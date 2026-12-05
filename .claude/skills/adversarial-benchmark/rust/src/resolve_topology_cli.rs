@@ -6,18 +6,18 @@
 //! 2 usage, 3 not terraformed, 5 unresolved. An uncaught exception ends with a traceback marker and `Class: message`
 //! on standard error and status 1.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, resolve_topology_args as arg, Outcome, RESOLVE_TOPOLOGY};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_prep::Console;
-use crate::dataset_prep_cli::{exit_status, StreamsConsole};
+use crate::dataset_prep_cli::StreamsConsole;
 use crate::guidellm::Failure;
 use crate::resolve_topology::{
     resolve_repository, ResolveContext, EXIT_OK, EXIT_UNTERRAFORMED, EXIT_USAGE, TAG,
 };
 use crate::resolve_topology_selftest::{self_test, SelfTestSources};
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText};
+use agent_runtime_support::json::wire::Text;
 
 /// What the command line needs besides its arguments: the interpreter of the parity owner and the sources of the
 /// self-test (both come from the environment of the process; checks build their own).
@@ -46,7 +46,8 @@ pub fn run_with(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i
     let mut console = StreamsConsole { io };
     let status = match main_with(args, runtime, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
+        Err(Failure::Exit(status)) => status & 0xff,
+        Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = wire_text(TRACEBACK_HEADER);
             text.push_text(&traceback_line(&failure));
@@ -78,7 +79,7 @@ pub fn main_with(
         Outcome::Run(matches) => matches,
         Outcome::Help => {
             console.help(RESOLVE_TOPOLOGY.help(terminal::columns()));
-            return Err(Failure::new("SystemExit", "0"));
+            return Err(Failure::Exit(0));
         }
         Outcome::Error(message) => {
             let mut text = wire_text(RESOLVE_TOPOLOGY.usage(terminal::columns()));
@@ -87,7 +88,7 @@ pub fn main_with(
             text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
-            return Err(Failure::new("SystemExit", "2"));
+            return Err(Failure::Exit(2));
         }
     };
     if matches.flag(arg::SELF_TEST) {

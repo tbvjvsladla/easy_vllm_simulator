@@ -34,6 +34,7 @@
 //! * L invalid pointer and a state file inside a campaign: judged by the state file's campaign.
 //! * M the judging reason code (`SPEC_ACCEPT_LEN_MISSING`) of `verdict.json` reaches the cell record's
 //!   `verdict_narrative`; negative control: with `reason_code=null` the narrative keeps its former shape.
+use crate::error::ErrorKind;
 
 use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
@@ -208,10 +209,10 @@ fn init_state(driver: &BroadSearchDriver, campaign: &str, name: &str) -> Result<
     ]));
     let run = driver.run(&[], arguments)?;
     if run.status != 0 {
-        return Err(Raised::new(
-            "SystemExit",
-            &format!("[{PROGRAM}] 픽스처 init 실패: {}", run.stderr),
-        ));
+        return Err(Raised::exit_reason(&format!(
+            "[{PROGRAM}] 픽스처 init 실패: {}",
+            run.stderr
+        )));
     }
     Ok(Sweep { state })
 }
@@ -662,7 +663,7 @@ fn string_method(value: &Record, method: &str) -> Result<String, Raised> {
     match value {
         Record::String(own) => Ok(own.as_str().unwrap_or_default().to_owned()),
         other => Err(Raised::new(
-            "AttributeError",
+            ErrorKind::AttributeError,
             &format!("'{}' object has no attribute '{method}'", other.type_name()),
         )),
     }

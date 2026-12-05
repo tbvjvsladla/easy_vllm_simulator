@@ -16,7 +16,8 @@ use crate::bench_tool_selftest::self_test;
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_prep::Console;
-use crate::dataset_prep_cli::{exit_status, StreamsConsole};
+use crate::dataset_prep_cli::StreamsConsole;
+use crate::error::ErrorKind;
 use crate::guidellm::Failure;
 use crate::repeat_text::cat;
 use crate::terminal;
@@ -28,7 +29,8 @@ pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
+        Err(Failure::Exit(status)) => status & 0xff,
+        Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = wire_text(TRACEBACK_HEADER);
             text.push_text(&traceback_line(&failure));
@@ -42,10 +44,10 @@ pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
 fn traceback_line(failure: &Failure) -> WireText {
-    let class = match failure.class() {
-        "JSONDecodeError" => "json.decoder.JSONDecodeError",
-        "TimeoutExpired" => "subprocess.TimeoutExpired",
-        other => other,
+    let class = match failure {
+        Failure::Builtin(ErrorKind::JsonDecodeError, _) => "json.decoder.JSONDecodeError",
+        Failure::Builtin(ErrorKind::TimeoutExpired, _) => "subprocess.TimeoutExpired",
+        _ => failure.class(),
     };
     let mut text = wire_text(class);
     if !failure.message().is_empty() {
@@ -65,7 +67,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
         Outcome::Run(matches) => matches,
         Outcome::Help => {
             console.help(BENCH_TOOL.help(terminal::columns()));
-            return Err(Failure::new("SystemExit", "0"));
+            return Err(Failure::Exit(0));
         }
         Outcome::Error(message) => {
             let mut text = wire_text(BENCH_TOOL.usage(terminal::columns()));
@@ -74,7 +76,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
             text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
-            return Err(Failure::new("SystemExit", "2"));
+            return Err(Failure::Exit(2));
         }
     };
     if matches.flag(arg::SELF_TEST) {

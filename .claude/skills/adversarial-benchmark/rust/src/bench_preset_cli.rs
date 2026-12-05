@@ -296,7 +296,7 @@ fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             }
             0
         }
-        Err(failure) if failure.class() == bench_preset::PRESET_ERROR => {
+        Err(failure @ Failure::Preset(_)) => {
             let mut text = wire_text("[bench_preset] ERROR ");
             text.push_text(&failure.message());
             text.push_str("\n");
@@ -318,7 +318,7 @@ fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 fn traceback_line(failure: &Failure) -> WireText {
     // An exception class of another module is printed with its module: the original's `repeat_axis.RepeatAxisError`
     // (a `PresetError` is defined in the program itself, `__main__`, and is never printed bare because it is caught).
-    if failure.class() == "RepeatAxisError" {
+    if matches!(failure, Failure::RepeatAxis(_)) {
         let mut text = wire_text("repeat_axis.RepeatAxisError");
         if !failure.message().is_empty() {
             text.push_str(": ");

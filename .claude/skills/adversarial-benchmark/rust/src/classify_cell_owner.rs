@@ -17,13 +17,14 @@
 //! A check can install a stand-in role source ([`Owners::with_role_source`]), a stand-in resolver command
 //! ([`Owners::with_stand_in_resolver_for_checks`]) or a helper path ([`Owners::with_identity_helper`]); production code
 //! never does.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
-use agent_runtime_support::encoding::decode_file_utf8;
 use crate::typed_wire::Argument;
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::encoding::decode_file_utf8;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -33,7 +34,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub use crate::role_bridge::{NativeRole, Node, RoleFailure, RoleSource, BRIDGE_ERROR};
+pub use crate::role_bridge::{NativeRole, Node, RoleFailure, RoleSource};
 
 /// Environment variable naming the installed `adversarial-benchmark/scripts` directory (the original's
 /// `os.path.dirname(os.path.abspath(__file__))`). A launcher sets it to its own directory.
@@ -41,9 +42,6 @@ pub const SCRIPTS_DIR_ENV: &str = "CLASSIFY_CELL_SCRIPTS_DIR";
 /// Environment variable naming the repository root; the scripts directory is derived from it when the explicit one is
 /// not given (`<root>/.claude/skills/adversarial-benchmark/scripts`).
 pub const SOURCE_ROOT_ENV: &str = "EASY_VLLM_SOURCE_ROOT";
-/// Exception class reported when an operation needs the scripts directory and none is configured. The original
-/// always knew its own location, so this is not one of its exceptions.
-pub const CONFIGURATION_ERROR: &str = "ClassifyCellConfigurationError";
 /// The `subprocess.run(..., timeout=60)` of the original's resolver call.
 pub const RESOLVER_TIMEOUT_SECONDS: u64 = 60;
 
@@ -126,12 +124,9 @@ impl Owners {
     /// `os.path.dirname(os.path.abspath(__file__))` of the original.
     pub fn scripts_dir(&self) -> Result<WireText, Failure> {
         let Some(directory) = &self.scripts_dir else {
-            return Err(Failure::new(
-                CONFIGURATION_ERROR,
-                &format!(
+            return Err(Failure::ClassifyCellConfiguration(format!(
                     "the scripts directory the owners are looked up from is not configured; set {SCRIPTS_DIR_ENV} (the original derived it from its own file location)"
-                ),
-            ));
+                ).into()));
         };
         ospath::abspath(directory)
     }
@@ -204,8 +199,8 @@ impl Owners {
         };
         let repo = ospath::fspath_field(crate::campaign_record::CampaignField::Open(repo))
             .map_err(|_| {
-                Failure::new(
-                    "TypeError",
+                Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!(
                         "expected str, bytes or os.PathLike object, not {}",
                         repo.type_name()
@@ -228,12 +223,9 @@ impl Owners {
                     .or_else(installed_helper)
                     .filter(|path| path.is_file());
                 let Some(helper) = helper else {
-                    return Err(Failure::new(
-                        CONFIGURATION_ERROR,
-                        &format!(
+                    return Err(Failure::ClassifyCellConfiguration(format!(
                             "the native node-identity helper `{HELPER_NAME}` is not installed next to this program; build the package's normal binaries (it stands in for the original's `node_identity.sh --resolve`, nothing else is tried)"
-                        ),
-                    ));
+                        ).into()));
                 };
                 vec![
                     os_text(helper.as_os_str().as_bytes()),
@@ -251,9 +243,8 @@ impl Owners {
                     "the native node-identity helper `{HELPER_NAME}` could not be started: "
                 ));
                 why.push_text(&error);
-                return Err(Failure::new(
-                    CONFIGURATION_ERROR,
-                    &why.to_utf8().unwrap_or_default(),
+                return Err(Failure::ClassifyCellConfiguration(
+                    crate::wire_text::wire_text(&why.to_utf8().unwrap_or_default()),
                 ));
             }
             Ran::SpawnFailed(error) => {
@@ -401,11 +392,14 @@ fn splitlines(text: &WireText) -> Vec<WireText> {
 fn run_captured(command: &[WireText], timeout: Duration) -> Result<Ran, Failure> {
     let mut arguments: Vec<OsString> = Vec::new();
     for argument in command {
-        let bytes = argument
-            .os_bytes()
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
+        let bytes = argument.os_bytes().map_err(|failure| {
+            Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
+        })?;
         if bytes.contains(&0) {
-            return Err(Failure::new("ValueError", "embedded null byte"));
+            return Err(Failure::builtin(
+                ErrorKind::ValueError,
+                "embedded null byte",
+            ));
         }
         arguments.push(OsString::from_vec(bytes));
     }
@@ -455,7 +449,7 @@ fn run_captured(command: &[WireText], timeout: Duration) -> Result<Ran, Failure>
     let decode = |bytes: &[u8]| -> Result<WireText, Failure> {
         decode_file_utf8(bytes)
             .map(|text| wire_text(&text))
-            .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
+            .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))
     };
     let code = status
         .code()

@@ -9,6 +9,7 @@
 //!
 //! Output order is the order of the checks; the report is printed once, at the end ([`crate::conformance::emit`]).
 //! Everything that can raise in the original raises here with the same class and message.
+use crate::error::ErrorKind;
 
 use crate::campaign_record::{record_int, record_points, record_text};
 use crate::conformance::{
@@ -375,7 +376,7 @@ fn member_is_text(value: &Record, key: &str, text: &str) -> bool {
 }
 
 fn runtime_error(message: &str) -> Raised {
-    Raised::new("RuntimeError", message)
+    Raised::new(ErrorKind::RuntimeError, message)
 }
 
 /// One real run of the deployed producer on a private cell whose lite raw record is the D1 fixture (with its result

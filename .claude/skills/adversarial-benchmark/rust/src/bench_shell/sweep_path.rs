@@ -1,4 +1,5 @@
 //! `sweep-path`: the one place a sweep's output directory is chosen, checked and (for a fresh measurement) claimed.
+use crate::error::ErrorKind;
 
 use super::{Console, Context, Done, Stop};
 use crate::guidellm::Failure;
@@ -85,8 +86,8 @@ fn is_sweep_name(name: &WireText) -> bool {
 pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
     if context.args.len() != 5 {
         let count = context.args.len();
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             &if count > 5 {
                 "too many values to unpack (expected 5)".to_string()
             } else {
@@ -154,7 +155,7 @@ pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
         match claimed {
             Ok(()) => {}
             Err(Err(())) => return Err(refuse(console, "output parent changed to a symlink")),
-            Err(Ok(failure)) if failure.class().ends_with("Error") && is_os_error(&failure) => {
+            Err(Ok(failure)) if is_os_error(&failure) => {
                 return Err(refuse(
                     console,
                     &format!(
@@ -173,21 +174,23 @@ pub(super) fn sweep_path(context: &Context<'_>, console: &mut Console) -> Done {
 /// Whether the failure is an `OSError` (a subclass of it), the only class the claim step turns into a refusal.
 fn is_os_error(failure: &Failure) -> bool {
     matches!(
-        failure.class(),
-        "OSError"
-            | "FileNotFoundError"
-            | "FileExistsError"
-            | "PermissionError"
-            | "NotADirectoryError"
-            | "IsADirectoryError"
-            | "BlockingIOError"
-            | "InterruptedError"
-            | "TimeoutError"
-            | "BrokenPipeError"
-            | "ChildProcessError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "ConnectionRefusedError"
-            | "ProcessLookupError"
+        failure.kind(),
+        Some(
+            ErrorKind::OsError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::FileExistsError
+                | ErrorKind::PermissionError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::InterruptedError
+                | ErrorKind::TimeoutError
+                | ErrorKind::BrokenPipeError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::ConnectionAbortedError
+                | ErrorKind::ConnectionResetError
+                | ErrorKind::ConnectionRefusedError
+                | ErrorKind::ProcessLookupError
+        )
     )
 }

@@ -7,16 +7,19 @@
 //! `1`), `c == target` accepts a float equal to an integer, and every failing operation raises the exception
 //! (class and message) CPython raises. Paths are `pathlib` paths: their text is normalised and an `OSError` names the
 //! normalised text.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord, RecordNumber};
+use crate::campaign_record::{
+    CampaignField as JsonField, CampaignRecord as JsonRecord, RecordNumber,
+};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::encoding::{decode_file_utf8, decode_utf8};
 use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_text::cat;
 use crate::report_support::{json_text, JsonText, ReportValue};
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::encoding::{decode_file_utf8, decode_utf8};
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use ring::digest::{Context, SHA256};
@@ -60,7 +63,10 @@ impl Console for Recorder {
 
     fn write(&mut self, text: &WireText) -> Result<(), Failure> {
         if let Err(failure) = text.os_bytes() {
-            return Err(Failure::new("UnicodeEncodeError", &failure.to_string()));
+            return Err(Failure::builtin(
+                ErrorKind::UnicodeEncodeError,
+                &failure.to_string(),
+            ));
         }
         self.stdout.push_text(text);
         Ok(())
@@ -68,7 +74,10 @@ impl Console for Recorder {
 
     fn print(&mut self, line: &WireText) -> Result<(), Failure> {
         if let Err(failure) = line.os_bytes() {
-            return Err(Failure::new("UnicodeEncodeError", &failure.to_string()));
+            return Err(Failure::builtin(
+                ErrorKind::UnicodeEncodeError,
+                &failure.to_string(),
+            ));
         }
         self.stdout.push_text(line);
         self.stdout.push_str("\n");
@@ -92,14 +101,13 @@ pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &WireText) -> Fai
     text.push_text(message);
     text.push_str("\n");
     console.error(&text);
-    Failure::new("SystemExit", &rc.to_string())
+    Failure::Exit(rc)
 }
 
 /// `Path(value)` rendered as `str(path)`: only a string (or path-like) is accepted, and the text is normalised.
 pub(crate) fn path_text(value: JsonField<'_>) -> Result<WireText, Failure> {
     value.text_points().map(|text| pyfs::normalize(&text)).ok_or_else(|| {
-        Failure::new(
-            "TypeError",
+        Failure::builtin(ErrorKind::TypeError,
             &format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not {}",
                 wire_text(value.type_name()).repr(),
@@ -139,7 +147,7 @@ pub(crate) fn read_text(path: &WireText) -> Result<WireText, Failure> {
     let bytes = pyfs::read_bytes(path)?;
     decode_file_utf8(&bytes)
         .map(|text| wire_text(&text))
-        .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
+        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))
 }
 
 /// A named UTF-8 JSON file.
@@ -150,7 +158,9 @@ pub(crate) fn read_json(path: &WireText) -> Result<JsonRecord, Failure> {
 
 /// The count in one prepared row, after the line reader has validated UTF-8.
 pub(crate) fn prepared_count(line: &WireText) -> Result<Record, Failure> {
-    let text = line.to_utf8().expect("prepared lines were decoded as UTF-8");
+    let text = line
+        .to_utf8()
+        .expect("prepared lines were decoded as UTF-8");
     let doc = wire::from_str(&text).map_err(|error| wire_load_failure(&error))?;
     let row = Record::decode(doc.root());
     Ok(row.get_or_null(PROMPT_COUNT_COL)?.clone())
@@ -158,28 +168,30 @@ pub(crate) fn prepared_count(line: &WireText) -> Result<Record, Failure> {
 
 /// `except (OSError, ValueError)`: the exception classes that clause catches (`UnicodeError` and `JSONDecodeError`
 /// are `ValueError`s).
-pub(crate) fn is_os_or_value_error(class: &str) -> bool {
+pub(crate) fn is_os_or_value_error(failure: &Failure) -> bool {
     matches!(
-        class,
-        "ValueError"
-            | "UnicodeDecodeError"
-            | "UnicodeEncodeError"
-            | "JSONDecodeError"
-            | "OSError"
-            | "PermissionError"
-            | "FileNotFoundError"
-            | "ProcessLookupError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "BlockingIOError"
-            | "FileExistsError"
-            | "NotADirectoryError"
-            | "IsADirectoryError"
-            | "BrokenPipeError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "TimeoutError"
-            | "ConnectionRefusedError"
+        failure.kind(),
+        Some(
+            ErrorKind::ValueError
+                | ErrorKind::UnicodeDecodeError
+                | ErrorKind::UnicodeEncodeError
+                | ErrorKind::JsonDecodeError
+                | ErrorKind::OsError
+                | ErrorKind::PermissionError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::ProcessLookupError
+                | ErrorKind::InterruptedError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::FileExistsError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::BrokenPipeError
+                | ErrorKind::ConnectionAbortedError
+                | ErrorKind::ConnectionResetError
+                | ErrorKind::TimeoutError
+                | ErrorKind::ConnectionRefusedError
+        )
     )
 }
 
@@ -194,7 +206,7 @@ pub(crate) fn load_spec(
     let normalised = path_text(path)?;
     let spec = match read_json(&normalised) {
         Ok(spec) => spec,
-        Err(failure) if is_os_or_value_error(failure.class()) => {
+        Err(failure) if is_os_or_value_error(&failure) => {
             let message = cat!(
                 "데이터셋 해소값(",
                 path.display_text(),
@@ -206,7 +218,10 @@ pub(crate) fn load_spec(
         Err(failure) => return Err(failure),
     };
     if spec.value().get("dataset_kind").is_none() {
-        let message = cat!("데이터셋 해소값에 dataset_kind 가 없다: ", path.display_text());
+        let message = cat!(
+            "데이터셋 해소값에 dataset_kind 가 없다: ",
+            path.display_text()
+        );
         return Err(die(console, 2, &message));
     }
     Ok(spec)
@@ -222,10 +237,12 @@ fn hex(bytes: &[u8]) -> String {
 /// the file name and the SHA-256 digest of the whole file. `d` is a `pathlib.Path` (a string on the wire); anything
 /// else has no `iterdir`.
 pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
-    let text = folder.text_points().ok_or_else(|| Failure::new(
-        "AttributeError",
-        &format!("'{}' object has no attribute 'iterdir'", folder.type_name()),
-    ))?;
+    let text = folder.text_points().ok_or_else(|| {
+        Failure::builtin(
+            ErrorKind::AttributeError,
+            &format!("'{}' object has no attribute 'iterdir'", folder.type_name()),
+        )
+    })?;
     let base = pyfs::normalize(&text);
     let mut names = pyfs::list_dir(&base)?;
     names.sort_by(|left, right| left.code_points().cmp(right.code_points()));
@@ -235,8 +252,9 @@ pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
         if !pyfs::is_file(&path)? {
             continue;
         }
-        let encoded = pyfs::strict_utf8(name)
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
+        let encoded = pyfs::strict_utf8(name).map_err(|failure| {
+            Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
+        })?;
         outer.update(&encoded);
         let mut inner = Context::new(&SHA256);
         pyfs::read_in_blocks(&path, |block| inner.update(block))?;
@@ -332,12 +350,12 @@ fn unpack_error(len: usize) -> Failure {
     } else {
         "too many values to unpack (expected 2)".to_string()
     };
-    Failure::new("ValueError", &message)
+    Failure::builtin(ErrorKind::ValueError, &message)
 }
 
 fn non_iterable_row(type_name: &str) -> Failure {
-    Failure::new(
-        "TypeError",
+    Failure::builtin(
+        ErrorKind::TypeError,
         &format!("cannot unpack non-iterable {type_name} object"),
     )
 }
@@ -357,8 +375,8 @@ fn unpack_pair<T: Clone>(items: Cow<'_, [T]>) -> Result<[Cow<'_, T>; 2], Failure
 /// The pool is empty when the chosen count is more than eight tokens from the requested length.
 pub fn target_rows(rows: &Value, input_len: &Value) -> Result<TargetRows, Failure> {
     let items = json_items(rows).ok_or_else(|| {
-        Failure::new(
-            "TypeError",
+        Failure::builtin(
+            ErrorKind::TypeError,
             &format!(
                 "'{}' object is not iterable",
                 policy_publisher::json::type_name(rows)
@@ -414,8 +432,8 @@ fn select_native_counts<'a>(
         None => match input_len.as_f64() {
             Some(length) => (count as f64 - length).abs() > TARGET_TOLERANCE as f64,
             None => {
-                return Err(Failure::new(
-                    "TypeError",
+                return Err(Failure::builtin(
+                    ErrorKind::TypeError,
                     &format!(
                         "unsupported operand type(s) for -: '{}' and '{}'",
                         policy_publisher::json::type_name(target),
@@ -459,7 +477,10 @@ enum CountKey {
 impl CountKey {
     fn of(count: &Record) -> Option<CountKey> {
         match count {
-            Record::Integer(number) => number.parse().ok().map(CountKey::Small)
+            Record::Integer(number) => number
+                .parse()
+                .ok()
+                .map(CountKey::Small)
                 .or_else(|| number.parse().ok().map(CountKey::Large)),
             Record::Bool(flag) => Some(CountKey::Small(i128::from(*flag))),
             _ => None,
@@ -535,12 +556,17 @@ pub(crate) fn target_record_rows(rows: &Record, input_len: &Record) -> Result<Re
         return target_rows(&rows, &input_len).map(|selected| selected.into_value().into());
     }
     let items = ReportValue::items(rows)?;
-    let pairs = items.iter().map(|row| {
-        let items = ReportValue::items(row).map_err(|_| non_iterable_row(row.type_name()))?;
-        unpack_pair(items)
-    }).collect::<Result<Vec<_>, _>>()?;
+    let pairs = items
+        .iter()
+        .map(|row| {
+            let items = ReportValue::items(row).map_err(|_| non_iterable_row(row.type_name()))?;
+            unpack_pair(items)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let selected = select_prepared_rows(pairs.iter().map(|[count, _]| count.as_ref()), input_len)?;
-    let pool = selected.indices.into_iter()
+    let pool = selected
+        .indices
+        .into_iter()
         .map(|index| pairs[index][1].as_ref().clone())
         .collect();
     Ok(Record::Array(vec![selected.target, Record::Array(pool)]))
@@ -552,13 +578,20 @@ pub(crate) fn select_prepared_rows<'a>(
     input_len: &Record,
 ) -> Result<RowSelection<Record>, Failure> {
     let Some((index, count)) = modal_count(
-        counts.clone().enumerate().filter_map(|(index, count)| {
-            CountKey::of(count).map(|count| (index, count))
-        }),
+        counts
+            .clone()
+            .enumerate()
+            .filter_map(|(index, count)| CountKey::of(count).map(|count| (index, count))),
     ) else {
-        return Ok(RowSelection { target: Record::Null, indices: Vec::new() });
+        return Ok(RowSelection {
+            target: Record::Null,
+            indices: Vec::new(),
+        });
     };
-    let target = counts.clone().nth(index).expect("the mode refers to an input row");
+    let target = counts
+        .clone()
+        .nth(index)
+        .expect("the mode refers to an input row");
     let count = count.big();
     let outside_tolerance = match JsonField::Open(input_len).number() {
         Some(RecordNumber::Int(length)) => {
@@ -568,16 +601,29 @@ pub(crate) fn select_prepared_rows<'a>(
             (agent_runtime_support::decimal::float_from_int(&count)? - length).abs()
                 > TARGET_TOLERANCE as f64
         }
-        None => return Err(Failure::new("TypeError", &format!(
-            "unsupported operand type(s) for -: '{}' and '{}'", target.type_name(), input_len.type_name(),
-        ))),
+        None => {
+            return Err(Failure::builtin(
+                ErrorKind::TypeError,
+                &format!(
+                    "unsupported operand type(s) for -: '{}' and '{}'",
+                    target.type_name(),
+                    input_len.type_name(),
+                ),
+            ))
+        }
     };
     let indices = if outside_tolerance {
         Vec::new()
     } else {
-        counts.enumerate().filter_map(|(index, value)| count_equals(value, &count).then_some(index)).collect()
+        counts
+            .enumerate()
+            .filter_map(|(index, value)| count_equals(value, &count).then_some(index))
+            .collect()
     };
-    Ok(RowSelection { target: target.clone(), indices })
+    Ok(RowSelection {
+        target: target.clone(),
+        indices,
+    })
 }
 
 pub(crate) fn count_equals(value: &Record, count: &BigInt) -> bool {
@@ -713,7 +759,7 @@ impl LineDecoder {
 /// `line.endswith("\n")`.
 fn invalid_utf8(bytes: &[u8]) -> Failure {
     let error = decode_utf8(bytes).expect_err("invalid UTF-8 already detected");
-    Failure::new("UnicodeDecodeError", &error.to_string())
+    Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string())
 }
 
 pub(crate) fn ends_with_newline(line: &WireText) -> bool {

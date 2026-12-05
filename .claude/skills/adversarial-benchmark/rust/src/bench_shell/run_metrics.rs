@@ -1,16 +1,17 @@
 //! The run-side arithmetic of `run_bench.sh`: the warm-up fraction, the prefix-cache counters read from the server's
 //! metrics text and the record of their difference over a run.
+use crate::error::ErrorKind;
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::document::write_pretty;
 use super::{Console, Context, Done, Stop};
 use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
+use crate::repeat_text::cat;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::{
-    float_from_code_points, int_from_float, int_from_code_points, round_to_places,
+    float_from_code_points, int_from_code_points, int_from_float, round_to_places,
 };
 use agent_runtime_support::repr_text::exact::float_repr;
-use crate::repeat_text::cat;
 use num_bigint::{BigInt, Sign};
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -63,7 +64,10 @@ pub(super) fn warm_fraction(context: &Context<'_>, console: &mut Console) -> Don
 /// `int / int` as Python's `long_true_divide`: the correctly rounded quotient, `OverflowError` when it does not fit.
 pub(crate) fn true_divide(numerator: &BigInt, denominator: &BigInt) -> Result<f64, Failure> {
     if denominator.is_zero() {
-        return Err(Failure::new("ZeroDivisionError", "division by zero"));
+        return Err(Failure::builtin(
+            ErrorKind::ZeroDivisionError,
+            "division by zero",
+        ));
     }
     let negative = numerator.is_negative() != denominator.is_negative();
     let (top, bottom) = (numerator.abs(), denominator.abs());
@@ -86,15 +90,15 @@ pub(crate) fn true_divide(numerator: &BigInt, denominator: &BigInt) -> Result<f6
     let value = sticky.to_f64().unwrap_or(f64::INFINITY);
     let exponent = -shift;
     if value.is_infinite() || !(-2000..=1100).contains(&exponent) {
-        return Err(Failure::new(
-            "OverflowError",
+        return Err(Failure::builtin(
+            ErrorKind::OverflowError,
             "integer division result too large for a float",
         ));
     }
     let scaled = scale_by_power_of_two(value, exponent);
     if scaled.is_infinite() {
-        return Err(Failure::new(
-            "OverflowError",
+        return Err(Failure::builtin(
+            ErrorKind::OverflowError,
             "integer division result too large for a float",
         ));
     }
@@ -223,12 +227,12 @@ fn three_counts(text: &WireText) -> Result<[BigInt; 3], Failure> {
                 taken.next().unwrap(),
             ])
         }
-        n if n > 3 => Err(Failure::new(
-            "ValueError",
+        n if n > 3 => Err(Failure::builtin(
+            ErrorKind::ValueError,
             "too many values to unpack (expected 3)",
         )),
-        n => Err(Failure::new(
-            "ValueError",
+        n => Err(Failure::builtin(
+            ErrorKind::ValueError,
             &format!("not enough values to unpack (expected 3, got {n})"),
         )),
     }
@@ -238,8 +242,8 @@ fn three_counts(text: &WireText) -> Result<[BigInt; 3], Failure> {
 pub(super) fn prefix_record(context: &Context<'_>, console: &mut Console) -> Done {
     if context.args.len() != 5 {
         let count = context.args.len();
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
             &if count > 5 {
                 "too many values to unpack (expected 5)".to_string()
             } else {
