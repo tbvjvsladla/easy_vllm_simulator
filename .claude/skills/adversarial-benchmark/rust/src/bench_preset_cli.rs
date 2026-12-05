@@ -429,7 +429,10 @@ fn write_resolution<V: ResolveValue>(
 ) -> Result<Vec<WireText>, Failure> {
     use arg::resolve as option;
     let mut output_record = resolution.block.clone().into_record();
-    let relative = relative_to(&loaded.path, runtime.repo_root.get()?);
+    let relative = relative_to(
+        &loaded.path,
+        &crate::wire_text::path_text(runtime.repo_root.get()?),
+    );
     let shown_path = relative.unwrap_or_else(|| loaded.path.clone());
     output_record.set_record("preset_path", JsonRecord::from_text(shown_path.clone()));
     let bound = loaded.bindings[FULL_BENCH]

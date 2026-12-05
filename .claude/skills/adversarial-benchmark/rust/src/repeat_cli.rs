@@ -25,7 +25,6 @@ use crate::repeat_fs::{aggregate_level, record_run_from_cli, AggregateRequest, R
 use crate::repeat_owner::{resolve_repeats, ConfiguredCampaignOwner, RepoRoot, ResolveRequest};
 use crate::repeat_selftest::run_self_test;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::json::wire::Record;
 
 /// What a run of the program is configured with besides its arguments.
@@ -183,7 +182,7 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         return 2;
     };
     match on_large_stack(|| execute(&command, runtime)) {
-        Ok(line) => match io.print_wire(&line) {
+        Ok(line) => match io.print_encoded(&line) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
@@ -196,7 +195,7 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         }
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&failure).to_string());
+            text.push_str(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(io, &text);
             1
@@ -207,7 +206,7 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 /// The last line of the traceback of an uncaught exception: `Class: message`. For the `SyntaxError` family
 /// (an owner whose source does not compile) the traceback shows the bare `msg`, while `str(exception)` - what the
 /// owner adapter relays - appends ` (file, line N)`; the suffix is dropped again here.
-fn traceback_line(failure: &Failure) -> WireText {
+fn traceback_line(failure: &Failure) -> String {
     if !matches!(
         failure,
         Failure::Builtin(
@@ -215,7 +214,7 @@ fn traceback_line(failure: &Failure) -> WireText {
             _
         )
     ) {
-        return failure.line().into();
+        return failure.line();
     }
     let message = failure.message();
     let shown = message
@@ -229,7 +228,7 @@ fn traceback_line(failure: &Failure) -> WireText {
             !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
         })
         .map_or(message.as_str(), |(msg, _)| msg);
-    let mut text = wire_text(failure.class());
+    let mut text = failure.class().to_owned();
     if !shown.is_empty() {
         text.push_str(": ");
         text.push_str(shown);
@@ -253,7 +252,7 @@ fn int_value(matches: &Matches, action: usize) -> Record {
 }
 
 /// The line the command prints.
-fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
+fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<u8>, Failure> {
     match command {
         Command::Resolve(matches) => {
             use arg::resolve as option;
@@ -265,19 +264,8 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
                 preset_source: text_value(matches, option::PRESET_SOURCE),
             };
             let resolved = resolve_repeats(&request, &runtime.repo_root, &runtime.owner)?;
-            let mut line = wire_text(&resolved.count.to_string());
-            line.push_str("\u{1f}");
-            let source: Vec<u32> = resolved
-                .source
-                .code_points()
-                .collect::<Vec<_>>()
-                .iter()
-                .map(|&point| if point == 0x1F { u32::from(' ') } else { point })
-                .collect();
-            line.push_text(&WireText::from_code_points(source));
-            line.push_str("\u{1f}");
-            line.push_str(REPEAT_KIND_WARM);
-            Ok(line)
+            let source = resolved.source.replace('\u{1f}', " ");
+            Ok(format!("{}\u{1f}{source}\u{1f}{REPEAT_KIND_WARM}", resolved.count).into_bytes())
         }
         Command::RecordRun(matches) => {
             use arg::record_run as option;
@@ -292,11 +280,10 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
             record_run_from_cli(
                 matches
                     .path(option::RUN_DIR)
-                    .map(crate::wire_text::path_text)
-                    .as_ref()
                     .expect("required run directory"),
                 &boundary,
             )
+            .map(|path| path.as_os_str().as_encoded_bytes().to_vec())
         }
         Command::AggregateLevel(matches) => {
             use arg::aggregate_level as option;
@@ -314,28 +301,25 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
             )?;
             let field = |key: &str| {
                 document.get(key).map_or_else(
-                    || wire_text("None"),
-                    |value| CampaignField::Open(value).display_text().into(),
+                    || "None".to_owned(),
+                    |value| CampaignField::Open(value).display_text(),
                 )
             };
-            let mut line = wire_text("[repeat_axis] ");
-            line.push_text(
-                &matches
-                    .path(option::LEVEL_DIR)
-                    .map(crate::wire_text::path_text)
-                    .unwrap_or_default(),
+            let level_dir = matches
+                .path(option::LEVEL_DIR)
+                .expect("required level directory");
+            let mut line = b"[repeat_axis] ".to_vec();
+            line.extend_from_slice(level_dir.as_os_str().as_encoded_bytes());
+            line.extend_from_slice(
+                format!(
+                    " 완주 {}/{} · 밴드 {} ({})",
+                    field("repeats_completed"),
+                    CampaignField::Open(&requested).display_text(),
+                    field("repro_band_pct"),
+                    field("repro_band_source"),
+                )
+                .as_bytes(),
             );
-            line.push_str(" 완주 ");
-            line.push_text(&field("repeats_completed"));
-            line.push_str("/");
-            line.push_text(&crate::wire_text::wire_text(
-                &CampaignField::Open(&requested).display_text(),
-            ));
-            line.push_str(" · 밴드 ");
-            line.push_text(&field("repro_band_pct"));
-            line.push_str(" (");
-            line.push_text(&field("repro_band_source"));
-            line.push_str(")");
             Ok(line)
         }
     }

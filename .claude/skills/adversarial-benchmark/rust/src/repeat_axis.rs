@@ -12,13 +12,12 @@
 //! The file operations live in [`crate::repeat_fs`], the campaign declaration in [`crate::repeat_owner`].
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_points, CampaignField, RecordNumber};
+use crate::campaign_record::{record_text, CampaignField, RecordNumber};
 use crate::guidellm::Failure;
-use crate::repeat_text::cat;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::repeat_text::native_text as cat;
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::decimal::{float_from_int, int_from_code_points, round_to_places};
-use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{Map, Number, Value};
 use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
@@ -76,8 +75,8 @@ const CLAMP_WINDOW_RULE: &str =
     "직전 run(아래 측정 레벨의 마지막 run) 시작 ~ 클램프 run 끝(사인 확정은 classify_cell)";
 
 /// `RepeatAxisError`: the repeat-axis input does not hold; callers get the refusal instead of a default.
-pub fn repeat_axis_error(message: WireText) -> Failure {
-    Failure::RepeatAxis(message.to_string())
+pub fn repeat_axis_error(message: String) -> Failure {
+    Failure::RepeatAxis(message)
 }
 
 fn floor_value() -> BigInt {
@@ -94,15 +93,15 @@ fn floor_value() -> BigInt {
 /// `where_` names the source in the message.
 pub fn parse_repeats(raw: &Record, where_: &Record) -> Result<BigInt, Failure> {
     parse_repeat_count(CampaignField::Open(raw), || {
-        CampaignField::Open(where_).display_text().into()
+        CampaignField::Open(where_).display_text()
     })
 }
 
 pub(crate) fn parse_repeat_count(
     raw: crate::campaign_record::CampaignField<'_>,
-    source: impl FnOnce() -> WireText,
+    source: impl FnOnce() -> String,
 ) -> Result<BigInt, Failure> {
-    let parsed = match raw.text_points() {
+    let parsed = match raw.text() {
         Some(text) => parse_repeat_digits(&text)?,
         None => raw.plain_integer(),
     };
@@ -127,17 +126,12 @@ pub(crate) fn parse_repeat_count(
     Ok(value)
 }
 
-fn parse_repeat_digits(text: &WireText) -> Result<Option<BigInt>, Failure> {
-    let trimmed = text.strip();
-    let digits = trimmed.code_points().collect::<Vec<_>>();
-    if digits.is_empty()
-        || !digits
-            .iter()
-            .all(|point| (u32::from('0')..=u32::from('9')).contains(point))
-    {
+fn parse_repeat_digits(text: &str) -> Result<Option<BigInt>, Failure> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || !trimmed.bytes().all(|byte| byte.is_ascii_digit()) {
         return Ok(None);
     }
-    Ok(Some(int_from_code_points(trimmed.code_points())?))
+    Ok(Some(int_from_code_points(trimmed.chars().map(u32::from))?))
 }
 
 // ── band_pct ────────────────────────────────────────────────────────────────────
@@ -147,7 +141,7 @@ fn parse_repeat_digits(text: &WireText) -> Result<Option<BigInt>, Failure> {
 pub struct Band {
     /// `None` when fewer than two completed runs (or a non-positive mean) leave it undefined.
     pub percent: Option<f64>,
-    pub source: WireText,
+    pub source: String,
 }
 
 impl Band {
@@ -155,7 +149,7 @@ impl Band {
     pub fn to_value(&self) -> Record {
         Record::Array(vec![
             self.percent.map_or(Record::Null, Record::Float),
-            record_points(self.source.clone()),
+            record_text(&self.source),
         ])
     }
 }
@@ -266,7 +260,7 @@ pub struct Stop<V = Value> {
     pub kind: StopKind,
     pub level: V,
     pub run: V,
-    pub detail: WireText,
+    pub detail: String,
     pub window_start_utc: V,
     pub window_end_utc: V,
     pub window_rule: &'static str,
@@ -285,10 +279,10 @@ pub struct SummarizeRequest<'a, V = Value> {
 
 /// A dict keyed by `str(level)` that keeps the position of a key assigned twice.
 #[derive(Clone, Debug, PartialEq)]
-struct KeyedByLevel<V>(Vec<(WireText, V)>);
+struct KeyedByLevel<V>(Vec<(String, V)>);
 
 impl<V> KeyedByLevel<V> {
-    fn assign(&mut self, key: WireText, value: V) {
+    fn assign(&mut self, key: String, value: V) {
         match self.0.iter_mut().find(|(existing, _)| *existing == key) {
             Some(slot) => slot.1 = value,
             None => self.0.push((key, value)),
@@ -323,7 +317,7 @@ impl<V> Summary<V> {
             .min()
     }
 
-    pub fn completed_by_level(&self) -> impl Iterator<Item = (&WireText, usize)> {
+    pub fn completed_by_level(&self) -> impl Iterator<Item = (&String, usize)> {
         self.completed_by_level
             .0
             .iter()
@@ -363,7 +357,7 @@ trait SummaryValue: Clone {
     fn level_entries(&self) -> Result<&[Self], Failure>;
     fn truthy(&self) -> bool;
     fn is_true(&self) -> bool;
-    fn display(&self) -> WireText;
+    fn display(&self) -> String;
     fn type_name(&self) -> &'static str;
     fn integer_or_bool(&self) -> Option<BigInt>;
     fn same_level(&self, other: &Self) -> bool;
@@ -371,9 +365,9 @@ trait SummaryValue: Clone {
     fn sort<'a>(entries: Vec<&'a Self>, field: &str) -> Result<Vec<&'a Self>, Failure>;
     fn null() -> Self;
     fn count(count: usize) -> Self;
-    fn text(text: WireText) -> Self;
+    fn text(text: String) -> Self;
     fn list(items: Vec<Self>) -> Self;
-    fn object(entries: impl IntoIterator<Item = (WireText, Self)>) -> Self;
+    fn object(entries: impl IntoIterator<Item = (String, Self)>) -> Self;
 }
 
 fn integer(value: &Value) -> Option<i128> {
@@ -439,22 +433,10 @@ impl SummaryValue for Value {
     fn is_true(&self) -> bool {
         self.as_bool() == Some(true)
     }
-    fn display(&self) -> WireText {
-        match self {
-            Value::String(text) => wire_text(text),
-            Value::Number(number) if !number.is_f64() => wire_text(&number.to_string()),
-            Value::Null => wire_text("None"),
-            Value::Bool(true) => wire_text("True"),
-            Value::Bool(false) => wire_text("False"),
-            Value::Number(number) => {
-                wire_text(&agent_runtime_support::repr_text::exact::float_repr(
-                    number.as_f64().expect("finite JSON float"),
-                ))
-            }
-            // Compound diagnostics retain the frozen spelling of nested strings and numbers.
-            Value::Array(_) | Value::Object(_) => CampaignField::Native(self).display_text().into(),
-        }
+    fn display(&self) -> String {
+        CampaignField::Native(self).display_text()
     }
+
     fn type_name(&self) -> &'static str {
         policy_publisher::json::type_name(self)
     }
@@ -508,19 +490,14 @@ impl SummaryValue for Value {
     fn count(count: usize) -> Self {
         Value::from(count)
     }
-    fn text(text: WireText) -> Self {
-        Value::String(text.to_utf8().expect("native text is UTF-8"))
+    fn text(text: String) -> Self {
+        Value::String(text)
     }
     fn list(items: Vec<Self>) -> Self {
         Value::Array(items)
     }
-    fn object(entries: impl IntoIterator<Item = (WireText, Self)>) -> Self {
-        Value::Object(
-            entries
-                .into_iter()
-                .map(|(key, value)| (key.to_utf8().expect("native level label is UTF-8"), value))
-                .collect::<Map<_, _>>(),
-        )
+    fn object(entries: impl IntoIterator<Item = (String, Self)>) -> Self {
+        Value::Object(entries.into_iter().collect::<Map<_, _>>())
     }
 }
 
@@ -603,8 +580,8 @@ impl SummaryValue for Record {
         matches!(self, Self::Bool(true))
     }
 
-    fn display(&self) -> WireText {
-        CampaignField::Open(self).display_text().into()
+    fn display(&self) -> String {
+        CampaignField::Open(self).display_text()
     }
 
     fn type_name(&self) -> &'static str {
@@ -643,19 +620,19 @@ impl SummaryValue for Record {
         Self::Integer(count.to_string())
     }
 
-    fn text(text: WireText) -> Self {
-        Self::String(Text::from_code_points(text.code_points().collect()))
+    fn text(text: String) -> Self {
+        Self::String(text.into())
     }
 
     fn list(items: Vec<Self>) -> Self {
         Self::Array(items)
     }
 
-    fn object(entries: impl IntoIterator<Item = (WireText, Self)>) -> Self {
+    fn object(entries: impl IntoIterator<Item = (String, Self)>) -> Self {
         Self::Object(
             entries
                 .into_iter()
-                .map(|(key, value)| (Text::from_code_points(key.code_points().collect()), value))
+                .map(|(key, value)| (key.into(), value))
                 .collect(),
         )
     }
@@ -665,20 +642,20 @@ fn object<V: SummaryValue>(entries: impl IntoIterator<Item = (&'static str, V)>)
     V::object(
         entries
             .into_iter()
-            .map(|(key, value)| (wire_text(key), value)),
+            .map(|(key, value)| (key.to_owned(), value)),
     )
 }
 
 fn text<V: SummaryValue>(text: &str) -> V {
-    V::text(wire_text(text))
+    V::text(text.to_owned())
 }
 
 fn value_or_null<V: SummaryValue>(value: Option<&V>) -> V {
     value.cloned().unwrap_or_else(V::null)
 }
 
-fn shown<V: SummaryValue>(value: Option<&V>) -> WireText {
-    value.map_or_else(|| wire_text("None"), V::display)
+fn shown<V: SummaryValue>(value: Option<&V>) -> String {
+    value.map_or_else(|| "None".to_owned(), V::display)
 }
 
 fn render_stop<V: SummaryValue>(stop: &Stop<V>) -> V {
@@ -912,7 +889,7 @@ fn summarize_entries<V: SummaryValue>(
     let mut short_levels = Vec::new();
     for (label, completed) in &completed_by_level.0 {
         if *completed < FULL_REPEATS_MIN as usize {
-            short_levels.push(int_from_code_points(label.code_points())?);
+            short_levels.push(int_from_code_points(label.chars().map(u32::from))?);
         }
     }
     short_levels.sort();
@@ -937,11 +914,11 @@ fn summarize_entries<V: SummaryValue>(
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepetitionVerdict {
     pub established: Option<bool>,
-    pub reason: WireText,
+    pub reason: String,
 }
 
 impl RepetitionVerdict {
-    fn undetermined(reason: WireText) -> Self {
+    fn undetermined(reason: String) -> Self {
         RepetitionVerdict {
             established: None,
             reason,
@@ -952,7 +929,7 @@ impl RepetitionVerdict {
     pub fn to_value(&self) -> Record {
         Record::Array(vec![
             self.established.map_or(Record::Null, Record::Bool),
-            record_points(self.reason.clone()),
+            record_text(&self.reason),
         ])
     }
 }
@@ -1082,7 +1059,7 @@ pub(crate) fn repetition_field(
                 " 첫 run 에서 적응 상한 클램프"
             )
         } else {
-            WireText::default()
+            String::default()
         };
         return Ok(RepetitionVerdict {
             established: Some(true),
@@ -1128,7 +1105,7 @@ mod tests {
     fn band_matches_the_campaign_ledger_value() {
         let band = band_pct(&json("[11.759, 11.971, 11.301]")).unwrap();
         assert_eq!(band.percent, Some(5.7378));
-        assert_eq!(band.source.to_utf8().unwrap(), "measured(n=3)");
+        assert_eq!(band.source, "measured(n=3)");
     }
 
     #[test]

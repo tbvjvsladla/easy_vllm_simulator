@@ -2051,7 +2051,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
         CampaignField::Open(&summary),
         CampaignField::Open(or_none_ref(map.get("verdict_point_level"))),
     )?;
-    let why = verdict.reason.clone();
+    let why: WireText = verdict.reason.into();
     let Some(established) = verdict.established else {
         return Ok(BenchModeFields {
             repetition: summary,

@@ -679,7 +679,7 @@ mod r44_routes {
     use std::process::Command;
     use sweep_stop::campaign_record::{record_points, record_text};
     use sweep_stop::repeat_owner::{CampaignOwner, ConfiguredCampaignOwner};
-    use sweep_stop::wire_text::{os_text, WireText};
+    use sweep_stop::wire_text::WireText;
 
     fn argv() -> Vec<String> {
         ["resolve", "--preset-default", "3", "--preset-source", "p"]
@@ -902,21 +902,18 @@ mod r44_routes {
             text(&[0x2f, 0x2f, 0x61]),
             text(&[0xCA0, 0xD504]),
             text(&[0x61, 0, 0x62]),
-            text(&[0xDCFF]),
-            text(&[0xD800]),
         ]
     }
 
     /// Everything one session can be asked, rendered comparably (fixture roots spelled `@ROOT@`).
     fn observe(owner: &dyn CampaignOwner, repo: &Path, roots: &[String]) -> Vec<String> {
-        let repo = os_text(std::os::unix::ffi::OsStrExt::as_bytes(repo.as_os_str()));
         let mut seen = Vec::new();
         let hide = |text: String| {
             roots
                 .iter()
                 .fold(text, |text, root| text.replace(root.as_str(), "@ROOT@"))
         };
-        let mut session = match owner.open(&repo) {
+        let mut session = match owner.open(repo) {
             Ok(Some(session)) => session,
             Ok(None) => return vec!["absent".into()],
             Err(failure) => {
@@ -935,7 +932,11 @@ mod r44_routes {
         seen.push(note(session.bootstrap_id()));
         seen.push(note(session.reserved_ids()));
         for id in camp_ids() {
-            seen.push(note(session.derive_root_path(&id).map(record_points)));
+            seen.push(note(
+                session
+                    .derive_root_path(&id)
+                    .map(|path| sweep_stop::campaign_record::record_path(&path)),
+            ));
         }
         seen
     }
@@ -950,6 +951,21 @@ mod r44_routes {
             std::fs::write(root.0.join("campaigns/ACTIVE"), bytes).unwrap();
         }
         root
+    }
+
+    #[test]
+    fn campaign_ids_require_utf8_at_the_owner_boundary() {
+        let root = fixture("r44-native-campaign-id", None, &[]);
+        let owner = ConfiguredCampaignOwner::new();
+        let mut session = owner.open(&root.0).unwrap().expect("fixture owner");
+        for point in [0xd800, 0xdcff] {
+            let id = Record::String(WireText::from_code_points(vec![point]));
+            let failure = session.derive_root_path(&id).unwrap_err();
+            assert_eq!(
+                failure.line(),
+                "UnicodeEncodeError: campaign ID is not valid UTF-8"
+            );
+        }
     }
 
     fn root_text(path: &Path) -> String {

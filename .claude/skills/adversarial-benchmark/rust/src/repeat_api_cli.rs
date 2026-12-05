@@ -16,7 +16,7 @@
 //! * `native-help` - this list.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_points, record_text};
+use crate::campaign_record::record_text;
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::repeat_axis::{
@@ -332,7 +332,10 @@ fn evaluate_operation(
                 run_bench_rc: call.get("run_bench_rc"),
                 parse_rc: call.get("parse_rc"),
             };
-            Ok(record_points(record_run(&call.get("run_dir"), &boundary)?))
+            Ok(crate::campaign_record::record_path(&record_run(
+                &call.get("run_dir"),
+                &boundary,
+            )?))
         }
         "aggregate_level" => {
             let call = AGGREGATE_LEVEL.bind_records(arguments)?;

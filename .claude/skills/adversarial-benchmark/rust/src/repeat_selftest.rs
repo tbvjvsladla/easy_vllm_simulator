@@ -11,10 +11,10 @@
 //!   injection). **H** and **B/P** are pure.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_points, record_text, CampaignField};
+use crate::campaign_record::{record_path, record_text, CampaignField};
 use crate::cli::TRACEBACK_HEADER;
 use crate::guidellm::Failure;
-use crate::pyfs;
+use crate::pyfs::native as fs;
 use crate::repeat_axis::{
     band_pct, parse_repeats, repetition_established, summarize_record, SummarizeRequest,
     REPEAT_KIND_COLD, REPEAT_KIND_WARM, SCHEMA_REL, SIGNAL_RUN_FAILED, STOP_KIND_CLAMP,
@@ -22,11 +22,13 @@ use crate::repeat_axis::{
 };
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{resolve_repeats, CampaignOwner, RepoRoot, ResolveRequest};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::wire_text;
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::decimal::round_to_places;
 use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
+use std::path::{Path, PathBuf};
 
 /// What the self-test printed and how it ended.
 #[derive(Debug)]
@@ -82,7 +84,7 @@ impl TempRoot {
                 Err(error) => {
                     return Err(Failure::builtin(
                         crate::pyfs::os_error_kind(&error),
-                        &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
+                        &crate::cli::os_path_error(&error, &path),
                     ))
                 }
             }
@@ -93,8 +95,8 @@ impl TempRoot {
         ))
     }
 
-    fn text(&self) -> WireText {
-        wire_text(&self.path.to_string_lossy())
+    fn path(&self) -> PathBuf {
+        self.path.clone()
     }
 }
 
@@ -128,9 +130,8 @@ fn same(left: &Record, right: &Record) -> bool {
     CampaignField::Open(left).same_value(CampaignField::Open(right))
 }
 
-fn contains(text: &WireText, needle: &str) -> bool {
-    let haystack = text.to_utf8().unwrap_or_default();
-    haystack.contains(needle)
+fn contains(text: &str, needle: &str) -> bool {
+    text.contains(needle)
 }
 
 fn is_none(value: &Record) -> bool {
@@ -199,10 +200,10 @@ fn scenarios(
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<(), Failure> {
-    let repo = repo_root.get()?.clone();
+    let repo = repo_root.get()?.to_path_buf();
 
     // A1 — the schema minimum and the compiled-in floor are one concept.
-    let schema = pyfs::load_json_or_none(&pyfs::join_text(&repo, &wire_text(SCHEMA_REL)))?;
+    let schema = fs::load_json_or_none(&fs::join(&repo, SCHEMA_REL))?;
     let minimum = ["definitions", "budgets", "properties", "repeats", "minimum"]
         .iter()
         .fold(schema.as_ref(), |node, key| {
@@ -245,7 +246,7 @@ fn pure_band_and_value_domain(rec: &mut Recorder) -> Result<(), Failure> {
     rec.check(
         "B1 역채점: 11.759/11.971/11.301 → 5.74% (audit_26091323 §2.3 원장)",
         band.percent.is_some_and(|p| round_to_places(p, 2) == 5.74)
-            && band.source.matches_text("measured(n=3)"),
+            && band.source.eq("measured(n=3)"),
         || band.to_value().repr(),
     );
     let band = band_pct(&json("[30.0]"))?;
@@ -253,16 +254,13 @@ fn pure_band_and_value_domain(rec: &mut Recorder) -> Result<(), Failure> {
         "B2 완주 1회 → 밴드 없음(0 으로 적지 않는다)",
         band.percent.is_none()
             && contains(&band.source, "unavailable(n=1")
-            && band
-                .source
-                .to_utf8()
-                .is_some_and(|s| s.starts_with("unavailable(n=1")),
+            && band.source.starts_with("unavailable(n=1"),
         no_detail,
     );
     let band = band_pct(&json("[30.0, null, NaN, 30.0]"))?;
     rec.check(
         "B3 결측·NaN 은 n 에서 빠진다",
-        band.percent == Some(0.0) && band.source.matches_text("measured(n=2)"),
+        band.percent == Some(0.0) && band.source.eq("measured(n=2)"),
         || band.to_value().repr(),
     );
 
@@ -290,32 +288,26 @@ fn pure_band_and_value_domain(rec: &mut Recorder) -> Result<(), Failure> {
 
 // ── R ───────────────────────────────────────────────────────────────────────────
 
-fn write_declaration(camps: &WireText, campaign: &str, document: &str) -> Result<(), Failure> {
-    let path = pyfs::join(&pyfs::join(camps, campaign), "campaign.yaml");
-    pyfs::write_text(&path, &wire_text(document))
+fn write_declaration(camps: &Path, campaign: &str, document: &str) -> Result<(), Failure> {
+    let path = fs::join(&fs::join(camps, campaign), "campaign.yaml");
+    fs::write_text(&path, document)
 }
 
 fn resolution_through_owner(
     rec: &mut Recorder,
     temp: &TempRoot,
-    repo: &WireText,
+    repo: &Path,
     owner: &dyn CampaignOwner,
 ) -> Result<(), Failure> {
-    let root = temp.text();
+    let root = temp.path();
     let root_ref = RepoRoot::given(root.clone());
-    let owner_copy = pyfs::join_text(
-        &root,
-        &wire_text(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
-    );
-    pyfs::mkdir_parents_exist_ok(&pyfs::parent(&owner_copy))?;
+    let owner_copy = fs::join(&root, crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
+    fs::mkdir_parents_exist_ok(&fs::parent(&owner_copy))?;
     // `ci_src.read_bytes()`: a missing owner in the repository is the original's FileNotFoundError.
-    let owner_source = pyfs::read_bytes(&pyfs::join_text(
-        repo,
-        &wire_text(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
-    ))?;
-    pyfs::write_bytes(&owner_copy, &owner_source)?;
-    let camps = pyfs::join(&root, "campaigns");
-    pyfs::mkdir_parents_exist_ok(&pyfs::join(&camps, "camp-a"))?;
+    let owner_source = fs::read_bytes(&fs::join(repo, crate::repeat_owner::CAMPAIGN_LAUNCHER_REL))?;
+    fs::write_bytes(&owner_copy, &owner_source)?;
+    let camps = fs::join(&root, "campaigns");
+    fs::mkdir_parents_exist_ok(&fs::join(&camps, "camp-a"))?;
 
     // The lowest default is the preset's; the self-test asks through that path.
     let preset = |count: i64, name: &str| ResolveRequest {
@@ -339,17 +331,16 @@ fn resolution_through_owner(
             && contains(&resolved.source, "_bootstrap")
             && resolved
                 .source
-                .to_utf8()
-                .is_some_and(|s| s.starts_with("defaulted(preset default_preset")),
-        || resolved.source.repr(),
+                .starts_with("defaulted(preset default_preset"),
+        || resolved.source.clone(),
     );
-    pyfs::write_text(&pyfs::join(&camps, "ACTIVE"), &wire_text("camp-a\n"))?;
+    fs::write_text(&fs::join(&camps, "ACTIVE"), "camp-a\n")?;
     declare(Some("{\"smoke_budget_overhead_mib\": 1}"))?;
     let resolved = resolve_repeats(&preset(3, "default_preset"), &root_ref, owner)?;
     rec.check(
         "R2 선언 budgets.repeats 없음 → 3 · defaulted(미선언)",
         resolved.count == BigInt::from(3) && contains(&resolved.source, "미선언"),
-        || resolved.source.to_utf8().unwrap_or_default(),
+        || resolved.source.clone(),
     );
     declare(Some("{\"repeats\": 5}"))?;
     let resolved = resolve_repeats(&preset(3, "default_preset"), &root_ref, owner)?;
@@ -358,8 +349,8 @@ fn resolution_through_owner(
         resolved.count == BigInt::from(5)
             && resolved
                 .source
-                .matches_text("declared(campaigns/camp-a/campaign.yaml budgets.repeats)"),
-        || resolved.source.to_utf8().unwrap_or_default(),
+                .eq("declared(campaigns/camp-a/campaign.yaml budgets.repeats)"),
+        || resolved.source.clone(),
     );
     let argv_request = ResolveRequest {
         argv_value: record_text("4"),
@@ -372,9 +363,8 @@ fn resolution_through_owner(
         resolved.count == BigInt::from(4)
             && resolved
                 .source
-                .to_utf8()
-                .is_some_and(|s| s.starts_with("declared(argv --repeats · sweep state")),
-        || resolved.source.to_utf8().unwrap_or_default(),
+                .starts_with("declared(argv --repeats · sweep state"),
+        || resolved.source.clone(),
     );
     declare(Some("{\"repeats\": 2}"))?;
     let outcome = refused(resolve_repeats(&bare, &root_ref, owner))?;
@@ -383,9 +373,9 @@ fn resolution_through_owner(
         outcome,
         no_detail,
     );
-    pyfs::write_text(
-        &pyfs::join(&pyfs::join(&camps, "camp-a"), "campaign.yaml"),
-        &wire_text("{broken"),
+    fs::write_text(
+        &fs::join(&fs::join(&camps, "camp-a"), "campaign.yaml"),
+        "{broken",
     )?;
     let outcome = refused(resolve_repeats(&bare, &root_ref, owner))?;
     rec.check(
@@ -394,7 +384,7 @@ fn resolution_through_owner(
         no_detail,
     );
     declare(Some("{\"repeats\": 6}"))?;
-    pyfs::mkdir_plain(&pyfs::join(&camps, "camp-b"))?;
+    fs::mkdir_plain(&fs::join(&camps, "camp-b"))?;
     write_declaration(&camps, "camp-b", "{\"budgets\": {\"repeats\": 7}}")?;
     let by_id = ResolveRequest {
         campaign_id: record_text("camp-b"),
@@ -404,7 +394,7 @@ fn resolution_through_owner(
     rec.check(
         "R7 --campaign-id 가 ACTIVE 보다 우선(상태 파일의 캠페인)",
         resolved.count == BigInt::from(7) && contains(&resolved.source, "camp-b"),
-        || resolved.source.to_utf8().unwrap_or_default(),
+        || resolved.source.clone(),
     );
     let unbound_source = ResolveRequest {
         argv_source: record_text("x"),
@@ -412,14 +402,14 @@ fn resolution_through_owner(
     };
     let outcome = refused(resolve_repeats(&unbound_source, &root_ref, owner))?;
     rec.check("R8 ★값 없는 --repeats-source 거부", outcome, no_detail);
-    pyfs::unlink(&owner_copy)?;
+    fs::unlink(&owner_copy)?;
     let resolved = resolve_repeats(&preset(3, "default_preset"), &root_ref, owner)?;
     rec.check(
         "R9 해소자 부재 → 프리셋 3 · 출처에 부재를 이름으로 남긴다(fail-loud 대체)",
         resolved.count == BigInt::from(3)
             && contains(&resolved.source, "해소자 부재")
             && contains(&resolved.source, "preset default_preset"),
-        || resolved.source.to_utf8().unwrap_or_default(),
+        || resolved.source.clone(),
     );
     let outcome = refused(resolve_repeats(&bare, &root_ref, owner))?;
     rec.check(
@@ -439,12 +429,12 @@ fn resolution_through_owner(
 // ── G ───────────────────────────────────────────────────────────────────────────
 
 struct LevelDir {
-    path: WireText,
+    path: PathBuf,
 }
 
 impl LevelDir {
-    fn run_dir(&self, run: u32) -> WireText {
-        pyfs::join(&self.path, &format!("run_{run:02}"))
+    fn run_dir(&self, run: u32) -> PathBuf {
+        fs::join(&self.path, &format!("run_{run:02}"))
     }
 }
 
@@ -467,10 +457,8 @@ fn boundary(
 }
 
 /// `json.dumps(document)` of the self-test's own dict.
-fn dumps(document: &Record) -> WireText {
-    wire_text(
-        &crate::repeat_api_cli::ascii_record(document).expect("self-test documents are small"),
-    )
+fn dumps(document: &Record) -> String {
+    crate::repeat_api_cli::ascii_record(document).expect("self-test documents are small")
 }
 
 fn aggregate(
@@ -480,7 +468,7 @@ fn aggregate(
     kind: &str,
 ) -> Result<Record, Failure> {
     aggregate_level(
-        &record_points(level.path.clone()),
+        &crate::campaign_record::record_path(&level.path),
         &AggregateRequest {
             requested: &int(requested),
             requested_source: &record_text(source),
@@ -505,11 +493,11 @@ fn summary_value(
 }
 
 fn aggregation_and_summary(rec: &mut Recorder, temp: &TempRoot) -> Result<(), Failure> {
-    let root = temp.text();
+    let root = temp.path();
     let level = LevelDir {
-        path: pyfs::join(&pyfs::join(&root, "sweep"), "level_01"),
+        path: fs::join(&fs::join(&root, "sweep"), "level_01"),
     };
-    pyfs::mkdir_parents_exist_ok(&level.path)?;
+    fs::mkdir_parents_exist_ok(&level.path)?;
     let representative = json(
         "{\"decode_tps\": 30.0, \"accept_len\": 2.0, \"spec_axis_source\": \"inherited(w)\", \"measurement_ok\": true, \"completed\": 16, \"failed\": 0}",
     );
@@ -518,23 +506,23 @@ fn aggregation_and_summary(rec: &mut Recorder, temp: &TempRoot) -> Result<(), Fa
         copy.set(key, value);
         copy
     };
-    pyfs::write_text(
-        &pyfs::join(&level.path, "measured.json"),
+    fs::write_text(
+        &fs::join(&level.path, "measured.json"),
         &dumps(&representative),
     )?;
     record_run(
-        &record_points(level.path.clone()),
+        &crate::campaign_record::record_path(&level.path),
         &boundary(1, 1, "2026-01-01T00:00:00Z", "2026-01-01T00:01:00Z", 0, 0),
     )?;
     for (run, throughput) in [(2u32, 31.0), (3, 29.0)] {
         let dir = level.run_dir(run);
-        pyfs::mkdir_plain(&dir)?;
-        pyfs::write_text(
-            &pyfs::join(&dir, "measured.json"),
+        fs::mkdir_plain(&dir)?;
+        fs::write_text(
+            &fs::join(&dir, "measured.json"),
             &dumps(&with("decode_tps", Record::Float(throughput))),
         )?;
         record_run(
-            &record_points(dir),
+            &record_path(&dir),
             &boundary(
                 1,
                 i64::from(run),
@@ -594,8 +582,8 @@ fn aggregation_and_summary(rec: &mut Recorder, temp: &TempRoot) -> Result<(), Fa
     );
     // Failure injection: run 3 broke (parsed fine, measurement_ok false).
     let run_three = level.run_dir(3);
-    pyfs::write_text(
-        &pyfs::join(&run_three, "measured.json"),
+    fs::write_text(
+        &fs::join(&run_three, "measured.json"),
         &dumps(
             &with("measurement_ok", Record::Bool(false)).tap_set("decode_tps", Record::Float(5.0)),
         ),
@@ -625,9 +613,9 @@ fn aggregation_and_summary(rec: &mut Recorder, temp: &TempRoot) -> Result<(), Fa
         || stop3.repr(),
     );
     // A run_bench failure (no measurement file) gives the same signal.
-    pyfs::unlink(&pyfs::join(&run_three, "measured.json"))?;
+    fs::unlink(&fs::join(&run_three, "measured.json"))?;
     record_run(
-        &record_points(run_three),
+        &record_path(&run_three),
         &boundary(1, 3, "2026-01-01T00:03:00Z", "2026-01-01T00:03:30Z", 3, 0),
     )?;
     let doc4 = aggregate(&level, 3, "declared(x)", REPEAT_KIND_WARM)?;
@@ -732,7 +720,7 @@ fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {
         "H2 클램프 경계 사실 판독 불가 → 창 None(대조 불가를 분류기가 이름으로 남긴다 · 추측 ✗)",
         is_none(&get(&stop, "window_start_utc"))
             && CampaignField::Open(&get(&stop, "detail"))
-                .text_points()
+                .text()
                 .is_some_and(|text| contains(&text, "판독 불가")),
         || stop.repr(),
     );
@@ -740,7 +728,7 @@ fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {
     let judged = |levels: &[String],
                   clamp: Option<&Record>,
                   judgment: Record|
-     -> Result<(Option<bool>, WireText), Failure> {
+     -> Result<(Option<bool>, String), Failure> {
         let summary = summary_of(levels, clamp)?;
         let verdict = repetition_established(&summary, &judgment)?;
         Ok((verdict.established, verdict.reason))
@@ -757,13 +745,13 @@ fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {
     rec.check(
         "H3 판정점 3 · 경계 없음 → 반복 조건 성립",
         established == Some(true) && contains(&why, "완주 3"),
-        || why.repr(),
+        || repr_str(&why),
     );
     // 2026-09-23 of the original: the source text must not look like a Markdown inline link.
     rec.check(
         "H3b 출처 문구가 마크다운 인라인 링크 모양(`](`)이 아니다",
         !contains(&why, "]("),
-        || why.repr(),
+        || repr_str(&why),
     );
     let (established, why) = judged(
         &[
@@ -776,34 +764,31 @@ fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {
     rec.check(
         "H4 ★비대칭 교정: 경계 레벨 2 의 run 2 실패(판정점 3) → 성립(적응 상한 클램프 · 첫 run 실패와 같은 판정)",
         established == Some(true) && contains(&why, "적응 상한 클램프"),
-        || why.repr(),
+        || repr_str(&why),
     );
     let (established, why) = judged(&[level_with(1, &runs_(3, 0, 0))], Some(&clamp), int(1))?;
     rec.check(
         "H5 경계 레벨 2 의 첫 run 실패(판정점 3) → 성립(H4 와 같은 판정)",
         established == Some(true),
-        || why.repr(),
+        || repr_str(&why),
     );
     let (established, why) = judged(&[level_with(1, &runs_(1, 1, 0))], None, int(1))?;
     rec.check(
         "H6 ★판정점 run 2 실패 → 불성립(False · 기계 이벤트)",
         established == Some(false) && contains(&why, "반복 중단"),
-        || why.repr(),
+        || repr_str(&why),
     );
     let (established, why) = judged(&[level_with(1, &runs_(4, 1, 0))], None, int(1))?;
     rec.check(
         "H7 판정점 요청 5 · run 5 실패(완주 4) → 성립(정의 충족 · 상위 레벨 미측정 기재)",
         established == Some(true) && contains(&why, "판정점 level 1 run 5"),
-        || why.repr(),
+        || repr_str(&why),
     );
     let (established, why) = judged(&[level_with(1, &runs_(2, 0, 0))], None, int(1))?;
     rec.check(
         "H8 ★끊김 없이 판정점 2 → 판정 불가(요청 자체가 정의 미만 · 사유 발명 ✗)",
-        established.is_none()
-            && why
-                .to_utf8()
-                .is_some_and(|s| s.starts_with("unclassifiable(")),
-        || why.repr(),
+        established.is_none() && why.starts_with("unclassifiable("),
+        || repr_str(&why),
     );
     let (established, why) = judged(
         &[
@@ -817,7 +802,7 @@ fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {
     rec.check(
         "H9 ★경계가 아닌 레벨 2 가 정의 미만(스윕은 멈추지 않았다) → 판정 불가(규칙 밖 산출물)",
         established.is_none() && contains(&why, "레벨 [2]"),
-        || why.repr(),
+        || repr_str(&why),
     );
     let (established, why) = judged(
         &["{\"level\": 1, \"measured\": {\"measurement_ok\": true}}".to_string()],
@@ -826,17 +811,14 @@ fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {
     )?;
     rec.check(
         "H10 runs[] 부재 → 판정 불가(not_evaluated)",
-        established.is_none()
-            && why
-                .to_utf8()
-                .is_some_and(|s| s.starts_with("not_evaluated(")),
-        || why.repr(),
+        established.is_none() && why.starts_with("not_evaluated("),
+        || repr_str(&why),
     );
     let (established, why) = judged(&[level_with(1, &runs_(3, 0, 0))], None, Record::Null)?;
     rec.check(
         "H11 ★판정점 레벨 부재(verdict_point_level 없음) → 판정 불가(1 을 가정하지 않는다)",
         established.is_none() && contains(&why, "verdict_point_level"),
-        || why.repr(),
+        || repr_str(&why),
     );
     Ok(())
 }

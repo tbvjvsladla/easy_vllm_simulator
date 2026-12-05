@@ -423,8 +423,8 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         bench_preset::equal_records(&bindings, &dict(vec![("full-bench", s("guide-llm"))])),
         &|| bindings.repr(),
     );
-    let schema_path = pyfs::join_text(runtime.repo_root.get()?, &wire_text(SCHEMA_REL));
-    let schema_bytes = pyfs::read_bytes(&schema_path)?;
+    let schema_path = runtime.repo_root.get()?.join(SCHEMA_REL);
+    let schema_bytes = pyfs::native::read_bytes(&schema_path)?;
     let schema = crate::campaign_record::CampaignRecord::parse_file(&schema_bytes)
         .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?
         .into_open();
@@ -639,20 +639,20 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     let owner_copy = root_path.join(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
     std::fs::create_dir_all(owner_copy.parent().expect("owner path has a parent"))
         .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
-    let installed_owner = pyfs::join_text(
-        runtime.repo_root.get()?,
-        &wire_text(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
-    );
-    std::fs::copy(to_path(&installed_owner), &owner_copy).map_err(|error| {
+    let installed_owner = runtime
+        .repo_root
+        .get()?
+        .join(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL);
+    std::fs::copy(&installed_owner, &owner_copy).map_err(|error| {
         Failure::builtin(
             ErrorKind::OsError,
-            &format!("{}: {error}", installed_owner.repr()),
+            &format!("{}: {error}", crate::cli::path_repr(&installed_owner)),
         )
     })?;
     let camps = root_path.join("campaigns");
     std::fs::create_dir(&camps)
         .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))?;
-    let repo_root = RepoRoot::given(root.clone());
+    let repo_root = RepoRoot::given(root_path.clone());
     let owner: &ConfiguredCampaignOwner = &runtime.owner;
 
     let set_campaign = |budgets: Option<Record>| -> Result<(), Failure> {

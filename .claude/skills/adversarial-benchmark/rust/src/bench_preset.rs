@@ -713,9 +713,20 @@ impl SkillDir {
 /// The repository root of the preset programs: [`REPO_ROOT_ENV`], else the repeat axis's own variable (the same
 /// repository), canonicalised as the original's `Path(__file__).resolve().parents[3]`.
 pub fn repo_root_from_environment() -> RepoRoot {
-    use std::os::unix::ffi::OsStrExt;
     match std::env::var_os(REPO_ROOT_ENV).filter(|value| !value.is_empty()) {
-        Some(value) => RepoRoot::given(resolve_text(&os_text(value.as_bytes()))),
+        Some(value) => {
+            let path = std::path::PathBuf::from(value);
+            let absolute = if path.is_absolute() {
+                path
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| ".".into())
+                    .join(path)
+            };
+            let resolved = std::fs::canonicalize(&absolute)
+                .unwrap_or_else(|_| crate::pyfs::native::normalize(&absolute));
+            RepoRoot::given(resolved)
+        }
         None => RepoRoot::from_environment(),
     }
 }
@@ -2206,7 +2217,7 @@ pub fn campaign_pins(
             return Ok(CampaignPins {
                 campaign: None,
                 pins: Record::Object(Vec::new()),
-                note,
+                note: note.into(),
             })
         }
         BudgetDeclaration::Read { campaign, budgets } => (campaign, budgets),
@@ -3208,7 +3219,7 @@ fn resolve_with<V: ResolveValue>(
                 }
                 Err(failure) => return Err(failure.into()),
             };
-            let text = resolved.source.to_utf8().unwrap_or_default();
+            let text = &resolved.source;
             source = if text.starts_with("declared(argv") {
                 if attributed {
                     "cli_pin"
@@ -3221,7 +3232,7 @@ fn resolve_with<V: ResolveValue>(
                 "preset"
             };
             value = V::from_integer(resolved.count)?;
-            rec.set("repeats_source", V::from_text(resolved.source)?);
+            rec.set("repeats_source", V::from_text(resolved.source.into())?);
         } else if pin_present {
             source = "cli_pin";
             value = pin_value.clone();
