@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CALLERS: [&str; 6] = [
+const CALLERS: [&str; 7] = [
+    "bench_serve.sh",
     "broad_search.sh",
     "judge_bench.sh",
     "lite_bench.sh",
@@ -17,7 +18,7 @@ const CALLERS: [&str; 6] = [
     "sweep_bench.sh",
 ];
 const LAUNCHER: &str = "bench_shell.sh";
-/// The only inline interpreter programs the six callers keep: the thermal-owner probe of `broad_search.sh` (a node
+/// The only inline interpreter programs the callers keep: the thermal-owner probe of `broad_search.sh` (a node
 /// owner that is not part of this port) and the health probe `lite_bench.sh` runs inside the serving container.
 const KEPT_INLINE: [(&str, &str); 2] = [
     ("broad_search.sh", "python3 - <<'PY'"),
@@ -59,7 +60,7 @@ fn operations_called(text: &str) -> Vec<String> {
 }
 
 #[test]
-fn every_call_names_a_native_operation_and_every_operation_is_called() {
+fn every_shell_and_native_route_names_an_operation_and_every_operation_is_called() {
     let known: BTreeSet<String> = sweep_stop::bench_shell::operation_names()
         .map(str::to_string)
         .collect();
@@ -73,10 +74,26 @@ fn every_call_names_a_native_operation_and_every_operation_is_called() {
             used.insert(operation);
         }
     }
+    let route = source("../../terraforming_node/rust/src/bin/native_runtime/route.rs");
+    let resource_routes = route
+        .split_once("let (verb, second) = match action.as_str()")
+        .expect("protected resource routes")
+        .1
+        .split_once("let mut cmd = shell(root, B, \"bench_shell.sh\");")
+        .expect("protected resource routes dispatch through bench_shell");
+    assert!(resource_routes.1.trim_start().starts_with("cmd.arg(verb)"));
+    for operation in resource_routes
+        .0
+        .split('"')
+        .filter(|token| token.starts_with("native-resource-"))
+    {
+        assert!(known.contains(operation), "unknown native route: {operation}");
+        used.insert(operation.to_owned());
+    }
     let unused: Vec<_> = known.difference(&used).collect();
     assert!(
         unused.is_empty(),
-        "native operations no installed script calls: {unused:?}"
+        "native operations no installed entrypoint calls: {unused:?}"
     );
 }
 
@@ -85,6 +102,16 @@ fn each_caller_defines_the_directory_it_launches_from() {
     for caller in CALLERS {
         let text = source(caller);
         if operations_called(&text).is_empty() {
+            continue;
+        }
+        // bench_serve.sh is sourced by the launchers in this list.
+        if caller == "bench_serve.sh" {
+            for launcher in CALLERS.into_iter().filter(|name| *name != caller) {
+                let launcher = source(launcher);
+                if let Some((before, _)) = launcher.split_once("source \"$SDIR/bench_serve.sh\"") {
+                    assert!(before.lines().any(|line| line.trim_start().starts_with("SDIR=")));
+                }
+            }
             continue;
         }
         let defined = text.lines().any(|line| {

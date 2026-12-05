@@ -338,6 +338,17 @@ cell)
 MSG
     exit 5
   fi
+  # 캠페인 읽기 런타임(Rust campaign_read)은 첫 캠페인 읽기·부작용 전에 한 번 확인한다. 호출부는 stderr 를 버리므로(아래
+  # `--active`·`--derive`) 실행파일 부재 안내가 가려지고 대체값이 쓰일 수 있었다 — 여기서 안내를 보이고 상태를 전파한다.
+  # 가용성 확인일 뿐 건강 증명이 아니며, 런타임이 있으면 이후 오류·대체 처리는 종전과 같다.
+  _CIV="$REPO/.claude/skills/terraforming_node/scripts/campaign_init.sh"
+  if [ -f "$_CIV" ]; then
+    CAMPAIGN_READ_VALIDATE_ONLY=1 bash "$_CIV" || {
+      _CIV_RC=$?
+      echo "[broad_search] ERROR 캠페인 읽기 런타임을 쓸 수 없다 — 서빙·측정·기록 어느 것도 시작하지 않는다(위 안내로 빌드한 뒤 다시)." >&2
+      exit "$_CIV_RC"
+    }
+  fi
   if [ "$NO_LOAD" != 1 ]; then
     _resolve_topo
     source "$SDIR/bench_serve.sh"
@@ -403,17 +414,6 @@ MSG
       exit 2
     fi
     echo "[broad_search] 루브릭 권한 = $CELL_AUTHORITY (← 상태 파일 rubric_authority · init 선언)"
-  fi
-  # 캠페인 읽기 런타임(Rust campaign_read)은 첫 캠페인 읽기·부작용 전에 한 번 확인한다. 호출부는 stderr 를 버리므로(아래
-  # `--active`·`--derive`) 실행파일 부재 안내가 가려지고 대체값이 쓰일 수 있었다 — 여기서 안내를 보이고 상태를 전파한다.
-  # 가용성 확인일 뿐 건강 증명이 아니며, 런타임이 있으면 이후 오류·대체 처리는 종전과 같다.
-  _CIV="$REPO/.claude/skills/terraforming_node/scripts/campaign_init.sh"
-  if [ -f "$_CIV" ]; then
-    CAMPAIGN_READ_VALIDATE_ONLY=1 bash "$_CIV" || {
-      _CIV_RC=$?
-      echo "[broad_search] ERROR 캠페인 읽기 런타임을 쓸 수 없다 — 서빙·측정·기록 어느 것도 시작하지 않는다(위 안내로 빌드한 뒤 다시)." >&2
-      exit "$_CIV_RC"
-    }
   fi
   _resolve_topo
 

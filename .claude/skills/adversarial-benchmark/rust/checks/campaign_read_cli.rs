@@ -924,8 +924,9 @@ fn broad_search_validates_the_runtime_once_before_its_first_campaign_read_and_si
         "_CI_PC=",
         "\"$_CI_PC\" --active",
         "\"$_CI\" --derive",
+        "bench_validate_measurement_serve ",
         "bench_shell.sh\" broad-cell",
-        "curl -s -m 5",
+        "curl \"${SERVE_CURL_ARGS[@]}\" -s -m 5",
     ] {
         let found = text[cell..]
             .find(later)
