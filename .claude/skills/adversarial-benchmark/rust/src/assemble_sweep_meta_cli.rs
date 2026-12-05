@@ -15,8 +15,6 @@ use crate::assemble_sweep_meta::{
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::repeat_text::cat;
-use crate::wire_text::WireTextExt as _;
 use std::path::Path;
 
 const PROGRAM: &str = crate::assemble_sweep_meta::PROGRAM;
@@ -58,15 +56,15 @@ pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
 
 fn produce(env: &dyn EnvSource, io: &mut Streams<'_>) -> i32 {
     let produced = assemble(env, &current_utc_text);
-    crate::cli::write_stderr_wire(io, &produced.stderr);
+    write_stderr(io, &produced.stderr);
     let status = match produced.ending {
-        Ending::Done(line) => match io.print_wire(&line) {
+        Ending::Done(line) => match io.print_encoded(&line.line_bytes()) {
             Ok(()) => 0,
             Err(failure) => crate::cli::print_failed(io, &failure, ""),
         },
         Ending::Status(status) => status,
         Ending::Reason(reason) => {
-            crate::cli::write_stderr_wire(io, &cat!(reason, "\n"));
+            write_stderr(io, &format!("{reason}\n"));
             1
         }
         Ending::Uncaught(failure) => {
@@ -113,17 +111,16 @@ pub(crate) fn lay_out_cell(root: &Path, declared_quantization: &str) -> Result<M
         "level 2 truncated: run_bench exit 1\nnoise\n",
     )?;
     write(&root.join("knobs.json"), "{\"preset\": \"cell\"}")?;
-    let path = |name: &str| root.join(name).to_string_lossy().into_owned();
     Ok(MapEnv::new()
         .with("CONFIG", "x")
         .with("TOPO", "single")
-        .with("CFGYAML", &path("cfg.yaml"))
-        .with("EF", &path(".env.x"))
-        .with("MANIFEST", &path("manifest.yaml"))
-        .with("SWEEPDIR", &sweep.to_string_lossy())
+        .with_os("CFGYAML", root.join("cfg.yaml"))
+        .with_os("EF", root.join(".env.x"))
+        .with_os("MANIFEST", root.join("manifest.yaml"))
+        .with_os("SWEEPDIR", &sweep)
         .with("COMPLETED", "1")
         .with("ILEN", "1024")
-        .with("KNOB_RECORD", &path("knobs.json")))
+        .with_os("KNOB_RECORD", root.join("knobs.json")))
 }
 
 fn self_test(io: &mut Streams<'_>) -> i32 {
@@ -186,17 +183,15 @@ fn check_cell(root: &Path) -> Result<usize, Vec<String>> {
     // 1. A fresh assembly: the line, the file layout, the clock reading, measured-over-declared.
     let produced = assemble(&env, &|| "2030-01-02T03:04:05Z".to_string());
     let line_ok = matches!(&produced.ending, Ending::Done(line)
-        if line.to_utf8().is_some_and(|own| own.starts_with("[sweep_bench] sweep_index.json → ")
+        if std::str::from_utf8(&line.line_bytes()).is_ok_and(|own| own.starts_with("[sweep_bench] sweep_index.json → ")
             && own.ends_with("(완료 레벨 [1] · 절삭 1건)")));
     expect(
         line_ok,
         "a fresh assembly prints the index line with the level list and the truncation count",
     );
     expect(
-        produced
-            .stderr
-            .to_utf8()
-            .is_some_and(|own| own.contains("선언↔실측 불일치") && own.contains("quantization:YES(measured=fp8 declared=none)")),
+        produced.stderr.contains("선언↔실측 불일치")
+            && produced.stderr.contains("quantization:YES(measured=fp8 declared=none)"),
         "a declaration that disagrees with the engine's own report is warned about on standard error",
     );
     match index_of(root) {
@@ -302,16 +297,13 @@ fn lay_out_again(root: &Path, fresh: &MapEnv) -> Result<MapEnv, Vec<String>> {
         "ILEN",
         "KNOB_RECORD",
     ] {
-        let value = fresh
-            .get(name)
-            .and_then(|own| own.to_utf8())
-            .ok_or_else(|| {
-                vec![format!(
-                    "the private cell lost {name} under {}",
-                    root.display()
-                )]
-            })?;
-        env = env.with(name, &value);
+        let value = fresh.get(name).ok_or_else(|| {
+            vec![format!(
+                "the private cell lost {name} under {}",
+                root.display()
+            )]
+        })?;
+        env = env.with_os(name, value);
     }
     Ok(env.with("REASSEMBLE", "1"))
 }

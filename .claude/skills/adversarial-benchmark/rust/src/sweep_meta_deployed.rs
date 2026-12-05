@@ -165,13 +165,16 @@ impl DeployedProducer {
 
     /// One real run of the launcher with exactly these producer variables: every name the producer reads is removed
     /// from the inherited environment first, so nothing but `environment` reaches it.
-    pub fn run(&self, environment: &[(&str, String)]) -> Result<ProducerRun, Raised> {
+    pub fn run(
+        &self,
+        environment: &[(&str, impl AsRef<std::ffi::OsStr>)],
+    ) -> Result<ProducerRun, Raised> {
         let command = self.command();
         let settings = ChildSettings {
             env_remove: ENV_NAMES.iter().map(OsString::from).collect(),
             env_set: environment
                 .iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+                .map(|(name, value)| (OsString::from(name), value.as_ref().to_owned()))
                 .collect(),
             ..ChildSettings::default()
         };

@@ -404,7 +404,7 @@ fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raise
             &ascii_record(&raw).map_err(Raised::from_failure)?,
         )?;
         let mut environment = cell.pairs();
-        environment.push(("LITE_RAW", raw_path.to_string_lossy().into_owned()));
+        environment.push(("LITE_RAW", raw_path.into_os_string()));
         let run = producer.run(&environment)?;
         if run.status != 0 {
             let shown = ProducerRun::text(&run.stderr)?;

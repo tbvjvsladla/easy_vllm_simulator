@@ -11,7 +11,7 @@ use crate::guidellm::Failure;
 use crate::ospath;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::int_from_code_points;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -37,7 +37,7 @@ fn get_or_empty_object<'a>(value: Field<'a>, key: &str) -> Result<Field<'a>, Fai
 /// `isdigit()` also accepts superscripts, which `int()` then refuses with its own `ValueError`.
 fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<Record, Stop> {
     let raw = context.required(name)?;
-    let number = if is_digit_text(&raw) {
+    let number = if raw.as_str().is_some_and(is_digit_text) {
         let number = int_from_code_points(raw.code_points()).map_err(Failure::from)?;
         (number > BigInt::from(0)).then_some(number)
     } else {
@@ -536,6 +536,7 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
             context
                 .env
                 .get("ACK_UNCAL")
+                .map(|value| os_text(value.as_encoded_bytes()))
                 .is_some_and(|own| own.matches_text("1")),
         ),
     );
@@ -555,7 +556,11 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
 
 /// `[x for x in THERMAL_UNCAL.split(",") if x] or None`.
 fn uncalibrated(context: &Context<'_>) -> Record {
-    let listed = context.env.get("THERMAL_UNCAL").unwrap_or_default();
+    let listed = context
+        .env
+        .get("THERMAL_UNCAL")
+        .map(|value| os_text(value.as_encoded_bytes()))
+        .unwrap_or_default();
     let names: Vec<Record> = split_commas(&listed)
         .into_iter()
         .filter(|name| !name.is_empty())
@@ -583,6 +588,7 @@ fn provenance(context: &Context<'_>) -> Result<Record, Failure> {
                 context
                     .env
                     .get("CELL_PROV")
+                    .map(|value| os_text(value.as_encoded_bytes()))
                     .map_or_else(|| NULL.to_record(), Record::from_text),
             );
             Ok(note)

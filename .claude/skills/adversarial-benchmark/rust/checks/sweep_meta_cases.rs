@@ -8,9 +8,9 @@
 //!   original program's text, run through the library with a private cell.
 //! * The program itself: it asks the environment only for the variables it owns, runs with no `PATH` at all, ends with
 //!   the original's status and diagnostics, and its launcher and start-up check behave as installed.
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use sweep_stop::assemble_sweep_meta::{assemble, Ending, EnvSource, MapEnv, Produced};
-use sweep_stop::wire_text::{wire_text, WireText, WireTextExt as _};
 #[path = "common.rs"]
 mod common;
 use agent_runtime_support::json::wire::{Format, Record};
@@ -170,12 +170,12 @@ pub fn text_of(value: &Record) -> String {
 }
 
 pub fn stderr_text(produced: &Produced) -> String {
-    produced.stderr.to_utf8().expect("UTF-8")
+    produced.stderr.clone()
 }
 
 pub fn done_line(produced: &Produced) -> String {
     match &produced.ending {
-        Ending::Done(line) => line.to_utf8().expect("UTF-8"),
+        Ending::Done(line) => String::from_utf8(line.line_bytes()).expect("UTF-8"),
         other => panic!("the run did not end with the index line: {other:?}"),
     }
 }
@@ -493,7 +493,7 @@ struct Recording<'a> {
 }
 
 impl EnvSource for Recording<'_> {
-    fn get(&self, name: &str) -> Option<WireText> {
+    fn get(&self, name: &str) -> Option<OsString> {
         self.asked.borrow_mut().insert(name.to_string());
         self.inner.get(name)
     }
@@ -889,7 +889,7 @@ fn a_reassembly_without_a_usable_prior_index_stops_and_leaves_the_prior_file_alo
         let produced = produce(&cell.env().with("REASSEMBLE", "1"));
         assert_eq!(
             produced.ending,
-            sweep_stop::assemble_sweep_meta::Ending::Reason(wire_text(
+            sweep_stop::assemble_sweep_meta::Ending::Reason(String::from(
                 "[sweep_bench] --reassemble-only: 기존 index 의 generated_utc 부재 — 측정시각 승계 불가(날조 금지) → 중단"
             )),
             "{prior:?}"
@@ -1165,12 +1165,9 @@ fn a_lite_record_that_cannot_be_built_is_recorded_and_a_system_exit_of_the_owner
     let produced = produce(&cell.env().with("LITE_RAW", &cell.path("lite_raw.json")));
     match &produced.ending {
         sweep_stop::assemble_sweep_meta::Ending::Reason(reason) => assert!(
-            reason
-                .to_utf8()
-                .expect("UTF-8")
-                .starts_with("[lite_metrics] FAIL: topology 가 선언되지 않았다(None)"),
+            reason.starts_with("[lite_metrics] FAIL: topology 가 선언되지 않았다(None)"),
             "{}",
-            reason.to_utf8().expect("UTF-8")
+            reason
         ),
         other => panic!("{other:?}"),
     }
@@ -1266,13 +1263,13 @@ fn the_measurement_shape_is_read_from_the_record_and_inherited_by_a_reassembly()
     let mut env = MapEnv::new();
     for (name, value) in cell.env().pairs() {
         if name != "KNOB_RECORD" {
-            env = env.with(name, &value);
+            env = env.with_os(name, &value);
         }
     }
     let produced = produce(&env);
     assert_eq!(
         produced.ending,
-        sweep_stop::assemble_sweep_meta::Ending::Reason(wire_text(
+        sweep_stop::assemble_sweep_meta::Ending::Reason(String::from(
             "[sweep_bench] bench_knobs 기록을 읽지 못했다('KNOB_RECORD') — 해소 기록 없는 index 를 내지 않는다"
         ))
     );
@@ -1287,7 +1284,7 @@ fn a_missing_required_variable_is_the_key_error_of_the_original() {
         let mut env = MapEnv::new();
         for (own, value) in cell.env().pairs() {
             if own != name {
-                env = env.with(own, &value);
+                env = env.with_os(own, &value);
             }
         }
         let produced = produce(&env);
@@ -1306,11 +1303,11 @@ fn an_unwritable_index_is_the_open_error_and_an_unencodable_text_leaves_the_chun
     std::fs::remove_dir_all(cell.scratch.path("sweep_x/level_01")).expect("remove");
     let produced = produce(&cell.env().with("COMPLETED", ""));
     assert_eq!(
-        produced.ending,
-        sweep_stop::assemble_sweep_meta::Ending::Done(wire_text(&format!(
+        done_line(&produced),
+        format!(
             "[sweep_bench] sweep_index.json → {} (완료 레벨 [] · 절삭 0건)",
             cell.path("sweep_x/sweep_index.json")
-        )))
+        )
     );
     std::fs::remove_dir_all(cell.scratch.path("sweep_x")).expect("remove");
     let produced = produce(&cell.env().with("COMPLETED", ""));
@@ -1370,7 +1367,14 @@ fn a_prior_index_survives_every_failure_that_happens_before_the_file_is_opened_f
     let kept = cell.index_text().expect("index");
     let mut broken = MapEnv::new();
     for (name, value) in cell.env().pairs() {
-        broken = broken.with(name, if name == "ILEN" { "bad" } else { &value });
+        broken = broken.with_os(
+            name,
+            if name == "ILEN" {
+                OsStr::new("bad")
+            } else {
+                &value
+            },
+        );
     }
     let produced = produce(&broken);
     assert_eq!(uncaught(&produced).0, "ValueError");
@@ -1401,7 +1405,7 @@ fn a_manifest_without_the_gpu_model_ends_with_status_two_and_the_original_messag
 
 // ── the program ───────────────────────────────────────────────────────────────────
 
-fn run_program(arguments: &[&str], environment: &[(&str, String)]) -> std::process::Output {
+fn run_program(arguments: &[&str], environment: &[(&str, OsString)]) -> std::process::Output {
     let mut command = Command::new(PRODUCER);
     command.args(arguments).env_clear();
     for (name, value) in environment {
@@ -1439,14 +1443,14 @@ fn the_program_runs_with_no_path_at_all_and_prints_the_index_line() {
 fn an_uncaught_exception_ends_the_program_with_the_traceback_marker_class_and_message() {
     let cell = Cell::new("traceback");
     let env = cell.env();
-    let environment: Vec<(&str, String)> = env
+    let environment: Vec<(&str, OsString)> = env
         .pairs()
         .into_iter()
         .map(|(name, value)| {
             (
                 name,
                 if name == "ILEN" {
-                    "bad".to_string()
+                    OsString::from("bad")
                 } else {
                     value
                 },

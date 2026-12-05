@@ -69,7 +69,11 @@ pub(crate) fn write_pretty(
     value: &CampaignRecord,
     final_newline: bool,
 ) -> Result<(), Failure> {
-    crate::assemble_sweep_meta::write_pretty_document(path, value, final_newline)
+    crate::assemble_sweep_meta::write_pretty_document(
+        &crate::pyfs::native_path(path)?,
+        value,
+        final_newline,
+    )
 }
 
 pub(crate) fn write_pretty_record(

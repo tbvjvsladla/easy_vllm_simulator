@@ -20,19 +20,24 @@
 use crate::error::ErrorKind;
 
 use crate::campaign_record::record_encode_failure as dump_failure;
-use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
+use crate::campaign_record::{
+    record_path, CampaignField as JsonField, CampaignRecord as JsonRecord,
+};
 use crate::guidellm::Failure;
+use crate::ospath::native as ospath;
+use crate::pyfs::native as fs;
 use crate::repeat_axis::SummarizeRequest;
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
 use crate::report_support::ReportValue;
 use crate::sweep_meta_scan as scan;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal;
 use agent_runtime_support::decimal::{int_from_code_points, int_from_text};
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 
 /// The program's name in its messages.
 pub const PROGRAM: &str = "assemble_sweep_meta";
@@ -43,7 +48,7 @@ const MAX_INT_DIGITS: usize = 4300;
 /// Where the producer reads its environment variables from.
 pub trait EnvSource {
     /// `os.environ.get(name)`: the value (an empty one is still a value), or `None` when the name is not set.
-    fn get(&self, name: &str) -> Option<WireText>;
+    fn get(&self, name: &str) -> Option<OsString>;
 }
 
 /// The environment variables the producer reads - the names the original program reads, in the order it first reads
@@ -73,7 +78,7 @@ pub const ENV_NAMES: [&str; 20] = [
 ];
 
 /// `os.environ.get(name)`, for the names the producer is allowed to read.
-fn var(env: &dyn EnvSource, name: &str) -> Option<WireText> {
+fn var_os(env: &dyn EnvSource, name: &str) -> Option<OsString> {
     debug_assert!(
         ENV_NAMES.contains(&name),
         "{name} is not a producer variable"
@@ -85,15 +90,15 @@ fn var(env: &dyn EnvSource, name: &str) -> Option<WireText> {
 pub struct ProcessEnv;
 
 impl EnvSource for ProcessEnv {
-    fn get(&self, name: &str) -> Option<WireText> {
-        std::env::var_os(name).map(|value| os_text(value.as_bytes()))
+    fn get(&self, name: &str) -> Option<OsString> {
+        std::env::var_os(name)
     }
 }
 
 /// A fixed set of variables (the self-test and the checks use it; nothing else is visible through it).
 #[derive(Default)]
 pub struct MapEnv {
-    entries: Vec<(String, WireText)>,
+    entries: Vec<(String, OsString)>,
 }
 
 impl MapEnv {
@@ -102,22 +107,27 @@ impl MapEnv {
     }
 
     /// The variables as `(name, value)` text, in the order they were set.
-    pub fn pairs(&self) -> Vec<(&str, String)> {
+    pub fn pairs(&self) -> Vec<(&str, OsString)> {
         self.entries
             .iter()
-            .map(|(name, value)| (name.as_str(), value.to_utf8().unwrap_or_default()))
+            .map(|(name, value)| (name.as_str(), value.clone()))
             .collect()
     }
 
-    pub fn with(mut self, name: &str, value: &str) -> Self {
+    pub fn with(self, name: &str, value: &str) -> Self {
+        self.with_os(name, value)
+    }
+
+    pub fn with_os(mut self, name: &str, value: impl AsRef<OsStr>) -> Self {
         self.entries.retain(|(own, _)| own != name);
-        self.entries.push((name.to_string(), wire_text(value)));
+        self.entries
+            .push((name.to_string(), value.as_ref().to_owned()));
         self
     }
 }
 
 impl EnvSource for MapEnv {
-    fn get(&self, name: &str) -> Option<WireText> {
+    fn get(&self, name: &str) -> Option<OsString> {
         self.entries
             .iter()
             .find(|(own, _)| own == name)
@@ -129,26 +139,49 @@ impl EnvSource for MapEnv {
 #[derive(Debug, PartialEq)]
 pub enum Ending {
     /// The index was written; the line to print on standard output (no newline).
-    Done(WireText),
+    Done(IndexWritten),
     /// `sys.exit(status)`: nothing more is printed.
     Status(i32),
     /// `raise SystemExit("reason")`: the reason goes to standard error with a newline, the status is 1.
-    Reason(WireText),
+    Reason(String),
     /// An exception nothing catches: the traceback and the status 1.
     Uncaught(Failure),
+}
+
+/// The index file and the counts in the producer's success line.
+#[derive(Debug, PartialEq)]
+pub struct IndexWritten {
+    path: PathBuf,
+    completed: String,
+    truncated_count: usize,
+}
+
+impl IndexWritten {
+    pub fn line_bytes(&self) -> Vec<u8> {
+        let mut bytes = "[sweep_bench] sweep_index.json → ".as_bytes().to_vec();
+        bytes.extend_from_slice(self.path.as_os_str().as_encoded_bytes());
+        bytes.extend_from_slice(
+            format!(
+                " (완료 레벨 {} · 절삭 {}건)",
+                self.completed, self.truncated_count
+            )
+            .as_bytes(),
+        );
+        bytes
+    }
 }
 
 /// Everything a run produced: the standard-error text written before it ended, and how it ended.
 #[derive(Debug, PartialEq)]
 pub struct Produced {
-    pub stderr: WireText,
+    pub stderr: String,
     pub ending: Ending,
 }
 
 /// What stops the run before the index line.
 enum Stop {
     Status(i32),
-    Reason(WireText),
+    Reason(String),
     Uncaught(Failure),
 }
 
@@ -171,16 +204,39 @@ fn na() -> JsonRecord {
 }
 
 fn key_error(name: &str) -> Failure {
-    Failure::builtin(ErrorKind::KeyError, &wire_text(name).repr())
+    Failure::builtin(ErrorKind::KeyError, &repr_str(name))
 }
 
-fn required(env: &dyn EnvSource, name: &str) -> Flow<WireText> {
-    var(env, name).ok_or_else(|| key_error(name).into())
+fn var(env: &dyn EnvSource, name: &str) -> Flow<Option<String>> {
+    var_os(env, name)
+        .map(|value| {
+            value.into_string().map_err(|_| {
+                Failure::Builtin(
+                    ErrorKind::UnicodeError,
+                    format!("environment variable {name} is not valid UTF-8"),
+                )
+                .into()
+            })
+        })
+        .transpose()
 }
 
-/// `os.environ.get(name) or None`: an unset and an empty variable are both nothing.
-fn non_empty(env: &dyn EnvSource, name: &str) -> Option<WireText> {
-    var(env, name).filter(|value| !value.is_empty())
+fn required(env: &dyn EnvSource, name: &str) -> Flow<String> {
+    var(env, name)?.ok_or_else(|| key_error(name).into())
+}
+
+fn required_path(env: &dyn EnvSource, name: &str) -> Flow<PathBuf> {
+    var_os(env, name)
+        .map(PathBuf::from)
+        .ok_or_else(|| key_error(name).into())
+}
+
+fn non_empty(env: &dyn EnvSource, name: &str) -> Flow<Option<String>> {
+    Ok(var(env, name)?.filter(|value| !value.is_empty()))
+}
+
+fn path_value(path: &Path) -> JsonRecord {
+    JsonRecord::Open(record_path(path)).into_native_if_lossless()
 }
 
 /// The `AttributeError` of `value.name` for a value that has no such attribute.
@@ -209,8 +265,8 @@ fn get_or(
 }
 
 /// `read(path)`: the text of a file (invalid UTF-8 replaced, newlines universal), or nothing for any `OSError`.
-fn read(path: &WireText) -> Vec<char> {
-    match crate::pyfs::read_bytes(path) {
+fn read(path: &Path) -> Vec<char> {
+    match fs::read_bytes(path) {
         Ok(bytes) => crate::lite_engine_log::decode_log_text(&bytes),
         Err(_) => Vec::new(),
     }
@@ -218,35 +274,28 @@ fn read(path: &WireText) -> Vec<char> {
 
 /// A JSON file that may be absent or broken: `try: json.load(...) except (OSError, ValueError): ...`. Anything the
 /// handler does not catch (a document nested beyond the recursion limit) is the failure.
-fn load_json(path: &WireText) -> Flow<Option<JsonRecord>> {
-    Ok(JsonRecord::load_optional(path)?)
-}
-
-fn join(base: &WireText, parts: &[&WireText]) -> WireText {
-    crate::ospath::join(base, parts)
+fn load_json(path: &Path) -> Flow<Option<JsonRecord>> {
+    Ok(JsonRecord::load_path(path)?)
 }
 
 /// `"level_%02d" % level`.
-fn level_dir(level: &BigInt) -> WireText {
+fn level_dir(level: &BigInt) -> String {
     let shown = level.to_string();
     let (sign, digits) = match shown.strip_prefix('-') {
         Some(rest) => ("-", rest),
         None => ("", shown.as_str()),
     };
     let padding = 2usize.saturating_sub(sign.len() + digits.len());
-    wire_text(&format!("level_{sign}{}{digits}", "0".repeat(padding)))
+    format!("level_{sign}{}{digits}", "0".repeat(padding))
 }
 
-fn level_file(sweep_dir: &WireText, level: &BigInt, name: &WireText) -> WireText {
-    join(sweep_dir, &[&level_dir(level), name])
+fn level_file(sweep_dir: &Path, level: &BigInt, name: &str) -> PathBuf {
+    sweep_dir.join(level_dir(level)).join(name)
 }
 
 /// `str.isdigit()`.
-pub(crate) fn is_digit_text(value: &WireText) -> bool {
-    !value.is_empty()
-        && value
-            .code_points()
-            .all(|point| char::from_u32(point).is_some_and(decimal::is_digit))
+pub(crate) fn is_digit_text(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(decimal::is_digit)
 }
 
 fn int_failure(error: agent_runtime_support::decimal::NumberError) -> Failure {
@@ -348,21 +397,18 @@ fn int_text(number: &BigInt) -> Option<String> {
 
 /// The tensor-parallel size when the config does not declare one: from the manifest's per-node GPU count, with a
 /// single-node topology counting one node (a `role: sub` entry of a single manifest is a control peer, not a worker).
-fn derived_tensor_parallel(manifest: &[char], topology: &WireText) -> String {
+fn derived_tensor_parallel(manifest: &[char], topology: &str) -> String {
     let gpus = scan::grep_yaml(manifest, "gpus_per_node");
     let manifest_topology = scan::grep_yaml(manifest, "topology")
         .filter(|own| !own.is_empty())
-        .map_or_else(|| topology.clone(), |own| wire_text(&own));
+        .unwrap_or_else(|| topology.to_owned());
     let parse = |value: &str| int_from_text(value);
     let derived = || -> Option<String> {
-        let shown = manifest_topology.strip();
-        let points = shown.code_points().collect::<Vec<_>>();
-        let unquoted = points
-            .iter()
-            .position(|&p| p != u32::from('"'))
-            .map_or(&points[points.len()..], |first| &points[first..]);
-        let single = unquoted.starts_with(&"single".chars().map(u32::from).collect::<Vec<_>>());
-        if single {
+        if manifest_topology
+            .trim()
+            .trim_start_matches('"')
+            .starts_with("single")
+        {
             return match gpus.as_deref().filter(|own| !own.is_empty()) {
                 Some(count) => int_text(&parse(count).ok()?.max(BigInt::from(1))),
                 None => Some("1".to_string()),
@@ -380,11 +426,7 @@ fn derived_tensor_parallel(manifest: &[char], topology: &WireText) -> String {
 }
 
 /// The recorded fields of the first level (in level order) whose sidecar can be read.
-fn first_readable(
-    sweep_dir: &WireText,
-    levels: &[BigInt],
-    name: &WireText,
-) -> Flow<Option<JsonRecord>> {
+fn first_readable(sweep_dir: &Path, levels: &[BigInt], name: &str) -> Flow<Option<JsonRecord>> {
     for level in levels {
         if let Some(found) = load_json(&level_file(sweep_dir, level, name))? {
             return Ok(Some(found));
@@ -426,7 +468,7 @@ fn tool_fields(measured: Option<JsonField<'_>>) -> Flow<ToolMeasurement> {
 }
 
 /// `json.dumps(value, ensure_ascii=False, sort_keys=True)`.
-fn sorted_dumps(value: JsonField<'_>) -> Result<WireText, Failure> {
+fn sorted_dumps(value: JsonField<'_>) -> Result<Text<'static>, Failure> {
     fn sort_fields(record: &mut Record) {
         match record {
             Record::Object(fields) => {
@@ -452,32 +494,25 @@ struct DatasetScan {
     runs: usize,
 }
 
-fn dataset_scan(
-    sweep_dir: &WireText,
-    levels: &[BigInt],
-    cfg: &WireText,
-) -> Flow<Option<DatasetScan>> {
+fn dataset_scan(sweep_dir: &Path, levels: &[BigInt], cfg: &str) -> Flow<Option<DatasetScan>> {
     let file_name = cat!("dataset_", cfg, ".json");
     let mut first: Option<JsonRecord> = None;
     let mut duplicate = false;
     let mut runs = 0usize;
     for level in levels {
-        let level_path = join(sweep_dir, &[&level_dir(level)]);
-        let mut candidates = vec![join(&level_path, &[&file_name])];
-        let mut run_files: Vec<WireText> = if crate::ospath::isdir(&level_path) {
-            crate::pyfs::list_dir(&level_path)?
+        let level_path = sweep_dir.join(level_dir(level));
+        let mut candidates = vec![level_path.join(&file_name)];
+        let mut run_files: Vec<PathBuf> = if ospath::isdir(&level_path) {
+            fs::list_dir(&level_path)?
                 .into_iter()
-                .filter(|name| {
-                    name.code_points()
-                        .collect::<Vec<_>>()
-                        .starts_with(&"run_".chars().map(u32::from).collect::<Vec<_>>())
-                })
-                .map(|name| join(&level_path, &[&name, &file_name]))
+                .filter(|name| name.as_encoded_bytes().starts_with(b"run_"))
+                .map(|name| level_path.join(name).join(&file_name))
                 .collect()
         } else {
             Vec::new()
         };
-        run_files.sort_by(|left, right| left.code_points().cmp(right.code_points()));
+        run_files
+            .sort_by(|left, right| ospath::compare_os_names(left.as_os_str(), right.as_os_str()));
         candidates.extend(run_files);
         for path in candidates {
             let Some(document) = load_json(&path)? else {
@@ -505,19 +540,22 @@ fn dataset_scan(
 /// The lite block of the index: `lite_metrics` run on the lite leg's raw record, as the original does it. Any error
 /// but `SystemExit` becomes a recorded failure instead of ending the run.
 fn lite_block(env: &dyn EnvSource) -> Flow<JsonRecord> {
-    let Some(raw_path) = non_empty(env, "LITE_RAW") else {
+    let Some(raw_path) = var_os(env, "LITE_RAW")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+    else {
         return Ok(NULL);
     };
-    if !crate::ospath::isfile(&raw_path) {
+    if !ospath::isfile(&raw_path) {
         return Ok(NULL);
     }
     match lite_attempt(&raw_path) {
         Ok(block) => Ok(block),
         Err(Failure::Exit(status)) => Err(Stop::Status(status)),
-        Err(Failure::ExitReason(reason)) => Err(Stop::Reason(reason.into())),
+        Err(Failure::ExitReason(reason)) => Err(Stop::Reason(reason)),
         Err(failure) => {
             let mut map = JsonRecord::object();
-            map.set_record("raw_json", JsonRecord::from_text(raw_path));
+            map.set_record("raw_json", path_value(&raw_path));
             map.set_record(
                 "error",
                 JsonRecord::from_text(cat!("lite_metrics 산정 실패: ", failure.message())),
@@ -527,8 +565,8 @@ fn lite_block(env: &dyn EnvSource) -> Flow<JsonRecord> {
     }
 }
 
-fn lite_attempt(raw_path: &WireText) -> Result<JsonRecord, Failure> {
-    let bytes = crate::pyfs::read_bytes(raw_path)?;
+fn lite_attempt(raw_path: &Path) -> Result<JsonRecord, Failure> {
+    let bytes = fs::read_bytes(raw_path)?;
     let document = JsonRecord::parse_file(&bytes)
         .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?;
     let reading = document.value();
@@ -536,7 +574,7 @@ fn lite_attempt(raw_path: &WireText) -> Result<JsonRecord, Failure> {
     let verdict = crate::lite_metrics::read_lite_verdict_record(reading);
     let verdict = verdict.map_or(Value::Null, |own| text(own.label()));
     let mut block = JsonRecord::object();
-    block.set_record("raw_json", JsonRecord::from_text(raw_path.clone()));
+    block.set_record("raw_json", path_value(raw_path));
     block.set("lite_verdict", verdict);
     for name in [
         "gen_tps",
@@ -606,7 +644,7 @@ impl RepeatRequest {
 fn repeat_request(
     env: &dyn EnvSource,
     prior: Option<JsonField<'_>>,
-    sweep_dir: &WireText,
+    sweep_dir: &Path,
 ) -> Flow<RepeatRequest> {
     if let Some(prior) = prior {
         let empty = JsonRecord::object();
@@ -625,23 +663,18 @@ fn repeat_request(
             clamp: get_of(recorded, "clamp_run")?,
         });
     }
-    let requested = match non_empty(env, "REPEATS").filter(is_digit_text) {
+    let requested = match non_empty(env, "REPEATS")?.filter(|digits| is_digit_text(digits)) {
         Some(digits) => JsonRecord::from_integer(
-            int_from_code_points(digits.code_points()).map_err(int_failure)?,
+            int_from_code_points(digits.chars().map(u32::from)).map_err(int_failure)?,
         ),
         None => NULL,
     };
-    let optional = |name: &str| non_empty(env, name).map_or(NULL, JsonRecord::from_text);
+    let optional =
+        |name: &str| Ok::<_, Stop>(non_empty(env, name)?.map_or(NULL, JsonRecord::from_text));
     let mut clamp = NULL;
-    if let Some(level) = non_empty(env, "CLAMP_LEVEL").filter(is_digit_text) {
-        let number = int_from_code_points(level.code_points()).map_err(int_failure)?;
-        let record = join(
-            sweep_dir,
-            &[
-                &level_dir(&number),
-                &wire_text(crate::repeat_axis::RUN_META_NAME),
-            ],
-        );
+    if let Some(level) = non_empty(env, "CLAMP_LEVEL")?.filter(|digits| is_digit_text(digits)) {
+        let number = int_from_code_points(level.chars().map(u32::from)).map_err(int_failure)?;
+        let record = level_file(sweep_dir, &number, crate::repeat_axis::RUN_META_NAME);
         clamp = match read_clamp_record(&record)? {
             Ok(document) => document,
             Err(reason) => {
@@ -650,7 +683,7 @@ fn repeat_request(
                 map.set("run", 1.into());
                 map.set_record(
                     "unreadable",
-                    JsonRecord::from_text(cat!(record, ": ", reason)),
+                    JsonRecord::from_text(cat!(crate::cli::path_display(&record), ": ", reason)),
                 );
                 map
             }
@@ -658,18 +691,18 @@ fn repeat_request(
     }
     Ok(RepeatRequest {
         requested,
-        source: optional("REPEATS_SOURCE"),
-        kind: optional("REPEAT_KIND"),
+        source: optional("REPEATS_SOURCE")?,
+        kind: optional("REPEAT_KIND")?,
         clamp,
     })
 }
 
 /// The boundary record of the first run of the clamped level: its object, or the text of the error that made it
 /// unreadable (`OSError`, `ValueError`, or the object check).
-fn read_clamp_record(path: &WireText) -> Flow<Result<JsonRecord, WireText>> {
+fn read_clamp_record(path: &Path) -> Flow<Result<JsonRecord, String>> {
     Ok(match read_json_file(path)? {
         Ok(document) if document.value().is_object() => Ok(document),
-        Ok(_) => Err(wire_text("객체가 아니다")),
+        Ok(_) => Err(String::from("객체가 아니다")),
         Err(reason) => Err(reason),
     })
 }
@@ -687,9 +720,9 @@ fn knob_record(env: &dyn EnvSource, prior: Option<JsonField<'_>>) -> Flow<JsonRe
             absent
         })?);
     }
-    let reason = match var(env, "KNOB_RECORD") {
-        None => wire_text(&wire_text("KNOB_RECORD").repr()),
-        Some(path) => match read_json_file(&path)? {
+    let reason = match var_os(env, "KNOB_RECORD") {
+        None => repr_str("KNOB_RECORD"),
+        Some(path) => match read_json_file(Path::new(&path))? {
             Ok(document) => return Ok(document),
             Err(reason) => reason,
         },
@@ -703,18 +736,17 @@ fn knob_record(env: &dyn EnvSource, prior: Option<JsonField<'_>>) -> Flow<JsonRe
 
 /// `json.load(open(path, encoding="utf-8"))` with the error text of what `except (OSError, ValueError)` catches. A
 /// nesting beyond the recursion limit is not caught and ends the run.
-fn read_json_file(path: &WireText) -> Flow<Result<JsonRecord, WireText>> {
-    let os = match crate::pyfs::os_string(path) {
-        Ok(os) => os,
-        Err(failure) => return Ok(Err(failure.into_failure().message().into())),
-    };
-    let bytes = match std::fs::read(&os) {
+fn read_json_file(path: &Path) -> Flow<Result<JsonRecord, String>> {
+    if let Err(failure) = fs::check_path(path) {
+        return Ok(Err(failure.into_failure().message()));
+    }
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) => return Ok(Err(wire_text(&crate::cli::os_error_text(&error, path)))),
+        Err(error) => return Ok(Err(crate::cli::os_path_error(&error, path))),
     };
     match JsonRecord::parse_file(&bytes) {
         Ok(document) => Ok(Ok(document)),
-        Err(error) if error.is_value_error() => Ok(Err(wire_text(&error.to_string()))),
+        Err(error) if error.is_value_error() => Ok(Err(error.to_string())),
         Err(error) => Err(crate::repeat_api_cli::wire_load_failure(&error).into()),
     }
 }
@@ -727,7 +759,7 @@ pub fn current_utc_text() -> String {
 /// Assembles the sweep index of one cell and writes it. `clock` is called once, for a fresh measurement, and not at
 /// all for a reassembly (which inherits the measurement time).
 pub fn assemble(env: &dyn EnvSource, clock: &dyn Fn() -> String) -> Produced {
-    let mut stderr = WireText::default();
+    let mut stderr = String::new();
     let ending = match assemble_inner(env, clock, &mut stderr) {
         Ok(line) => Ending::Done(line),
         Err(Stop::Status(status)) => Ending::Status(status),
@@ -753,7 +785,7 @@ fn engine_axes(
     cfg_text: &[char],
     engine_log: &[char],
     runner: &[char],
-    stderr: &mut WireText,
+    stderr: &mut String,
 ) -> EngineAxes {
     // Quantization and KV dtype: the engine's own configuration line is the only authority.
     let engine_config: Vec<char> = scan::engine_config_line(engine_log)
@@ -798,7 +830,7 @@ fn engine_axes(
                 .clone()
                 .filter(|own| !own.is_empty())
                 .unwrap_or_else(|| "미선언".to_string());
-            stderr.push_text(&cat!(
+            stderr.push_str(&cat!(
                 "[sweep_bench] ⓘ 어텐션 축 무선택 — 후보 ",
                 shown,
                 " (요청 ",
@@ -818,9 +850,9 @@ fn engine_axes(
 
 /// Which node measured, in the vocabulary of the hint tag's node axis (`main`, `sub`, `cluster`), and where the answer
 /// came from: an absent `self_role` is a default and says so, never a derivation.
-fn measuring_node(topology: &WireText, manifest: &[char]) -> (String, String) {
+fn measuring_node(topology: &str, manifest: &[char]) -> (String, String) {
     let self_role = scan::grep_yaml(manifest, "self_role");
-    if topology.matches_text("multi") {
+    if topology == "multi" {
         (
             "cluster".to_string(),
             "derived(topology=multi — 쌍이 하나의 측정 정체성)".to_string(),
@@ -849,13 +881,13 @@ fn measuring_node(topology: &WireText, manifest: &[char]) -> (String, String) {
 /// block, out of the index).
 fn append_sidecar_provenance(
     meta: &mut JsonRecord,
-    sweep_dir: &WireText,
+    sweep_dir: &Path,
     ordered: &[BigInt],
-    cfg: &WireText,
+    cfg: &str,
 ) -> Flow<()> {
     // The measurement tool, as the parser saw it in the first readable `measured.json`.
-    let measured_name = wire_text("measured.json");
-    let measurement = first_readable(sweep_dir, ordered, &measured_name)?;
+    let measured_name = "measured.json";
+    let measurement = first_readable(sweep_dir, ordered, measured_name)?;
     let ToolMeasurement {
         tool,
         version,
@@ -868,7 +900,7 @@ fn append_sidecar_provenance(
     // Whether the server was alive when the bench ended: a second, separate read of the first readable
     // `measured.json` (the original loops over the levels twice). The file is not declared immutable, so the first
     // read is not reused: a file that changed or broke in between is seen as the second read finds it.
-    let (alive, exemption) = match first_readable(sweep_dir, ordered, &measured_name)? {
+    let (alive, exemption) = match first_readable(sweep_dir, ordered, measured_name)? {
         Some(sidecar) => (
             get_of(sidecar.value(), "server_alive_at_bench_end")?,
             get_of(sidecar.value(), "boundary_exemption")?,
@@ -954,18 +986,18 @@ fn append_sidecar_provenance(
 
 /// One entry per completed level, in level order: its measurement (or none when unreadable) and the path of the
 /// level's raw bench result.
-fn level_records(sweep_dir: &WireText, cfg: &WireText, ordered: &[BigInt]) -> Flow<JsonRecord> {
-    let measured_name = wire_text("measured.json");
+fn level_records(sweep_dir: &Path, cfg: &str, ordered: &[BigInt]) -> Flow<JsonRecord> {
+    let measured_name = "measured.json";
     let mut levels = Vec::with_capacity(ordered.len());
     for level in ordered {
-        let measured = load_json(&level_file(sweep_dir, level, &measured_name))?;
+        let measured = load_json(&level_file(sweep_dir, level, measured_name))?;
         let mut entry = JsonRecord::object();
         entry.set_record("level", JsonRecord::from_integer(level.clone()));
         entry.set("status", text("ok"));
         entry.set_record("measured", measured.unwrap_or(NULL));
         entry.set_record(
             "bench_json",
-            JsonRecord::from_text(level_file(sweep_dir, level, &cat!("bench_", cfg, ".json"))),
+            path_value(&level_file(sweep_dir, level, &cat!("bench_", cfg, ".json"))),
         );
         levels.push(entry);
     }
@@ -973,8 +1005,8 @@ fn level_records(sweep_dir: &WireText, cfg: &WireText, ordered: &[BigInt]) -> Fl
 }
 
 /// The lines of `truncation.log` that name a truncated level.
-fn truncation_lines(sweep_dir: &WireText) -> Vec<Value> {
-    let log = read(&join(sweep_dir, &[&wire_text("truncation.log")]));
+fn truncation_lines(sweep_dir: &Path) -> Vec<Value> {
+    let log = read(&sweep_dir.join("truncation.log"));
     scan::split_lines(&log)
         .iter()
         .map(|line| scan::to_string(line))
@@ -985,14 +1017,11 @@ fn truncation_lines(sweep_dir: &WireText) -> Vec<Value> {
         .collect()
 }
 
-fn prior_index(env: &dyn EnvSource, sweep_dir: &WireText) -> Flow<Option<JsonRecord>> {
-    if !env
-        .get("REASSEMBLE")
-        .is_some_and(|value| value.matches_text("1"))
-    {
+fn prior_index(env: &dyn EnvSource, sweep_dir: &Path) -> Flow<Option<JsonRecord>> {
+    if var(env, "REASSEMBLE")?.as_deref() != Some("1") {
         return Ok(None);
     }
-    let path = join(sweep_dir, &[&wire_text("sweep_index.json")]);
+    let path = sweep_dir.join("sweep_index.json");
     let recorded = load_json(&path)?;
     if !recorded.as_ref().is_some_and(|record| {
         record
@@ -1000,7 +1029,7 @@ fn prior_index(env: &dyn EnvSource, sweep_dir: &WireText) -> Flow<Option<JsonRec
             .get("generated_utc")
             .is_some_and(JsonField::truthy)
     }) {
-        return Err(Stop::Reason(wire_text(
+        return Err(Stop::Reason(String::from(
             "[sweep_bench] --reassemble-only: 기존 index 의 generated_utc 부재 — 측정시각 승계 불가(날조 금지) → 중단",
         )));
     }
@@ -1060,18 +1089,20 @@ fn observe_image(
     env: &dyn EnvSource,
     env_text: &[char],
     prior: Option<JsonField<'_>>,
-    sweep_dir: &WireText,
-    cfg: &WireText,
+    sweep_dir: &Path,
+    cfg: &str,
 ) -> Flow<ImageObservations> {
     let declared = scan::grep_env(env_text, "IMAGE_TAG");
     let measured_text = |name: &str| {
-        var(env, name)
-            .map(|value| value.strip())
-            .filter(|value| !value.is_empty())
-            .map_or_else(na, JsonRecord::from_text)
+        Ok::<_, Stop>(
+            var(env, name)?
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+                .map_or_else(na, JsonRecord::from_text),
+        )
     };
-    let mut tag = measured_text("IMAGE_TAG_ACTUAL");
-    let mut digest = measured_text("IMAGE_DIGEST_ACTUAL");
+    let mut tag = measured_text("IMAGE_TAG_ACTUAL")?;
+    let mut digest = measured_text("IMAGE_DIGEST_ACTUAL")?;
     let mut inherited_native = None;
     if let Some(prior) = prior {
         let recorded = get_or(prior, "meta", JsonRecord::object)?;
@@ -1095,31 +1126,27 @@ fn observe_image(
         {
             inherited_native = tag
                 .value()
-                .text_points()
-                .and_then(|value| value.to_utf8())
+                .text()
+                .map(std::borrow::Cow::into_owned)
                 .filter(|value| value != "NA");
             tag = na();
         }
     }
-    let native = var(env, "SERVE_PLANE").is_some_and(|plane| plane.matches_text("native"));
-    let attached_tag = native
-        .then(|| var(env, "IMAGE_TAG_ACTUAL"))
-        .flatten()
-        .filter(|tag| !tag.matches_text("NA"));
+    let native = var(env, "SERVE_PLANE")?.as_deref() == Some("native");
+    let attached_tag = if native {
+        var(env, "IMAGE_TAG_ACTUAL")?.filter(|tag| tag != "NA")
+    } else {
+        None
+    };
     let native_source = if prior.is_some() {
         inherited_native
     } else if let Some(attached_tag) = attached_tag {
         // A live Native sweep passes the source from its verified attachment.
         tag = na();
-        attached_tag
-            .strip()
-            .to_utf8()
-            .filter(|source| !source.is_empty())
+        let source = attached_tag.trim();
+        (!source.is_empty()).then(|| source.to_owned())
     } else if native && tag.value().text_is("NA") {
-        let proof_path = join(
-            &crate::ospath::dirname(sweep_dir),
-            &[&cat!("serve_proof_", cfg, ".json")],
-        );
+        let proof_path = ospath::dirname(sweep_dir).join(cat!("serve_proof_", cfg, ".json"));
         native_image_source(&proof_path)?
     } else {
         None
@@ -1132,7 +1159,7 @@ fn observe_image(
     })
 }
 
-fn native_image_source(path: &WireText) -> Flow<Option<String>> {
+fn native_image_source(path: &Path) -> Flow<Option<String>> {
     let proof = load_json(path)?;
     let Some(proof) = proof
         .as_ref()
@@ -1165,23 +1192,23 @@ fn native_image_source(path: &WireText) -> Flow<Option<String>> {
 fn assemble_inner(
     env: &dyn EnvSource,
     clock: &dyn Fn() -> String,
-    stderr: &mut WireText,
-) -> Flow<WireText> {
+    stderr: &mut String,
+) -> Flow<IndexWritten> {
     let cfg = required(env, "CONFIG")?;
     let topo = required(env, "TOPO")?;
-    let sweep_dir = required(env, "SWEEPDIR")?;
+    let sweep_dir = required_path(env, "SWEEPDIR")?;
     let mut completed: Vec<BigInt> = Vec::new();
-    if let Some(listed) = var(env, "COMPLETED") {
-        for word in split_words(&listed) {
-            completed.push(int_from_code_points(word.code_points()).map_err(int_failure)?);
+    if let Some(listed) = var(env, "COMPLETED")? {
+        for word in listed.split_whitespace() {
+            completed.push(int_from_code_points(word.chars().map(u32::from)).map_err(int_failure)?);
         }
     }
 
-    let cfg_yaml = required(env, "CFGYAML")?;
+    let cfg_yaml = required_path(env, "CFGYAML")?;
     let cfg_text = read(&cfg_yaml);
-    let env_file = required(env, "EF")?;
+    let env_file = required_path(env, "EF")?;
     let env_text = read(&env_file);
-    let manifest_path = required(env, "MANIFEST")?;
+    let manifest_path = required_path(env, "MANIFEST")?;
     let manifest = read(&manifest_path);
 
     // A reassembly inherits what the measurement made; the clock is not read for it.
@@ -1195,7 +1222,7 @@ fn assemble_inner(
     let mut engine_log: Vec<char> = Vec::new();
     for level in &ordered {
         let path = level_file(&sweep_dir, level, &cat!("engine_", cfg, ".log"));
-        if crate::ospath::isfile(&path) {
+        if ospath::isfile(&path) {
             engine_log = read(&path);
             break;
         }
@@ -1203,28 +1230,30 @@ fn assemble_inner(
     let engine_build = scan::engine_version(&engine_log);
     let vllm_build = engine_build.clone().unwrap_or_else(|| "NA".to_string());
     let image_chars: Vec<char> = image.version_hint().chars().collect();
-    let mut vllm: Option<WireText> =
-        non_empty(env, "VLLM_VER").or_else(|| non_empty(env, "EASY_VLLM_VERSION"));
+    let mut vllm = non_empty(env, "VLLM_VER")?;
     if vllm.is_none() {
-        vllm = scan::image_line_version(&image_chars).map(WireText::from);
+        vllm = non_empty(env, "EASY_VLLM_VERSION")?;
+    }
+    if vllm.is_none() {
+        vllm = scan::image_line_version(&image_chars);
     }
     if vllm.is_none() {
         if let Some(build) = &engine_build {
             let build_chars: Vec<char> = build.chars().collect();
-            vllm = scan::leading_version(&build_chars).map(WireText::from);
+            vllm = scan::leading_version(&build_chars);
         }
     }
     let vllm = vllm
-        .or_else(|| scan::comment_version(&cfg_text).map(WireText::from))
-        .unwrap_or_else(|| wire_text("NA"));
+        .or_else(|| scan::comment_version(&cfg_text))
+        .unwrap_or_else(|| String::from("NA"));
 
     // The GPU model is the manifest's alone; without it the certificate key would be `NA`, so the run stops here.
     let gpu_model = scan::grep_yaml(&manifest, "gpu_model").filter(|own| !own.is_empty());
     let Some(gpu_model) = gpu_model else {
         // plan_26111708 B L8: the remedy names the live `scan_node.sh` launcher (scan_node.py is retired).
-        stderr.push_text(&cat!(
+        stderr.push_str(&cat!(
             "[sweep_bench] FAIL: manifest(",
-            var(env, "MANIFEST").unwrap_or_else(|| wire_text("?")),
+            var_os(env, "MANIFEST").map_or_else(|| "?".into(), |path| crate::cli::path_display(Path::new(&path))),
             ") 에 gpu_model 이 없다 — 인증서 강한 키 gpu 를 NA 로 발행하지 않는다. terraforming_node 스캔(서브면 scan_node.sh --emit-sub-manifest)으로 채워라.\n"
         ));
         return Err(Stop::Status(2));
@@ -1238,29 +1267,24 @@ fn assemble_inner(
     let model_path = scan::grep_yaml(&cfg_text, "model").unwrap_or_default();
     let model_base = model_key(&model_path);
     let serving_name = scan::grep_env(&env_text, "SERVING_MODEL_NAME");
-    let serving_config = serving_name
-        .as_deref()
-        .map_or_else(|| cfg.clone(), wire_text);
+    let serving_config = serving_name.clone().unwrap_or_else(|| cfg.clone());
     let uses_fallback = model_base.is_empty();
     let (model_key, model_source) = if !uses_fallback {
-        (
-            WireText::from(model_base),
-            "derived(model_path basename · lowercased)",
-        )
+        (model_base, "derived(model_path basename · lowercased)")
     } else if let Some(name) = &serving_name {
-        (wire_text(name), "fallback(serving_model_name)")
+        (name.clone(), "fallback(serving_model_name)")
     } else {
         (cfg.clone(), "fallback(config_name)")
     };
     if uses_fallback {
-        stderr.push_text(&cat!(
+        stderr.push_str(&cat!(
             "[sweep_bench] ⚠ config yaml 에 model 경로가 없어 강한키를 조합명으로 폴백했다 (model_source=",
             model_source,
             ") — 인증서 모델 축이 조합명이 된다\n"
         ));
     }
 
-    let runner_path = join(&crate::ospath::dirname(&cfg_yaml), &[&cat!(cfg, ".sh")]);
+    let runner_path = ospath::dirname(&cfg_yaml).join(cat!(cfg, ".sh"));
     let runner = read(&runner_path);
     let EngineAxes {
         quantization,
@@ -1271,7 +1295,7 @@ fn assemble_inner(
     } = engine_axes(&cfg_text, &engine_log, &runner, stderr);
 
     // The speculative-decoding declaration; a reassembly inherits the one of the measurement time.
-    let declaration = scan::spec_declaration(crate::ospath::isfile(&cfg_yaml), &cfg_text, &runner)
+    let declaration = scan::spec_declaration(ospath::isfile(&cfg_yaml), &cfg_text, &runner)
         .map_err(scan_failure)?;
     let mut spec_state = JsonRecord::Native(text(declaration.state));
     let mut spec_k = declaration.k.map_or(NULL, JsonRecord::from_integer);
@@ -1370,7 +1394,7 @@ fn assemble_inner(
             (
                 generated_utc,
                 JsonRecord::from_integer(
-                    int_from_code_points(given.code_points()).map_err(int_failure)?,
+                    int_from_code_points(given.chars().map(u32::from)).map_err(int_failure)?,
                 ),
             )
         }
@@ -1405,36 +1429,13 @@ fn assemble_inner(
     index.set_record("input_len", input_len);
     index.set_record("bench_knobs", bench_knobs);
 
-    let output = join(&sweep_dir, &[&wire_text("sweep_index.json")]);
-    write_pretty_document(&output, &index, false)?;
-    Ok(cat!(
-        "[sweep_bench] sweep_index.json → ",
-        output,
-        " (완료 레벨 ",
-        level_numbers.value().display_text(),
-        " · 절삭 ",
-        truncated_count.to_string(),
-        "건)"
-    ))
-}
-
-/// `os.environ["COMPLETED"].split()`: the words between whitespace of any Unicode kind.
-fn split_words(value: &WireText) -> Vec<WireText> {
-    let mut words = Vec::new();
-    let mut current: Vec<u32> = Vec::new();
-    for point in value.code_points() {
-        if char::from_u32(point).is_some_and(char::is_whitespace) {
-            if !current.is_empty() {
-                words.push(WireText::from_code_points(std::mem::take(&mut current)));
-            }
-        } else {
-            current.push(point);
-        }
-    }
-    if !current.is_empty() {
-        words.push(WireText::from_code_points(current));
-    }
-    words
+    let path = sweep_dir.join("sweep_index.json");
+    write_pretty_document(&path, &index, false)?;
+    Ok(IndexWritten {
+        path,
+        completed: level_numbers.value().display_text(),
+        truncated_count,
+    })
 }
 
 // ── writing the index ─────────────────────────────────────────────────────────────
@@ -1445,17 +1446,17 @@ fn split_words(value: &WireText) -> Vec<WireText> {
 /// one, and a chunk that holds a lone surrogate cannot be encoded: the chunks before it have been written when the
 /// error ends the run, the chunk itself and everything after it have not. Some producers append a newline after the dump.
 pub(crate) fn write_pretty_document(
-    path: &WireText,
+    path: &Path,
     record: &JsonRecord,
     final_newline: bool,
 ) -> Result<(), Failure> {
     use std::io::Write;
-    let mut file = crate::json_stream::open_for_writing(&crate::pyfs::native_path(path)?)?;
+    let mut file = crate::json_stream::open_for_writing(path)?;
     let dumped = record.dumps_cli_pretty().map_err(dump_failure)?;
     let write_failure = |error: std::io::Error| {
         Failure::builtin(
             crate::pyfs::os_error_kind(&error),
-            &crate::cli::os_error_text(&error, path),
+            &crate::cli::os_path_error(&error, path),
         )
     };
     match crate::pyfs::strict_utf8(&dumped) {
@@ -1526,7 +1527,7 @@ fn first_surrogate_is_list_element(value: &Record) -> Option<bool> {
 }
 
 /// The dumped text split where the failing chunk begins: what `json.dump` has written before it, and the chunk.
-fn split_at_failing_chunk(index: &Record, dumped: &WireText) -> (WireText, WireText) {
+fn split_at_failing_chunk(index: &Record, dumped: &Text<'_>) -> (Text<'static>, Text<'static>) {
     let points = dumped.code_points().collect::<Vec<_>>();
     let quote = u32::from('"');
     let backslash = u32::from('\\');
@@ -1563,7 +1564,7 @@ fn split_at_failing_chunk(index: &Record, dumped: &WireText) -> (WireText, WireT
         start = start.saturating_sub(1);
     }
     (
-        WireText::from_code_points(points[..start].to_vec()),
-        WireText::from_code_points(points[start..=closing].to_vec()),
+        Text::from_code_points(points[..start].to_vec()),
+        Text::from_code_points(points[start..=closing].to_vec()),
     )
 }

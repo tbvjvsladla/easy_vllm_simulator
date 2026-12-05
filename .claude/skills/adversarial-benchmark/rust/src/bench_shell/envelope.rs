@@ -106,7 +106,13 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     };
     let tensor_parallel = or_text(declared(&serve_config, "tensor-parallel-size"), "1");
     let mut levels: Vec<BigInt> = Vec::new();
-    for word in words(&context.env.get("SAFE_LEVELS").unwrap_or_default()) {
+    for word in words(
+        &context
+            .env
+            .get("SAFE_LEVELS")
+            .map(|value| crate::wire_text::os_text(value.as_encoded_bytes()))
+            .unwrap_or_default(),
+    ) {
         levels.push(int_of(&word)?);
     }
     levels.sort();

@@ -247,12 +247,16 @@ impl Context<'_> {
     pub(crate) fn required(&self, name: &str) -> Result<WireText, Failure> {
         self.env
             .get(name)
+            .map(|value| os_text(value.as_encoded_bytes()))
             .ok_or_else(|| Failure::Builtin(ErrorKind::KeyError, wire_text(name).repr()))
     }
 
     /// `os.environ.get(name) or None`: unset and empty are both nothing.
     pub(crate) fn non_empty(&self, name: &str) -> Option<WireText> {
-        self.env.get(name).filter(|value| !value.is_empty())
+        self.env
+            .get(name)
+            .filter(|value| !value.is_empty())
+            .map(|value| os_text(value.as_encoded_bytes()))
     }
 }
 
