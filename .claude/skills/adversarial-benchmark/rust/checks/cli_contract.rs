@@ -181,17 +181,27 @@ fn options_follow_argparse_conventions() {
         let got = run(&args, &text);
         assert_eq!(got.code, 0, "{args:?}: {}", got.stderr);
     }
-    assert_eq!(
-        run(&["--s", "-"], &text).code,
-        2,
-        "--s is ambiguous between --state and --self-test"
-    );
-    assert_eq!(run(&["--state"], &text).code, 2, "a value is required");
-    assert_eq!(
-        run(&["extra", "--state", "-", "--now-utc", NOW], &text).code,
-        2,
-        "positionals are rejected"
-    );
+    // Argument errors can close stdin before the parent writes to the pipe.
+    for (args, diagnostic) in [
+        (
+            vec!["--s", "-"],
+            "ambiguous option: --s could match --state, --self-test",
+        ),
+        (vec!["--state"], "argument --state: expected one argument"),
+        (
+            vec!["extra", "--state", "-", "--now-utc", NOW],
+            "unrecognized arguments: extra",
+        ),
+    ] {
+        let rejected = run(&args, "");
+        assert_eq!(rejected.code, 2, "{args:?}");
+        assert!(rejected.stdout.is_empty(), "{args:?}");
+        assert!(
+            rejected.stderr.ends_with(&format!("sweep_stop.sh: error: {diagnostic}\n")),
+            "{args:?}: {}",
+            rejected.stderr
+        );
+    }
     assert_eq!(
         run(&["--self-test", "--state", "-"], "").code,
         0,
