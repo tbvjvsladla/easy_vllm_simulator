@@ -111,7 +111,7 @@ pub(crate) fn argument_error(message: &str) -> Option<Raised> {
         Raised::plain_kind(
             recipe_runtime::error::ErrorKind::Argument,
             "argparse",
-            detail.to_owned().into(),
+            detail.to_owned(),
         )
     })
 }

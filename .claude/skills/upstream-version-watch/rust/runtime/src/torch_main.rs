@@ -496,7 +496,7 @@ fn thrown_from_pin(raised: PinRaised) -> Stop {
         .into_iter()
         .next()
         .expect("a raised exception has a row");
-    let error = Raised::plain_kind(row.kind, &row.module, row.message.into());
+    let error = Raised::plain_kind(row.kind, &row.module, row.message);
     // an exception raised inside `packaging.version` passes through frames this port has no metadata for: it is reported by its text alone
     Stop::Uncaught(Thrown::plain(error))
 }
