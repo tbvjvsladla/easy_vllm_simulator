@@ -1,14 +1,13 @@
 //! The regular expressions of `render_sub_env.py`, hand-matched with CPython `re` semantics (leftmost match, greedy and
 //! lazy quantifiers with backtracking, `re.sub` / `re.findall` scanning). Only these exact patterns are implemented.
 
-use crate::py::is_space;
 
 fn chars(s: &str) -> Vec<char> {
     s.chars().collect()
 }
 
 fn skip_ws(c: &[char], mut i: usize) -> usize {
-    while i < c.len() && is_space(c[i]) {
+    while i < c.len() && char::is_whitespace(c[i]) {
         i += 1;
     }
     i
@@ -151,7 +150,7 @@ pub fn mode_prefix(item: &str) -> Option<(String, String)> {
         return None;
     }
     let mut w = m;
-    while w < c.len() && is_space(c[w]) {
+    while w < c.len() && char::is_whitespace(c[w]) {
         w += 1;
     }
     if w == m {

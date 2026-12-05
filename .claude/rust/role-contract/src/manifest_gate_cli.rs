@@ -761,11 +761,9 @@ fn crash_of_gate(owner: &[u8], raised: &Raised) -> Answer {
 /// `os.path.abspath(path)`: an absolute path never asks for the working directory; a relative one does, and CPython's `posixpath`
 /// (a frozen module, no source line) raises the `OSError` of `os.getcwd()` when the directory was deleted. The traceback and
 /// status are the owner's: nothing is substituted for the missing directory.
-fn python_abspath(path: &[u8], owner: &[u8]) -> Result<Vec<u8>, Answer> {
+fn python_abspath(path: &[u8]) -> std::io::Result<Vec<u8>> {
     if path.first() != Some(&b'/') {
-        if let Err(error) = std::env::current_dir() {
-            return Err(getcwd_failure(owner, &error));
-        }
+        std::env::current_dir()?;
     }
     Ok(abspath(path))
 }
@@ -806,9 +804,9 @@ pub fn execute(
     owner: &[u8],
     probe: &mut dyn BranchProbe,
 ) -> Result<Answer, Unsupported> {
-    let repo = match python_abspath(&request.repo, owner) {
+    let repo = match python_abspath(&request.repo) {
         Ok(repo) => repo,
-        Err(answer) => return Ok(answer),
+        Err(error) => return Ok(getcwd_failure(owner, &error)),
     };
     let explicit = request.topology;
     if let Some(conflict) = branch_topology_conflict(probe, &repo, explicit) {

@@ -7,7 +7,7 @@
 
 use super::failure::{out_of_scope, value_error, Fetched, PyException};
 use super::py_int::{parse_int, IntOperand};
-use super::text::{is_space, strip};
+use super::text::strip;
 use agent_runtime_support::repr_text::exact::repr_str;
 
 const USES_PARAMS: [&str; 4] = ["", "ftp", "http", "https"];
@@ -424,7 +424,7 @@ impl HttpTarget {
 }
 
 fn is_space_only(text: &str) -> bool {
-    text.chars().all(is_space)
+    text.chars().all(char::is_whitespace)
 }
 
 #[cfg(test)]

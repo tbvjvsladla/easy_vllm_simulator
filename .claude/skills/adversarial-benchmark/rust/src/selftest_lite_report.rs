@@ -21,6 +21,8 @@
 //! arguments · L7 a full sweep's lite leg does not publish · L8 naming key cross-check · L9 measurement configuration
 //! table of the full report · L10 contract constants between the two skills.
 
+use agent_runtime_support::decimal;
+
 use crate::bench_naming::{bench_filename, measurement_ts};
 use crate::bench_verify_support::{
     dict_of, float, get_eq, get_eq_text, int, is_none, py_lstrip, py_str, py_strip, st,
@@ -46,7 +48,6 @@ use crate::verify_fixture::{
 };
 use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -401,7 +402,7 @@ fn measured_utc_shape(text: &str) -> bool {
             .iter()
             .zip(shape)
             .all(|(character, kind)| match kind {
-                'd' => is_decimal_digit(u32::from(*character)),
+                'd' => decimal::is_decimal(*character),
                 other => *character == other,
             })
 }

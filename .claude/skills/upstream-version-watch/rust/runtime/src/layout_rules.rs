@@ -4,7 +4,6 @@
 //! Nothing here reads a file or prints. Python's `re` semantics that matter: `\s` is `str.isspace`, `\d` is `str.isdecimal` (Unicode `Nd`), `.`
 //! is every character but `\n`, and `$` matches at the end or just before a final `\n`.
 
-use agent_runtime_support::text::is_space_point as is_python_space;
 use crate::wire_text;
 
 use crate::pytext::{is_decimal, py_str};
@@ -71,8 +70,13 @@ fn literal_at(points: &[u32], at: usize, literal: &str) -> Option<usize> {
         .then_some(at + wanted.len())
 }
 
+fn config_separator(point: u32) -> bool {
+    // The flat config reader recognizes record delimiters around the speculative method.
+    matches!(point, 0x1c..=0x1f) || char::from_u32(point).is_some_and(char::is_whitespace)
+}
+
 fn skip_space(points: &[u32], mut at: usize) -> usize {
-    while points.get(at).is_some_and(|&c| is_python_space(c)) {
+    while points.get(at).is_some_and(|&point| config_separator(point)) {
         at += 1;
     }
     at
@@ -158,8 +162,12 @@ pub fn config_line_value(line: &[u32]) -> Option<Vec<u32>> {
 
 /// `group.strip().strip("'\"")`: surrounding whitespace, then any run of quote characters (single or double) at both ends.
 pub fn unquote_value(group: &[u32]) -> Vec<u32> {
-    let stripped = crate::trim_wire(&text_of(group));
-    let points: Vec<_> = stripped.code_points().collect();
+    let start = skip_space(group, 0);
+    let end = group
+        .iter()
+        .rposition(|&point| !config_separator(point))
+        .map_or(start, |index| index + 1);
+    let points = &group[start..end];
     let is_quote = |c: &u32| *c == u32::from('\'') || *c == u32::from('"');
     let start = points
         .iter()

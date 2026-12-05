@@ -5,15 +5,14 @@
 //! Report values use ordered JSON records. A wrong-typed argument fails with the exception
 //! CPython raises, and text read from files keeps universal-newline translation and the decoder's error handling.
 
+use agent_runtime_support::decimal;
+
 use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use agent_runtime_support::text::{
-    is_digit_point as is_python_digit, is_space_point as is_python_space,
-};
 use agent_runtime_support::json::wire::{EncodeError, Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
@@ -225,11 +224,11 @@ fn stripped_upper_is(text: &WireText, spellings: &[&str]) -> bool {
     let points = text.code_points().collect::<Vec<_>>();
     let start = points
         .iter()
-        .position(|&p| !is_python_space(p))
+        .position(|&p| !char::from_u32(p).is_some_and(char::is_whitespace))
         .unwrap_or(points.len());
     let end = points
         .iter()
-        .rposition(|&p| !is_python_space(p))
+        .rposition(|&p| !char::from_u32(p).is_some_and(char::is_whitespace))
         .map_or(start, |last| last + 1);
     let core = &points[start..end];
     spellings.iter().any(|spelling| {
@@ -264,7 +263,7 @@ pub(crate) fn na_field(value: CampaignField<'_>) -> WireText {
 pub(crate) fn na_json(value: &Value) -> WireText {
     let missing = value.is_null()
         || value.as_str().is_some_and(|text| {
-            let text = text.trim_matches(|ch: char| is_python_space(u32::from(ch)));
+            let text = text.trim_matches(|ch: char| ch.is_whitespace());
             text.is_empty() || text.eq_ignore_ascii_case("NA") || text.eq_ignore_ascii_case("N/A")
         });
     if missing {
@@ -278,7 +277,7 @@ fn collapse_cell(shown: WireText) -> WireText {
     if let Some(text) = shown.as_str() {
         let mut out = String::with_capacity(text.len());
         for word in text
-            .split(agent_runtime_support::text::is_space)
+            .split(char::is_whitespace)
             .filter(|word| !word.is_empty())
         {
             if !out.is_empty() {
@@ -293,7 +292,7 @@ fn collapse_cell(shown: WireText) -> WireText {
     for word in shown
         .code_points()
         .collect::<Vec<_>>()
-        .split(|&p| is_python_space(p))
+        .split(|&p| char::from_u32(p).is_some_and(char::is_whitespace))
         .filter(|word| !word.is_empty())
     {
         if !first {
@@ -369,8 +368,11 @@ fn yaml_scalar_text(text: WireText) -> WireText {
             .code_points()
             .filter(|&p| p != u32::from('.') && p != u32::from('-'))
             .collect();
-        let is_plain_number =
-            !digits_only.is_empty() && digits_only.iter().copied().all(is_python_digit);
+        let is_plain_number = !digits_only.is_empty()
+            && digits_only
+                .iter()
+                .copied()
+                .all(|point| char::from_u32(point).is_some_and(decimal::is_digit));
         if !is_plain_number {
             let mut out = vec![u32::from('"')];
             for p in text.code_points() {
@@ -593,7 +595,7 @@ fn at_line_start(text: &[u32], position: usize) -> bool {
 }
 
 fn skip_space(text: &[u32], mut position: usize) -> usize {
-    while position < text.len() && is_python_space(text[position]) {
+    while position < text.len() && char::from_u32(text[position]).is_some_and(char::is_whitespace) {
         position += 1;
     }
     position
@@ -745,7 +747,11 @@ fn label_match_at(text: &[u32], start: usize) -> Option<(&[u32], &[u32], usize)>
     if text.get(at) != Some(&u32::from('/')) {
         return None;
     }
-    let is_value_char = |p: u32| p != u32::from('"') && p != u32::from('#') && !is_python_space(p);
+    let is_value_char = |p: u32| {
+        p != u32::from('"')
+            && p != u32::from('#')
+            && !char::from_u32(p).is_some_and(char::is_whitespace)
+    };
     let run = text[at + 1..]
         .iter()
         .take_while(|&&p| is_value_char(p))

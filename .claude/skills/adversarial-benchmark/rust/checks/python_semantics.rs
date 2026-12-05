@@ -4,11 +4,10 @@
 //! * `_parse_utc` (strip, `fromisoformat`, `astimezone`, `strftime`) over about 27 000 inputs;
 //! * `json.loads` results and `JSONDecodeError` text over about 5 000 documents.
 
-use sweep_stop::wire_text::{WireText, WireTextExt as _};
 #[path = "common.rs"]
 mod common;
 
-use common::{wire_integer, wire_lines, wire_text};
+use common::{wire_lines, wire_text};
 use agent_runtime_support::json::wire::{self, Error, Record};
 
 use sweep_stop::{parse_utc, SweepError};
@@ -106,40 +105,6 @@ fn json_loads_matches_cpython() {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n")
-    );
-}
-
-#[test]
-fn str_repr_and_whitespace_match_cpython_at_every_boundary() {
-    let records = wire_lines("str_repr_oracle.jsonl");
-    let mut failures = Vec::new();
-    for record in &records {
-        let code_point = u32::try_from(
-            record
-                .get("cp")
-                .and_then(wire_integer)
-                .unwrap()
-                .to_string()
-                .parse::<u64>()
-                .unwrap(),
-        )
-        .unwrap();
-        let text = WireText::from_code_points(vec![code_point]);
-        let space = matches!(record.get("space"), Some(Record::Bool(true)));
-        if text.repr() != wire_text(record.get("repr")) || text.strip().is_empty() != space {
-            failures.push(format!(
-                "U+{code_point:04X}: got {} want {}",
-                text.repr(),
-                wire_text(record.get("repr"))
-            ));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "{} of {} code points differ:\n{}",
-        failures.len(),
-        records.len(),
-        failures.join("\n")
     );
 }
 

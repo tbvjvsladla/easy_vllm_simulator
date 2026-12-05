@@ -134,7 +134,7 @@ fn nodes(man: &Value, node_id: &str) -> Result<(Value, Value), Stop> {
 }
 
 fn nonspace_run(t: &str) -> bool {
-    !t.is_empty() && !t.chars().any(py::is_space)
+    !t.is_empty() && !t.chars().any(char::is_whitespace)
 }
 fn executable_elf(path: &Path) -> bool {
     use std::io::Read;
@@ -256,7 +256,7 @@ pub fn replace_marked(text: &str, node_id: &str, line: Option<&str>) -> String {
     let marker = format!("{MARKER}{node_id}");
     let mut kept: Vec<String> = py::splitlines(text)
         .into_iter()
-        .filter(|l| !l.trim_end_matches(py::is_space).ends_with(&marker))
+        .filter(|l| !l.trim_end_matches(char::is_whitespace).ends_with(&marker))
         .collect();
     if let Some(l) = line {
         kept.push(l.to_string());

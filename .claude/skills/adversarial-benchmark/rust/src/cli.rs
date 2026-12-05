@@ -22,7 +22,7 @@ use crate::campaign_record::CampaignRecord;
 use crate::evaluate::evaluate_record;
 use crate::jsonl::evaluate_lines;
 use agent_runtime_support::json::wire;
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use crate::report;
 use crate::selftest::run_self_test;

@@ -161,9 +161,9 @@ fn json_file(name: &str) -> Record {
 /// Ordered JSON spelling of a value (what the transport prints).
 fn spelled(value: &Record) -> String {
     value
-        .encode(Format::Ascii)
+        .encode_text(Format::Ascii)
         .expect("reference values are printable")
-        .to_utf8()
+        .into_utf8()
         .unwrap()
 }
 

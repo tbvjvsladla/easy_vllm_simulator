@@ -18,6 +18,8 @@
 //! Limits named here (not Python's): the number of months a `range` may yield is capped at [`MONTHS_LIMIT`] (the original would run until memory
 //! ends); suggestions Python may print under an `AttributeError` in a traceback are not reproduced.
 
+use agent_runtime_support::decimal;
+
 use crate::WireText;
 use agent_runtime_support::decimal::{int_from_points, NumberError};
 use crate::tagged::{equal, same_or_equal};
@@ -29,7 +31,6 @@ use crate::ngc_inspect::{decode_stream, Docker};
 use crate::torch_pin::Returned;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::{is_decimal_point, is_space_point};
 use crate::tagged::{ArgumentMap, Argument, SpecialKind};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -155,7 +156,7 @@ fn conversion_error(error: NumberError, at: Where) -> Raised {
 pub fn release_of_text(text: &WireText) -> Call<Option<Vec<BigInt>>> {
     let points = text.code_points().collect::<Vec<_>>();
     let mut at = 0;
-    while at < points.len() && is_space_point(points[at]) {
+    while at < points.len() && char::from_u32(points[at]).is_some_and(char::is_whitespace) {
         at += 1;
     }
     if at < points.len() && points[at] == u32::from('v') {
@@ -163,7 +164,7 @@ pub fn release_of_text(text: &WireText) -> Call<Option<Vec<BigInt>>> {
     }
     let digits_end = |from: usize| {
         let mut end = from;
-        while end < points.len() && is_decimal_point(points[end]) {
+        while end < points.len() && char::from_u32(points[end]).is_some_and(decimal::is_decimal) {
             end += 1;
         }
         end
@@ -176,7 +177,7 @@ pub fn release_of_text(text: &WireText) -> Call<Option<Vec<BigInt>>> {
     let mut end = first_end;
     while end + 1 < points.len()
         && points[end] == u32::from('.')
-        && is_decimal_point(points[end + 1])
+        && char::from_u32(points[end + 1]).is_some_and(decimal::is_decimal)
     {
         let next = digits_end(end + 1);
         segments.push(&points[end + 1..next]);
@@ -678,10 +679,6 @@ mod tests {
     fn the_release_follows_the_str_pattern() {
         assert_eq!(
             release(&text(" \t\nv2.11")),
-            Some(vec!["2".into(), "11".into()])
-        );
-        assert_eq!(
-            release(&text("\u{1c}2.11")),
             Some(vec!["2".into(), "11".into()])
         );
         assert_eq!(

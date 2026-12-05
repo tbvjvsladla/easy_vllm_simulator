@@ -22,7 +22,6 @@ use crate::model_files::{
 };
 use agent_runtime_support::json::python_default;
 use crate::model_files::decode_file_text;
-use agent_runtime_support::text::{is_space_point as is_python_space};
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::operation_record::text;
@@ -414,7 +413,7 @@ impl Bridge {
             let shown = finished.stderr.code_points().collect::<Vec<_>>();
             let end = shown
                 .iter()
-                .rposition(|&point| !is_python_space(point))
+                .rposition(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
                 .map_or(0, |at| at + 1);
             message.push_text(&Text::from_code_points(shown[..end].to_vec()));
             return Err(Raised::plain("RuntimeError", "").with_message(message));

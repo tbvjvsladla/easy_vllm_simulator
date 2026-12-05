@@ -14,6 +14,8 @@
 //! the certificate runs after the certificate exists. Exceptions the original does not catch end the program with
 //! the traceback marker and `Class: message` (status 1).
 
+use agent_runtime_support::decimal;
+
 use agent_runtime_support::json::wire::Text;
 use crate::wire_text::{WireText, WireTextExt as _};
 use crate::argv::{
@@ -257,7 +259,7 @@ fn is_utc_second_text(text: &WireText) -> bool {
             10 => point == u32::from('T'),
             13 | 16 => point == u32::from(':'),
             19 => point == u32::from('Z'),
-            _ => agent_runtime_support::text::is_decimal_point(point),
+            _ => char::from_u32(point).is_some_and(decimal::is_decimal),
         })
 }
 

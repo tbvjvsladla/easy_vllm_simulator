@@ -15,13 +15,11 @@
 //! The two naming exceptions are plain [`Failure`]s whose `class` is the exception name, which is the identity a
 //! bridge re-exports.
 
+use agent_runtime_support::decimal;
 use crate::wire_text::{WireText, WireTextExt as _};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use agent_runtime_support::text::{
-    decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit,
-};
 use agent_runtime_support::json::wire::{Record, Text};
 use crate::report_support::{
     lossy_text_ignoring_errors, py, stat_path_argument, ReportValue,
@@ -67,7 +65,9 @@ fn utc_fields(text: &str) -> Option<[i64; 6]> {
     let mut fields = [0i64; 6];
     for (field, (width, separator)) in fields.iter_mut().zip(STAMP_SHAPE) {
         for _ in 0..width {
-            let digit = decimal_digit_value(u32::from(chars.next()?))?;
+            let digit = char::from_u32(u32::from(chars.next()?))
+                .and_then(decimal::digit_value)
+                .map(u32::from)?;
             *field = *field * 10 + i64::from(digit);
         }
         if let Some(separator) = separator {
@@ -190,7 +190,10 @@ fn stamp_at(text: &[u32], at: usize) -> Option<&[u32]> {
     let mut position = at;
     for (width, separator) in STAMP_SHAPE {
         let chunk = text.get(position..position + width)?;
-        if !chunk.iter().all(|&p| is_decimal_digit(p)) {
+        if !chunk
+            .iter()
+            .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
+        {
             return None;
         }
         position += width;
@@ -232,7 +235,7 @@ pub(crate) fn measurement_stamp(text: &[u32]) -> Option<&[u32]> {
                 continue;
             }
             let mut at = start + keyword.len();
-            while at < text.len() && !is_decimal_digit(text[at]) {
+            while at < text.len() && !char::from_u32(text[at]).is_some_and(decimal::is_decimal) {
                 at += 1;
             }
             if let Some(stamp) = stamp_at(text, at) {
@@ -336,7 +339,10 @@ fn parse_conventional(name: &[u32]) -> Option<ConventionalName> {
         let prefix = cp(&format!("{kind}_"));
         name.strip_prefix(prefix.as_slice())
     })?;
-    let (token, after_token) = if rest.len() >= 8 && rest[..8].iter().all(|&p| is_decimal_digit(p))
+    let (token, after_token) = if rest.len() >= 8
+        && rest[..8]
+            .iter()
+            .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
     {
         (&rest[..8], &rest[8..])
     } else if rest.starts_with(&cp("NA")) {
@@ -346,13 +352,15 @@ fn parse_conventional(name: &[u32]) -> Option<ConventionalName> {
     };
     let with_suffix = (|| {
         let tail = after_token.strip_prefix(&[u32::from('_')])?;
-        let minute = tail
-            .get(..2)
-            .filter(|d| d.iter().all(|&p| is_decimal_digit(p)))?;
+        let minute = tail.get(..2).filter(|d| {
+            d.iter()
+                .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
+        })?;
         let tail = tail[2..].strip_prefix(&[u32::from('_')])?;
-        let second = tail
-            .get(..2)
-            .filter(|d| d.iter().all(|&p| is_decimal_digit(p)))?;
+        let second = tail.get(..2).filter(|d| {
+            d.iter()
+                .all(|&p| char::from_u32(p).is_some_and(decimal::is_decimal))
+        })?;
         let combination = combination_of(&tail[2..])?;
         Some(ConventionalName {
             token: token.to_vec(),

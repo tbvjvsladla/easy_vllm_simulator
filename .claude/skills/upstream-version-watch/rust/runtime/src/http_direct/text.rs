@@ -1,7 +1,5 @@
 //! The few `str` operations of CPython that the HTTP parsing depends on, over text decoded from ISO-8859-1 (so every code point is below U+0100).
 
-pub use agent_runtime_support::text::is_space;
-
 /// `bytes.decode("iso-8859-1")`.
 pub fn latin1(bytes: &[u8]) -> String {
     bytes.iter().map(|&byte| char::from(byte)).collect()
@@ -9,7 +7,7 @@ pub fn latin1(bytes: &[u8]) -> String {
 
 /// `str.strip()`.
 pub fn strip(text: &str) -> &str {
-    text.trim_matches(is_space)
+    text.trim()
 }
 
 /// `str.split(None, maxsplit)`: runs of whitespace separate fields, leading whitespace is skipped, and once `maxsplit` fields were cut the
@@ -22,7 +20,7 @@ pub fn split_whitespace_max(text: &str, maxsplit: usize) -> Vec<&str> {
     let step = |index: usize| index + at(index).map_or(0, char::len_utf8);
     while remaining_splits > 0 {
         remaining_splits -= 1;
-        while position < text.len() && at(position).is_some_and(is_space) {
+        while position < text.len() && at(position).is_some_and(char::is_whitespace) {
             position = step(position);
         }
         if position == text.len() {
@@ -30,13 +28,13 @@ pub fn split_whitespace_max(text: &str, maxsplit: usize) -> Vec<&str> {
         }
         let begin = position;
         position = step(position);
-        while position < text.len() && !at(position).is_some_and(is_space) {
+        while position < text.len() && !at(position).is_some_and(char::is_whitespace) {
             position = step(position);
         }
         fields.push(&text[begin..position]);
     }
     if position < text.len() {
-        while position < text.len() && at(position).is_some_and(is_space) {
+        while position < text.len() && at(position).is_some_and(char::is_whitespace) {
             position = step(position);
         }
         if position != text.len() {

@@ -74,7 +74,8 @@ impl CampaignRecord {
     /// A UTF-8 file uses universal newlines before decoding. Wire-decoded
     /// scalars can still use ordinary JSON when projection is lossless.
     pub(crate) fn parse_file(bytes: &[u8]) -> Result<Self, wire::Error> {
-        let text = agent_runtime_support::text::decode_file_utf8(bytes).map_err(wire::Error::Encoding)?;
+        let text = agent_runtime_support::encoding::decode_file_utf8(bytes)
+            .map_err(wire::Error::Encoding)?;
         Self::parse(&text).map(Self::into_native_if_lossless)
     }
 

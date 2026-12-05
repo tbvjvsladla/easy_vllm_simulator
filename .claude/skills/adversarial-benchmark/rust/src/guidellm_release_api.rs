@@ -345,7 +345,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
-    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+    let text = match agent_runtime_support::encoding::decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
             write_stderr(

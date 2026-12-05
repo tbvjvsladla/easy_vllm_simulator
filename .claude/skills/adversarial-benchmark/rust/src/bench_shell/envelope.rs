@@ -9,7 +9,6 @@ use crate::guidellm::Failure;
 use crate::lite_engine_log::decode_log_text;
 use crate::ospath;
 use agent_runtime_support::decimal::int_from_code_points;
-use agent_runtime_support::text::is_space_point as is_python_space;
 use crate::repeat_text::cat;
 use crate::sweep_meta_scan as scan;
 use agent_runtime_support::serde_json::Value;
@@ -45,7 +44,7 @@ fn read_text(path: &WireText) -> Vec<char> {
 fn words(text: &WireText) -> Vec<WireText> {
     text.code_points()
         .collect::<Vec<_>>()
-        .split(|&point| is_python_space(point))
+        .split(|&point| char::from_u32(point).is_some_and(char::is_whitespace))
         .filter(|word| !word.is_empty())
         .map(|word| WireText::from_code_points(word.to_vec()))
         .collect()
@@ -119,10 +118,7 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     let truncated: Vec<_> = scan::split_lines(&truncation)
         .iter()
         .map(|line| scan::to_string(line))
-        .map(|line| {
-            line.trim_matches(|c: char| is_python_space(u32::from(c)))
-                .to_string()
-        })
+        .map(|line| line.trim_matches(|c: char| c.is_whitespace()).to_string())
         .filter(|line| line.contains("unsafe") || line.contains("skip") || line.contains("미구현"))
         .map(Value::String)
         .collect();

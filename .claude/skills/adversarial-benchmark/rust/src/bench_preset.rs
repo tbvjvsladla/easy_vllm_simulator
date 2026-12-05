@@ -30,7 +30,6 @@ use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{self, ProjectionError, Record, Text};
 use agent_runtime_support::serde_json::{Map, Number, Value};
-use agent_runtime_support::text::is_space_point as is_python_space;
 use num_bigint::BigInt;
 use num_traits::Zero;
 use ring::digest::{Context, SHA256};
@@ -782,7 +781,7 @@ fn load_yaml(path: &WireText) -> Result<Value, Failure> {
             )))
         }
     };
-    let text = agent_runtime_support::text::decode_file_utf8(&bytes).map_err(|error| {
+    let text = agent_runtime_support::encoding::decode_file_utf8(&bytes).map_err(|error| {
         let text = error.to_string();
         Failure::new("UnicodeDecodeError", &text)
     })?;
@@ -1828,7 +1827,7 @@ fn find_key_value(text: &[u32], key: &str) -> Option<Vec<u32>> {
     );
     let skip_space = |from: usize| {
         let mut at = from;
-        while at < text.len() && is_python_space(text[at]) {
+        while at < text.len() && char::from_u32(text[at]).is_some_and(char::is_whitespace) {
             at += 1;
         }
         at

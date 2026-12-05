@@ -7,7 +7,7 @@ use agent_runtime_support::json::{
 };
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{self, Value};
-use agent_runtime_support::text;
+use agent_runtime_support::encoding;
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, ToPrimitive};
 use recipe_runtime::error::{Error as OperationError, ErrorKind};
@@ -131,7 +131,7 @@ impl ShellJson {
         if let Some(value) = native(bytes) {
             return Ok(Self::Native(value));
         }
-        let text = text::decode_file_utf8(bytes)
+        let text = encoding::decode_file_utf8(bytes)
             .map_err(|error| LoadError::Encoding(error.to_string()))?;
         let doc = wire::from_str(&text)?;
         Ok(Self::Wire(Record::decode(doc.root())))
@@ -686,5 +686,5 @@ pub(crate) fn code_points(text: &Text<'_>) -> WireText {
 }
 
 pub fn strip(text: &str) -> &str {
-    text.trim_matches(text::is_space)
+    text.trim()
 }

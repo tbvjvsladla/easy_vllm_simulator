@@ -24,7 +24,7 @@ use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::python_default;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Value};
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;

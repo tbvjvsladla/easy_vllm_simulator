@@ -9,7 +9,7 @@ use std::io::Write;
 use sweep_stop::guidellm::Failure;
 use sweep_stop::json_stream::{dump_indented, render_indented, open_for_writing, ChunkSink, FileSink};
 use sweep_stop::pyfs::{read_bytes, strict_utf8, strict_utf8_into};
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{Record, Text};
 
 #[path = "guidellm_release_common.rs"]

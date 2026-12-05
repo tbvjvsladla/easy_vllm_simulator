@@ -13,13 +13,13 @@
 //!
 //! Wherever the original raises, [`Failure`] carries the same exception class and text.
 
+use agent_runtime_support::decimal::is_decimal;
 use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::json_bytes::loads_bytes;
 use crate::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
 use crate::pyfs::{os_error_class, read_bytes};
-use agent_runtime_support::text::decimal_point_value as decimal_digit_value;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::{self, Record, Text};
 use std::io::Read;
@@ -116,7 +116,7 @@ fn missing_tag() -> Failure {
 /// Whether `text` matches `^\d+(?:\.\d+){1,3}(?:[-.a-zA-Z0-9]*)$` of the original (`\d` is any Unicode decimal digit; the
 /// tail is ASCII). `text` holds no trailing newline here (it was stripped), so `$` is the end of the text.
 fn is_release_version(text: &[u32]) -> bool {
-    let is_digit = |point: u32| decimal_digit_value(point).is_some();
+    let is_digit = |point: u32| char::from_u32(point).is_some_and(is_decimal);
     let is_tail = |point: u32| {
         point == u32::from('-')
             || point == u32::from('.')
@@ -409,7 +409,7 @@ fn text_path(path: &Record) -> Result<WireText, Failure> {
 /// `json.load(open(path, encoding="utf-8"))`.
 pub fn load_record(path: &WireText) -> Result<Record, Failure> {
     let bytes = read_bytes(path)?;
-    let text = agent_runtime_support::text::decode_file_utf8(&bytes)
+    let text = agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?;
     wire::from_str(&text)
         .map(|document| Record::decode(document.root()))

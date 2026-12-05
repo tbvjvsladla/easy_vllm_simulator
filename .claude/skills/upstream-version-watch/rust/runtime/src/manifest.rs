@@ -210,20 +210,19 @@ fn flat_lines(world: &mut World<'_>, name: &WireText, bytes: Vec<u8>) -> Done<Va
 
 /// One iteration of the flat parser's loop body.
 fn flat_line(out: &mut Map<String, Value>, line: &str) {
-    use agent_runtime_support::text::is_space;
 
     let line = line.trim_end_matches('\n');
-    let leading = line.trim_start_matches(is_space);
+    let leading = line.trim_start();
     if leading.is_empty() || leading.starts_with('#') || line.starts_with([' ', '\t', '-']) {
         return;
     }
     let Some((key, rest)) = line.split_once(':') else {
         return;
     };
-    let key = key.trim_matches(is_space).to_owned();
+    let key = key.trim().to_owned();
     let end = text_comment_index(rest.char_indices().map(|(at, ch)| (at, u32::from(ch))))
         .unwrap_or(rest.len());
-    let value = rest[..end].trim_matches(is_space);
+    let value = rest[..end].trim();
     if value == "[]" {
         out.insert(key, json!([]));
         return;

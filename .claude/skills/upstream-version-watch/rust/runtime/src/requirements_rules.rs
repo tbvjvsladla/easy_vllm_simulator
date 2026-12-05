@@ -13,7 +13,6 @@ use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
 use crate::tagged::{Argument, SpecialKind};
 use crate::WireText;
-use agent_runtime_support::text::is_space_point as is_python_space;
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
 pub const BASE_PROVIDED: [&str; 8] = [
@@ -94,7 +93,7 @@ fn requirement_policy(name: &str, exempt_transformers: bool) -> RequirementPolic
 }
 
 fn trim(text: &str) -> &str {
-    text.trim_matches(|ch| is_python_space(u32::from(ch)))
+    text.trim()
 }
 
 fn requirement_name(text: &str) -> &str {

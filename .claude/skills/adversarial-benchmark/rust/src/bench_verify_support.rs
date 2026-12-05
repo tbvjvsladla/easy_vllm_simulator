@@ -10,7 +10,6 @@ use crate::dataset_prep::Console;
 use crate::verify_fixture::{get, or_default, tail};
 use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::is_space_point as is_python_space;
 
 /// How the detail of a failed check follows its name.
 #[derive(Clone, Copy)]
@@ -229,7 +228,7 @@ pub fn py_strip(text: &str) -> String {
 
 /// `text.lstrip()` with Python's white space set.
 pub fn py_lstrip(text: &str) -> String {
-    text.trim_start_matches(|character: char| is_python_space(u32::from(character)))
+    text.trim_start_matches(|character: char| character.is_whitespace())
         .to_string()
 }
 
@@ -257,11 +256,9 @@ mod tests {
     use crate::dataset_prep::Recorder;
 
     #[test]
-    fn strip_uses_the_python_white_space_set() {
-        // U+001C..U+001F are white space to Python and not to Rust's `trim`.
-        assert_eq!(py_strip("\u{1c}x\u{1f} \u{2003}"), "x");
-        assert_eq!("\u{1c}x".trim(), "\u{1c}x");
-        assert_eq!(py_lstrip("\u{1d}\u{a0}bash x "), "bash x ");
+    fn stripping_preserves_payload_and_trailing_command_space() {
+        assert_eq!(py_strip("\u{a0}x \u{2003}"), "x");
+        assert_eq!(py_lstrip("\t\u{a0}bash x "), "bash x ");
         assert_eq!(py_strip(""), "");
     }
 

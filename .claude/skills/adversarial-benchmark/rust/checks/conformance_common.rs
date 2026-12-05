@@ -26,9 +26,9 @@ pub fn loads(text: &str) -> Result<Record, wire::Error> {
 
 pub fn dump(value: &Record) -> String {
     value
-        .encode(Format::Ascii)
+        .encode_text(Format::Ascii)
         .expect("ASCII JSON")
-        .to_utf8()
+        .into_utf8()
         .unwrap()
 }
 

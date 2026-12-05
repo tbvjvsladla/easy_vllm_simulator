@@ -46,7 +46,7 @@ use crate::report_support::{
     Diagnostics, ReportValue,
 };
 use agent_runtime_support::repr_text::exact;
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use std::ffi::OsString;
 
 const NATIVE_HELP: &str = "bench_reporting_api Rust-only commands:\n  bench_reporting_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_reporting_api constants        the module constants as one JSON object\n  bench_reporting_api native-help      this text\n";

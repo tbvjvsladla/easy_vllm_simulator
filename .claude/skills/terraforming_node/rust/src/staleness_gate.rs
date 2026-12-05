@@ -4,7 +4,7 @@
 
 use crate::argp::{self, flag, store, Outcome, Spec, HELP};
 use crate::bb::{self, repr as repr_str, JsonRef, OpenJson};
-use agent_runtime_support::text;
+use agent_runtime_support::encoding;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::yaml;
 
@@ -685,7 +685,7 @@ pub fn main(args: &[String]) -> i32 {
             return EXIT_USAGE;
         }
         let loaded = match std::fs::read(op) {
-            Ok(b) => text::decode_utf8(&b)
+            Ok(b) => encoding::decode_utf8(&b)
                 .map_err(|e| e.to_string())
                 .and_then(|t| OpenJson::parse(&crate::agent_control::pyhelp::file_text(t)).map_err(|e| e.to_string())),
             Err(e) => Err(crate::pathfmt::os_error(&e, op)),

@@ -250,7 +250,7 @@ pub fn parse_journal(lines: &[String]) -> Result<(Vec<Sample>, Vec<Event>, Count
             let first = m
                 .group(1)
                 .unwrap_or("")
-                .split(py::is_space)
+                .split(char::is_whitespace)
                 .next()
                 .unwrap_or("")
                 .to_lowercase();

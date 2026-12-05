@@ -17,7 +17,7 @@ use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::typed_wire::bytes_repr;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::{decode_file_utf8, DecodeError};
+use agent_runtime_support::encoding::{decode_file_utf8, DecodeError};
 use std::path::Path;
 
 /// The one environment variable that selects the scripts directory (`SDIR` of the original).

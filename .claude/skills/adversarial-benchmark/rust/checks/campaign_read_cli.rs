@@ -393,8 +393,8 @@ fn p08_import_traceback_matches_the_frozen_original_raw_bytes() {
     let crash =
         module_site(b"/o/campaign_init.py").expect_err("a path with fewer than five components");
     assert_eq!(
-        (crash.class, crash.message.to_utf8().as_deref()),
-        ("IndexError", Some("4"))
+        (crash.class, crash.message.as_str()),
+        ("IndexError", "4")
     );
     let root = Path::new("/private/fixture/P08/root");
     let owner = root.join(OWNER_REL);

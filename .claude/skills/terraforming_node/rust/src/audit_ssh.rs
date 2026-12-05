@@ -40,7 +40,7 @@ fn ident_end(c: &[char], i: usize) -> Option<usize> {
 }
 
 fn spaces(c: &[char], mut i: usize) -> usize {
-    while i < c.len() && py::is_space(c[i]) {
+    while i < c.len() && c[i].is_whitespace() {
         i += 1;
     }
     i
@@ -57,7 +57,7 @@ fn spaces1(c: &[char], i: usize) -> Option<usize> {
 }
 
 fn non_spaces(c: &[char], mut i: usize) -> usize {
-    while i < c.len() && !py::is_space(c[i]) {
+    while i < c.len() && !c[i].is_whitespace() {
         i += 1;
     }
     i
@@ -80,7 +80,7 @@ fn prefixed_ssh(c: &[char], i: usize, depth: usize) -> bool {
         return false;
     }
     if let Some(j) = lit(c, i, "ssh") {
-        if c.get(j).is_none_or(|&x| !py::is_word(x)) {
+        if c.get(j).is_none_or(|&x| x != '_' && !x.is_alphanumeric()) {
             return true;
         }
     }

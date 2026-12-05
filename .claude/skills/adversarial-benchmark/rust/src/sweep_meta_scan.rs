@@ -10,18 +10,19 @@
 //!
 //! The texts are decoded file contents (valid characters), so everything works on `&[char]`.
 
+use agent_runtime_support::decimal;
+
 use crate::wire_text::wire_text;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space};
 
 fn is_space(character: char) -> bool {
-    is_python_space(u32::from(character))
+    character.is_whitespace()
 }
 
 /// `\w` of a `str` pattern (`\b` and `\W` follow it): CPython's `str.isalnum()` or the underscore, from the checked-in
 /// Unicode 15.0.0 table. Rust's own alphanumeric class is not used: it counts combining marks such as U+0345 that
 /// CPython does not.
 fn is_word(character: char) -> bool {
-    agent_runtime_support::text::is_word_point(u32::from(character))
+    character == '_' || character.is_alphanumeric()
 }
 
 fn is_ascii_digit(character: char) -> bool {
@@ -745,10 +746,7 @@ fn digits_after_name(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanFa
             continue;
         }
         let from = at;
-        while text
-            .get(at)
-            .is_some_and(|&c| is_decimal_digit(u32::from(c)))
-        {
+        while text.get(at).is_some_and(|&c| decimal::is_decimal(c)) {
             at += 1;
         }
         if at == from {

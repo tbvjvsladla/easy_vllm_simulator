@@ -124,7 +124,11 @@ fn interconnect_report(host: &dyn Host) -> role_contract::scan_node::Res<Record>
 }
 
 fn render_report(report: &Record) -> String {
-    report.encode(Format::Ascii).expect("wire record").to_utf8().expect("ASCII")
+    report
+        .encode_text(Format::Ascii)
+        .expect("wire record")
+        .into_utf8()
+        .expect("ASCII")
 }
 
 #[test]

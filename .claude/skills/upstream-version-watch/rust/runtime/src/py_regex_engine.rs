@@ -14,15 +14,13 @@
 //! Named boundaries (reported, never faked): a back-reference under `IGNORECASE` (the core compares exactly), text with a lone surrogate (the core
 //! needs scalar values), the core's own compile or backtrack limits, and the `LOCALE` flag of `bytes` patterns.
 
+use agent_runtime_support::decimal;
+
 use crate::{wire_text, WireText};
 
 use crate::py_regex_parse::{
     parse_pattern, At, Category, Node, ParseFailure, ParsedPattern, RepeatKind, SetItem,
     FLAG_ASCII, FLAG_DOTALL, FLAG_IGNORECASE, FLAG_LOCALE, FLAG_MULTILINE, FLAG_UNICODE, MAXREPEAT,
-};
-use agent_runtime_support::text::{
-    is_decimal_point as is_decimal_digit, is_space_point as is_python_space,
-    is_word_point as is_python_word,
 };
 use std::sync::OnceLock;
 
@@ -149,15 +147,24 @@ impl CodeSet {
 
 fn unicode_word() -> &'static CodeSet {
     static SET: OnceLock<CodeSet> = OnceLock::new();
-    SET.get_or_init(|| CodeSet::from_predicate(is_python_word))
+    SET.get_or_init(|| {
+        CodeSet::from_predicate(|point| {
+            char::from_u32(point)
+                .is_some_and(|character| character == '_' || character.is_alphanumeric())
+        })
+    })
 }
 fn unicode_digit() -> &'static CodeSet {
     static SET: OnceLock<CodeSet> = OnceLock::new();
-    SET.get_or_init(|| CodeSet::from_predicate(is_decimal_digit))
+    SET.get_or_init(|| {
+        CodeSet::from_predicate(|point| char::from_u32(point).is_some_and(decimal::is_decimal))
+    })
 }
 fn unicode_space() -> &'static CodeSet {
     static SET: OnceLock<CodeSet> = OnceLock::new();
-    SET.get_or_init(|| CodeSet::from_predicate(is_python_space))
+    SET.get_or_init(|| {
+        CodeSet::from_predicate(|point| char::from_u32(point).is_some_and(char::is_whitespace))
+    })
 }
 
 fn ascii_word() -> CodeSet {

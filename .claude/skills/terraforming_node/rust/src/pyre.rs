@@ -4,7 +4,6 @@
 //! with a trailing `?`). Matching is code-point based; `\d` is Unicode decimal, `\s` is `str.isspace()`, `\w` is
 //! alphanumeric or `_`. The first successful path in priority order is the match, as in CPython's engine.
 
-use crate::py;
 use agent_runtime_support::decimal::is_decimal as is_decimal_digit;
 
 #[derive(Debug, Clone)]
@@ -222,14 +221,18 @@ impl Parser<'_> {
 type Caps = Vec<Option<(usize, usize)>>;
 type K<'k> = &'k mut dyn FnMut(&mut Caps, usize) -> bool;
 
+fn is_word(character: char) -> bool {
+    character == '_' || character.is_alphanumeric()
+}
+
 fn item_hit(it: &Item, c: char) -> bool {
     match it {
         Item::Ch(x) => c == *x,
         Item::Range(a, b) => c >= *a && c <= *b,
         Item::Digit => is_decimal_digit(c),
-        Item::Space => py::is_space(c),
-        Item::NotSpace => !py::is_space(c),
-        Item::Word => py::is_word(c),
+        Item::Space => c.is_whitespace(),
+        Item::NotSpace => !c.is_whitespace(),
+        Item::Word => is_word(c),
     }
 }
 
@@ -239,9 +242,9 @@ fn atom_hit(n: &Node, c: char) -> Option<bool> {
         Node::Any => c != '\n',
         Node::Class(items, neg) => items.iter().any(|it| item_hit(it, c)) != *neg,
         Node::Digit => is_decimal_digit(c),
-        Node::Space => py::is_space(c),
-        Node::NotSpace => !py::is_space(c),
-        Node::Word => py::is_word(c),
+        Node::Space => c.is_whitespace(),
+        Node::NotSpace => !c.is_whitespace(),
+        Node::Word => is_word(c),
         _ => return None,
     })
 }
@@ -261,8 +264,8 @@ fn m(s: &[char], n: &Node, pos: usize, caps: &mut Caps, k: K) -> bool {
         Node::Start => pos == 0 && k(caps, pos),
         Node::End => (pos == s.len() || (pos + 1 == s.len() && s[pos] == '\n')) && k(caps, pos),
         Node::Boundary => {
-            let before = pos > 0 && py::is_word(s[pos - 1]);
-            let after = pos < s.len() && py::is_word(s[pos]);
+            let before = pos > 0 && is_word(s[pos - 1]);
+            let after = pos < s.len() && is_word(s[pos]);
             before != after && k(caps, pos)
         }
         Node::Seq(v) => seq(s, v, 0, pos, caps, k),

@@ -16,7 +16,8 @@
 //! beside the candidates under `default_variants`, while `all_arch_assets` holds only the `+cuNNN` candidates; `browser_download_url` is never
 //! read. Each failure of the original's Python code is returned as the exception it raises, with the place it was raised from.
 
-use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
+use agent_runtime_support::decimal;
+
 use crate::wire_text;
 
 use crate::http_direct::failure::ErrorValue;
@@ -233,7 +234,7 @@ impl NameScan<'_> {
         while self
             .name
             .get(self.at)
-            .is_some_and(|&point| is_decimal_digit(point))
+            .is_some_and(|&point| char::from_u32(point).is_some_and(decimal::is_decimal))
         {
             self.at += 1;
         }
@@ -355,7 +356,7 @@ fn classify(
 }
 
 /// The wheel CLI accepts Unicode decimal digits and digit-only characters.
-pub use agent_runtime_support::text::is_digit_point as is_python_digit;
+pub use crate::pytext::is_digit as is_python_digit;
 
 fn is_digit_text(text: &WireText) -> bool {
     !text.is_empty() && text.code_points().all(is_python_digit)

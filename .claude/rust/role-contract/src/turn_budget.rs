@@ -54,7 +54,6 @@ pub const STANDALONE_GLOBALS: [&str; 7] = [
     "main",
 ];
 
-/// `[n for n in REVIVABLE_NAMES if n in globals()]` over the given module-namespace names.
 // ── the owner's own source lines that appear in a traceback ──────────────────────────────
 
 fn owner(line: u32, function: &'static str, code: &'static str, expr: &'static str) -> Frame {

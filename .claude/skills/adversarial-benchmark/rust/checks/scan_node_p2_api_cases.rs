@@ -164,7 +164,11 @@ fn host_mtu(iface: &str) -> Record {
 }
 
 fn render(value: &Record) -> String {
-    value.encode(Format::Ascii).expect("fixture record").to_utf8().expect("ASCII")
+    value
+        .encode_text(Format::Ascii)
+        .expect("fixture record")
+        .into_utf8()
+        .expect("ASCII")
 }
 
 #[test]

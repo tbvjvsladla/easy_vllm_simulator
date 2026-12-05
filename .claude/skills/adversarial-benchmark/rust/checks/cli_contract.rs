@@ -86,7 +86,13 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
             .find(|case| wire_text(case.get("id")) == name)
             .expect("case exists");
         let now = wire_text(case.get("now_utc"));
-        let state = case.get("state").unwrap().encode(Format::Ascii).unwrap().to_utf8().unwrap();
+        let state = case
+            .get("state")
+            .unwrap()
+            .encode_text(Format::Ascii)
+            .unwrap()
+            .into_utf8()
+            .unwrap();
         let got = run(&["--state", "-", "--now-utc", now], &state);
         assert_eq!(got.code, want_code, "{name}: exit code");
         assert_eq!(

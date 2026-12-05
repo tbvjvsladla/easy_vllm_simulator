@@ -22,7 +22,6 @@ use crate::operation_record::{self, bind, integer, object, string, text as recor
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use crate::model_files::decode_utf8;
-use agent_runtime_support::text::{is_space_point as is_python_space};
 use crate::operation_record::ObjectFields;
 use agent_runtime_support::serde_json::{self, Value};
 
@@ -390,7 +389,7 @@ impl SmokeValue for Record {
         }
     }
     fn non_blank(&self) -> bool {
-        matches!(self, Self::String(value) if value.code_points().any(|point| !is_python_space(point)))
+        matches!(self, Self::String(value) if value.code_points().any(|point| !char::from_u32(point).is_some_and(char::is_whitespace)))
     }
     fn is_text(&self, literal: &str) -> bool {
         matches!(self, Self::String(value) if value.as_str() == Some(literal))
@@ -453,7 +452,7 @@ impl SmokeValue for Value {
     }
     fn non_blank(&self) -> bool {
         self.as_str()
-            .is_some_and(|text| text.chars().any(|c| !is_python_space(u32::from(c))))
+            .is_some_and(|text| text.chars().any(|c| !c.is_whitespace()))
     }
     fn is_text(&self, literal: &str) -> bool {
         self.as_str() == Some(literal)

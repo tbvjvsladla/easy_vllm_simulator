@@ -2081,7 +2081,7 @@ fn walk(dir: &Path, root: &Path, f: &mut dyn FnMut(&Path)) {
 
 /// `re.search(r"(?<![\w-])" + re.escape(ctx) + r"(?![\w-])", text)`.
 fn has_word(text: &str, ctx: &str) -> bool {
-    let wordish = |c: char| crate::py::is_word(c) || c == '-';
+    let wordish = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
     let mut from = 0;
     while let Some(p) = text[from..].find(ctx) {
         let at = from + p;

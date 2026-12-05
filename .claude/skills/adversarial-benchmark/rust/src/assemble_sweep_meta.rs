@@ -18,11 +18,12 @@
 //! The environment is read through [`EnvSource`], and only the names the original reads (it never lists the
 //! environment). `SDIR` is not among them: the original used it to import its Python helpers.
 
+use agent_runtime_support::decimal;
+use agent_runtime_support::label_case::lowercase_label;
 use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use agent_runtime_support::decimal::{int_from_code_points, int_from_text};
-use agent_runtime_support::text::is_digit_point as is_python_digit;
 use crate::campaign_record::record_encode_failure as dump_failure;
 use agent_runtime_support::json::wire::Record;
 use crate::repeat_axis::SummarizeRequest;
@@ -242,7 +243,10 @@ fn level_file(sweep_dir: &WireText, level: &BigInt, name: &WireText) -> WireText
 
 /// `str.isdigit()`.
 pub(crate) fn is_digit_text(value: &WireText) -> bool {
-    !value.is_empty() && value.code_points().all(is_python_digit)
+    !value.is_empty()
+        && value
+            .code_points()
+            .all(|point| char::from_u32(point).is_some_and(decimal::is_digit))
 }
 
 fn int_failure(error: agent_runtime_support::decimal::NumberError) -> Failure {
@@ -269,31 +273,13 @@ struct Measured {
     mismatch: String,
 }
 
-/// Existing checkpoint keys and measured labels preserve letters that had
-/// no case in Unicode 15. Such letters also act as boundaries for final sigma.
-fn lowercase_published_label(value: &str) -> String {
-    let new_case_letter = |character: char| {
-        !agent_runtime_support::text::is_printable(u32::from(character))
-            && (character.is_uppercase() || character.is_lowercase())
-    };
-    let mut lowered = String::with_capacity(value.len());
-    let mut start = 0;
-    for (index, letter) in value.match_indices(new_case_letter) {
-        lowered.push_str(&value[start..index].to_lowercase());
-        lowered.push_str(letter);
-        start = index + letter.len();
-    }
-    lowered.push_str(&value[start..].to_lowercase());
-    lowered
-}
-
 fn model_key(model_path: &str) -> String {
     let basename = model_path
         .trim_end_matches('/')
         .rsplit('/')
         .next()
         .unwrap_or_default();
-    lowercase_published_label(basename.trim_matches(agent_runtime_support::text::is_space))
+    lowercase_label(basename.trim())
 }
 
 #[cfg(test)]
@@ -306,6 +292,7 @@ mod case_tests {
         assert_eq!(model_key("/models/ΟΣ"), "ος");
         assert_eq!(model_key("/models/AᲉΣ"), "aᲉσ");
         assert_ne!(model_key("/models/Ᲊ"), model_key("/models/ᲊ"));
+        assert_eq!(model_key("/models/A\u{a7f1}Σ"), "a\u{a7f1}σ");
     }
 
     #[test]
@@ -322,11 +309,9 @@ mod case_tests {
 /// `_measured_first(meas, decl)`: a measurement wins and the declaration is kept beside it; a mismatch is only judged
 /// when both are known.
 fn measured_first(measured: Option<&str>, declared: Option<&str>) -> Measured {
-    let measured = measured.map(|value| {
-        lowercase_published_label(value.trim_matches(agent_runtime_support::text::is_space))
-    });
+    let measured = measured.map(|value| lowercase_label(value.trim()));
     let declared = declared
-        .map(|value| value.trim_matches(agent_runtime_support::text::is_space))
+        .map(|value| value.trim())
         .filter(|value| !value.is_empty());
     let (value, source) = match (&measured, &declared) {
         (Some(own), _) => (own.clone(), "measured(engine log)"),
@@ -335,7 +320,7 @@ fn measured_first(measured: Option<&str>, declared: Option<&str>) -> Measured {
     };
     let mismatch = match (&measured, &declared) {
         (Some(m), Some(d)) => {
-            if *m == lowercase_published_label(d) {
+            if *m == lowercase_label(d) {
                 "no".to_string()
             } else {
                 format!("YES(measured={m} declared={d})")
@@ -995,7 +980,7 @@ fn truncation_lines(sweep_dir: &WireText) -> Vec<Value> {
         .iter()
         .map(|line| scan::to_string(line))
         .filter_map(|line| {
-            let line = line.trim_matches(|c: char| agent_runtime_support::text::is_space_point(u32::from(c)));
+            let line = line.trim();
             (line.starts_with("level ") && line.contains("truncated")).then(|| text(line))
         })
         .collect()
@@ -1439,7 +1424,7 @@ fn split_words(value: &WireText) -> Vec<WireText> {
     let mut words = Vec::new();
     let mut current: Vec<u32> = Vec::new();
     for point in value.code_points() {
-        if agent_runtime_support::text::is_space_point(point) {
+        if char::from_u32(point).is_some_and(char::is_whitespace) {
             if !current.is_empty() {
                 words.push(WireText::from_code_points(std::mem::take(&mut current)));
             }

@@ -102,7 +102,7 @@ fn read_env_key(ws: &Path, key: &str) -> Result<Option<String>, Fail> {
         return Ok(None);
     }
     let text = match std::fs::read(&f) {
-        Ok(b) => match agent_runtime_support::text::decode_file_utf8(&b) {
+        Ok(b) => match agent_runtime_support::encoding::decode_file_utf8(&b) {
             Ok(t) => t.into_owned(),
             Err(_) => return Err(Fail::Usage(format!("{ENV_FILE_REL} 를 읽을 수 없다(UnicodeDecodeError) — 값은 출력하지 않는다"))),
         },

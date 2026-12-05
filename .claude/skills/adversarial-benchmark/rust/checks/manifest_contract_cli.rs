@@ -187,7 +187,11 @@ fn a_manifest_the_reader_cannot_hold_is_a_parse_failure_with_exit_2() {
     ];
     for yaml in &refused {
         let answer = run_manifest(yaml, false);
-        let stderr = answer.stderr.as_ref().and_then(|text| text.to_utf8()).unwrap_or_default();
+        let stderr = answer
+            .stderr
+            .as_ref()
+            .and_then(|text| text.as_str())
+            .unwrap_or_default();
         assert_eq!(answer.status, 2, "{yaml:?}: {stderr}");
         assert!(stderr.starts_with("manifest 파싱 실패: "), "{yaml:?}: {stderr}");
     }
@@ -199,11 +203,24 @@ fn a_manifest_the_reader_cannot_hold_is_a_parse_failure_with_exit_2() {
 fn an_alias_chain_deeper_than_the_reader_cap_is_a_parse_failure_with_exit_2() {
     for json in [false, true] {
         let answer = run_manifest(&nested_manifest("[", "]", 1100), json);
-        let stderr = answer.stderr.as_ref().and_then(|text| text.to_utf8()).unwrap_or_default();
-        assert!(!answer.crashed && answer.status == 2, "json={json}: {stderr}");
-        assert!(stderr.starts_with("manifest 파싱 실패: ") && stderr.contains("nesting"), "json={json}: {stderr}");
+        let stderr = answer
+            .stderr
+            .as_ref()
+            .and_then(|text| text.as_str())
+            .unwrap_or_default();
+        assert!(
+            !answer.crashed && answer.status == 2,
+            "json={json}: {stderr}"
+        );
+        assert!(
+            stderr.starts_with("manifest 파싱 실패: ") && stderr.contains("nesting"),
+            "json={json}: {stderr}"
+        );
     }
-    assert_eq!(run_manifest(&nested_manifest("[", "]", 100), false).status, 0);
+    assert_eq!(
+        run_manifest(&nested_manifest("[", "]", 100), false).status,
+        0
+    );
 }
 
 #[test]

@@ -17,7 +17,6 @@
 
 use agent_runtime_support::decimal::digit_value;
 use agent_runtime_support::repr_text::exact::repr_str;
-use agent_runtime_support::text::is_space;
 use crate::pytext::bytes_repr;
 use num_bigint::BigInt;
 
@@ -60,7 +59,7 @@ impl IntOperand<'_> {
                     let point = u32::from(character);
                     if point < 127 {
                         transformed.push(point as u8);
-                    } else if is_space(character) {
+                    } else if character.is_whitespace() {
                         transformed.push(b' ');
                     } else if let Some(digit) = digit_value(character) {
                         transformed.push(b'0' + digit);

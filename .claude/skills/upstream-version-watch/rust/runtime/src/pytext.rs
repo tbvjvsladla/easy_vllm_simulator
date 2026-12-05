@@ -6,7 +6,7 @@ use crate::tagged::{Argument, SpecialKind};
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::decimal::int_from_points;
 use crate::WireText;
-use agent_runtime_support::text::{is_alphabetic, is_decimal_point, is_digit_point};
+use agent_runtime_support::decimal;
 use num_bigint::BigInt;
 use std::fmt::Write;
 
@@ -34,17 +34,17 @@ pub(crate) fn bytes_repr(bytes: &[u8]) -> String {
 
 /// `str.isdigit()` of one character (decimal digits and the other digit characters such as `²`).
 pub fn is_digit(code_point: u32) -> bool {
-    is_digit_point(code_point)
+    char::from_u32(code_point).is_some_and(decimal::is_digit)
 }
 
 /// What `\d` of a `str` regular expression matches: `str.isdecimal()` of one character (Unicode `Nd`; `²` is a digit but not a decimal).
 pub fn is_decimal(code_point: u32) -> bool {
-    is_decimal_point(code_point)
+    char::from_u32(code_point).is_some_and(decimal::is_decimal)
 }
 
 /// `str.isalpha()` of one character.
 pub fn is_alpha(code_point: u32) -> bool {
-    char::from_u32(code_point).is_some_and(is_alphabetic)
+    char::from_u32(code_point).is_some_and(char::is_alphabetic)
 }
 
 /// `int(text)` of a text of digits: Unicode decimal digits count, a digit that is not decimal (`²`) is the `ValueError` Python raises.

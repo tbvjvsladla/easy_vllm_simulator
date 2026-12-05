@@ -457,7 +457,9 @@ fn native_stream(stdout: &str) -> NativeStream {
 
 /// `subprocess.run(..., text=True)` decoding: strict UTF-8 with universal newlines.
 fn text_mode(b: &[u8]) -> Option<String> {
-    agent_runtime_support::text::decode_file_utf8(b).ok().map(std::borrow::Cow::into_owned)
+    agent_runtime_support::encoding::decode_file_utf8(b)
+        .ok()
+        .map(std::borrow::Cow::into_owned)
 }
 
 /// `invoke(request)` with the real process.

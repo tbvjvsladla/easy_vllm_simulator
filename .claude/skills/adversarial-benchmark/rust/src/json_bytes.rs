@@ -1,6 +1,6 @@
 //! `json.loads(bytes)` / `json.load(binary_file)`: JSON from raw bytes, decoded the way CPython 3.12 does it.
 //!
-//! A file opened as text is strict UTF-8 ([`agent_runtime_support::text::decode_file_utf8`]). An HTTP response is read as bytes, and
+//! A file opened as text is strict UTF-8 ([`agent_runtime_support::encoding::decode_file_utf8`]). An HTTP response is read as bytes, and
 //! `json.loads` then guesses the encoding from the first bytes (`json.detect_encoding`) and decodes with the
 //! `surrogatepass` error handler - so a byte-order mark, UTF-16 and UTF-32 bodies are accepted, a lone surrogate
 //! survives into the text, and everything else that cannot be decoded is a `UnicodeDecodeError` with CPython's text.

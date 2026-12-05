@@ -39,19 +39,18 @@ pub fn text(value: &Text<'static>) -> Text<'static> {
 }
 
 pub(crate) fn trim_wire(value: &Text<'_>) -> Text<'static> {
-    use agent_runtime_support::text::{is_space, is_space_point};
 
     if let Some(text) = value.as_str() {
-        return text.trim_matches(is_space).to_owned().into();
+        return text.trim().to_owned().into();
     }
     let points = value.code_points().collect::<Vec<_>>();
     let start = points
         .iter()
-        .position(|&point| !is_space_point(point))
+        .position(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
         .unwrap_or(points.len());
     let end = points
         .iter()
-        .rposition(|&point| !is_space_point(point))
+        .rposition(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
         .map_or(start, |index| index + 1);
     Text::from_code_points(points[start..end].to_vec())
 }
@@ -349,9 +348,7 @@ pub fn evaluate_jsonl(
 ) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
     for line in input.split(|&byte| byte == b'\n') {
-        if std::str::from_utf8(line)
-            .is_ok_and(|text| text.chars().all(agent_runtime_support::text::is_space))
-        {
+        if std::str::from_utf8(line).is_ok_and(|text| text.chars().all(char::is_whitespace)) {
             continue;
         }
         out.extend_from_slice(render_line(&respond(line))?.as_bytes());
@@ -560,10 +557,7 @@ pub(crate) fn display(value: &Record) -> Text<'static> {
 
 pub(crate) fn stripped_lower(value: &Record) -> Res<Option<String>> {
     match value {
-        Record::String(text) => Ok(text.as_str().map(|text| {
-            text.trim_matches(agent_runtime_support::text::is_space)
-                .to_lowercase()
-        })),
+        Record::String(text) => Ok(text.as_str().map(|text| text.trim().to_lowercase())),
         other => Err(Error::new(
             ErrorKind::Attribute,
             format!("'{}' object has no attribute 'strip'", other.type_name()),

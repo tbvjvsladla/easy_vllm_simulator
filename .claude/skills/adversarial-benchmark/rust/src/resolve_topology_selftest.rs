@@ -294,7 +294,7 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), Failure> {
 /// `open(path, encoding="utf-8").read()` of a text the checks inspect or copy: universal newlines, strict UTF-8.
 fn read_text(path: &Path) -> Result<WireText, Failure> {
     let bytes = std::fs::read(path).map_err(|error| os_failure(&error, path))?;
-    agent_runtime_support::text::decode_file_utf8(&bytes)
+    agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(|text| wire_text(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }

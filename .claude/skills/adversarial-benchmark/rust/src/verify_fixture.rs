@@ -161,7 +161,7 @@ pub fn unlink(path: &Path) -> Result<(), Raised> {
 /// `Path.read_text(encoding="utf-8")`: strict UTF-8, universal newlines.
 pub fn read_text(path: &Path) -> Result<String, Raised> {
     let bytes = pyfs::read_bytes(&path_text(path)).map_err(from_failure)?;
-    agent_runtime_support::text::decode_file_utf8(&bytes)
+    agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(|text| text.into_owned())
         .map_err(|error| from_failure(Failure::new("UnicodeDecodeError", &error.to_string())))
 }

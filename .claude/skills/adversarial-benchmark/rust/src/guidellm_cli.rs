@@ -37,7 +37,7 @@ use crate::guidellm::{
 };
 use crate::guidellm_selftest::run_self_test;
 use crate::repeat_api_cli::wire_load_failure;
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::decimal::{float_from_text, round_to_two_places};
 use crate::repeat_api_cli::{record_exception, record_operation_lines, record_result, PreparedArguments, RequestRow};
 use crate::terminal;

@@ -38,9 +38,10 @@ pub fn wire_record(text: &str) -> Record {
 }
 
 pub fn wire_file(path: &Path) -> Record {
-    let bytes = std::fs::read(path)
-        .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
-    let text = agent_runtime_support::text::decode_file_utf8(&bytes).expect("reference files are UTF-8");
+    let bytes =
+        std::fs::read(path).unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
+    let text = agent_runtime_support::encoding::decode_file_utf8(&bytes)
+        .expect("reference files are UTF-8");
     wire_record(&text)
 }
 
@@ -220,7 +221,10 @@ pub fn roofline_inputs() -> &'static Path {
 /// Type- and order-aware comparison of JSON, including signed zero and NaN.
 pub fn wire_same(left: &Record, right: &Record) -> bool {
     use agent_runtime_support::json::wire::Format;
-    match (left.encode(Format::Ascii), right.encode(Format::Ascii)) {
+    match (
+        left.encode_text(Format::Ascii),
+        right.encode_text(Format::Ascii),
+    ) {
         (Ok(left), Ok(right)) => left == right,
         _ => false,
     }

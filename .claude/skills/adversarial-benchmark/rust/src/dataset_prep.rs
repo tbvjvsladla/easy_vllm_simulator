@@ -13,7 +13,7 @@ use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonR
 use crate::guidellm::Failure;
 use crate::pyfs;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::{decode_file_utf8, decode_utf8};
+use agent_runtime_support::encoding::{decode_file_utf8, decode_utf8};
 use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_text::cat;
 use crate::report_support::{json_text, JsonText, ReportValue};

@@ -5,7 +5,7 @@
 
 use crate::argp::{self, Spec};
 use crate::raise::Raised;
-use agent_runtime_support::text;
+use agent_runtime_support::encoding;
 use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
 use agent_runtime_support::serde_json::{self, Value};
 use std::borrow::Cow;
@@ -279,7 +279,8 @@ pub(crate) fn native_json_numbers(text: &str) -> bool {
 
 pub(crate) fn read_json_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| Raised::os(&e, path))?;
-    text::decode_file_utf8(&bytes).map(Cow::into_owned)
+    encoding::decode_file_utf8(&bytes)
+        .map(Cow::into_owned)
         .map_err(|e| Raised::new("UnicodeDecodeError", &e.to_string()))
 }
 

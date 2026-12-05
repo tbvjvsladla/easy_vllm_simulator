@@ -29,7 +29,6 @@ use agent_runtime_support::encoding::{decode_file_utf8, surrogateescaped};
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{json, Value};
-use agent_runtime_support::text::is_word;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -123,7 +122,11 @@ fn release_groups(text: &str) -> Option<(&str, &str)> {
 /// The first dotted decimal after an inet label, followed by a prefix slash.
 fn inet_address(text: &str) -> Option<&str> {
     'labels: for (at, word) in text.match_indices("inet") {
-        if text[..at].chars().next_back().is_some_and(is_word) {
+        if text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|character| character == '_' || character.is_alphanumeric())
+        {
             continue;
         }
         let after = &text[at + word.len()..];
@@ -1008,7 +1011,7 @@ pub fn collect_peer_model_env_with_options(
         path.filter(|word| !word.is_empty())
             .map(|word| {
                 word.as_str()
-                    .map(|text| shell_quote(&text))
+                    .map(shell_quote)
                     .ok_or_else(|| unsupported(&format!("{what} with a lone surrogate")))
             })
             .transpose()

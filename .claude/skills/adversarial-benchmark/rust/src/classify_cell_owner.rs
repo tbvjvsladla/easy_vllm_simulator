@@ -22,7 +22,7 @@ use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use crate::typed_wire::Argument;
 use std::ffi::OsString;
 use std::io::Read;

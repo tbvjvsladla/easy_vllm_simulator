@@ -12,16 +12,14 @@
 //! (alphanumeric or `_`) and anything else, and `.` as any character but a line feed. Rust's own regular expressions are not assumed
 //! to agree with these (their Unicode version and word rules differ), and the common package provides the character predicates.
 
+use agent_runtime_support::decimal;
+
 use crate::operation_record::trim_wire;
 use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{json_float, json_int, json_text};
 use crate::pyexpr::Res;
 use agent_runtime_support::decimal::{float_from_points, int_from_points};
-use agent_runtime_support::text::{
-    is_decimal_point as is_decimal_digit, is_space_point as is_python_space,
-    is_word_point as is_python_word,
-};
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{integer, Members, ObjectFields};
 use agent_runtime_support::serde_json::{Map, Value};
@@ -168,7 +166,7 @@ fn literal_matches(pattern: char, found: u32) -> bool {
 
 fn class_matches(items: &[ClassItem], found: u32) -> bool {
     items.iter().any(|item| match item {
-        ClassItem::Digit => is_decimal_digit(found),
+        ClassItem::Digit => char::from_u32(found).is_some_and(decimal::is_decimal),
         ClassItem::Char(c) => found == u32::from(*c),
     })
 }
@@ -186,8 +184,11 @@ impl Matcher<'_> {
         };
         match atom {
             Atom::Literal(c) => literal_matches(*c, found),
-            Atom::Space => is_python_space(found),
-            Atom::Digit => is_decimal_digit(found),
+            // Control separators can delimit measurement fields in the captured log.
+            Atom::Space => {
+                matches!(found, 0x1c..=0x1f) || char::from_u32(found).is_some_and(char::is_whitespace)
+            }
+            Atom::Digit => char::from_u32(found).is_some_and(decimal::is_decimal),
             Atom::Any => found != u32::from('\n'),
             Atom::Class(items) => class_matches(items, found),
             _ => false,
@@ -195,7 +196,10 @@ impl Matcher<'_> {
     }
 
     fn is_word_at(&self, at: usize) -> bool {
-        self.text.get(at).is_some_and(|&c| is_python_word(c))
+        self.text.get(at).is_some_and(|&c| {
+            char::from_u32(c)
+                .is_some_and(|character| character == '_' || character.is_alphanumeric())
+        })
     }
 
     fn run(

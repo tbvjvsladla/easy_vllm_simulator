@@ -9,6 +9,8 @@
 //! Exit status: 0 success, 2 for a refusal (`RepeatAxisError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (reported as a traceback marker and the final `Class: message` line).
 
+use agent_runtime_support::decimal;
+
 use crate::argv::{
     self, repeat_axis_args as arg, Matches, Outcome, Spec, REPEAT_AXIS,
     REPEAT_AXIS_AGGREGATE_LEVEL, REPEAT_AXIS_RECORD_RUN, REPEAT_AXIS_RESOLVE,
@@ -25,7 +27,6 @@ use crate::terminal;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::Text;
-use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 
 /// What a run of the program is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -86,7 +87,11 @@ fn looks_like_negative_number(arg: &[u32]) -> bool {
         let Some(rest) = body.strip_prefix(&[u32::from('-')]) else {
             return false;
         };
-        let digits = |slice: &[u32]| slice.iter().all(|&c| is_decimal_digit(c));
+        let digits = |slice: &[u32]| {
+            slice
+                .iter()
+                .all(|&c| char::from_u32(c).is_some_and(decimal::is_decimal))
+        };
         match rest.iter().position(|&c| c == u32::from('.')) {
             None => !rest.is_empty() && digits(rest),
             Some(dot) => {

@@ -14,7 +14,6 @@
 //! `r`); otherwise it stays as lowered and is compared as text by the sort key.
 
 use crate::thrown::Thrown;
-use agent_runtime_support::text::is_space_point;
 use num_bigint::BigInt;
 use num_traits::Zero;
 use std::cmp::Ordering;
@@ -159,7 +158,10 @@ impl Matcher<'_> {
     fn run(&self) -> Option<Captures> {
         let mut caps = Captures::default();
         let mut start = 0;
-        while self.at(start).is_some_and(is_space_point) {
+        while self
+            .at(start)
+            .is_some_and(|point| char::from_u32(point).is_some_and(char::is_whitespace))
+        {
             start += 1;
         }
         // `v?`
@@ -314,7 +316,10 @@ impl Matcher<'_> {
     /// `\s*$`
     fn finish(&self, position: usize) -> bool {
         let mut end = position;
-        while self.at(end).is_some_and(is_space_point) {
+        while self
+            .at(end)
+            .is_some_and(|point| char::from_u32(point).is_some_and(char::is_whitespace))
+        {
             end += 1;
         }
         end == self.text.len()

@@ -604,7 +604,7 @@ pub fn parse_manifest_text(text: &str) -> Res<Man> {
     }
     for raw in lines {
         let line = raw.strip_suffix('\n').unwrap_or(raw);
-        let lstripped = line.trim_start_matches(crate::py::is_space);
+        let lstripped = line.trim_start();
         if pystrip(line).is_empty() || lstripped.starts_with('#') {
             continue;
         }

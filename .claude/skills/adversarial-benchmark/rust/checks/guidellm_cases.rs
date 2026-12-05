@@ -51,7 +51,11 @@ fn fixture() -> PathBuf {
 }
 
 fn ascii(record: &Record) -> String {
-    record.encode(Format::Ascii).expect("ASCII JSON").to_utf8().expect("text")
+    record
+        .encode_text(Format::Ascii)
+        .expect("ASCII JSON")
+        .into_utf8()
+        .expect("text")
 }
 
 fn jsonl(name: &str) -> Vec<Record> {

@@ -8,7 +8,6 @@ use crate::model_dyn::json_type_name;
 use crate::operation_record::{object, string, stripped_lower, Members};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::is_space;
 use agent_runtime_support::serde_json::{json, Value};
 
 /// `QUANT_BYTES_PER_WEIGHT`: the GGUF table (reference only).
@@ -256,9 +255,7 @@ pub(crate) fn dtype_bpw_field(dtype: crate::model_files::ModelValue<'_>) -> Res<
                     format!("'{}' object has no attribute 'strip'", dtype.type_name()),
                 )
             })?;
-            let key = text
-                .as_str()
-                .map(|text| text.trim_matches(is_space).to_lowercase());
+            let key = text.as_str().map(|text| text.trim().to_lowercase());
             Ok(match key.as_deref() {
                 Some(key) => resolve_dtype(Some(key), || value.repr()),
                 None => unknown_dtype(value.repr()),
@@ -270,7 +267,7 @@ pub(crate) fn dtype_bpw_field(dtype: crate::model_files::ModelValue<'_>) -> Res<
 pub(crate) fn dtype_bpw_value(dtype: &Value) -> Res<(f64, Option<String>)> {
     let key = match dtype {
         Value::Null => None,
-        Value::String(text) => Some(text.trim_matches(is_space).to_lowercase()),
+        Value::String(text) => Some(text.trim().to_lowercase()),
         _ => {
             return Err(Error::new(
                 ErrorKind::Attribute,

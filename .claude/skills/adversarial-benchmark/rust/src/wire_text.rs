@@ -2,7 +2,6 @@
 
 use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::json::wire::Text;
-use agent_runtime_support::text::is_space_point;
 use role_contract::pyprofile::{EncodeFailure, Encoding, Errors};
 
 pub type WireText = Text<'static>;
@@ -62,16 +61,21 @@ impl WireTextExt for Text<'_> {
     }
 
     fn is_blank(&self) -> bool {
-        self.code_points().all(is_space_point)
+        self.code_points()
+            .all(|point| char::from_u32(point).is_some_and(char::is_whitespace))
     }
 
     fn strip(&self) -> WireText {
         if let Some(text) = self.as_str() {
-            return wire_text(text.trim_matches(agent_runtime_support::text::is_space));
+            return wire_text(text.trim());
         }
         let points: Vec<_> = self.code_points().collect();
-        let start = points.iter().position(|&point| !is_space_point(point));
-        let end = points.iter().rposition(|&point| !is_space_point(point));
+        let start = points
+            .iter()
+            .position(|&point| !char::from_u32(point).is_some_and(char::is_whitespace));
+        let end = points
+            .iter()
+            .rposition(|&point| !char::from_u32(point).is_some_and(char::is_whitespace));
         match (start, end) {
             (Some(start), Some(end)) => Text::from_code_points(points[start..=end].to_vec()),
             _ => WireText::default(),

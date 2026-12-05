@@ -274,8 +274,8 @@ pub fn rebase(value: &Record, from: &str, to: &str) -> Record {
 /// `json.dumps(value)` as the comparison key of a value (NaN-safe, order-preserving).
 pub fn key(value: &Record) -> String {
     value
-        .encode(Format::Ascii)
-        .map(|text| text.to_utf8().unwrap())
+        .encode_text(Format::Ascii)
+        .map(|text| text.into_utf8().unwrap())
         .unwrap_or_else(|e| format!("<{e:?}>"))
 }
 

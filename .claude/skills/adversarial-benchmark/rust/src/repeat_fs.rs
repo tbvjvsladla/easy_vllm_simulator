@@ -7,6 +7,8 @@
 //! `json.dumps(doc, ensure_ascii=False, indent=2) + "\n"`; `aggregate_level` is idempotent because it drops the
 //! keys it owns before it adds them again (at the end of the document, in a fixed order).
 
+use agent_runtime_support::decimal;
+
 use crate::campaign_record::{record_points, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
@@ -130,7 +132,7 @@ fn run_directory_number(name: &WireText) -> Option<BigInt> {
     if digits.len() < 2
         || !digits
             .iter()
-            .all(|&point| agent_runtime_support::text::is_decimal_point(point))
+            .all(|&point| char::from_u32(point).is_some_and(decimal::is_decimal))
     {
         return None;
     }

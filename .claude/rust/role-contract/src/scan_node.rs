@@ -483,7 +483,7 @@ pub fn model_env_blocker(
 /// `derive_platform_preset(gpu_model)`: `(preset, source)` from the closed GPU table (`generic` is the default; there is no failure).
 pub fn derive_platform_preset(gpu_model: &FixtureValue) -> Res<FixtureValue> {
     let model = as_str(gpu_model).map(scalar_text).transpose()?;
-    let (preset, source) = platform_preset(model.as_deref());
+    let (preset, source) = platform_preset(model);
     Ok(FixtureValue::Tuple(vec![text(preset), text(&source)]))
 }
 

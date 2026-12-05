@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use agent_runtime_support::json::wire::{self, Format, Record};
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -226,5 +226,8 @@ pub fn traceback_projection(stderr: &str) -> String {
 
 /// `json.dumps(value)` as the comparison key of a value (NaN-safe, order-preserving).
 pub fn key(value: &Record) -> String {
-    value.encode(Format::Ascii).map(|text| text.to_utf8().expect("ASCII JSON")).unwrap_or_else(|error| format!("<{error:?}>"))
+    value
+        .encode_text(Format::Ascii)
+        .map(|text| text.into_utf8().expect("ASCII JSON"))
+        .unwrap_or_else(|error| format!("<{error:?}>"))
 }

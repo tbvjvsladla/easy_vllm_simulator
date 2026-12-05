@@ -10,7 +10,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use sweep_stop::pyfs::os_string;
 use agent_runtime_support::json::wire::{self, Format, Record, Text};
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 
 pub fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -252,7 +252,10 @@ pub fn rebase(value: &Record, from: &str, to: &str) -> Record {
 
 /// `json.dumps(value)` as the comparison key of a value (NaN-safe, order-preserving).
 pub fn key(value: &Record) -> String {
-    value.encode(Format::Ascii).map(|text| text.to_utf8().expect("ASCII")).unwrap_or_else(|e| format!("<{e:?}>"))
+    value
+        .encode_text(Format::Ascii)
+        .map(|text| text.into_utf8().expect("ASCII"))
+        .unwrap_or_else(|e| format!("<{e:?}>"))
 }
 
 pub fn string(value: &str) -> Record {

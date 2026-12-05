@@ -107,7 +107,7 @@ fn display_opt(value: Option<&Value>) -> String {
 }
 
 fn decode_file_text(bytes: &[u8]) -> Result<Cow<'_, str>, String> {
-    agent_runtime_support::text::decode_file_utf8(bytes).map_err(|error| error.to_string())
+    agent_runtime_support::encoding::decode_file_utf8(bytes).map_err(|error| error.to_string())
 }
 
 /// `TASK_BY_MODE[sub_mode]` (the a2a-agent skill list derived from node_role_contract's `TOOL_PLANE_BY_SUB_MODE`).

@@ -16,19 +16,18 @@ pub fn os_text(bytes: &[u8]) -> WireText {
 }
 
 fn trim_wire(text: &WireText) -> WireText {
-    use agent_runtime_support::text::{is_space, is_space_point};
 
     if let Some(text) = text.as_str() {
-        return wire_text(text.trim_matches(is_space));
+        return wire_text(text.trim());
     }
     let points: Vec<_> = text.code_points().collect();
     let start = points
         .iter()
-        .position(|&point| !is_space_point(point))
+        .position(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
         .unwrap_or(points.len());
     let end = points
         .iter()
-        .rposition(|&point| !is_space_point(point))
+        .rposition(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
         .map_or(start, |index| index + 1);
     Text::from_code_points(points[start..end].to_vec())
 }

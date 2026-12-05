@@ -4,7 +4,7 @@ use agent_runtime_support::json::{self, JsonError};
 use agent_runtime_support::schema::validate_wire;
 use agent_runtime_support::schema_value::validate_against_schema as validate_native;
 use agent_runtime_support::serde_json::{self, Map, Value};
-use agent_runtime_support::{decimal, json::wire, text};
+use agent_runtime_support::{decimal, encoding, json::wire};
 
 fn val(text: &str) -> Value {
     json::from_str_unique(text).unwrap_or_else(|err| panic!("{text}: {err}"))
@@ -446,27 +446,27 @@ fn wire_escapes_and_byte_offsets() {
 }
 
 #[test]
-fn wire_native_text_decoding_and_classification() {
-    assert_eq!(text::decode_file_utf8(b"a\r\nb\r").unwrap(), "a\nb\n");
-    assert_eq!(text::decode_utf8(b"a\r\nb\r").unwrap(), "a\r\nb\r");
-    let error = text::decode_utf8(b"ab\xf0\x9f").unwrap_err();
+fn wire_native_text_decoding_and_numeric_classes() {
+    assert_eq!(encoding::decode_file_utf8(b"a\r\nb\r").unwrap(), "a\nb\n");
+    assert_eq!(encoding::decode_utf8(b"a\r\nb\r").unwrap(), "a\r\nb\r");
+    let error = encoding::decode_utf8(b"ab\xf0\x9f").unwrap_err();
     assert_eq!(error.range, 2..4);
-    assert_eq!(error.reason, text::DecodeReason::UnexpectedEnd);
+    assert_eq!(error.reason, encoding::DecodeReason::UnexpectedEnd);
     assert_eq!(
         error.to_string(),
         "'utf-8' codec can't decode bytes in position 2-3: unexpected end of data"
     );
-    let error = text::decode_utf8(b"a\xe1\x80x").unwrap_err();
+    let error = encoding::decode_utf8(b"a\xe1\x80x").unwrap_err();
     assert_eq!(error.range, 1..3);
-    assert_eq!(error.reason, text::DecodeReason::InvalidContinuation);
-    let error = text::decode_ascii(b"\r\n\xff").unwrap_err();
+    assert_eq!(error.reason, encoding::DecodeReason::InvalidContinuation);
+    let error = encoding::decode_ascii(b"\r\n\xff").unwrap_err();
     assert_eq!(error.range, 2..3);
     assert_eq!(
         error.to_string(),
         "'ascii' codec can't decode byte 0xff in position 2: ordinal not in range(128)"
     );
     assert_eq!(
-        text::surrogateescaped(b"a\xe1\x80x").collect::<Vec<_>>(),
+        encoding::surrogateescaped(b"a\xe1\x80x").collect::<Vec<_>>(),
         [0x61, 0xDCE1, 0xDC80, 0x78]
     );
     let bytes = b"a\xe1\x80x";
@@ -487,24 +487,12 @@ fn wire_native_text_decoding_and_classification() {
     assert!(decimal::is_digit('²'));
     assert!(!decimal::is_decimal('²'));
     assert!(!decimal::is_digit('½'));
-    assert!(text::is_word('½'));
-    assert!(text::is_word('_'));
-    assert!(!text::is_word('\u{345}'));
-    assert!(text::is_alphabetic('한'));
-    assert!(!text::is_alphabetic('\u{345}'));
-    assert!(!text::is_alphabetic('\u{1c89}'));
-    assert!(text::is_space('\u{1c}'));
-    assert!(text::is_space('\u{a0}'));
-    assert!(!text::is_space('\u{200b}'));
-    assert!(text::is_printable(u32::from('😀')));
-    assert!(!text::is_printable(0xA0));
-    assert!(!text::is_printable(0xD800));
-    assert_eq!(
-        text::lowercase("X\u{1c89}İ AΣ\u{345} AΣ\u{345}B"),
-        "x\u{1c89}i\u{307} aς\u{345} aσ\u{345}b"
-    );
     assert_eq!(
         agent_runtime_support::repr_text::exact::repr_str("a\u{a0}😀"),
         "'a\\xa0😀'"
+    );
+    assert_eq!(
+        wire::Text::from_os_bytes(b"re\xcc\x81cipe-\xff.yaml").repr(),
+        "'re\u{301}cipe-\\udcff.yaml'"
     );
 }

@@ -11,7 +11,7 @@ use recipe_runtime::error::Error as OperationError;
 use crate::shell_json::{Field, ShellJson};
 use crate::wheelhouse_util::sha256_hex;
 use agent_runtime_support::json;
-use agent_runtime_support::text;
+use agent_runtime_support::encoding;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Value};
 use captured_json::{copy, object, sorted_preimage, sorted_pretty};
@@ -33,9 +33,8 @@ fn read(p: &str) -> R<Option<String>> {
     let Ok(bytes) = std::fs::read(p) else {
         return Ok(None);
     };
-    let text = text::decode_utf8(&bytes).map_err(|error| {
-        format!("UnicodeDecodeError: {p}: Encoding({:?})", error.to_string())
-    })?;
+    let text = encoding::decode_utf8(&bytes)
+        .map_err(|error| format!("UnicodeDecodeError: {p}: Encoding({:?})", error.to_string()))?;
     let text = text.trim_matches(py_space);
     Ok(if text.is_empty() {
         None

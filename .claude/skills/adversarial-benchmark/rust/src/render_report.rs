@@ -1138,7 +1138,9 @@ fn engine_build(log: &[u32]) -> Option<WireText> {
             let end = triple_end
                 + log[triple_end..]
                     .iter()
-                    .take_while(|&&p| p != u32::from(')') && !agent_runtime_support::text::is_space_point(p))
+                    .take_while(|&&p| {
+                        p != u32::from(')') && !char::from_u32(p).is_some_and(char::is_whitespace)
+                    })
                     .count();
             return Some(WireText::from_code_points(log[start + 1..end].to_vec()));
         }
@@ -1163,7 +1165,7 @@ fn config_comment_version(text: &[u32]) -> Option<WireText> {
         .filter(|&at| starts_at(text, at, "vLLM"))
         .find_map(|at| {
             let mut from = at + 4;
-            while from < text.len() && agent_runtime_support::text::is_space_point(text[from]) {
+            while from < text.len() && char::from_u32(text[from]).is_some_and(char::is_whitespace) {
                 from += 1;
             }
             dotted_triple(text, from)
@@ -1187,7 +1189,7 @@ fn engine_quantization(log: &[u32]) -> Option<WireText> {
         })?;
     let key: Vec<u32> = "quantization=".chars().map(u32::from).collect();
     let is_boundary = |p: u32| {
-        agent_runtime_support::text::is_space_point(p)
+        char::from_u32(p).is_some_and(char::is_whitespace)
             || [',', '(', '{', '['].contains(&char::from_u32(p).unwrap_or('\0'))
     };
     for at in 0..config.len() {
@@ -1200,7 +1202,7 @@ fn engine_quantization(log: &[u32]) -> Option<WireText> {
         };
         if let Some(from) = value_at {
             let stop = |p: u32| {
-                agent_runtime_support::text::is_space_point(p)
+                char::from_u32(p).is_some_and(char::is_whitespace)
                     || [',', ')', ']', '}'].contains(&char::from_u32(p).unwrap_or('\0'))
             };
             let run = config[from..].iter().take_while(|&&p| !stop(p)).count();
@@ -1240,7 +1242,7 @@ fn role_item_count(text: &[u32]) -> usize {
         }
         let mut at = position;
         let space = |at: &mut usize| {
-            while *at < text.len() && agent_runtime_support::text::is_space_point(text[*at]) {
+            while *at < text.len() && char::from_u32(text[*at]).is_some_and(char::is_whitespace) {
                 *at += 1;
             }
         };

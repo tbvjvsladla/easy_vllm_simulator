@@ -35,7 +35,7 @@ use crate::guidellm::Failure;
 use crate::ospath;
 use crate::report_support::ReportValue;
 use crate::repeat_api_cli::ascii_record;
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record};
 use crate::selftest::SelfTestReport;
 use crate::stdout::StdoutProfile;

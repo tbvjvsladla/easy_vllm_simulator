@@ -376,7 +376,7 @@ fn captured(status: std::process::ExitStatus, stdout: Pipe, stderr: Pipe) -> Cap
 
 /// A captured stream as `text=True` yields it: strict UTF-8, universal newlines.
 pub fn captured_text(bytes: &[u8]) -> Result<WireText, Failure> {
-    agent_runtime_support::text::decode_file_utf8(bytes)
+    agent_runtime_support::encoding::decode_file_utf8(bytes)
         .map(|text| wire_text(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }

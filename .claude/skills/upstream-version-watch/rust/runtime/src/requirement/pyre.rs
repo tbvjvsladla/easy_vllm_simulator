@@ -8,7 +8,6 @@
 //! Supported syntax (anything else is a [`PatternError`], never a silent approximation): literals, escapes `\s \b \t \n \r` and escaped
 //! punctuation, classes with ranges and negation, `(...)`, `(?:...)`, `(?P<name>...)`, `(?<=...)`, `(?<!...)`, `|`, `* + ?`, `^`, `$`.
 
-use agent_runtime_support::text::{is_space_point, is_word_point};
 
 /// A pattern text this module does not support or that is malformed.
 #[derive(Debug)]
@@ -89,7 +88,7 @@ impl CharSet {
         self.items.iter().any(|item| match item {
             SetItem::Char(member) => *member == code_point,
             SetItem::Range(first, last) => (*first..=*last).contains(&code_point),
-            SetItem::Space => is_space_point(code_point),
+            SetItem::Space => char::from_u32(code_point).is_some_and(char::is_whitespace),
         })
     }
 
@@ -493,7 +492,10 @@ impl Run<'_> {
     }
 
     fn is_word_at(&self, position: usize) -> bool {
-        self.at(position).is_some_and(is_word_point)
+        self.at(position).is_some_and(|point| {
+            char::from_u32(point)
+                .is_some_and(|character| character == '_' || character.is_alphanumeric())
+        })
     }
 
     fn step(&mut self, node: &Node, position: usize, next: Next<'_>) -> bool {

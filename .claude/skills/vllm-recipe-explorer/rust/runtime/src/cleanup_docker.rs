@@ -513,8 +513,9 @@ fn load_json(text: &Text<'static>) -> Done<Record> {
 
 // ── the regular expressions of the original, by hand ─────────────────────────────────────────────
 
-fn space(point: u32) -> bool {
-    agent_runtime_support::text::is_space_point(point)
+fn reference_separator(point: u32) -> bool {
+    // A separator ends an image reference before it is added to the preserve set.
+    matches!(point, 0x1c..=0x1f) || char::from_u32(point).is_some_and(char::is_whitespace)
 }
 
 fn line_starts(points: &[u32], at: usize) -> bool {
@@ -536,7 +537,7 @@ fn image_tags(text: &Text<'static>) -> Vec<Text<'static>> {
         }
         let begin = at + "IMAGE_TAG=".len();
         let mut end = begin;
-        while end < points.len() && !space(points[end]) {
+        while end < points.len() && !reference_separator(points[end]) {
             end += 1;
         }
         if end > begin {
@@ -555,12 +556,12 @@ fn from_refs(text: &Text<'static>) -> Vec<Text<'static>> {
         if line_starts(&points, at) && starts_with(&points, at, "FROM") {
             let mut cursor = at + 4;
             let spaces = cursor;
-            while cursor < points.len() && space(points[cursor]) {
+            while cursor < points.len() && reference_separator(points[cursor]) {
                 cursor += 1;
             }
             if cursor > spaces {
                 let begin = cursor;
-                while cursor < points.len() && !space(points[cursor]) {
+                while cursor < points.len() && !reference_separator(points[cursor]) {
                     cursor += 1;
                 }
                 if cursor > begin {
@@ -955,7 +956,11 @@ pub fn list_images(world: &mut World<'_>) -> Done<Vec<Record>> {
     }
     let mut images = Vec::new();
     for line in splitlines(&out) {
-        if trim_wire(&line).is_empty() {
+        // The listing accepts a blank line made of unit separators as well as whitespace.
+        if line
+            .code_points()
+            .all(|point| point == 0x1f || char::from_u32(point).is_some_and(char::is_whitespace))
+        {
             continue;
         }
         images.push(load_json(&line)?);

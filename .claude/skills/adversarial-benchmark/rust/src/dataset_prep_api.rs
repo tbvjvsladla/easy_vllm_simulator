@@ -251,7 +251,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         );
         return 2;
     }
-    let text = match agent_runtime_support::text::decode_file_utf8(&bytes) {
+    let text = match agent_runtime_support::encoding::decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
             write_stderr(

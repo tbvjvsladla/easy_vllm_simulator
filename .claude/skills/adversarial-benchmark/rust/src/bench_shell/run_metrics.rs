@@ -9,7 +9,6 @@ use crate::guidellm::Failure;
 use agent_runtime_support::decimal::{
     float_from_code_points, int_from_float, int_from_code_points, round_to_places,
 };
-use agent_runtime_support::text::is_space_point as is_python_space;
 use agent_runtime_support::repr_text::exact::float_repr;
 use crate::repeat_text::cat;
 use num_bigint::{BigInt, Sign};
@@ -200,7 +199,7 @@ fn three_counts(text: &WireText) -> Result<[BigInt; 3], Failure> {
     let mut words: Vec<WireText> = Vec::new();
     let mut current: Vec<u32> = Vec::new();
     for point in text.code_points() {
-        if is_python_space(point) {
+        if char::from_u32(point).is_some_and(char::is_whitespace) {
             if !current.is_empty() {
                 words.push(WireText::from_code_points(std::mem::take(&mut current)));
             }

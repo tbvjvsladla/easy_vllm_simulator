@@ -11,12 +11,13 @@
 //! `accept_len` provenance (the closed vocabulary below) is owned here because this module emits the field; the
 //! verdict module and the judge launcher import it.
 
+use agent_runtime_support::decimal;
+
 use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::decimal::{NumberError, float_from_int, int_from_points, round_to_places};
-use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 use crate::report_support::ReportValue;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
@@ -412,7 +413,8 @@ fn is_mtp(name: &[u32]) -> bool {
         if name[start..].starts_with(&layers) {
             let mut index = start + layers.len();
             let digits_from = index;
-            while index < name.len() && is_decimal_digit(name[index]) {
+            while index < name.len() && char::from_u32(name[index]).is_some_and(decimal::is_decimal)
+            {
                 index += 1;
             }
             if index > digits_from && name[index..].starts_with(&tail) {

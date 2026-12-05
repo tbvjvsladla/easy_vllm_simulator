@@ -51,7 +51,14 @@ fn check(file: &str, at_least: usize) {
     );
     let payload: String = rows
         .iter()
-        .map(|row| without_expected(row).encode(Format::Ascii).expect("dump").to_utf8().expect("ASCII") + "\n")
+        .map(|row| {
+            without_expected(row)
+                .encode_text(Format::Ascii)
+                .expect("dump")
+                .into_utf8()
+                .expect("ASCII")
+                + "\n"
+        })
         .collect();
     let mut child = Command::new(VERDICT_RULE)
         .arg("evaluate-jsonl")

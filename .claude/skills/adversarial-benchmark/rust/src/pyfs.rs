@@ -294,7 +294,8 @@ pub fn load_json_or_none(path: &WireText) -> Result<Option<Record>, Failure> {
     let Some(bytes) = read_optional_json_bytes(path) else {
         return Ok(None);
     };
-    let decoded = agent_runtime_support::text::decode_file_utf8(&bytes).map_err(wire::Error::Encoding)
+    let decoded = agent_runtime_support::encoding::decode_file_utf8(&bytes)
+        .map_err(wire::Error::Encoding)
         .and_then(|text| wire::from_str(&text).map(|doc| Record::decode(doc.root())));
     optional_json(decoded)
 }

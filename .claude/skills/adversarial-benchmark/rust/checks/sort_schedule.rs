@@ -30,7 +30,11 @@ fn loads(source: &str) -> Record {
 }
 
 fn ascii(value: &Record) -> String {
-    value.encode(Format::Ascii).unwrap().to_utf8().unwrap()
+    value
+        .encode_text(Format::Ascii)
+        .unwrap()
+        .into_utf8()
+        .unwrap()
 }
 
 fn comparison_schedule(

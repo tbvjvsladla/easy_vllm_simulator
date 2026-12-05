@@ -10,7 +10,7 @@ use crate::shell_json::{Field, LoadError, ShellJson};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::json;
-use agent_runtime_support::text;
+use agent_runtime_support::encoding;
 use agent_runtime_support::serde_json::{json, Value};
 use fancy_regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -55,7 +55,7 @@ fn os_exc(err: &std::io::Error, path: &str) -> Exc {
 
 fn read_text(path: &Path) -> Result<String, Exc> {
     let bytes = std::fs::read(path).map_err(|error| os_exc(&error, &path.to_string_lossy()))?;
-    text::decode_file_utf8(&bytes)
+    encoding::decode_file_utf8(&bytes)
         .map(std::borrow::Cow::into_owned)
         .map_err(|error| Exc::new("UnicodeDecodeError", error.to_string()))
 }

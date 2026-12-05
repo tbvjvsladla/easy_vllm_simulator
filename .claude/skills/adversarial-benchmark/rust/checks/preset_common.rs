@@ -4,7 +4,7 @@
 
 pub use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::{self, Format};
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,9 +27,9 @@ pub fn loads(text: &str) -> Result<Record, wire::Error> {
 
 pub fn dump(value: &Record) -> String {
     value
-        .encode(Format::Ascii)
+        .encode_text(Format::Ascii)
         .expect("ASCII record")
-        .to_utf8()
+        .into_utf8()
         .unwrap()
 }
 

@@ -207,12 +207,16 @@ fn sweep_states() -> Vec<(String, PathBuf, String)> {
             state.set("cells_remaining", Record::Array(names));
         }
         let path = dir.join(format!("state-{name}.json"));
-        std::fs::write(&path, state.encode(Format::Ascii).unwrap().to_utf8().unwrap()).expect("state file");
-        out.push((
-            name.to_string(),
-            path,
-            wire_string(case.get("now_utc")),
-        ));
+        std::fs::write(
+            &path,
+            state
+                .encode_text(Format::Ascii)
+                .unwrap()
+                .into_utf8()
+                .unwrap(),
+        )
+        .expect("state file");
+        out.push((name.to_string(), path, wire_string(case.get("now_utc"))));
     }
     out
 }

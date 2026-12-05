@@ -1,8 +1,7 @@
 //! `crosscheck_model_card.py`: the cross-check of a model directory's bundled README (the HF model card), `config.json`,
 //! `inference/requirements.txt` and the safetensors headers, plus the external parameter-total check against the public
 //! Hugging Face API. Open report fields retain their original exact values and messages.
-//! The regular expressions of the original are hand-written matchers over code points that reuse the common
-//! Python-compatible word/space tables and the Unicode 15 lower-casing of the support package.
+//! Card searches preserve code-point boundaries and existing model-label identity.
 
 use crate::operation_record::trim_wire;
 use agent_runtime_support::json::wire::Text;
@@ -26,7 +25,7 @@ use crate::operation_record::{
 use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::decimal::round_to_places;
-use agent_runtime_support::text::{is_space_point as is_python_space, is_word_point as is_python_word};
+use agent_runtime_support::label_case::{is_new_case_boundary, lowercase_label};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -107,19 +106,23 @@ fn ci_literal(points: &[u32], at: usize, literal: &str) -> Option<usize> {
 }
 
 fn skip_space(points: &[u32], mut at: usize) -> usize {
-    while at < points.len() && is_python_space(points[at]) {
+    while at < points.len() && char::from_u32(points[at]).is_some_and(char::is_whitespace) {
         at += 1;
     }
     at
 }
 
 fn word_at(points: &[u32], index: usize) -> bool {
-    index < points.len() && is_python_word(points[index])
+    index < points.len()
+        && char::from_u32(points[index])
+            .is_some_and(|character| character == '_' || character.is_alphanumeric())
 }
 
 /// `\b` at `index`.
 fn boundary(points: &[u32], index: usize) -> bool {
-    let before = index > 0 && is_python_word(points[index - 1]);
+    let before = index > 0
+        && char::from_u32(points[index - 1])
+            .is_some_and(|character| character == '_' || character.is_alphanumeric());
     before != word_at(points, index)
 }
 
@@ -182,8 +185,10 @@ fn precision_keywords(text: &Text<'_>) -> Vec<Text<'static>> {
 fn remove_non_word(text: &Text<'_>) -> String {
     // Surrogates are never word characters.
     text.code_points()
-        .filter(|&c| is_python_word(c))
         .filter_map(char::from_u32)
+        .filter(|&character| {
+            (character == '_' || character.is_alphanumeric()) && !is_new_case_boundary(character)
+        })
         .collect()
 }
 
@@ -714,28 +719,10 @@ pub fn card_has_precision_evidence(card: &str, model_name: &str) -> bool {
         || precision.mixed_note.is_some_and(|note| !note.is_empty())
 }
 
-fn lowercase_model_label(text: &str) -> String {
-    // Model-card row matching has historically distinguished letters that were
-    // unassigned in Unicode 15. Keep those letters as boundaries for sigma too.
-    let new_case_letter = |c: char| {
-        !agent_runtime_support::text::is_printable(u32::from(c))
-            && (c.is_uppercase() || c.is_lowercase())
-    };
-    let mut output = String::with_capacity(text.len());
-    let mut start = 0;
-    for (index, letter) in text.match_indices(new_case_letter) {
-        output.push_str(&text[start..index].to_lowercase());
-        output.push_str(letter);
-        start = index + letter.len();
-    }
-    output.push_str(&text[start..].to_lowercase());
-    output
-}
-
 fn card_precision_of(card: &Text<'_>, name: &Text<'_>) -> CardPrecision {
-    let lower_label = |text: &Text<'_>| crate::pyexpr::lowercase_runs(text, lowercase_model_label);
+    let lower_label = |text: &Text<'_>| crate::pyexpr::lowercase_runs(text, lowercase_label);
     let base = crate::model_files::basename(name);
-    let nbase = lowercase_model_label(&remove_non_word(&base));
+    let nbase = lowercase_label(&remove_non_word(&base));
     let base_lower = lower_label(&base);
     let mut candidates: Vec<(u8, Text<'static>)> = Vec::new();
     for line in crate::model_files::splitlines(card) {
@@ -760,7 +747,7 @@ fn card_precision_of(card: &Text<'_>, name: &Text<'_>) -> CardPrecision {
         };
         let exact = cells
             .iter()
-            .any(|cell| lowercase_model_label(&remove_non_word(cell)) == nbase);
+            .any(|cell| lowercase_label(&remove_non_word(cell)) == nbase);
         candidates.push((if exact { 0 } else { 1 }, (*first).clone()));
     }
     let table_row = candidates
@@ -835,7 +822,7 @@ fn read_inference_deps_at(dir: &Text<'static>) -> Res<Vec<InferenceDependency>> 
         }
         let text = read_text_replacing(&path)?;
         for line in text.split('\n') {
-            let line = line.trim_matches(agent_runtime_support::text::is_space);
+            let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 continue;
             }

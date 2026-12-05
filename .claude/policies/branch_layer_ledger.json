@@ -12182,12 +12182,6 @@
           "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤"
         },
         {
-          "verdict": "common_promote",
-          "reason": "plan_26111717 R1~R3 ìì¬ py ìì ì ê±°(ê¸°ë¥íë py 2ê±´ ì ê±° Â· ì£½ì ìì¬ Â· ìê¸° ê²½ë¡ íê¸°ë¥¼ ë°ì² X.sh ë¡ Â· ê³¨ë  ì¬ê¸°ì¤ì  Â· ë¬¸ì ì§ìì  ì ì ) â crateÂ·ì¤í¬Â·ë°ì²Â·ê³¨ë Â·ë¼ëë ê³µíµì¸µì´ë©° í í´ë¡ì§ ë¶ê¸°ë manifest ìì íìíë¤",
-          "provenance": "agent-judged",
-          "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/unicode-word-boundaries/expect.json"
-        },
-        {
           "provenance": "agent-judged",
           "file": ".claude/skills/adversarial-benchmark/rust/checks/data/sweep_meta/version-override/expect.json",
           "verdict": "common_promote",

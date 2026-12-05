@@ -14,7 +14,7 @@ use crate::guidellm::{build, inherit_accept_len, p99, BuildRequest, Failure, Spe
 use crate::guidellm_cli::{prefix_cache_run, Termination};
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;
 use std::path::PathBuf;

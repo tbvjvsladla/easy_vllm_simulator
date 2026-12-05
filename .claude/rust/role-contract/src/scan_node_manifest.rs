@@ -106,7 +106,7 @@ fn items_of(value: &FixtureValue) -> Res<Vec<FixtureValue>> {
 fn dict_get_any(map: &FixtureValue, key: &FixtureValue) -> Res<FixtureValue> {
     match key.resolved() {
         FixtureValue::Text(own) => match own.as_str() {
-            Some(name) => dict_get(map, &name),
+            Some(name) => dict_get(map, name),
             None => match map.resolved() {
                 FixtureValue::Object(dict) => Ok(dict
                     .iter()
@@ -861,7 +861,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text
         bandwidth_source,
         preset,
         preset_source,
-    }).into())
+    }))
 }
 
 fn render_manifest(block: ManifestBlock) -> Text<'static> {

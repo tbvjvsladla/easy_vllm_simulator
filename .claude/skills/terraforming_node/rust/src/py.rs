@@ -1,7 +1,5 @@
 //! Small Python `str` behaviours the ported programs rely on (code-point semantics over Rust `String`s).
 
-pub use agent_runtime_support::text::{is_space, is_word};
-
 /// `str.splitlines()` (keepends=False).
 pub fn splitlines(text: &str) -> Vec<String> {
     let mut out = vec![];
@@ -30,12 +28,12 @@ pub fn splitlines(text: &str) -> Vec<String> {
 
 /// `str.strip()`.
 pub fn strip(text: &str) -> &str {
-    text.trim_matches(is_space)
+    text.trim()
 }
 
 /// `str.split()` with no argument.
 pub fn split_ws(text: &str) -> Vec<&str> {
-    text.split(is_space).filter(|s| !s.is_empty()).collect()
+    text.split_whitespace().collect()
 }
 
 /// The first `n` code points (`text[:n]` for n >= 0).

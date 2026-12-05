@@ -7,7 +7,7 @@
 //! uses Unicode rules: `\s` is `str.isspace`, `\d` is a Unicode decimal digit, and `IGNORECASE` compares simple
 //! lower-case mappings plus the equivalences `i`/`ı` and `s`/`ſ`.
 
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space};
+use agent_runtime_support::decimal;
 
 const PREFIX: &str = "generation throughput:";
 const SUFFIX: &str = "tokens/s";
@@ -25,12 +25,13 @@ pub(crate) fn matches_ignoring_case(text: char, pattern: char) -> bool {
     }
 }
 
-fn is_space(character: char) -> bool {
-    is_python_space(u32::from(character))
+pub(crate) fn is_field_separator(character: char) -> bool {
+    // Captured throughput and memory records also use ASCII information separators.
+    character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
 }
 
 fn is_digit(character: char) -> bool {
-    is_decimal_digit(u32::from(character))
+    decimal::is_decimal(character)
 }
 
 fn literal_end(text: &[char], at: usize, literal: &str) -> Option<usize> {
@@ -54,7 +55,7 @@ fn skip_while(text: &[char], mut index: usize, keep: impl Fn(char) -> bool) -> u
 /// Tries the pattern at `start`; on success the capture group's range and the end of the whole match.
 fn match_at(text: &[char], start: usize) -> Option<(usize, usize, usize)> {
     let after_prefix = literal_end(text, start, PREFIX)?;
-    let group_start = skip_while(text, after_prefix, is_space);
+    let group_start = skip_while(text, after_prefix, is_field_separator);
     let mut index = skip_while(text, group_start, |c| is_digit(c) || c == ',');
     if index == group_start {
         return None;
@@ -66,7 +67,7 @@ fn match_at(text: &[char], start: usize) -> Option<(usize, usize, usize)> {
         }
     }
     let group_end = index;
-    let after_space = skip_while(text, group_end, is_space);
+    let after_space = skip_while(text, group_end, is_field_separator);
     let end = literal_end(text, after_space, SUFFIX)?;
     Some((group_start, group_end, end))
 }

@@ -42,7 +42,7 @@ use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::report_support::ReportValue;
-use agent_runtime_support::text::decode_file_utf8;
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record};
 use crate::repeat_api_cli::{
     ascii_record, print_failed, print_text, record_exception, record_operation_lines, record_result,

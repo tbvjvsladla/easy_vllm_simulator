@@ -79,7 +79,7 @@ PyYAML 1.1 해소, argparse 문구, Traceback 흉내)는 보존 대상이 아니
   - 경로 인자가 있으면 비UTF-8 파일명 사례(경로로 나르고, 기계 출력에는 쓰지 않거나 종료 2).
   - 이 사례는 빼거나 약하게 하지 않는다. 빼면 `test_delta.tsv` 대상이다. gate 규칙 4는 시험 이름이 사라지는 것만 막는다(이름만 보호). 단언을 약하게 하는 것은 검토가 본다.
   - c30은 소비 크레이트에서 `std::env::args()`·`to_string_lossy`가 기계 출력에 닿는 자리를 찾는 정적 검사를 둘지 정한다(제안).
-- 대소문자·공백 판정은 Rust 표준(`char::is_whitespace`, `to_lowercase`)을 쓴다. CPython 3.12 Unicode 15 표(`pylower`, `unicode_*_table.rs`)는 버린다.
+- 대소문자·공백 판정은 Rust 표준(`char::is_whitespace`, `to_lowercase`)을 쓴다. CPython 3.12 Unicode 15 문자 표는 C18에서 퇴역했다.
   비교 결과가 달라지는 자리는 divergence `output`·`cpython-semantics`다.
   - 공백의 차이: Python `str.isspace()`·`str.split()`은 U+001C–U+001F(정보 구분자)를 공백으로 보지만, Rust `char::is_whitespace`와 regex 크레이트의 `\s`(Unicode White_Space)는 보지 않는다.
   - L1 구분자 U+001F(`bench_preset`·`repeat_axis`·`verdict_rule`·`sweep_stop` 출력, `consumers.md` 「고정 표면」)는 `split('\u{1f}')`로 명시해 나눈다. 인자 없는 `split()` 흉내로 나누지 않는다.
@@ -412,7 +412,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
     - Dict에 문자열이 아닌 키(`DictKey::Other`).
     - `Bytes`·`Tuple`·`Opaque`, 그리고 순환하는 `Shared`. Tuple은 `!!omap`·`!!pairs`만 만들고 변환층이 거부한다.
   - 실패는 그 소비자의 입력 오류로 보고한다(종료 2. 오류 분류가 L1인 자리는 지금 reason code). 문자열화, `null`, `to_string_lossy`, f64 반올림으로 대신하지 않는다. runtime-support `#[test]` 85개 + `checks/pycall_cases.rs` 6개는 모두 py* 쪽이므로 c60 `test_delta.tsv` 대상이다.
-- 상수 문자열 매크로 `lit!`(호출 자리마다 버퍼 하나를 누수)은 `&'static str`로 바꾼다.
+- 옛 상수 문자열 매크로(호출 자리마다 버퍼 하나를 누수)은 `&'static str`로 바꾼다.
 
 ## 7. 손구현 사본 → 커뮤니티 크레이트
 

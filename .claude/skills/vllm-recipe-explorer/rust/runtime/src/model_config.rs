@@ -3,6 +3,8 @@
 //! function from the original source. The numeric dependencies (`dtype_bpw`, `vllm_quant_bpw_or_none`) are the in-process
 //! functions of [`crate::quant_table`]. Inputs are borrowed; warnings lists are written to in place.
 
+use agent_runtime_support::decimal;
+
 use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{
@@ -21,7 +23,6 @@ use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::sort_schedule::sort_indices;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit};
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
@@ -817,7 +818,9 @@ pub fn matches_offload_pattern(mechanism: &str, name: &Text<'static>) -> bool {
         let mut index = start + head.len();
         if mechanism == "ple_mmap" {
             let first = index;
-            while index < points.len() && is_decimal_digit(points[index]) {
+            while index < points.len()
+                && char::from_u32(points[index]).is_some_and(decimal::is_decimal)
+            {
                 index += 1;
             }
             if index == first {

@@ -215,7 +215,11 @@ fn child(case_id: &str) {
         let same_number = probe.as_raw_fd() == numbers[&text(field(reuse, "same_as"))];
         out.set("reuse_same_number", Record::Bool(same_number));
     }
-    let json = out.encode(Format::Ascii).expect("serialisable").to_utf8().expect("ASCII");
+    let json = out
+        .encode_text(Format::Ascii)
+        .expect("serialisable")
+        .into_utf8()
+        .expect("ASCII");
     File::create(result_path)
         .and_then(|mut file| file.write_all(json.as_bytes()))
         .expect("write result");
