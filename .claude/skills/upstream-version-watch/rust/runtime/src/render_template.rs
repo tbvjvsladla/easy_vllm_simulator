@@ -974,12 +974,8 @@ pub fn run_render(
         let resolved = load_json(
             &non_empty_path(values, "resolved").unwrap_or_else(|| "resolved.json".into()),
         )?;
-        render(
-            &template.unwrap_or_default(),
-            &manifest,
-            &resolved,
-            allow_unvalidated,
-        )?
+        let template = template.unwrap_or_default();
+        render(&template, &manifest, &resolved, allow_unvalidated)?
     };
     match non_empty_path(values, "out") {
         Some(path) => {
