@@ -273,7 +273,12 @@ fn crosscheck_keeps_the_local_parse_failure_as_an_external_vram_mismatch() {
     dir.write("config.json", b"{}");
     let report = value_of(&ask(
         "crosscheck_model_card.crosscheck",
-        vec![dir.path(), text("example/model"), Record::Null, text("parse failed")],
+        vec![
+            dir.path(),
+            text("example/model"),
+            Record::Null,
+            text("parse failed"),
+        ],
         vec![],
         None,
     ));
@@ -288,6 +293,36 @@ fn crosscheck_keeps_the_local_parse_failure_as_an_external_vram_mismatch() {
     assert_eq!(member(external, "verdict"), &text("MISMATCH"));
     assert_eq!(member(external, "reason"), &text("local_parse_failed"));
     assert_eq!(member(external, "note"), &text("parse failed"));
+}
+
+#[test]
+fn crosscheck_reports_a_matching_external_total_in_the_model_record() {
+    let fixture = Fixture::start();
+    let dir = Dir::new("external-vram-match");
+    dir.write("config.json", b"{}");
+    let report = value_of(&ask(
+        "crosscheck_model_card.crosscheck",
+        vec![dir.path(), text("ok"), int(100)],
+        vec![],
+        Some(&fixture.base),
+    ));
+    assert_eq!(member(&report, "verdict"), &text("OK"));
+    let Record::Array(checks) = member(&report, "checks") else {
+        panic!("expected a list of checks");
+    };
+    let external = checks
+        .iter()
+        .find(|check| member(check, "name") == &text("external_vram"))
+        .unwrap();
+    assert_eq!(member(external, "verdict"), &text("OK"));
+    assert_eq!(member(external, "mode"), &text("managed-doublecheck"));
+    assert_eq!(member(external, "local_num_params"), &int(100));
+    assert_eq!(member(external, "external_total"), &int(100));
+    assert_eq!(member(external, "relative_diff"), &Record::Float(0.0));
+    assert_eq!(
+        fixture.received(),
+        vec![("/ok".to_owned(), Some("application/json".to_owned()))]
+    );
 }
 
 #[test]
