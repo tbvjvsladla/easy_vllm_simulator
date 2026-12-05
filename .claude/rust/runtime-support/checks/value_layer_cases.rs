@@ -469,6 +469,15 @@ fn wire_native_text_decoding_and_classification() {
         text::surrogateescaped(b"a\xe1\x80x").collect::<Vec<_>>(),
         [0x61, 0xDCE1, 0xDC80, 0x78]
     );
+    let bytes = b"a\xe1\x80x";
+    assert_eq!(wire::Text::from_os_bytes(bytes).to_os_bytes().unwrap().as_ref(), bytes);
+    let wire = wire::Text::from_code_points(vec![u32::from('한'), 0xD800, 0xDC80]);
+    let error = wire.to_os_bytes().unwrap_err();
+    assert_eq!((error.start, error.end, error.first), (1, 3, 0xD800));
+    assert_eq!(
+        error.to_string(),
+        "'utf-8' codec can't encode characters in position 1-2: surrogates not allowed"
+    );
 
     for (scalar, value) in [('9', 9), ('٢', 2), ('\u{1d7f2}', 6)] {
         assert_eq!(decimal::digit_value(scalar), Some(value));

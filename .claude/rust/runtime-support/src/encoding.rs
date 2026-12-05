@@ -101,3 +101,45 @@ pub fn surrogateescaped(bytes: &[u8]) -> impl Iterator<Item = u32> + Clone + '_ 
             .chain(chunk.invalid().iter().map(|&byte| 0xDC00 + u32::from(byte)))
     })
 }
+
+/// The span of a surrogate sequence that cannot be encoded as POSIX bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodeError {
+    pub start: usize,
+    pub end: usize,
+    pub first: u32,
+}
+
+impl fmt::Display for EncodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { start, end, first } = *self;
+        if end - start == 1 {
+            write!(f, "'utf-8' codec can't encode character '\\u{first:04x}' in position {start}: surrogates not allowed")
+        } else {
+            write!(f, "'utf-8' codec can't encode characters in position {start}-{}: surrogates not allowed", end - 1)
+        }
+    }
+}
+
+impl std::error::Error for EncodeError {}
+
+/// Encode a wire string for an OS path or a stream using surrogateescape.
+pub fn encode_surrogateescaped(points: impl Iterator<Item = u32>) -> Result<Vec<u8>, EncodeError> {
+    let mut bytes = Vec::new();
+    let mut points = points.enumerate();
+    while let Some((start, point)) = points.next() {
+        if let Some(scalar) = char::from_u32(point) {
+            bytes.extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+        } else if (0xDC80..=0xDCFF).contains(&point) {
+            bytes.push((point - 0xDC00) as u8);
+        } else {
+            let following = points.take_while(|(_, point)| (0xD800..=0xDFFF).contains(point));
+            return Err(EncodeError {
+                start,
+                end: start + 1 + following.count(),
+                first: point,
+            });
+        }
+    }
+    Ok(bytes)
+}

@@ -89,6 +89,10 @@ impl<'a> Text<'a> {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.code_points().next().is_none()
+    }
+
     pub fn code_points(&self) -> impl Iterator<Item = u32> + Clone + '_ {
         let points = match &self.0 {
             Decoded::Utf8(_) => &[][..],
@@ -99,6 +103,18 @@ impl<'a> Text<'a> {
             .chars()
             .map(u32::from)
             .chain(points.iter().copied())
+    }
+
+    /// Borrow the ordinary UTF-8 bytes, allocating only to restore escaped OS bytes.
+    pub fn to_os_bytes(&self) -> Result<Cow<'_, [u8]>, encoding::EncodeError> {
+        if let Some(text) = self.as_str() {
+            return Ok(Cow::Borrowed(text.as_bytes()));
+        }
+        encoding::encode_surrogateescaped(self.code_points()).map(Cow::Owned)
+    }
+
+    pub fn repr(&self) -> String {
+        crate::repr_text::exact::repr_code_points(self.code_points(), 0)
     }
 
     pub fn into_owned(self) -> Text<'static> {
@@ -167,6 +183,12 @@ impl<'a> Text<'a> {
 impl From<String> for Text<'static> {
     fn from(text: String) -> Self {
         Self(Decoded::Utf8(Cow::Owned(text)))
+    }
+}
+
+impl Default for Text<'_> {
+    fn default() -> Self {
+        Self::from("")
     }
 }
 
