@@ -262,9 +262,32 @@ fn informational_model_card_checks_emit_info_and_keep_the_skip_reason() {
     assert!(
         rendered
             .lines()
-            .any(|line| line.trim() == "· external_vram: hf_repo_id 미지정 — 외부 이중검증 스킵"),
+            .any(|line| line == "  · external_vram: hf_repo_id 미지정 — 외부 이중검증 스킵"),
         "{rendered}"
     );
+}
+
+#[test]
+fn crosscheck_keeps_the_local_parse_failure_as_an_external_vram_mismatch() {
+    let dir = Dir::new("external-vram");
+    dir.write("config.json", b"{}");
+    let report = value_of(&ask(
+        "crosscheck_model_card.crosscheck",
+        vec![dir.path(), text("example/model"), Record::Null, text("parse failed")],
+        vec![],
+        None,
+    ));
+    assert_eq!(member(&report, "verdict"), &text("MISMATCH"));
+    let Record::Array(checks) = member(&report, "checks") else {
+        panic!("expected a list of checks");
+    };
+    let external = checks
+        .iter()
+        .find(|check| member(check, "name") == &text("external_vram"))
+        .unwrap();
+    assert_eq!(member(external, "verdict"), &text("MISMATCH"));
+    assert_eq!(member(external, "reason"), &text("local_parse_failed"));
+    assert_eq!(member(external, "note"), &text("parse failed"));
 }
 
 #[test]

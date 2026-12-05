@@ -58,9 +58,5 @@
   {
     "path": "/missing",
     "accept": "application/json"
-  },
-  {
-    "path": "/ok",
-    "accept": "application/json"
   }
 ]

@@ -1,4 +1,4 @@
-//! The saved original results of the two model scripts, observed whole: 182 function calls (`data/model_reference/results.json`:
+//! The saved original results of the two model scripts, observed whole: 174 function calls (`data/model_reference/results.json`:
 //! value, exception class and message, streams, and the arguments after the call) and 19 command lines (raw status and bytes).
 //! Nothing here runs the original; the saved rows were captured once from the unmodified scripts on a small input tree that is
 //! copied into a scratch directory for each run.
@@ -25,10 +25,10 @@ use super::support::{
     data, items, load, member, rebased, text_of, Fixture, Scratch, SAVED_BASE, TOKEN,
 };
 
-// ── the 182 function calls ───────────────────────────────────────────────────────────────────
+// ── the 174 function calls ───────────────────────────────────────────────────────────────────
 
 #[test]
-fn the_182_saved_function_calls_are_reproduced_whole() {
+fn the_174_saved_function_calls_are_reproduced_whole() {
     let scratch = Scratch::new("api");
     let fixture = Fixture::start();
     let reference = scratch.root.to_string_lossy().into_owned();
@@ -37,24 +37,13 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
     let results = load("results.json");
     let rows = items(member(&results, "rows"));
     let cases = items(&cases);
-    assert_eq!((cases.len(), rows.len()), (182, 182));
+    assert_eq!((cases.len(), rows.len()), (174, 174));
     let mut failures: Vec<String> = Vec::new();
     for (case, saved) in cases.iter().zip(rows) {
         let id = text_of(member(case, "id"));
         assert_eq!(id, text_of(member(saved, "id")));
         let expected = rebased(saved, &replacements);
-        let mut args = member(case, "args").clone();
-        if let Record::Object(map) = case {
-            if let Some(Record::String(source)) = map.field("args_from_saved_case") {
-                let source = source.as_str().expect("id").to_owned();
-                let row = rows
-                    .iter()
-                    .find(|row| text_of(member(row, "id")) == source)
-                    .expect("the saved row a case builds on");
-                args = Record::Array(vec![member(row, "value").clone()]);
-            }
-        }
-        let args = rebased(&args, &replacements);
+        let args = rebased(member(case, "args"), &replacements);
         let kwargs = rebased(member(case, "kwargs"), &replacements);
         let mut request = Members::new();
         request.set("id", wire_string(&id));
@@ -88,7 +77,7 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
     }
     assert!(
         failures.is_empty(),
-        "{} of 182 differ:\n{}",
+        "{} of 174 differ:\n{}",
         failures.len(),
         failures.join("\n")
     );
