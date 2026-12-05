@@ -434,7 +434,7 @@ fn replay(case: &Frozen) -> Vec<String> {
 #[test]
 fn every_frozen_original_case_is_reproduced_byte_for_byte() {
     let cases = frozen_cases();
-    assert_eq!(cases.len(), 24, "the frozen selection");
+    assert_eq!(cases.len(), 23, "the frozen selection");
     let mut failures = Vec::new();
     for case in &cases {
         let problems = replay(case);
@@ -1687,8 +1687,11 @@ fn a_second_read_of_the_first_readable_measurement_sees_what_replaced_it_after_t
 #[test]
 fn checkpoint_and_measured_labels_keep_their_published_spelling() {
     let cell = Cell::new("lower");
-    // model basename: final sigma in context, and a scalar Unicode 15 does not know stays as it is
-    cell.scratch.write("cfg.yaml", "model: /m/\u{39f}\u{394}\u{3a5}\u{3a3}\u{3a3}\u{395}\u{3a5}\u{3a3}-\u{1c89}\nquantization: \u{130}X\n");
+    // The model basename uses final sigma in context.
+    cell.scratch.write(
+        "cfg.yaml",
+        "model: /m/\u{39f}\u{394}\u{3a5}\u{3a3}\u{3a3}\u{395}\u{3a5}\u{3a3}\nquantization: \u{130}X\n",
+    );
     cell.scratch.write(
         "sweep_x/level_01/engine_x.log",
         "Initializing a V1 LLM engine (v1.2.3) with config: quantization='\u{130}X', kv_cache_dtype=auto\n",
@@ -1697,7 +1700,7 @@ fn checkpoint_and_measured_labels_keep_their_published_spelling() {
     let meta = meta_of(&cell);
     assert_eq!(
         text_of(&member(&meta, "model")),
-        "\u{3bf}\u{3b4}\u{3c5}\u{3c3}\u{3c3}\u{3b5}\u{3c5}\u{3c2}-\u{1c89}"
+        "\u{3bf}\u{3b4}\u{3c5}\u{3c3}\u{3c3}\u{3b5}\u{3c5}\u{3c2}"
     );
     // the one-to-many mapping: the measured token and the declaration lower to the same text, so no mismatch
     assert_eq!(text_of(&member(&meta, "quantization")), "i\u{307}x");

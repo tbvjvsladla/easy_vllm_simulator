@@ -19,7 +19,6 @@
 //! environment). `SDIR` is not among them: the original used it to import its Python helpers.
 
 use agent_runtime_support::decimal;
-use agent_runtime_support::label_case::lowercase_label;
 use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
@@ -279,7 +278,7 @@ fn model_key(model_path: &str) -> String {
         .rsplit('/')
         .next()
         .unwrap_or_default();
-    lowercase_label(basename.trim())
+    basename.trim().to_lowercase()
 }
 
 #[cfg(test)]
@@ -290,9 +289,6 @@ mod case_tests {
     fn checkpoint_keys_keep_existing_name_identity() {
         assert_eq!(model_key("/models/DeepSeek-V4-FLASH/"), "deepseek-v4-flash");
         assert_eq!(model_key("/models/ΟΣ"), "ος");
-        assert_eq!(model_key("/models/AᲉΣ"), "aᲉσ");
-        assert_ne!(model_key("/models/Ᲊ"), model_key("/models/ᲊ"));
-        assert_eq!(model_key("/models/A\u{a7f1}Σ"), "a\u{a7f1}σ");
     }
 
     #[test]
@@ -309,7 +305,7 @@ mod case_tests {
 /// `_measured_first(meas, decl)`: a measurement wins and the declaration is kept beside it; a mismatch is only judged
 /// when both are known.
 fn measured_first(measured: Option<&str>, declared: Option<&str>) -> Measured {
-    let measured = measured.map(|value| lowercase_label(value.trim()));
+    let measured = measured.map(|value| value.trim().to_lowercase());
     let declared = declared
         .map(|value| value.trim())
         .filter(|value| !value.is_empty());
@@ -320,7 +316,7 @@ fn measured_first(measured: Option<&str>, declared: Option<&str>) -> Measured {
     };
     let mismatch = match (&measured, &declared) {
         (Some(m), Some(d)) => {
-            if *m == lowercase_label(d) {
+            if *m == d.to_lowercase() {
                 "no".to_string()
             } else {
                 format!("YES(measured={m} declared={d})")

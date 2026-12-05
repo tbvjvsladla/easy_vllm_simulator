@@ -1,6 +1,5 @@
 //! The quoting and float spelling shared by the schema and code-point value renderers.
 
-use crate::label_case::is_new_case_boundary;
 use serde_json::Value;
 
 /// Format scalar text with the same escaping as the code-point renderer.
@@ -87,7 +86,7 @@ fn is_printable(character: char) -> bool {
     let mut bytes = [b'a'; 5];
     let end = 1 + character.encode_utf8(&mut bytes[1..]).len();
     let text = std::str::from_utf8(&bytes[..end]).expect("encoded scalar");
-    !is_new_case_boundary(character) && text.escape_debug().nth(1) == Some(character)
+    text.escape_debug().nth(1) == Some(character)
 }
 
 fn escape_non_printable(point: u32) -> String {

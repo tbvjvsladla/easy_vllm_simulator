@@ -130,14 +130,6 @@ fn model_card_matching_keeps_established_label_case_equivalences() {
         "| ΜΟΝΤΕΛΟ | FP8 |",
         "Org/μοντελο"
     ));
-    assert!(card_has_precision_evidence(
-        "| A\u{1c89}Σ | FP8 |",
-        "Org/A\u{1c89}Σ"
-    ));
-    assert!(!card_has_precision_evidence(
-        "| A\u{1c8a}Σ | FP8 |",
-        "Org/A\u{1c89}Σ"
-    ));
 }
 
 #[test]

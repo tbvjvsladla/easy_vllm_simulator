@@ -32,18 +32,14 @@ pub fn missing_key(key: &str) -> Error {
 /// Lowercase a wire string with the standard library. A lone surrogate ends the context
 /// of the final sigma rule, so each UTF-8 run is lowered on its own.
 pub fn lower(text: &Text<'_>) -> Text<'static> {
-    lowercase_runs(text, str::to_lowercase)
-}
-
-pub(crate) fn lowercase_runs(text: &Text<'_>, convert: impl Fn(&str) -> String) -> Text<'static> {
     if let Some(text) = text.as_str() {
-        return convert(text).into();
+        return text.to_lowercase().into();
     }
     let mut out = Vec::new();
     let mut run = String::new();
     let flush = |run: &mut String, out: &mut Vec<u32>| {
         if !run.is_empty() {
-            out.extend(convert(run).chars().map(u32::from));
+            out.extend(run.to_lowercase().chars().map(u32::from));
             run.clear();
         }
     };

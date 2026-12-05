@@ -25,7 +25,6 @@ use crate::operation_record::{
 use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::decimal::round_to_places;
-use agent_runtime_support::label_case::{is_new_case_boundary, lowercase_label};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -186,9 +185,7 @@ fn remove_non_word(text: &Text<'_>) -> String {
     // Surrogates are never word characters.
     text.code_points()
         .filter_map(char::from_u32)
-        .filter(|&character| {
-            (character == '_' || character.is_alphanumeric()) && !is_new_case_boundary(character)
-        })
+        .filter(|&character| character == '_' || character.is_alphanumeric())
         .collect()
 }
 
@@ -720,14 +717,13 @@ pub fn card_has_precision_evidence(card: &str, model_name: &str) -> bool {
 }
 
 fn card_precision_of(card: &Text<'_>, name: &Text<'_>) -> CardPrecision {
-    let lower_label = |text: &Text<'_>| crate::pyexpr::lowercase_runs(text, lowercase_label);
     let base = crate::model_files::basename(name);
-    let nbase = lowercase_label(&remove_non_word(&base));
-    let base_lower = lower_label(&base);
+    let nbase = remove_non_word(&base).to_lowercase();
+    let base_lower = crate::pyexpr::lower(&base);
     let mut candidates: Vec<(u8, Text<'static>)> = Vec::new();
     for line in crate::model_files::splitlines(card) {
         if !contains_text(&line, &Text::from("|"))
-            || !contains_text(&lower_label(&line), &base_lower)
+            || !contains_text(&crate::pyexpr::lower(&line), &base_lower)
         {
             continue;
         }
@@ -747,7 +743,7 @@ fn card_precision_of(card: &Text<'_>, name: &Text<'_>) -> CardPrecision {
         };
         let exact = cells
             .iter()
-            .any(|cell| lowercase_label(&remove_non_word(cell)) == nbase);
+            .any(|cell| remove_non_word(cell).to_lowercase() == nbase);
         candidates.push((if exact { 0 } else { 1 }, (*first).clone()));
     }
     let table_row = candidates
