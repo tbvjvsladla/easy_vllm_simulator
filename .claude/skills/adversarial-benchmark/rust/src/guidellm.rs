@@ -995,7 +995,7 @@ pub(crate) fn prefix_cache_record(
         }
     }
     let rate = match observation.get("hit_rate_run") {
-        Some(JsonField::Native(Value::Bool(true))) => {
+        Some(JsonField::Native(Value::Bool(true)) | JsonField::Open(Record::Bool(true))) => {
             Some(1.0)
         }
         Some(field) if field.type_name() == "float" => {
@@ -1016,4 +1016,28 @@ pub(crate) fn prefix_cache_record(
         ))
     });
     Ok((record, warning))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn boolean_hit_rate_warns_with_the_same_text_in_both_record_paths() {
+        let native = agent_runtime_support::serde_json::json!({
+            "hit_rate_run": true,
+            "requests_delta": 5,
+        });
+        let observation = Record::Object(vec![
+            ("hit_rate_run".into(), Record::Bool(true)),
+            ("requests_delta".into(), Record::Integer("5".into())),
+        ]);
+        let carried = carry_prefix_cache(&observation).unwrap();
+        let (native_record, native_warning) = prefix_cache_record(JsonField::Native(&native)).unwrap();
+
+        assert_eq!(carried.record, native_record.into_open());
+        assert_eq!(carried.record.get("hit_rate_run"), Some(&Record::Bool(true)));
+        assert_eq!(carried.warning, native_warning);
+        assert!(carried.warning.unwrap().to_utf8().unwrap().contains("1.00"));
+    }
 }
