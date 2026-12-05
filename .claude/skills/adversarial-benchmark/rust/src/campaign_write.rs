@@ -7,8 +7,8 @@
 
 use crate::campaign_record::{dump_open, record_encode_failure, CampaignField, CampaignRecord};
 use crate::lite_metrics::read_lite_verdict_record;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, EncodeError, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -230,20 +230,48 @@ fn kind_of(name: &str) -> Option<Kind> {
 #[derive(Clone)]
 pub struct Args {
     values: BTreeMap<&'static str, Vec<String>>,
+    paths: BTreeMap<&'static str, Vec<PathBuf>>,
 }
 
 impl Args {
     /// The namespace `campaign_args::parse` built (option string -> values; a flag holds one empty value).
     pub fn from_values(values: BTreeMap<&'static str, Vec<String>>) -> Args {
-        Args { values }
+        Args {
+            values,
+            paths: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn from_native(namespace: crate::campaign_args::Namespace) -> Self {
+        Self {
+            values: namespace.values,
+            paths: namespace.paths,
+        }
+    }
+
+    fn path(&self, name: &str) -> Option<&Path> {
+        self.paths
+            .get(name)
+            .and_then(|paths| paths.last())
+            .map(PathBuf::as_path)
+            .or_else(|| self.get(name).map(Path::new))
+    }
+
+    fn path_list(&self, name: &str) -> Vec<PathBuf> {
+        self.paths
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| self.all(name).iter().map(PathBuf::from).collect())
     }
 
     /// Python truthiness of the attribute: a flag is set, a value option holds a non-empty text.
     pub fn on(&self, name: &str) -> bool {
         match kind_of(name) {
             Some(Kind::Flag) => self.has(name),
-            Some(Kind::Append) => !self.all(name).is_empty(),
-            _ => self.get(name).map(|v| !v.is_empty()).unwrap_or(false),
+            Some(Kind::Append) => !self.all(name).is_empty() || self.paths.contains_key(name),
+            _ => self
+                .path(name)
+                .is_some_and(|value| !value.as_os_str().is_empty()),
         }
     }
 
@@ -289,7 +317,10 @@ impl Args {
                 }
             }
         }
-        Some(Args { values })
+        Some(Args {
+            values,
+            paths: BTreeMap::new(),
+        })
     }
 
     /// Arguments built by the program itself (an import re-enters the writers with the values of a brief).
@@ -302,11 +333,14 @@ impl Args {
                 .expect("a parser option");
             values.insert(known, vec![value]);
         }
-        Args { values }
+        Args {
+            values,
+            paths: BTreeMap::new(),
+        }
     }
 
     fn has(&self, name: &str) -> bool {
-        self.values.contains_key(name)
+        self.values.contains_key(name) || self.paths.contains_key(name)
     }
 
     fn get(&self, name: &str) -> Option<&str> {
@@ -359,22 +393,22 @@ impl CampaignMembers for Fields {
 }
 
 pub(crate) trait CampaignValue {
-    fn display_text(&self) -> WireText;
-    fn compact_text(&self) -> Result<WireText, EncodeError>;
-    fn indented_text(&self, indent: usize) -> Result<WireText, EncodeError>;
+    fn display_text(&self) -> String;
+    fn compact_text(&self) -> Result<Text<'static>, EncodeError>;
+    fn indented_text(&self, indent: usize) -> Result<Text<'static>, EncodeError>;
     fn into_fields(self) -> Option<Fields>;
 }
 
 impl CampaignValue for Record {
-    fn display_text(&self) -> WireText {
-        CampaignField::Open(self).display_text().into()
+    fn display_text(&self) -> String {
+        CampaignField::Open(self).display_text()
     }
 
-    fn compact_text(&self) -> Result<WireText, EncodeError> {
+    fn compact_text(&self) -> Result<Text<'static>, EncodeError> {
         dump_open(self, None, false, false)
     }
 
-    fn indented_text(&self, indent: usize) -> Result<WireText, EncodeError> {
+    fn indented_text(&self, indent: usize) -> Result<Text<'static>, EncodeError> {
         dump_open(self, Some(indent), false, false)
     }
 
@@ -407,7 +441,7 @@ pub(crate) fn py(text: &str) -> Record {
 }
 
 pub(crate) fn py_repr(text: &str) -> String {
-    wire_text(text).repr()
+    repr_str(text)
 }
 
 fn py_list_repr(items: &[String]) -> String {
@@ -693,7 +727,7 @@ fn encode_refusal(error: EncodeError) -> Stop {
 
 fn dump(value: &Record, indent: usize) -> R<String> {
     let text = value.indented_text(indent).map_err(encode_refusal)?;
-    text.to_utf8()
+    text.into_utf8()
         .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))
 }
 
@@ -721,7 +755,7 @@ fn write_declaration_record(path: &Path, declaration: &CampaignRecord) -> R<()> 
     let text = declaration
         .dumps_pretty()
         .map_err(|error| Stop::Refuse(crate::campaign_record::encode_error_text(error)))?
-        .to_utf8()
+        .into_utf8()
         .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))?;
     write_text(path, &(text + "\n"))
 }
@@ -732,7 +766,7 @@ pub fn append_journey(base: &Path, entry: &Record) -> R<PathBuf> {
     let line = sorted_value(entry)
         .compact_text()
         .map_err(encode_refusal)?
-        .to_utf8()
+        .into_utf8()
         .ok_or_else(|| Stop::Refuse("UnicodeEncodeError: surrogates not allowed".to_string()))?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Stop::Refuse(e.to_string()))?;
@@ -1630,9 +1664,9 @@ pub fn write_cell(
         }
     }
     let sweep_state = args
-        .get("--sweep-state")
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
+        .path("--sweep-state")
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf);
     let mut measurement_source = args.get("--measurement-source").map(str::to_string);
     let mut decode_tps: Option<f64> = match args.get("--measurement-decode-tps") {
         Some(tps) => Some(parse_python_float(tps)?),
@@ -1809,7 +1843,9 @@ pub fn write_cell(
         void_source.map(py).unwrap_or(Record::Null),
     );
     let mut lite_verdict: Option<String> = None;
-    let lite_raw = args.get("--lite-raw").filter(|s| !s.is_empty());
+    let lite_raw = args
+        .path("--lite-raw")
+        .filter(|path| !path.as_os_str().is_empty());
     if let Some(raw) = lite_raw {
         let mut record = open_record(Record::Object(doc));
         lite_verdict = apply_lite_gate(ctx, &mut record, raw, args.get("--utc"))?;
@@ -2508,15 +2544,16 @@ const REENTRY_ROUTES: [(&str, &str); 2] = [
 ];
 
 /// `_read_lite_raw(raw_path)`: `(verdict, measured_utc, source)`.
-fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, CampaignRecord, String)> {
-    let raw = read_json(Path::new(raw_path)).map(open_record);
+fn read_lite_raw(ctx: &Ctx, raw_path: &Path) -> R<(Option<String>, CampaignRecord, String)> {
+    let raw = read_json(raw_path).map(open_record);
     let Some(reading) = raw
         .as_ref()
         .map(CampaignRecord::value)
         .filter(|value| value.is_object())
     else {
         return refuse(format!(
-            "--lite-raw 를 JSON 객체로 읽을 수 없다: {raw_path}"
+            "--lite-raw 를 JSON 객체로 읽을 수 없다: {}",
+            crate::cli::path_display(raw_path)
         ));
     };
     let measured = reading
@@ -2534,7 +2571,7 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, CampaignRecord
             format!("not_evaluated(판정 읽기 소유자 부재: {})", owner.display()),
         ));
     }
-    let resolved = std::fs::canonicalize(raw_path).unwrap_or_else(|_| PathBuf::from(raw_path));
+    let resolved = std::fs::canonicalize(raw_path).unwrap_or_else(|_| raw_path.to_path_buf());
     let verdict = read_lite_verdict_record(reading).map(|v| v.label().to_string());
     Ok((
         verdict,
@@ -2550,7 +2587,7 @@ fn read_lite_raw(ctx: &Ctx, raw_path: &str) -> R<(Option<String>, CampaignRecord
 fn apply_lite_gate(
     ctx: &Ctx,
     doc: &mut CampaignRecord,
-    raw: &str,
+    raw: &Path,
     utc: Option<&str>,
 ) -> R<Option<String>> {
     let (verdict, measured, source) = read_lite_raw(ctx, raw)?;
@@ -2897,9 +2934,7 @@ fn load_pointer_doc(ctx: &Ctx, ep: &Path, missing: &str) -> R<Fields> {
 fn refuse_if_frozen(doc: &Fields, message: impl FnOnce(&str) -> String, unfreeze: bool) -> R<()> {
     if let Some(frozen) = doc.field("frozen_utc").filter(|v| v.is_truthy()) {
         if !unfreeze {
-            return refuse(message(
-                &frozen.display_text().to_utf8().unwrap_or_default(),
-            ));
+            return refuse(message(&frozen.display_text()));
         }
     }
     Ok(())
@@ -3268,7 +3303,7 @@ fn op_evidence_prune_stubs(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32>
         let blob = ptr
             .compact_text()
             .map_err(encode_refusal)?
-            .to_utf8()
+            .into_utf8()
             .unwrap_or_default();
         if blob.contains(FILL) {
             dropped.push(blob);
@@ -3585,7 +3620,7 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
             .unwrap_or_default();
         let shown = |k: &str| {
             a.field(k)
-                .map(|v| v.display_text().to_utf8().unwrap_or_default())
+                .map(|v| v.display_text())
                 .unwrap_or_else(|| "None".to_string())
         };
         io.warn(&format!(
@@ -3603,14 +3638,14 @@ fn op_hint_approve(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 
 fn shown(value: Option<&Record>) -> String {
     value
-        .map(|v| v.display_text().to_utf8().unwrap_or_default())
+        .map(|v| v.display_text())
         .unwrap_or_else(|| "None".to_string())
 }
 
 /// `_short(text, limit)`: one line, cut to `limit` characters.
 fn short(value: Option<&Record>, limit: usize) -> String {
     let text = match value {
-        Some(v) if v.is_truthy() => v.display_text().to_utf8().unwrap_or_default(),
+        Some(v) if v.is_truthy() => v.display_text(),
         _ => String::new(),
     };
     let joined = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -3886,7 +3921,7 @@ fn resume_brief(ctx: &Ctx, camp_id: Option<&str>) -> R<String> {
         let st = st.as_ref().and_then(dict_of).cloned().unwrap_or_default();
         let outcome_value = st.field("cell_outcome").filter(|v| v.is_truthy()).cloned();
         let outcome = match &outcome_value {
-            Some(v) => v.display_text().to_utf8().unwrap_or_default(),
+            Some(v) => v.display_text(),
             None if cells_dir.join(cell).is_dir() => "(상태파일 없음)".to_string(),
             None => "(미개설)".to_string(),
         };
@@ -4307,10 +4342,12 @@ fn op_emit_slice(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     out.set("_lifecycle_parent", fold_lifecycle(ctx, &base, None).parent);
     out.set("_assignment_revision", assignment_revision);
     let blob = dump(&Record::Object(out), 2)? + "\n";
-    match args.get("--out") {
+    match args.path("--out") {
         Some(path) => {
-            write_text(Path::new(path), &blob)?;
-            io.say(&format!("[campaign_init] slice({node}) → {path}"));
+            write_text(path, &blob)?;
+            let _ = write!(io.out, "[campaign_init] slice({node}) → ");
+            let _ = io.out.write_all(path.as_os_str().as_encoded_bytes());
+            let _ = io.out.write_all(b"\n");
         }
         None => {
             let _ = io.out.write_all(blob.as_bytes());
@@ -5021,7 +5058,7 @@ fn journey_key(entry: &Fields) -> String {
     sorted_value(&Record::Object(d))
         .compact_text()
         .ok()
-        .and_then(|t| t.to_utf8())
+        .and_then(|t| t.into_utf8())
         .unwrap_or_default()
 }
 
@@ -5036,7 +5073,10 @@ fn op_import_sub(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     if get_text(&read_declaration(&base), "self_role").as_deref() == Some("sub") {
         return Err(Stop::Fallback);
     }
-    let mirror = PathBuf::from(args.get("--import-sub").unwrap_or_default());
+    let mirror = args
+        .path("--import-sub")
+        .unwrap_or_else(|| Path::new(""))
+        .to_path_buf();
     let mut discovered: Vec<PathBuf> = Vec::new();
     if let Ok(read) = std::fs::read_dir(mirror.join("logs")) {
         for e in read.filter_map(Result::ok) {
@@ -5576,27 +5616,14 @@ pub fn grounding_terms(decl: &Value) -> Vec<String> {
 }
 
 fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
-    let mut fields: Vec<_> = match decl.get("control_variables") {
-        Some(CampaignField::Native(Value::Object(fields))) => fields
-            .iter()
-            .map(|(key, value)| (wire_text(key), CampaignField::Native(value)))
-            .collect(),
-        Some(CampaignField::Open(value)) => value
-            .members()
-            .iter()
-            .map(|(key, value)| {
-                (
-                    WireText::from_code_points(key.code_points().collect()),
-                    CampaignField::Open(value),
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
+    let Some(controls) = decl.get("control_variables") else {
+        return Vec::new();
     };
-    fields.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));
+    let mut fields: Vec<_> = controls.members().collect();
+    fields.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = Vec::new();
     for (key, field) in fields {
-        if key.to_utf8().is_some_and(|key| key.starts_with('_')) {
+        if key.starts_with('_') {
             continue;
         }
         if matches!(field.type_name(), "str" | "int" | "float") {
@@ -5760,7 +5787,7 @@ fn cell_lock_reason(base: &Path, cell: &str) -> Option<String> {
         .and_then(dict_of)
     {
         if let Some(oc) = st.field("cell_outcome").filter(|v| v.is_truthy()) {
-            let shown_oc = oc.display_text().to_utf8().unwrap_or_default();
+            let shown_oc = oc.display_text();
             if !shown_oc.contains(FILL) && !CELL_OUTCOMES_PENDING.contains(&shown_oc.as_str()) {
                 return Some(format!("cell_outcome={shown_oc}"));
             }
@@ -6289,7 +6316,7 @@ fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
 }
 
 fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
-    let source = args.get("--slice-update").unwrap_or_default();
+    let source = args.path("--slice-update").unwrap_or_else(|| Path::new(""));
     let mode = if args.has("--apply") {
         "APPLIED"
     } else {
@@ -6307,7 +6334,7 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         );
     }
     let camp_value = sd.field("id").cloned().unwrap_or(Record::Null);
-    let camp = camp_value.display_text().to_utf8().unwrap_or_default();
+    let camp = camp_value.display_text();
     let base = ctx.campaigns().join(&camp);
     need_validator(ctx)?;
     let decl = read_declaration(&base);
@@ -6459,7 +6486,7 @@ fn op_slice_update(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
 fn judge_escalation(
     ctx: &Ctx,
     symptoms: &[String],
-    events: &[String],
+    events: &[PathBuf],
     window: Option<(&str, &str)>,
 ) -> R<CampaignRecord> {
     // Delivery evidence of the owner = its launcher (the retired escalation_predicate.py is not consulted).
@@ -6531,7 +6558,7 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         return refuse("--escalation-add 는 --cell 과 --utc 가 필요하다");
     };
     let symptoms: Vec<String> = args.all("--symptom").to_vec();
-    let events: Vec<String> = args.all("--events").to_vec();
+    let events = args.path_list("--events");
     let window = match (
         args.get("--window-start-utc").filter(|s| !s.is_empty()),
         args.get("--window-end-utc").filter(|s| !s.is_empty()),
@@ -6567,7 +6594,7 @@ fn op_escalation_add(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let line = sorted_value(&Record::Object(entry))
         .compact_text()
         .map_err(encode_refusal)?
-        .to_utf8()
+        .into_utf8()
         .unwrap_or_default();
     let path = base.join("escalation_candidates.jsonl");
     let mut file = std::fs::OpenOptions::new()
@@ -6605,7 +6632,7 @@ fn yaml_scalar(v: &Record) -> String {
         Record::Bool(b) => if *b { "true" } else { "false" }.to_string(),
         Record::Integer(_) | Record::Float(_) => v.repr(),
         _ => {
-            let t = v.display_text().to_utf8().unwrap_or_default();
+            let t = v.display_text();
             let plain = !t.is_empty()
                 && t.chars()
                     .all(|c| c.is_ascii_alphanumeric() || "_./+-".contains(c));
@@ -6616,7 +6643,7 @@ fn yaml_scalar(v: &Record) -> String {
                 py(&t)
                     .compact_text()
                     .ok()
-                    .and_then(|x| x.to_utf8())
+                    .and_then(|x| x.into_utf8())
                     .unwrap_or_default()
             }
         }
@@ -6656,14 +6683,7 @@ fn memory_model(ctx: &Ctx, man: &Fields) -> (Option<&'static str>, String) {
     let strip = |k: &str| {
         man.field(k)
             .filter(|v| v.is_truthy())
-            .map(|v| {
-                v.display_text()
-                    .to_utf8()
-                    .unwrap_or_default()
-                    .trim()
-                    .trim_matches('"')
-                    .to_string()
-            })
+            .map(|v| v.display_text().trim().trim_matches('"').to_string())
             .unwrap_or_default()
     };
     match strip("gpu_memory_model").as_str() {
@@ -6879,7 +6899,7 @@ fn op_cell_materialize(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         Fields::new()
     };
     let kv_name = match sv.field("kv-cache-dtype") {
-        Some(v) => v.display_text().to_utf8().unwrap_or_default(),
+        Some(v) => v.display_text(),
         None => "auto".to_string(),
     };
     let kv_bytes = match kv_name.as_str() {
@@ -7418,8 +7438,8 @@ fn without_notes(doc: &Record) -> Fields {
 }
 
 /// `_load_slice(source)`: one main-derived declaration from a file or from standard input (`-`).
-fn load_slice(source: &str) -> R<Fields> {
-    let value = if source == "-" {
+fn load_slice(source: &Path) -> R<Fields> {
+    let value = if source == Path::new("-") {
         let mut bytes = Vec::new();
         let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut bytes);
         let text = String::from_utf8_lossy(&bytes).into_owned();
@@ -7428,11 +7448,14 @@ fn load_slice(source: &str) -> R<Fields> {
             Err(e) => return refuse(format!("stdin 파생 선언 JSON을 읽지 못했다: {e}")),
         }
     } else {
-        read_json(Path::new(source))
+        read_json(source)
     };
     match value.as_ref().and_then(dict_of) {
         Some(d) => Ok(d.clone()),
-        None => refuse(format!("파생 선언을 읽지 못했다: {source}")),
+        None => refuse(format!(
+            "파생 선언을 읽지 못했다: {}",
+            crate::cli::path_display(source)
+        )),
     }
 }
 
@@ -7666,7 +7689,7 @@ fn devlog_name(ctx: &Ctx, utc: &str, topic: &str) -> R<(PathBuf, String)> {
     let arg = Record::Array(vec![py("devlog"), py(utc), py(topic), str_list(existing)])
         .compact_text()
         .map_err(encode_refusal)?
-        .to_utf8()
+        .into_utf8()
         .unwrap_or_default();
     let output = std::process::Command::new(&owner)
         .arg("dated_doc_basename")
@@ -7741,7 +7764,7 @@ fn write_parked_devlog(ctx: &Ctx, camp: &str, event: &Fields, apply: bool) -> R<
         .unwrap_or(Record::Null)
         .compact_text()
         .ok()
-        .and_then(|t| t.to_utf8())
+        .and_then(|t| t.into_utf8())
         .unwrap_or_default();
     let reason = match event.field("reason").filter(|v| v.is_truthy()) {
         Some(r) => shown(Some(r)),
@@ -8341,7 +8364,7 @@ fn open_campaign(
     let table = lifecycle_table(ctx);
     let here = ctx.checkout_topology();
     let mut msgs: Vec<String> = Vec::new();
-    let slice: Option<Fields> = match args.get("--from-slice") {
+    let slice: Option<Fields> = match args.path("--from-slice") {
         Some(source) => Some(load_slice(source)?),
         None => None,
     };
@@ -8772,7 +8795,7 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         let line = Record::Object(verdict)
             .compact_text()
             .map_err(encode_refusal)?;
-        io.say(&line.to_utf8().unwrap_or_default());
+        io.say(&line.into_utf8().unwrap_or_default());
         io.warn(&format!(
             "[campaign_init] ⓘ 셀 출처 precheck 대상 아님 — {fact} → _bootstrap — 캠페인 셀 문맥이 없어 lockset 의 거처가 없다(writer no-op 과 같은 경계). 셀 출처 precheck 대상이 아니다"
         ));
@@ -8815,7 +8838,7 @@ fn op_lockset_precheck(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     let line = Record::Object(verdict)
         .compact_text()
         .map_err(encode_refusal)?;
-    io.say(&line.to_utf8().unwrap_or_default());
+    io.say(&line.into_utf8().unwrap_or_default());
     if let Some(reason) = why {
         io.warn(&format!("[campaign_init] 셀 출처 precheck 거부 — {reason}"));
         return Ok(1);
@@ -8877,7 +8900,7 @@ fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         d.set("hitl_required", Record::Bool(false));
         d.set("_note", py("ACTIVE=_bootstrap — 캠페인 밖에는 후보가 없다"));
         let line = Record::Object(d).compact_text().map_err(encode_refusal)?;
-        io.say(&line.to_utf8().unwrap_or_default());
+        io.say(&line.into_utf8().unwrap_or_default());
         return Ok(0);
     };
     let rows: Vec<CampaignRecord> = match std::fs::read(base.join("escalation_candidates.jsonl")) {
@@ -8947,7 +8970,7 @@ fn op_escalation_summary(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
         py("술어 ① 이 선 후보가 하나라도 있으면 캠페인 종결 시 사람에게 묻는다 — 빌드 평면 재전략(포크 핀·빌드 패치·이미지 재빌드)은 통제변인을 바꾸므로 캠페인 중간에 발동하지 않는다. ① 이 서지 않은 줄은 예산·호스트 평면의 일이며 그 처방은 R1~R3 의 게이트가 이미 갖고 있다."),
     );
     let text = Record::Object(d).indented_text(2).map_err(encode_refusal)?;
-    io.say(&text.to_utf8().unwrap_or_default());
+    io.say(&text.into_utf8().unwrap_or_default());
     Ok(0)
 }
 
@@ -9186,7 +9209,15 @@ pub fn dispatch(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> Next {
 /// The command line as `campaign_init.py` takes it: parse (argparse errors, `-h`), then [`dispatch`]. `--active`/`--derive`
 /// are returned to the caller.
 pub fn run_argv(ctx: &Ctx, argv: &[String], io: &mut Sinks<'_>) -> Next {
-    match crate::campaign_args::parse(argv) {
+    run_parsed(ctx, crate::campaign_args::parse(argv), io)
+}
+
+pub(crate) fn run_os_argv(ctx: &Ctx, argv: &[std::ffi::OsString], io: &mut Sinks<'_>) -> Next {
+    run_parsed(ctx, crate::campaign_args::parse_os(argv), io)
+}
+
+fn run_parsed(ctx: &Ctx, parsed: crate::campaign_args::Parsed, io: &mut Sinks<'_>) -> Next {
+    match parsed {
         crate::campaign_args::Parsed::Help => {
             print_help(io);
             Next::Done(0)

@@ -456,7 +456,7 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
     for ptr in pointers.into_iter().flatten().filter_map(dict_of) {
         let kind = ptr
             .field("kind")
-            .map(|v| v.display_text().into_utf8().unwrap_or_default())
+            .map(|v| v.display_text())
             .unwrap_or_else(|| "None".to_string());
         if kind != "certificate" && kind != "bench_report" {
             continue;
@@ -464,7 +464,7 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
         bench_total += 1;
         let path_text = ptr
             .field("path")
-            .map(|v| v.display_text().into_utf8().unwrap_or_default())
+            .map(|v| v.display_text())
             .unwrap_or_else(|| "None".to_string());
         let add = |node: String, bench: &mut Vec<(String, Vec<String>)>| match bench
             .iter_mut()
@@ -1416,10 +1416,10 @@ pub fn instance_notes(camp_dir: &Path) -> Vec<String> {
 
 /// Which checks one command line asks for.
 pub struct Request {
-    pub campaign: Option<String>,
-    pub instance: Option<String>,
+    pub campaign: Option<PathBuf>,
+    pub instance: Option<PathBuf>,
     pub template: bool,
-    pub acceptance: Option<String>,
+    pub acceptance: Option<PathBuf>,
 }
 
 /// The whole of `main` after argument parsing: the owner's exit status, or `Err` for what only the owner can render.
@@ -1433,22 +1433,19 @@ pub fn run_request(ctx: &Ctx, request: &Request, io: &mut Sinks<'_>) -> Result<i
         {
             problems.extend(validate_template(ctx));
         }
-        if let Some(c) = &request.campaign {
-            let path = PathBuf::from(c);
-            problems.extend(validate_campaign(ctx, &path, true)?);
+        if let Some(path) = &request.campaign {
+            problems.extend(validate_campaign(ctx, path, true)?);
             notes.extend(instance_notes(path.parent().unwrap_or(Path::new(""))));
         }
-        if let Some(i) = &request.instance {
-            let dir = PathBuf::from(i);
-            problems.extend(validate_instance(ctx, &dir)?);
-            notes.extend(instance_notes(&dir));
+        if let Some(dir) = &request.instance {
+            problems.extend(validate_instance(ctx, dir)?);
+            notes.extend(instance_notes(dir));
         }
-        if let Some(a) = &request.acceptance {
-            let dir = PathBuf::from(a);
-            let briefs = discover_briefs(ctx, &dir);
-            problems.extend(predicate_p4(&dir));
-            problems.extend(predicate_p5(&dir, &briefs));
-            let (p6, n6) = p6_observations(ctx, &dir);
+        if let Some(dir) = &request.acceptance {
+            let briefs = discover_briefs(ctx, dir);
+            problems.extend(predicate_p4(dir));
+            problems.extend(predicate_p5(dir, &briefs));
+            let (p6, n6) = p6_observations(ctx, dir);
             problems.extend(p6);
             notes.extend(n6);
         }

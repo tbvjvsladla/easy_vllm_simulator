@@ -2,7 +2,6 @@
 
 use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::json::wire::Text;
-use role_contract::pyprofile::{EncodeFailure, Encoding, Errors};
 
 pub type WireText = Text<'static>;
 
@@ -16,18 +15,6 @@ pub fn os_text(bytes: &[u8]) -> WireText {
 
 pub(crate) fn path_text(path: &std::path::Path) -> WireText {
     Text::from_os_bytes(path.as_os_str().as_encoded_bytes()).into_owned()
-}
-
-pub(crate) fn encode_profiled(
-    text: &Text<'_>,
-    encoding: Encoding,
-    errors: Errors,
-) -> Result<Vec<u8>, EncodeFailure> {
-    role_contract::pyprofile::encode_stream(text, encoding, errors)
-}
-
-pub(crate) fn push_owner_frame(out: &mut WireText, frame: &role_contract::topology::Frame) {
-    role_contract::topology_cli::push_frame(out, frame);
 }
 
 pub trait WireTextExt {

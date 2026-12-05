@@ -12,20 +12,19 @@
 //! `__file__` the original had); nothing requires that file to exist. A text profile this port does not model falls back to
 //! UTF-8 (documented residual). An observer line is written when `MANIFEST_CONTRACT_ROUTE_OBSERVER` names a file.
 
-use crate::wire_text::{WireText, wire_text, os_text};
-use crate::wire_text::encode_profiled;
-use crate::cli::{PrintFailure, Streams};
 use crate::campaign_record::CampaignRecord;
+use crate::cli::{PrintFailure, Streams};
+use crate::cli_profile::encode_text;
 use agent_runtime_support::serde_json::json;
 use role_contract::manifest_gate::BranchProbe;
 use role_contract::manifest_gate_cli::{
-    execute, parse_exact, print_failure, print_write_failure, Answer, PrintSite,
-    Unsupported,
+    execute, parse_exact, print_failure, print_write_failure, Answer, PrintSite, Unsupported,
 };
 use role_contract::pyprofile::{self, Errors, TextProfile};
 use std::ffi::OsString;
 use std::io::Write;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 
 /// Names of the program-path and observer variables.
 pub const OWNER_ENV: &str = "MANIFEST_CONTRACT_COMPAT_OWNER";
@@ -40,8 +39,12 @@ pub const EXIT_CONTROL_FAILURE: i32 = 2;
 pub const OPTIONS: [(&str, crate::campaign_args::K, &[&str]); 7] = [
     ("-h", crate::campaign_args::K::Help, &[]),
     ("--help", crate::campaign_args::K::Help, &[]),
-    ("--topology", crate::campaign_args::K::Value, &["single", "multi"]),
-    ("--repo", crate::campaign_args::K::Value, &[]),
+    (
+        "--topology",
+        crate::campaign_args::K::Value,
+        &["single", "multi"],
+    ),
+    ("--repo", crate::campaign_args::K::Path, &[]),
     ("--require-flag", crate::campaign_args::K::Flag, &[]),
     ("--json", crate::campaign_args::K::Flag, &[]),
     ("--self-test", crate::campaign_args::K::Flag, &[]),
@@ -157,9 +160,14 @@ fn observe(
         "shape": parse_exact(args).is_some().then_some("gate"),
     }));
     if let Some(bytes) = owner {
-        line.set_record("owner_path", CampaignRecord::from_text(os_text(bytes)));
+        line.set_record(
+            "owner_path",
+            CampaignRecord::from_path(Path::new(std::ffi::OsStr::from_bytes(bytes))),
+        );
     }
-    let text = line.dumps_ascii().map_err(crate::campaign_record::encode_error_text)?;
+    let text = line
+        .dumps_ascii()
+        .map_err(crate::campaign_record::encode_error_text)?;
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -177,12 +185,22 @@ fn control_failure(io: &mut Streams<'_>, message: &str) -> i32 {
 
 /// Runs the program. `args` excludes the program name; the return value is the exit status. `probe` runs the original's one
 /// `git rev-parse`.
-pub fn run(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &mut dyn BranchProbe) -> i32 {
+pub fn run(
+    args: &[Vec<u8>],
+    env: &Environment,
+    io: &mut Streams<'_>,
+    probe: &mut dyn BranchProbe,
+) -> i32 {
     let status = dispatch(args, env, io, probe);
     io.finish(status)
 }
 
-fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &mut dyn BranchProbe) -> i32 {
+fn dispatch(
+    args: &[Vec<u8>],
+    env: &Environment,
+    io: &mut Streams<'_>,
+    probe: &mut dyn BranchProbe,
+) -> i32 {
     let Some(owner) = env.owner.as_deref() else {
         return control_failure(
             io,
@@ -190,7 +208,10 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &m
         );
     };
     let profile = env.text_profile().unwrap_or_else(|_| TextProfile::utf8());
-    let argv: Vec<String> = args.iter().map(|a| String::from_utf8_lossy(a).into_owned()).collect();
+    let argv: Vec<OsString> = args
+        .iter()
+        .map(|arg| OsString::from_vec(arg.clone()))
+        .collect();
     let namespace = match crate::campaign_args::parse_table(&OPTIONS, &argv) {
         Ok(Some(namespace)) => namespace,
         Ok(None) => {
@@ -199,30 +220,30 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &m
         }
         Err(message) => {
             let usage = &HELP[..=HELP.find("\n\n").expect("usage paragraph")];
-            let _ = io.stderr.write_all(format!("{usage}manifest_contract.sh: error: {message}\n").as_bytes());
+            let _ = io
+                .stderr
+                .write_all(format!("{usage}manifest_contract.sh: error: {message}\n").as_bytes());
             return 2;
         }
     };
-    let last = |name: &str| namespace.get(name).and_then(|v| v.last()).cloned();
-    if namespace.contains_key("--self-test") {
+    if namespace.flag("--self-test") {
         let (text, status) = role_contract::manifest_self_test::run();
-        let bytes = encode_profiled(&wire_text(&text), profile.stdout, Errors::Strict)
+        let bytes = encode_text(&text, profile.stdout, Errors::Strict)
             .unwrap_or_else(|_| text.into_bytes());
         let _ = io.stdout.write_all(&bytes);
         return status;
     }
     let mut exact: Vec<Vec<u8>> = Vec::new();
-    if let Some(topology) = last("--topology") {
+    if let Some(topology) = namespace.value("--topology") {
         exact.push(b"--topology".to_vec());
-        exact.push(topology.into_bytes());
+        exact.push(topology.as_bytes().to_vec());
     }
     let mut request = parse_exact(&exact).expect("a topology from the parser's choices");
-    if let Some(repo) = last("--repo") {
-        // a value that is not UTF-8 is decoded lossily (documented residual: the original kept it with surrogateescape)
-        request.repo = repo.into_bytes();
+    if let Some(repo) = namespace.path("--repo") {
+        request.repo = repo.as_os_str().as_bytes().to_vec();
     }
-    request.require_flag = namespace.contains_key("--require-flag");
-    request.json = namespace.contains_key("--json");
+    request.require_flag = namespace.flag("--require-flag");
+    request.json = namespace.flag("--json");
     let route = Route::NativeCurrentSource;
     let answered = pyprofile::with_profile(&profile, || execute(&request, owner, probe));
     let answer = match answered {
@@ -243,7 +264,15 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &m
 /// Writes the answer the way the owner's process does and returns the status.
 fn emit(io: &mut Streams<'_>, owner: &[u8], answer: &Answer, profile: &TextProfile) -> i32 {
     if let Some(printed) = &answer.stdout {
-        match encode_profiled(&printed.text, profile.stdout, profile.stdout_errors) {
+        let encoded = match printed.site {
+            PrintSite::Plain => encode_text(
+                printed.text.as_str().expect("plain report text"),
+                profile.stdout,
+                profile.stdout_errors,
+            ),
+            _ => pyprofile::encode_stream(&printed.text, profile.stdout, profile.stdout_errors),
+        };
+        match encoded {
             Ok(bytes) => {
                 if let Err(failure) = io.print_encoded(&bytes) {
                     return write_failed(io, owner, printed.site, profile, &failure);
@@ -252,21 +281,21 @@ fn emit(io: &mut Streams<'_>, owner: &[u8], answer: &Answer, profile: &TextProfi
             Err(failure) => {
                 let crash = print_failure(owner, printed.site, &failure.message);
                 if let Some(text) = &crash.stderr {
-                    write_error_stream(io, text, profile);
+                    write_error_stream(io, &text.to_string(), profile);
                 }
                 return crash.status;
             }
         }
     }
     if let Some(text) = &answer.stderr {
-        write_error_stream(io, text, profile);
+        write_error_stream(io, &text.to_string(), profile);
     }
     answer.status
 }
 
 /// stderr: the stdout codec with `backslashreplace` (never fails).
-fn write_error_stream(io: &mut Streams<'_>, text: &WireText, profile: &TextProfile) {
-    let bytes = encode_profiled(text, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
+fn write_error_stream(io: &mut Streams<'_>, text: &str, profile: &TextProfile) {
+    let bytes = encode_text(text, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
     let _ = io.stderr.write_all(&bytes);
 }
 
@@ -279,6 +308,6 @@ fn write_failed(
     failure: &PrintFailure,
 ) -> i32 {
     let text = print_write_failure(owner, site, &failure.line());
-    write_error_stream(io, &text, profile);
+    write_error_stream(io, &text.to_string(), profile);
     1
 }

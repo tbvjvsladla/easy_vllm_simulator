@@ -95,15 +95,71 @@ fn every_shape_and_every_source_takes_the_native_route() {
     std::fs::write(&launcher, b"#!/bin/sh\nexit 99\n").unwrap();
     let owner = |path: &Path| path.as_os_str().as_bytes().to_vec();
     for (shape, env) in [
-        (bytes(&["--topology", "single", "--repo", "/r", "--require-flag"]), environment(Some(&launcher), &[("LC_ALL", "C.UTF-8")])),
+        (
+            bytes(&["--topology", "single", "--repo", "/r", "--require-flag"]),
+            environment(Some(&launcher), &[("LC_ALL", "C.UTF-8")]),
+        ),
         (bytes(&["-h"]), environment(Some(&launcher), &[])),
         (bytes(&["--self-test"]), environment(Some(&launcher), &[])),
-        (bytes(&["--topology", "single"]), environment(Some(&launcher), &[("PYTHONIOENCODING", "latin-1")])),
+        (
+            bytes(&["--topology", "single"]),
+            environment(Some(&launcher), &[("PYTHONIOENCODING", "latin-1")]),
+        ),
     ] {
-        assert_eq!(choose_route(&shape, &env, &owner(&launcher)), Route::NativeCurrentSource);
-        assert_eq!(choose_route(&shape, &env, &owner(&dir.join("missing.py"))), Route::NativeCurrentSource);
+        assert_eq!(
+            choose_route(&shape, &env, &owner(&launcher)),
+            Route::NativeCurrentSource
+        );
+        assert_eq!(
+            choose_route(&shape, &env, &owner(&dir.join("missing.py"))),
+            Route::NativeCurrentSource
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_attached_repo_option_preserves_native_path_bytes() {
+    struct RepoProbe(Vec<u8>);
+
+    impl BranchProbe for RepoProbe {
+        fn branch(&mut self, repo: &[u8]) -> Option<String> {
+            self.0 = repo.to_vec();
+            Some("single-node".into())
+        }
+    }
+
+    let root = scratch("native-repo");
+    let repo = root.join(std::ffi::OsStr::from_bytes(b"repo-\xff"));
+    let manifest = repo.join("output/single/manifest.yaml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    std::fs::write(&manifest, "topology: single\n").unwrap();
+    let mut option = b"--repo=".to_vec();
+    option.extend_from_slice(repo.as_os_str().as_bytes());
+    let mut probe = RepoProbe(Vec::new());
+    let (mut input, mut out, mut err) = (std::io::empty(), Vec::new(), Vec::new());
+    let mut io = sweep_stop::cli::Streams::new(
+        &mut input,
+        &mut out,
+        &mut err,
+        sweep_stop::stdout::StdoutProfile::default(),
+    );
+    sweep_stop::manifest_contract::run(
+        &[option, b"--json".to_vec()],
+        &environment(Some(&root.join("manifest_contract.sh")), &[]),
+        &mut io,
+        &mut probe,
+    );
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(probe.0, repo.as_os_str().as_bytes());
+    assert!(err.is_empty(), "{err:?}");
+    let doc = agent_runtime_support::json::wire::from_stdin(&out).unwrap();
+    let answer = agent_runtime_support::json::wire::Record::decode(doc.root());
+    let reported = answer.get("manifest_path").unwrap().text().unwrap();
+    assert_eq!(
+        reported.to_os_bytes().unwrap(),
+        manifest.as_os_str().as_bytes()
+    );
 }
 
 // ── the frozen ORIGINAL190 capture ──────────────────────────────────────────────────────
@@ -193,7 +249,10 @@ fn a_manifest_the_reader_cannot_hold_is_a_parse_failure_with_exit_2() {
             .and_then(|text| text.as_str())
             .unwrap_or_default();
         assert_eq!(answer.status, 2, "{yaml:?}: {stderr}");
-        assert!(stderr.starts_with("manifest 파싱 실패: "), "{yaml:?}: {stderr}");
+        assert!(
+            stderr.starts_with("manifest 파싱 실패: "),
+            "{yaml:?}: {stderr}"
+        );
     }
 }
 
@@ -225,7 +284,8 @@ fn an_alias_chain_deeper_than_the_reader_cap_is_a_parse_failure_with_exit_2() {
 
 #[test]
 fn a_date_is_text_for_the_gate_and_for_json() {
-    let yaml = format!("{VALID}nodes: [{{role: 2026-11-08}}]\ncustom_model_paths: {{2026-11-08: x}}\n");
+    let yaml =
+        format!("{VALID}nodes: [{{role: 2026-11-08}}]\ncustom_model_paths: {{2026-11-08: x}}\n");
     assert_eq!(run_manifest(&yaml, false).status, 0);
     assert_eq!(run_manifest(&yaml, true).status, 0);
 }

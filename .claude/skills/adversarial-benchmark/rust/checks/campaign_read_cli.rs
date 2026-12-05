@@ -29,7 +29,8 @@ use sweep_stop::stdout::StdoutProfile;
 const BIN: &str = env!("CARGO_BIN_EXE_campaign_read");
 const OWNER_REL: &str = ".claude/skills/terraforming_node/scripts/campaign_init.py"; // original capture conditions (frozen raw)
 /// The bytes a fixture puts at the program path: the retired original is never read, so any content is the same program.
-const PLACEHOLDER_OWNER: &[u8] = b"# retired campaign_init.py: only this path matters to the native program\n";
+const PLACEHOLDER_OWNER: &[u8] =
+    b"# retired campaign_init.py: only this path matters to the native program\n";
 
 struct Vector {
     id: String,
@@ -392,14 +393,11 @@ fn p08_import_traceback_matches_the_frozen_original_raw_bytes() {
     let v = d.vectors.iter().find(|v| v.id == "P08").expect("P08");
     let crash =
         module_site(b"/o/campaign_init.py").expect_err("a path with fewer than five components");
-    assert_eq!(
-        (crash.class, crash.message.as_str()),
-        ("IndexError", "4")
-    );
+    assert_eq!((crash.class, crash.message.as_str()), ("IndexError", "4"));
     let root = Path::new("/private/fixture/P08/root");
     let owner = root.join(OWNER_REL);
     let text = import_traceback(owner.as_os_str().as_encoded_bytes(), &crash);
-    let got = text.to_os_bytes().expect("encodable");
+    let got = text.as_bytes();
     assert_eq!(
         String::from_utf8_lossy(&got),
         String::from_utf8_lossy(&with_root(&v.stderr, root))
@@ -415,7 +413,11 @@ fn p08_import_traceback_matches_the_frozen_original_raw_bytes() {
 
 fn stub(dir: &Path) -> PathBuf {
     let path = dir.join("stub.sh");
-    fs::write(&path, "#!/bin/sh\nprintf '%s' \"$$\" > \"$STUB_OUT.pid\"\nexit 7\n").unwrap();
+    fs::write(
+        &path,
+        "#!/bin/sh\nprintf '%s' \"$$\" > \"$STUB_OUT.pid\"\nexit 7\n",
+    )
+    .unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
 }
@@ -424,8 +426,14 @@ fn fixture_env(base: &Path, root: &Path, extra: &[(&str, String)]) -> Vec<(Strin
     let mut env = vec![
         ("PATH".to_string(), "/usr/bin:/bin".to_string()),
         ("LC_ALL".to_string(), "C.UTF-8".to_string()),
-        ("STUB_OUT".to_string(), base.join("stub").display().to_string()),
-        (OWNER_ENV.to_string(), root.join(OWNER_REL).display().to_string()),
+        (
+            "STUB_OUT".to_string(),
+            base.join("stub").display().to_string(),
+        ),
+        (
+            OWNER_ENV.to_string(),
+            root.join(OWNER_REL).display().to_string(),
+        ),
     ];
     env.extend(extra.iter().map(|(k, v)| (k.to_string(), v.clone())));
     env
@@ -435,7 +443,11 @@ fn fixture_env(base: &Path, root: &Path, extra: &[(&str, String)]) -> Vec<(Strin
 fn no_shape_and_no_variable_starts_an_interpreter() {
     let base = scratch("no-interpreter");
     let root = base.join("root");
-    put(&root, &[], &[("campaigns/ACTIVE".to_string(), b"camp-x\n".to_vec(), 0o664)]);
+    put(
+        &root,
+        &[],
+        &[("campaigns/ACTIVE".to_string(), b"camp-x\n".to_vec(), 0o664)],
+    );
     fs::create_dir_all(root.join("campaigns/camp-x")).unwrap();
     let stub = stub(&base).display().to_string();
     // the program file itself is absent: the native answer does not need it
@@ -445,16 +457,38 @@ fn no_shape_and_no_variable_starts_an_interpreter() {
         vec![("CAMPAIGN_READ_COMPAT_PYTHON", stub.clone())],
         vec![("LC_ALL", "en_US.ISO-8859-1".to_string())],
     ] {
-        let ran = spawn(BIN, &["--active".to_string()], &fixture_env(&base, &root, &extra), &root, b"");
-        assert_eq!(ran.status, Some(0), "{extra:?} {}", String::from_utf8_lossy(&ran.stderr));
+        let ran = spawn(
+            BIN,
+            &["--active".to_string()],
+            &fixture_env(&base, &root, &extra),
+            &root,
+            b"",
+        );
+        assert_eq!(
+            ran.status,
+            Some(0),
+            "{extra:?} {}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
         assert_eq!(ran.stdout, b"camp-x\n", "{extra:?}");
-        assert!(!base.join("stub.pid").exists(), "no interpreter is started ({extra:?})");
+        assert!(
+            !base.join("stub.pid").exists(),
+            "no interpreter is started ({extra:?})"
+        );
     }
     // a vector that is not a read shape is a control failure of this program (the full command line is `campaign_init`)
-    let ran = spawn(BIN, &["--resume-brief".to_string()], &fixture_env(&base, &root, &[]), &root, b"");
+    let ran = spawn(
+        BIN,
+        &["--resume-brief".to_string()],
+        &fixture_env(&base, &root, &[]),
+        &root,
+        b"",
+    );
     assert_eq!(ran.status, Some(2));
     assert!(ran.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&ran.stderr).starts_with("[campaign_read] ERROR not a read shape"));
+    assert!(
+        String::from_utf8_lossy(&ran.stderr).starts_with("[campaign_read] ERROR not a read shape")
+    );
     assert!(!base.join("stub.pid").exists());
     make_writable(&base);
 }
@@ -467,7 +501,11 @@ fn control_failures_are_private_status_2_and_produce_no_business_output() {
     let ran = spawn(
         BIN,
         &["--active".to_string()],
-        &fixture_env(&base, &root, &[(OBSERVER_ENV, "/nonexistent-dir/obs.jsonl".to_string())]),
+        &fixture_env(
+            &base,
+            &root,
+            &[(OBSERVER_ENV, "/nonexistent-dir/obs.jsonl".to_string())],
+        ),
         &root,
         b"",
     );

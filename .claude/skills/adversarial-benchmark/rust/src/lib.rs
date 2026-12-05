@@ -43,6 +43,7 @@ pub mod classify_cell_owner;
 mod classify_cell_selftest;
 mod classify_cell_selftest_names;
 pub mod cli;
+mod cli_profile;
 pub mod conformance;
 pub mod conformance_api;
 pub mod conformance_checks;

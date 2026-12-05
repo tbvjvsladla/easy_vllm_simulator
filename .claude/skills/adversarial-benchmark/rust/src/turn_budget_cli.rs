@@ -17,11 +17,10 @@ use crate::argv::{self, turn_budget_args as arg, Outcome, TURN_BUDGET};
 use crate::campaign_record::encode_error_text;
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{PrintFailure, Streams};
+use crate::cli_profile::{encode_text, push_frame};
 use crate::report_support::{json_text, JsonText};
 use crate::stdout::OutputFailure;
 use crate::terminal;
-use crate::wire_text::{encode_profiled, push_owner_frame};
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::json::wire::EncodeError;
 use agent_runtime_support::serde_json::Value;
@@ -223,14 +222,14 @@ fn dump_write_frame(absent: bool) -> Frame {
 }
 
 /// The traceback text: `Traceback...`, each frame (owner frames get the owner path), then `Class: message`.
-fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &WireText) -> WireText {
-    let mut out = wire_text("Traceback (most recent call last):\n");
+fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &str) -> String {
+    let mut out = String::from("Traceback (most recent call last):\n");
     for frame in std::iter::once(&module_frame()).chain(frames.iter()) {
         let mut shown = frame.clone();
         if shown.file.is_empty() {
             shown.file = owner.to_vec();
         }
-        push_owner_frame(&mut out, &shown);
+        push_frame(&mut out, &shown, pyprofile::current().filesystem);
     }
     let printed = if class == "JSONDecodeError" {
         "json.decoder.JSONDecodeError"
@@ -240,7 +239,7 @@ fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &WireText) ->
     out.push_str(printed);
     if !message.is_empty() {
         out.push_str(": ");
-        out.push_text(message);
+        out.push_str(message);
     }
     out.push_str("\n");
     out
@@ -249,14 +248,14 @@ fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &WireText) ->
 // ── streams ───────────────────────────────────────────────────────
 
 /// The traceback of an unhandled exception: the interpreter flushes `sys.stdout` first (so buffered stdout precedes it on a merged stream), then writes stderr.
-fn write_traceback(io: &mut Streams<'_>, out: &WireText, profile: &TextProfile) {
+fn write_traceback(io: &mut Streams<'_>, out: &str, profile: &TextProfile) {
     io.flush_before_traceback();
     write_error_stream(io, out, profile);
 }
 
 /// stderr: the stdout codec with `backslashreplace` (never fails).
-fn write_error_stream(io: &mut Streams<'_>, out: &WireText, profile: &TextProfile) {
-    let bytes = encode_profiled(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
+fn write_error_stream(io: &mut Streams<'_>, out: &str, profile: &TextProfile) {
+    let bytes = encode_text(out, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
     let _ = io.stderr.write_all(&bytes);
 }
 
@@ -269,36 +268,35 @@ enum Stop {
 }
 
 impl Stop {
-    fn line(&self) -> (&'static str, WireText) {
+    fn line(&self) -> (&'static str, &str) {
         match self {
-            Stop::Encode(failure) => ("UnicodeEncodeError", wire_text(&failure.message)),
-            Stop::Write(failure) => (failure.kind.class(), wire_text(&failure.message)),
+            Stop::Encode(failure) => ("UnicodeEncodeError", &failure.message),
+            Stop::Write(failure) => (failure.kind.class(), &failure.message),
             Stop::Absent => (
                 "AttributeError",
-                wire_text("'NoneType' object has no attribute 'write'"),
+                "'NoneType' object has no attribute 'write'",
             ),
         }
     }
 }
 
 /// One `write` of a text to `sys.stdout`: the profile's codec, then the buffered layers.
-fn write_text(io: &mut Streams<'_>, out: &WireText, profile: &TextProfile) -> Result<(), Stop> {
+fn write_text(io: &mut Streams<'_>, out: &str, profile: &TextProfile) -> Result<(), Stop> {
     if io.stdout_is_absent() {
         return Err(Stop::Absent);
     }
-    let bytes =
-        encode_profiled(out, profile.stdout, profile.stdout_errors).map_err(Stop::Encode)?;
+    let bytes = encode_text(out, profile.stdout, profile.stdout_errors).map_err(Stop::Encode)?;
     io.write_encoded(&bytes).map_err(Stop::Write)
 }
 
 /// `print(out)`: the text, then the newline, as two writes; a line-buffered terminal flushes after it.
-fn print_line(io: &mut Streams<'_>, out: &WireText, profile: &TextProfile) -> Result<(), Stop> {
+fn print_line(io: &mut Streams<'_>, out: &str, profile: &TextProfile) -> Result<(), Stop> {
     // `print` with `sys.stdout` None does nothing and fails nothing
     if io.stdout_is_absent() {
         return Ok(());
     }
     write_text(io, out, profile)?;
-    write_text(io, &wire_text("\n"), profile)?;
+    write_text(io, "\n", profile)?;
     match io.flush_if_terminal() {
         Ok(()) => Ok(()),
         Err(PrintFailure::Write(failure)) => Err(Stop::Write(failure)),
@@ -310,7 +308,7 @@ enum BudgetField<'a> {
     Null,
     True,
     Integer(&'a BigInt),
-    Text(&'a WireText),
+    Text(&'a str),
 }
 
 impl<'a> From<&'a SchemaCap> for BudgetField<'a> {
@@ -327,35 +325,32 @@ fn dump(
     fields: &[(&str, BudgetField<'_>)],
     profile: &TextProfile,
 ) -> Result<(), DumpStop> {
-    let mut sink = |chunk: &WireText| write_text(io, chunk, profile).map_err(DumpStop::Stream);
-    sink(&wire_text("{"))?;
+    let mut sink = |chunk: &str| write_text(io, chunk, profile).map_err(DumpStop::Stream);
+    sink("{")?;
     // Each chunk is encoded and buffered separately by the owner.
     for (index, (key, value)) in fields.iter().enumerate() {
-        sink(&wire_text(if index == 0 { "\n  " } else { ",\n  " }))?;
-        let mut quoted = WireText::default();
-        wire_text(key).write_json(&mut quoted, false);
+        sink(if index == 0 { "\n  " } else { ",\n  " })?;
+        let quoted = agent_runtime_support::serde_json::to_string(key).expect("JSON string");
         sink(&quoted)?;
-        sink(&wire_text(": "))?;
+        sink(": ")?;
         let encoded = match value {
-            BudgetField::Null => wire_text("null"),
-            BudgetField::True => wire_text("true"),
+            BudgetField::Null => "null".into(),
+            BudgetField::True => "true".into(),
             BudgetField::Integer(value) => {
                 let decimal = value.to_string();
                 if decimal.trim_start_matches('-').len() > 4300 {
                     return Err(DumpStop::Value(EncodeError::IntegerTooLong));
                 }
-                wire_text(&decimal)
+                decimal
             }
             BudgetField::Text(value) => {
-                let mut quoted = WireText::default();
-                value.write_json(&mut quoted, false);
-                quoted
+                agent_runtime_support::serde_json::to_string(value).expect("JSON string")
             }
         };
         sink(&encoded)?;
     }
-    sink(&wire_text("\n"))?;
-    sink(&wire_text("}"))
+    sink("\n")?;
+    sink("}")
 }
 
 enum DumpStop {
@@ -401,7 +396,7 @@ pub fn observe_event(
     line.set_record(
         "owner_path",
         owner.map_or(CampaignRecord::Native(Value::Null), |bytes| {
-            CampaignRecord::from_text(os_text(bytes))
+            CampaignRecord::from_path(std::path::Path::new(std::ffi::OsStr::from_bytes(bytes)))
         }),
     );
     line.set("shape", shape.into());
@@ -410,7 +405,7 @@ pub fn observe_event(
         CampaignRecord::Native(value) => json_text(&value, JsonText::AsciiWire),
         CampaignRecord::Open(value) => CampaignRecord::open_ascii(&value, false)
             .map_err(encode_error_text)?
-            .to_utf8()
+            .into_utf8()
             .expect("ASCII JSON"),
     };
     std::fs::OpenOptions::new()
@@ -511,9 +506,7 @@ fn native(
             // owner's `UnicodeEncodeError` (argparse swallows only `OSError` there) and the program dies with status 1.
             // With no stdout (`None`) argparse writes the help to stderr instead and nothing is encoded for stdout.
             if !io.stdout_is_absent() {
-                if let Err(failure) =
-                    encode_profiled(&wire_text(help), profile.stdout, profile.stdout_errors)
-                {
+                if let Err(failure) = encode_text(help, profile.stdout, profile.stdout_errors) {
                     let stop = Stop::Encode(failure);
                     let (class, message) = stop.line();
                     write_traceback(
@@ -537,7 +530,7 @@ fn native(
             ) {
                 return control_failure(io, &message);
             }
-            let mut out = wire_text(TURN_BUDGET.usage(columns));
+            let mut out = String::from(TURN_BUDGET.usage(columns));
             out.push_str(TURN_BUDGET.prog);
             out.push_str(": error: ");
             out.push_str(&message);
@@ -576,7 +569,7 @@ fn die(
     raised: &Raised,
 ) -> i32 {
     if raised.is_system_exit() {
-        let mut out: WireText = raised.message.clone();
+        let mut out = raised.message.to_string();
         out.push_str("\n");
         write_error_stream(io, &out, profile);
         return 1;
@@ -585,7 +578,7 @@ fn die(
     frames.extend(raised.frames.iter().cloned());
     write_traceback(
         io,
-        &traceback(owner, &frames, raised.class, &raised.message),
+        &traceback(owner, &frames, raised.class, &raised.message.to_string()),
         profile,
     );
     1
@@ -631,7 +624,7 @@ fn write_newline(
     profile: &TextProfile,
     line: u32,
 ) -> Option<i32> {
-    match write_text(io, &wire_text("\n"), profile) {
+    match write_text(io, "\n", profile) {
         Ok(()) => None,
         Err(stop) => {
             let absent = matches!(stop, Stop::Absent);
@@ -657,14 +650,13 @@ fn run_caps(
         Ok(document) => document,
         Err(Failure::Raised(raised)) => return die(io, owner, profile, vec![], &raised),
     };
-    let source = wire_text(&document.source);
     let fields = [
         ("max_turns", BudgetField::from(&document.max_turns)),
         (
             "timeout_seconds",
             BudgetField::from(&document.timeout_seconds),
         ),
-        ("source", BudgetField::Text(&source)),
+        ("source", BudgetField::Text(&document.source)),
     ];
     if let Err(stop) = dump(io, &fields, profile) {
         return dump_failed(
@@ -685,13 +677,11 @@ fn run_declare(
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let source = matches
-        .value(arg::SOURCE)
-        .map_or_else(WireText::default, wire_text);
+    let source = matches.value(arg::SOURCE).unwrap_or_default();
     let declared = match budget::declare_native(
         matches.int(arg::MAX_TURNS),
         matches.int(arg::TIMEOUT_SECONDS),
-        &source,
+        &source.into(),
         schema,
     ) {
         Ok(declared) => declared,
@@ -711,7 +701,10 @@ fn run_declare(
             "timeout_seconds",
             BudgetField::Integer(&declared.timeout_seconds),
         ),
-        ("source", BudgetField::Text(&declared.source)),
+        (
+            "source",
+            BudgetField::Text(declared.source.as_str().expect("native input text")),
+        ),
     ];
     if let Err(stop) = dump(io, &fields, profile) {
         return dump_failed(
@@ -738,7 +731,7 @@ fn run_self_test(
             .filter_map(|name| std::str::from_utf8(name).ok())
             .collect()
     });
-    let mut emit = |line: &str, _site: PrintSite| print_line(io, &wire_text(line), profile);
+    let mut emit = |line: &str, _site: PrintSite| print_line(io, line, profile);
     match budget::self_test(schema, names.as_deref(), &mut emit) {
         Ok(status) => status,
         Err(SelfTestStop::Raised(raised)) => {
