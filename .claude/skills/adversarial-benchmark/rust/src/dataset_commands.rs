@@ -2,6 +2,7 @@
 //! dynamically typed values. Every statement of the original is kept in its order, because the order decides which
 //! exception is raised, which files already changed and what was already printed.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::dataset_prep::{
     child_path, column_mapper, count_equals, dataset_argument, die, dir_digest, ends_with_newline,
@@ -15,7 +16,6 @@ use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
 use crate::pyfs;
 use agent_runtime_support::decimal::float_from_int;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
@@ -45,7 +45,7 @@ impl<'a> Namespace<'a> {
     }
 
     /// `Path(a.<name>)` as text.
-    fn path(&self, name: &str) -> Result<PyStr, Failure> {
+    fn path(&self, name: &str) -> Result<WireText, Failure> {
         path_text(JsonField::Open(self.attr(name)?))
     }
 }
@@ -55,10 +55,10 @@ fn int_value(number: &BigInt) -> Record {
 }
 
 /// `str.join` of the lines of a selection.
-fn join_lines(lines: &[&PyStr]) -> PyStr {
-    let mut text = PyStr::default();
+fn join_lines(lines: &[&WireText]) -> WireText {
+    let mut text = WireText::default();
     for line in lines {
-        text.push_py(line);
+        text.push_text(line);
     }
     text
 }
@@ -90,8 +90,8 @@ pub fn cmd_synthetic_sidecar(
 
 // ── slice ───────────────────────────────────────────────────────────────────────
 
-fn fixed(text: &str) -> PyStr {
-    PyStr::new(text)
+fn fixed(text: &str) -> WireText {
+    wire_text(text)
 }
 
 /// `cmd_slice(a)`: this run's rows from the prepared dataset, and the sidecar that records them.
@@ -149,7 +149,7 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
             ));
         };
         let encoded = pyfs::strict_utf8(&text)
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
+            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
         let hash = digest(&SHA256, &encoded);
         let first: [u8; 8] = hash.as_ref()[..8]
             .try_into()
@@ -158,7 +158,7 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
     } else {
         BigInt::zero()
     };
-    let (chosen, duplicate, how): (Vec<&PyStr>, bool, PyStr) = if &start + &count <= available {
+    let (chosen, duplicate, how): (Vec<&WireText>, bool, WireText) = if &start + &count <= available {
         let rows_used = count.to_usize().expect("a count within the pool fits");
         let first = (&base + &start)
             .to_usize()
@@ -168,7 +168,7 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
             .collect();
         let last = &start + &count - 1;
         let how = if base.is_zero() {
-            PyStr::new(&format!(
+            wire_text(&format!(
                 "contiguous(rows {start}..{last} · 다른 런과 겹치지 않음)"
             ))
         } else {
@@ -183,12 +183,12 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
         let seed = spec.value().required("seed")?.display_text();
         let label = cat!(seed, format!(":{run_index}"));
         let mut generator = PythonRandom::from_text(&label)
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
+            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
         let rows_used = count
             .to_usize()
             .ok_or_else(|| Failure::new("MemoryError", ""))?;
         let pool_len = u64::try_from(pool_len).expect("a pool length fits 64 bits");
-        let mut chosen: Vec<&PyStr> = Vec::with_capacity(rows_used.min(1 << 20));
+        let mut chosen: Vec<&WireText> = Vec::with_capacity(rows_used.min(1 << 20));
         for _ in 0..rows_used {
             let at = usize::try_from(generator.randbelow(pool_len)).expect("an index fits");
             chosen.push(&lines[selected.indices[at]]);
@@ -227,9 +227,9 @@ fn finish_slice(
     a: &Namespace<'_>,
     console: &mut dyn Console,
     run: &SliceRun<'_>,
-    chosen: &[&PyStr],
+    chosen: &[&WireText],
     duplicate: bool,
-    how: PyStr,
+    how: WireText,
 ) -> Result<i32, Failure> {
     let SliceRun {
         spec,
@@ -307,7 +307,7 @@ pub(crate) fn exec_argument(value: JsonField<'_>) -> Result<OsString, Failure> {
 
 pub(crate) fn spawn_failure(error: &std::io::Error, program: &OsString) -> Failure {
     let name =
-        PyStr::from_surrogateescape(std::os::unix::ffi::OsStrExt::as_bytes(program.as_os_str()));
+        os_text(std::os::unix::ffi::OsStrExt::as_bytes(program.as_os_str()));
     Failure::new(
         pyfs::os_error_class(error),
         &crate::cli::os_error_text(error, &name),
@@ -378,9 +378,9 @@ fn preprocess_command() -> [Record; 2] {
 fn docker_prepare_command(
     name: &str,
     budget: &Record,
-    raw: &PyStr,
-    tok: &PyStr,
-    cache: &PyStr,
+    raw: &WireText,
+    tok: &WireText,
+    cache: &WireText,
     tool: &Record,
 ) -> Vec<Record> {
     let (uid, gid) = (
@@ -435,9 +435,9 @@ mod prepare_tests {
         let command = docker_prepare_command(
             "guidellm-preprocess-test",
             &Record::Integer("256".into()),
-            &PyStr::new("/fixture/raw.jsonl"),
-            &PyStr::new("/fixture/tokenizer"),
-            &PyStr::new("/fixture/cache"),
+            &wire_text("/fixture/raw.jsonl"),
+            &wire_text("/fixture/tokenizer"),
+            &wire_text("/fixture/cache"),
             &Record::string("guidellm:fixture"),
         );
         let argv: Vec<_> = command
@@ -533,7 +533,7 @@ fn prepare(
     if let Some(runner) = runner {
         use std::os::unix::ffi::OsStrExt;
 
-        let client = PyStr::from_surrogateescape(runner.client().as_os_str().as_bytes());
+        let client = os_text(runner.client().as_os_str().as_bytes());
         key.set_record("guidellm_executable", JsonRecord::from_text(client));
     }
     let meta_path = child_path(&cache, &fixed(PREP_META));
@@ -550,7 +550,7 @@ fn prepare(
             // `except ValueError: pass` - an unreadable file is an `OSError` and is not caught.
             Err(failure)
                 if matches!(
-                    failure.class,
+                    failure.class(),
                     "ValueError" | "UnicodeDecodeError" | "UnicodeEncodeError" | "JSONDecodeError"
                 ) => {}
             Err(failure) => return Err(failure),
@@ -563,7 +563,7 @@ fn prepare(
     {
         // `unlink(missing_ok=True)`
         if let Err(failure) = pyfs::unlink(path) {
-            if failure.class != "FileNotFoundError" {
+            if failure.class() != "FileNotFoundError" {
                 return Err(failure);
             }
         }
@@ -574,14 +574,14 @@ fn prepare(
     let (data_path, prepared_path, prepared_file, tokenizer) = if let Some(runner) = runner {
         use std::os::unix::ffi::OsStrExt;
 
-        let absolute = |path: &PyStr| -> Result<PyStr, Failure> {
+        let absolute = |path: &WireText| -> Result<WireText, Failure> {
             let path = pyfs::os_string(path).map_err(pyfs::FsFailure::into_failure)?;
             let path = std::path::absolute(&path).map_err(|error| spawn_failure(&error, &path))?;
-            Ok(PyStr::from_surrogateescape(path.as_os_str().as_bytes()))
+            Ok(os_text(path.as_os_str().as_bytes()))
         };
         command = preprocess_command().to_vec();
         let staged = runner.work_dir().join(PREP_NAME);
-        let staged = PyStr::from_surrogateescape(staged.as_os_str().as_bytes());
+        let staged = os_text(staged.as_os_str().as_bytes());
         let mut tokenizer = JsonRecord::object();
         tokenizer.set("kind", "huggingface_auto".into());
         tokenizer.set_record("model", JsonRecord::from_text(absolute(&tok)?));
@@ -595,9 +595,9 @@ fn prepare(
         command = docker_prepare_command(&name, budget, &raw, &tok, &cache, tool);
         (
             cat!("/data/", path_name(&raw)),
-            PyStr::new(&format!("/out/{PREP_NAME}")),
+            wire_text(&format!("/out/{PREP_NAME}")),
             out_path.clone(),
-            PyStr::new("kind=huggingface_auto,model=/tok"),
+            wire_text("kind=huggingface_auto,model=/tok"),
         )
     };
     let data_path = JsonRecord::from_text(data_path);
@@ -656,7 +656,7 @@ fn prepare(
         pending?
     };
     if code != 0 || !pyfs::is_file(&prepared_file)? {
-        let message = PyStr::new(&format!(
+        let message = wire_text(&format!(
             "guidellm preprocess 실패(rc={code}) — 합성 입력으로 대체하지 않는다",
         ));
         return Err(die(console, 3, &message));
@@ -705,7 +705,7 @@ fn prepare(
         // Invalidate the old key before replacing the rows, even if the copy is interrupted.
         for path in [&meta_path, &out_path] {
             if let Err(error) = pyfs::unlink(path) {
-                if error.class != "FileNotFoundError" {
+                if error.class() != "FileNotFoundError" {
                     return Err(error);
                 }
             }
@@ -719,7 +719,7 @@ fn prepare(
             .map_err(|error| spawn_failure(&error, &out))?;
     }
     pyfs::write_text(&meta_path, &document)?;
-    console.print(&PyStr::new(&format!(
+    console.print(&wire_text(&format!(
         "[dataset_prep] 전처리 완료 — 행 {rows} (input_len 정확 {exact})"
     )))?;
     Ok(0)

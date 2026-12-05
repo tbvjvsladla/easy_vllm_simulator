@@ -2,6 +2,7 @@
 //!
 //! Names and output lines match the original so the two programs' transcripts can be compared line by line.
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::CampaignField;
 use crate::evaluate::{evaluate_record, DeclaredLimits, Evaluation, StopReason};
 use crate::utc::{parse_utc_field, UtcInstant};
@@ -313,8 +314,8 @@ pub fn run_self_test() -> SelfTestReport {
     rec.check(
         "S16 산출물이 예산과 승인 출처를 싣는다(반복 수·그 출처 포함)",
         limits_are(&out.declared_budget, 6, 3600, 3, Some(3))
-            && out.budget_declared_by.equals("hitl:2026-09-04 깊이 승인")
-            && out.budget_basis.equals("직전 로드 실측 12분 × 6셀")
+            && out.budget_declared_by.matches_text("hitl:2026-09-04 깊이 승인")
+            && out.budget_basis.matches_text("직전 로드 실측 12분 × 6셀")
             && out
                 .budget_repeats_source
                 .value()
@@ -370,7 +371,7 @@ pub fn run_self_test() -> SelfTestReport {
         .iter()
         .flatten()
         .map(|entry| {
-            entry.cell_key.equals("c2") && entry.declared_budget_repeats == BigInt::from(3)
+            entry.cell_key.matches_text("c2") && entry.declared_budget_repeats == BigInt::from(3)
         })
         .collect();
     rec.check(
@@ -379,7 +380,7 @@ pub fn run_self_test() -> SelfTestReport {
     );
     rec.check(
         "S20 runs_attempted 는 반복 기록의 합 · 측정 셀인데 기록이 없으면 이름으로 남긴다(부재 ≠ 0회)",
-        out.runs_attempted == BigInt::from(16) && out.repeats_unrecorded.len() == 1 && out.repeats_unrecorded[0].equals("c3"),
+        out.runs_attempted == BigInt::from(16) && out.repeats_unrecorded.len() == 1 && out.repeats_unrecorded[0].matches_text("c3"),
     );
 
     let Recorder {
@@ -396,7 +397,7 @@ pub fn run_self_test() -> SelfTestReport {
     }
     let names: Vec<String> = failures
         .iter()
-        .map(|name| agent_runtime_support::text::CodePointString::new(name).repr())
+        .map(|name| wire_text(name).repr())
         .collect();
     SelfTestReport {
         stdout,

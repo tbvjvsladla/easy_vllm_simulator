@@ -1,12 +1,12 @@
 //! The reading and writing of JSON documents as the originals did it (`json.load(open(path))`, `json.loads(text)`,
 //! `json.dump(value, open(path, "w"), ...)`), and the few Python expressions every operation shares.
 
+use crate::wire_text::{WireText, WireTextExt as _};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::os_error_class;
 use agent_runtime_support::json::wire;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::io::Write;
 
 /// The exception a failed `json.load`/`json.loads` raises.
@@ -15,20 +15,20 @@ pub(crate) fn load_failure(error: wire::Error) -> Failure {
 }
 
 /// Reads with strict UTF-8 and universal newlines, retaining errors from each step.
-pub(crate) fn load_record(path: &PyStr) -> Result<CampaignRecord, Failure> {
+pub(crate) fn load_record(path: &WireText) -> Result<CampaignRecord, Failure> {
     let bytes = crate::pyfs::read_bytes(path)?;
     CampaignRecord::parse_file(&bytes).map_err(load_failure)
 }
 
 /// `text.startswith(prefix)`.
-pub(crate) fn starts_with(text: &PyStr, prefix: &str) -> bool {
+pub(crate) fn starts_with(text: &WireText, prefix: &str) -> bool {
     let wanted: Vec<u32> = prefix.chars().map(u32::from).collect();
-    text.code_points().starts_with(&wanted)
+    text.code_points().collect::<Vec<_>>().starts_with(&wanted)
 }
 
 /// `"%-<width>s" % value`: the `str()` of the value, padded on the right to `width` characters.
-pub(crate) fn left_justified(mut text: PyStr, width: usize) -> PyStr {
-    for _ in text.len()..width {
+pub(crate) fn left_justified(mut text: WireText, width: usize) -> WireText {
+    for _ in text.code_point_len()..width {
         text.push_str(" ");
     }
     text
@@ -57,14 +57,14 @@ pub(crate) fn set_member(
     })
 }
 
-fn write_failure(error: &std::io::Error, path: &PyStr) -> Failure {
+fn write_failure(error: &std::io::Error, path: &WireText) -> Failure {
     Failure::new(os_error_class(error), &os_error_text(error, path))
 }
 
 /// `with open(path, "w", encoding="utf-8") as f: json.dump(value, f, ensure_ascii=False, indent=2)`, then optionally
 /// `f.write("\n")` after a dump that completed.
 pub(crate) fn write_pretty(
-    path: &PyStr,
+    path: &WireText,
     value: &CampaignRecord,
     final_newline: bool,
 ) -> Result<(), Failure> {
@@ -72,7 +72,7 @@ pub(crate) fn write_pretty(
 }
 
 pub(crate) fn write_pretty_record(
-    path: &PyStr,
+    path: &WireText,
     record: &CampaignRecord,
     final_newline: bool,
 ) -> Result<(), Failure> {
@@ -97,7 +97,7 @@ pub(crate) fn write_pretty_record(
 /// chunk holding a lone surrogate cannot be encoded: what came before it is in the file, the chunk and what follows
 /// are not, and the error names the position inside that chunk. A string that is a list item shares its chunk with
 /// the separator in front of it (`[` or `, `); a key or a member value is a chunk of its own.
-pub(crate) fn write_compact(path: &PyStr, value: CampaignField<'_>) -> Result<(), Failure> {
+pub(crate) fn write_compact(path: &WireText, value: CampaignField<'_>) -> Result<(), Failure> {
     let mut file = crate::json_stream::open_for_writing(path)?;
     let dumped = value
         .dumps_compact()
@@ -114,7 +114,7 @@ pub(crate) fn write_compact(path: &PyStr, value: CampaignField<'_>) -> Result<()
                 .map_err(|error| write_failure(&error, path))?;
             let failure = crate::pyfs::strict_utf8(&failing)
                 .expect_err("the failing chunk holds a lone surrogate");
-            Err(Failure::new("UnicodeEncodeError", &failure.message()))
+            Err(Failure::new("UnicodeEncodeError", &failure.to_string()))
         }
     }
 }
@@ -124,8 +124,8 @@ fn is_surrogate(point: u32) -> bool {
 }
 
 /// The text before the encoder chunk that holds the first lone surrogate of a compact document, and that chunk.
-fn split_at_failing_chunk(dumped: &PyStr) -> (PyStr, PyStr) {
-    let points = dumped.code_points();
+fn split_at_failing_chunk(dumped: &WireText) -> (WireText, WireText) {
+    let points = dumped.code_points().collect::<Vec<_>>();
     let first = points
         .iter()
         .position(|&point| is_surrogate(point))
@@ -151,8 +151,8 @@ fn split_at_failing_chunk(dumped: &PyStr) -> (PyStr, PyStr) {
                     (false, _) => start,
                 };
                 return (
-                    PyStr::from_code_points(points[..chunk_start].to_vec()),
-                    PyStr::from_code_points(points[chunk_start..end].to_vec()),
+                    WireText::from_code_points(points[..chunk_start].to_vec()),
+                    WireText::from_code_points(points[chunk_start..end].to_vec()),
                 );
             }
             at = end;

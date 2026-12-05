@@ -10,6 +10,7 @@
 //! Output order is the order of the checks; the report is printed once, at the end ([`crate::conformance::emit`]).
 //! Everything that can raise in the original raises here with the same class and message.
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_points, record_text};
 use crate::conformance::{
     emit, find_position, read, read_file_bytes, read_optional_strict, read_record, record_eq,
@@ -24,7 +25,6 @@ use crate::verify_fixture::TemporaryDirectory;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::json;
 use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 /// The rows of the report: `(name, ok, detail)`, in check order.
 #[derive(Default)]
@@ -74,7 +74,7 @@ struct Rendered {
 }
 
 fn source(context: &Context, name: &str) -> Result<Option<String>, Raised> {
-    read(context, &PyStr::new(name))
+    read(context, &wire_text(name))
 }
 
 /// `main()`: runs every check and prints the report; the status is 0 when all passed, 1 otherwise. An exception
@@ -387,14 +387,14 @@ fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raise
         std::path::Path::new(&scripts),
         "conformance_full_superset_lite",
     )
-    .map_err(|raised| runtime_error(&raised.failure().message.to_utf8().unwrap_or_default()))?;
+    .map_err(|raised| runtime_error(&raised.failure().message().to_utf8().unwrap_or_default()))?;
     let fixture = crate::ospath::join_all(
         &context.skill_dir(),
         &["fixtures", "lite_raw_d1_connection_refused.json"],
     );
     let bytes = read_file_bytes(&fixture)?;
     let text = decode_file_utf8(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
-    let mut raw = read_record(&PyStr::new(&text))?;
+    let mut raw = read_record(&wire_text(&text))?;
     let fixture_dir = crate::ospath::dirname(&fixture);
     for key in ["bench_cold_json", "bench_warm_json"] {
         let joined = record_join(&fixture_dir, &record_index(&raw, key)?)?;
@@ -424,7 +424,7 @@ fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raise
                 crate::verify_fixture::tail(shown.trim(), 300)
             )));
         }
-        let index = read_record(&PyStr::new(&crate::verify_fixture::read_text(
+        let index = read_record(&wire_text(&crate::verify_fixture::read_text(
             &root.join("sweep_x").join("sweep_index.json"),
         )?))?;
         record_index(&index, "lite")
@@ -484,7 +484,7 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
     );
     let bytes = read_file_bytes(&fixture)?;
     let text = decode_file_utf8(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
-    let mut d1 = read_record(&PyStr::new(&text))?;
+    let mut d1 = read_record(&wire_text(&text))?;
     // The result files named by the fixture are relative to the fixture directory (an excerpt of a real run:
     // connection refused with exit status 0, `completed` 0, `failed` N).
     let fixture_dir = crate::ospath::dirname(&fixture);

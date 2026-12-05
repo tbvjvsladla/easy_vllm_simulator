@@ -14,7 +14,6 @@ path	target	reason
 .claude/skills/adversarial-benchmark/rust/src/manifest_contract.rs	manifest_contract	bin manifest_contract 의 본체 모듈
 .claude/skills/adversarial-benchmark/rust/src/resolve_topology.rs	resolve_topology	resolve_topology_cli 를 거쳐 bin resolve_topology 로 나간다(_api·_bench 는 다리 bin)
 .claude/skills/adversarial-benchmark/rust/src/scan_node_assemble.rs	scan_node	--assemble-sub-manifest·--confirm-sub-manifest 는 scan_node 의 플래그다
-.claude/skills/adversarial-benchmark/rust/src/scan_node_bridge.rs	scan_node	bin scan_node 의 본체 모듈
 .claude/skills/adversarial-benchmark/rust/src/scan_node_cli.rs	scan_node	bin scan_node 의 본체 모듈
 .claude/skills/adversarial-benchmark/rust/src/stdout.rs	library:sweep-stop-stdout	EXIT_FLUSH_FAILED 를 sweep-stop 크레이트의 stdout 쓰는 bin 이 모두 함께 쓴다
 .claude/skills/adversarial-benchmark/rust/src/turn_budget_cli.rs	turn_budget	bin turn_budget 의 본체 모듈

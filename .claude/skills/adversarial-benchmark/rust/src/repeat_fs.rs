@@ -7,6 +7,7 @@
 //! `json.dumps(doc, ensure_ascii=False, indent=2) + "\n"`; `aggregate_level` is idempotent because it drops the
 //! keys it owns before it adds them again (at the end of the document, in a fixed order).
 
+use crate::wire_text::{WireText, wire_text};
 use crate::campaign_record::{record_points, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
@@ -17,7 +18,6 @@ use crate::repeat_axis::{
 };
 use crate::repeat_text::cat;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 
 const MEASURED_NAME: &str = "measured.json";
@@ -26,7 +26,7 @@ const REPRESENTATIVE_RUN_RULE: &str =
     "첫 완주 run — 최상위 측정 필드·판정점·인증서가 이 run 하나에 묶인다(합성 ✗)";
 
 /// `Path(value)`: a string is the path; any other type is the `TypeError` pathlib raises.
-pub fn path_from_value(value: &Record) -> Result<PyStr, Failure> {
+pub fn path_from_value(value: &Record) -> Result<WireText, Failure> {
     match CampaignField::Open(value).text_points() {
         Some(text) => Ok(pyfs::normalize(&text)),
         None => Err(Failure::new(
@@ -40,7 +40,7 @@ pub fn path_from_value(value: &Record) -> Result<PyStr, Failure> {
 }
 
 /// The indented document followed by its terminating newline.
-fn document_text(document: &Record) -> Result<PyStr, Failure> {
+fn document_text(document: &Record) -> Result<WireText, Failure> {
     let mut text = crate::json_stream::render_indented(document, 2)?;
     text.push_str("\n");
     Ok(text)
@@ -87,21 +87,21 @@ impl RunBoundary {
 ///
 /// Failure state: a directory that could not be made leaves what was made; a file that could not be written leaves
 /// the directory (and, for text that cannot be encoded, an empty file).
-pub fn record_run(run_dir: &Record, boundary: &RunBoundary) -> Result<PyStr, Failure> {
+pub fn record_run(run_dir: &Record, boundary: &RunBoundary) -> Result<WireText, Failure> {
     write_run_boundary(&path_from_value(run_dir)?, || boundary.to_document())
 }
 
 pub(crate) fn record_run_from_cli(
-    run_dir: &PyStr,
+    run_dir: &WireText,
     boundary: &RunBoundary,
-) -> Result<PyStr, Failure> {
+) -> Result<WireText, Failure> {
     write_run_boundary(&pyfs::normalize(run_dir), || boundary.to_document())
 }
 
 fn write_run_boundary(
-    run_dir: &PyStr,
+    run_dir: &WireText,
     document: impl FnOnce() -> Record,
-) -> Result<PyStr, Failure> {
+) -> Result<WireText, Failure> {
     pyfs::mkdir_parents_exist_ok(run_dir)?;
     let text = document_text(&document())?;
     let out = pyfs::join(run_dir, RUN_META_NAME);
@@ -115,16 +115,16 @@ fn write_run_boundary(
 /// consumers expect); `run_NN` directories with `NN >= 2` are the others.
 struct RunDirectory {
     number: BigInt,
-    path: PyStr,
+    path: WireText,
     /// The `dir` field of the run's entry: `.` for the level directory, the directory name otherwise.
-    label: PyStr,
+    label: WireText,
     is_level_dir: bool,
 }
 
 /// `^run_(\d{2,})$` on a directory name: the run number. `$` also matches before one trailing newline.
-fn run_directory_number(name: &PyStr) -> Option<BigInt> {
-    let points = name.code_points();
-    let body = points.strip_suffix(&[0x0A]).unwrap_or(points);
+fn run_directory_number(name: &WireText) -> Option<BigInt> {
+    let points = name.code_points().collect::<Vec<_>>();
+    let body = points.strip_suffix(&[0x0A]).unwrap_or(&points);
     let prefix: Vec<u32> = "run_".chars().map(u32::from).collect();
     let digits = body.strip_prefix(prefix.as_slice())?;
     if digits.len() < 2
@@ -135,16 +135,16 @@ fn run_directory_number(name: &PyStr) -> Option<BigInt> {
         return None;
     }
     agent_runtime_support::decimal::int_from_points(
-        PyStr::from_code_points(digits.to_vec()).code_points(),
+        &WireText::from_code_points(digits.to_vec()).code_points().collect::<Vec<_>>(),
     )
     .ok()
 }
 
-fn run_directories(level_dir: &PyStr) -> Result<Vec<RunDirectory>, Failure> {
+fn run_directories(level_dir: &WireText) -> Result<Vec<RunDirectory>, Failure> {
     let mut found = vec![RunDirectory {
         number: BigInt::from(1),
         path: level_dir.clone(),
-        label: PyStr::new("."),
+        label: wire_text("."),
         is_level_dir: true,
     }];
     if pyfs::is_dir(level_dir)? {
@@ -178,7 +178,7 @@ fn is_zero(value: Option<CampaignField<'_>>) -> bool {
     })
 }
 
-fn load_run_record(path: &PyStr) -> Result<Option<CampaignRecord>, Failure> {
+fn load_run_record(path: &WireText) -> Result<Option<CampaignRecord>, Failure> {
     Ok(CampaignRecord::load_optional(path)?.filter(|record| record.value().is_object()))
 }
 
@@ -207,7 +207,7 @@ fn kind_is_implemented(kind: &Record) -> bool {
 }
 
 fn tuple_text(names: &[&str]) -> String {
-    let inner: Vec<String> = names.iter().map(|name| PyStr::new(name).repr()).collect();
+    let inner: Vec<String> = names.iter().map(|name| wire_text(name).repr()).collect();
     if inner.len() == 1 {
         format!("({},)", inner[0])
     } else {

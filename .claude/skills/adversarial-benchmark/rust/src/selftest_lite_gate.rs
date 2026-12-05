@@ -17,6 +17,7 @@
 //! non-pass verdict (exit 3) · K6 the exit status is derived from the raw verdict · K7 native serving requires
 //! `--engine-log` · K8 the β raw is kept apart from α · K9 campaign cell bench phase.
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::bench_verify_support::{
     dict_of, eq, int, py_len, py_str, st, tuple_text, BracketChecks, DetailStyle,
 };
@@ -62,7 +63,7 @@ fn get_int(value: &Record, key: &str, number: i64) -> Result<bool, Raised> {
 fn posix_repr(path: &Path) -> String {
     format!(
         "PosixPath({})",
-        agent_runtime_support::text::CodePointString::new(&path_str(path)).repr()
+        wire_text(&path_str(path)).repr()
     )
 }
 
@@ -409,7 +410,7 @@ fn run_cases(
                 &beta_bytes
             };
             let document = crate::conformance::read_record(
-                &agent_runtime_support::text::CodePointString::new(&String::from_utf8_lossy(
+                &wire_text(&String::from_utf8_lossy(
                     document_bytes,
                 )),
             )?;

@@ -4,12 +4,12 @@
 //! * `_parse_utc` (strip, `fromisoformat`, `astimezone`, `strftime`) over about 27 000 inputs;
 //! * `json.loads` results and `JSONDecodeError` text over about 5 000 documents.
 
+use sweep_stop::wire_text:: {WireText, WireTextExt as _};
 #[path = "common.rs"]
 mod common;
 
 use common::{wire_integer, wire_lines, wire_text};
 use agent_runtime_support::json::wire::{self, Error, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use sweep_stop::{parse_utc, SweepError};
 
@@ -91,7 +91,7 @@ fn json_loads_matches_cpython() {
             let shown: String = text.chars().take(60).collect();
             failures.push(format!(
                 "  input {}\n    got  {got}\n    want {want}",
-                PyStr::new(&shown).repr()
+                agent_runtime_support::repr_text::exact::repr_str(&shown)
             ));
         }
     }
@@ -124,7 +124,7 @@ fn str_repr_and_whitespace_match_cpython_at_every_boundary() {
                 .unwrap(),
         )
         .unwrap();
-        let text = PyStr::from_code_points(vec![code_point]);
+        let text = WireText::from_code_points(vec![code_point]);
         let space = matches!(record.get("space"), Some(Record::Bool(true)));
         if text.repr() != wire_text(record.get("repr")) || text.strip().is_empty() != space {
             failures.push(format!(

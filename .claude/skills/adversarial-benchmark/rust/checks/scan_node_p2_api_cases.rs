@@ -1,7 +1,8 @@
 //! The scan-node command line through the native executable, over the frozen P3 rows and fake commands.
 
+use sweep_stop::wire_text::wire_text;
+use agent_runtime_support::text::LegacyContractText;
 use agent_runtime_support::json::wire::{self, Format, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::scan_node::{GateReportValue, Res};
 use role_contract::scan_node_files::{FileFault, Files};
 use role_contract::scan_node_probe::{Capture, Host};
@@ -186,9 +187,9 @@ fn run_starts_a_listed_command_kills_a_slow_one_and_folds_bad_output() {
     );
     let host = StdHost::direct();
     let run = |name: &str, args: &[&str], timeout| {
-        let mut argv = vec![PyStr::new(&format!("{dir}/{name}"))];
-        argv.extend(args.iter().map(|word| PyStr::new(word)));
-        scan_node_probe::run(&host, ProbeCommand::List(&argv), timeout)
+        let mut argv = vec![wire_text(&format!("{dir}/{name}"))];
+        argv.extend(args.iter().map(|word| wire_text(word)));
+        scan_node_probe::run(&host, ProbeCommand::List(&argv.into_iter().map(Into::into).collect::<Vec<_>>()), timeout)
             .expect("run probe result").to_utf8().expect("UTF-8 output")
     };
     let started = std::time::Instant::now();
@@ -323,8 +324,8 @@ impl Host for ReachablePeer {
         "aarch64".into()
     }
 
-    fn stderr_line(&self, _text: &PyStr) {}
-    fn peer_error(&self, _what: &str, _cause: &PyStr) {}
+    fn stderr_line(&self, _text: &LegacyContractText) {}
+    fn peer_error(&self, _what: &str, _cause: &LegacyContractText) {}
 }
 
 impl Local for ReachablePeer {
@@ -378,7 +379,7 @@ fn reachable_peer_row(case: &Path, args: &[String], row: &Record) -> (i32, Vec<u
         local: &fixture,
     };
     let (mut input, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
-    let args: Vec<_> = args.iter().map(|arg| PyStr::new(arg)).collect();
+    let args: Vec<_> = args.iter().map(|arg| wire_text(arg)).collect();
     let mut io = Streams::new(
         &mut input,
         &mut stdout,

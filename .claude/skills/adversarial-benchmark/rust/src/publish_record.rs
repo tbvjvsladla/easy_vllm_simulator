@@ -11,7 +11,8 @@
 //! minimal scenario; it carries no performance verdict and is the ground for publishing a hint, never for claiming
 //! performance. Nothing here judges: every verdict and mode is read from the owners that decide them.
 
-use agent_runtime_support::text::{lit, CodePointString as PyStr};
+
+use crate::wire_text::WireText;
 use crate::report_support::{join_report_items, join_text, py, ReportValue, Res};
 
 pub const ENTRY_LITE_ONLY: &str = "beta_lite_only_cell";
@@ -76,20 +77,18 @@ fn get<'a, V: ReportValue>(source: &'a V, key: &str) -> Res<&'a V> {
     source.get_or_null(key)
 }
 
-struct Record(Vec<PyStr>);
+struct Record(Vec<WireText>);
 
 impl Record {
-    fn add(&mut self, line: PyStr) {
+    fn add(&mut self, line: WireText) {
         self.0.push(line);
     }
 
     fn field(&mut self, key: &str, value: &impl ReportValue) {
-        let scalar = value.yaml_scalar();
-        let mut points = Vec::with_capacity(key.len() + 2 + scalar.len());
-        points.extend(key.chars().map(u32::from));
-        points.extend([u32::from(':'), u32::from(' ')]);
-        points.extend_from_slice(scalar.code_points());
-        self.0.push(PyStr::from_code_points(points));
+        let mut text = py(key);
+        text.push_str(": ");
+        text.push_text(&value.yaml_scalar());
+        self.0.push(text);
     }
 
     fn field_text(&mut self, key: &str, value: &str) {
@@ -99,7 +98,7 @@ impl Record {
         self.0.push(text);
     }
 
-    fn into_text(self) -> PyStr {
+    fn into_text(self) -> WireText {
         let mut text = join_text("\n", self.0);
         text.push_str("\n");
         text
@@ -123,7 +122,7 @@ fn main_capacity<V: ReportValue>(lite: &V) -> Res<&V> {
 }
 
 /// The full certificate of a passing sweep, from the sweep index and the verdict.
-pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<PyStr> {
+pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<WireText> {
     let meta = index
         .checked_field("meta")?
         .unwrap_or_else(|| V::empty_object());
@@ -146,34 +145,34 @@ pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<PyStr> {
         .checked_field("truncated")?
         .unwrap_or_else(|| V::empty_array());
     let mut out = Record(Vec::new());
-    out.add(lit!("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
-    out.add(lit!(
+    out.add(WireText::from("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
+    out.add(WireText::from(
         "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효."
     ));
-    out.add(lit!("#   model = 체크포인트에서 파생한 **모델 축**(소문자). 운영 조합명은 serving_config 축에 따로 산다."));
-    out.add(lit!("#   소프트 지문(driver/cuda/image/max-len/kv-bytes/gmu/moe): 불일치 시 stale — 재측정 권고."));
-    out.add(lit!("#   발행 = full 모드 verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record)."));
-    out.add(lit!("schema_version: 1"));
-    out.add(lit!("record_type: benchmark_certificate"));
-    out.add(lit!("verdict: PASS"));
-    out.add(lit!(""));
-    out.add(lit!("# --- 강한 일치 키 (정확일치 필요) ---"));
+    out.add(WireText::from("#   model = 체크포인트에서 파생한 **모델 축**(소문자). 운영 조합명은 serving_config 축에 따로 산다."));
+    out.add(WireText::from("#   소프트 지문(driver/cuda/image/max-len/kv-bytes/gmu/moe): 불일치 시 stale — 재측정 권고."));
+    out.add(WireText::from("#   발행 = full 모드 verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record)."));
+    out.add(WireText::from("schema_version: 1"));
+    out.add(WireText::from("record_type: benchmark_certificate"));
+    out.add(WireText::from("verdict: PASS"));
+    out.add(WireText::from(""));
+    out.add(WireText::from("# --- 강한 일치 키 (정확일치 필요) ---"));
     for key in STRONG_KEYS {
         out.field(key, get(meta, key)?);
     }
-    out.add(lit!(""));
-    out.add(lit!("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
+    out.add(WireText::from(""));
+    out.add(WireText::from("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
     out.field("serving_config", get(meta, "serving_config")?);
     out.field("model_source", get(meta, "model_source")?);
-    out.add(lit!(""));
-    out.add(lit!("# --- 소프트 지문 (불일치 시 stale 경고) ---"));
+    out.add(WireText::from(""));
+    out.add(WireText::from("# --- 소프트 지문 (불일치 시 stale 경고) ---"));
     for key in FULL_SOFT_KEYS {
         out.field(key, get(meta, key)?);
     }
     out.field("ngc_base_tag", get(meta, "ngc_base_tag")?);
-    out.add(lit!(""));
-    out.add(lit!("# --- 검증 결과(인증서 본문) ---"));
-    out.add(lit!("benchmark_mode: full"));
+    out.add(WireText::from(""));
+    out.add(WireText::from("# --- 검증 결과(인증서 본문) ---"));
+    out.add(WireText::from("benchmark_mode: full"));
     out.field("decode_tps_conc1", get(verdict, "measured_decode_tps")?);
     out.field("rubric_authority", get(rubric, "authority")?);
     out.field("primary_source", get(rubric, "source")?);
@@ -243,48 +242,48 @@ pub(crate) fn build_lite_yaml<V: ReportValue>(
     measured_utc: &V,
     entry_path: &V,
     verdict_source: &V,
-) -> Res<PyStr> {
+) -> Res<WireText> {
     let mut out = Record(Vec::new());
-    out.add(lit!("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
-    out.add(lit!(
+    out.add(WireText::from("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
+    out.add(WireText::from(
         "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효."
     ));
-    out.add(lit!("#   ★ lite 등급 인증서 — 서빙이 실사용 최소 시나리오(cold 1 + warm burst · 동시성 1)에서 **성립**했다는 기록이다."));
-    out.add(lit!("#     성능 판정(verdict)이 아니다 · 성능 완료 선언의 근거가 될 수 없다(benchmark_mode=full 만). hint 발행 자격의 근거다."));
-    out.add(lit!(
+    out.add(WireText::from("#   ★ lite 등급 인증서 — 서빙이 실사용 최소 시나리오(cold 1 + warm burst · 동시성 1)에서 **성립**했다는 기록이다."));
+    out.add(WireText::from("#     성능 판정(verdict)이 아니다 · 성능 완료 선언의 근거가 될 수 없다(benchmark_mode=full 만). hint 발행 자격의 근거다."));
+    out.add(WireText::from(
         "#   발행 = lite_verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record)."
     ));
-    out.add(lit!("schema_version: 1"));
-    out.add(lit!("record_type: benchmark_certificate"));
-    out.add(lit!("verdict: not_applicable"));
-    out.add(lit!(""));
-    out.add(lit!("# --- 강한 일치 키 (정확일치 필요) ---"));
+    out.add(WireText::from("schema_version: 1"));
+    out.add(WireText::from("record_type: benchmark_certificate"));
+    out.add(WireText::from("verdict: not_applicable"));
+    out.add(WireText::from(""));
+    out.add(WireText::from("# --- 강한 일치 키 (정확일치 필요) ---"));
     for key in STRONG_KEYS {
         out.field(key, get(meta, key)?);
     }
-    out.add(lit!(""));
-    out.add(lit!("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
+    out.add(WireText::from(""));
+    out.add(WireText::from("# --- 운영 조합명(모델 축 아님 · 정본 필드) ---"));
     out.field("serving_config", get(meta, "serving_config")?);
     out.field("model_source", get(meta, "model_source")?);
     out.field("quantization_source", get(meta, "quantization_source")?);
-    out.add(lit!(""));
-    out.add(lit!(
+    out.add(WireText::from(""));
+    out.add(WireText::from(
         "# --- 소프트 지문 (불일치 시 stale 경고 · 결측 N/A) ---"
     ));
     for key in LITE_CERT_SOFT_KEYS {
         out.field(key, get(meta, key)?);
     }
-    out.add(lit!("bench_tool: vllm-bench-serve"));
-    out.add(lit!(""));
-    out.add(lit!("# --- 등급(인증서 본문) ---"));
-    out.add(lit!("benchmark_mode: lite"));
-    out.add(lit!("lite_verdict: PASS"));
+    out.add(WireText::from("bench_tool: vllm-bench-serve"));
+    out.add(WireText::from(""));
+    out.add(WireText::from("# --- 등급(인증서 본문) ---"));
+    out.add(WireText::from("benchmark_mode: lite"));
+    out.add(WireText::from("lite_verdict: PASS"));
     out.field("lite_verdict_source", verdict_source);
-    let mut entry = lit!("entry_path: ");
-    entry.push_py(&entry_path.display());
+    let mut entry = WireText::from("entry_path: ");
+    entry.push_text(&entry_path.display());
     out.0.push(entry);
     let capacity = main_capacity(lite)?;
-    out.add(lit!("lite_included: true"));
+    out.add(WireText::from("lite_included: true"));
     out.field("lite_gen_tps_warm", get(lite, "gen_tps")?);
     out.field("lite_gen_src", get(lite, "gen_src")?);
     out.field("lite_cold_ttft_ms", get(lite, "cold_ttft_ms")?);

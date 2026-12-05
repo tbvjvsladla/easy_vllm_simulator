@@ -9,12 +9,12 @@
 //! its own and checks what came out. The scenario suite of the metadata contract is not repeated here; it is the
 //! existing `selftest_sweep_meta` verifier, which drives the deployed producer.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::assemble_sweep_meta::{
     assemble, current_utc_text, Ending, EnvSource, MapEnv, ProcessEnv,
 };
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::repeat_text::cat;
 use std::path::Path;
@@ -32,20 +32,20 @@ fn traceback_class(class: &str) -> String {
     }
 }
 
-fn traceback_line(failure: &Failure) -> PyStr {
-    let class = traceback_class(failure.class);
-    if failure.message.is_empty() {
-        PyStr::new(&class)
+fn traceback_line(failure: &Failure) -> WireText {
+    let class = traceback_class(failure.class());
+    if failure.message().is_empty() {
+        wire_text(&class)
     } else {
-        cat!(class, ": ", failure.message)
+        cat!(class, ": ", failure.message())
     }
 }
 
 /// Runs the program and returns its exit status.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
     match args {
         [] => produce(&ProcessEnv, io),
-        [flag] if flag.equals("--self-test") => self_test(io),
+        [flag] if flag.matches_text("--self-test") => self_test(io),
         _ => {
             let shown: Vec<String> = args
                 .iter()
@@ -55,7 +55,7 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
                 "{USAGE}{PROGRAM}: error: unrecognized arguments: {}\n",
                 shown.join(" ")
             );
-            write_stderr(io, &PyStr::new(&text));
+            write_stderr(io, &wire_text(&text));
             2
         }
     }
@@ -135,7 +135,7 @@ fn self_test(io: &mut Streams<'_>) -> i32 {
             let line = format!(
                 "[{PROGRAM}] self-test OK — {count} checks of the real producer on a private cell"
             );
-            match io.print(&PyStr::new(&line)) {
+            match io.print(&wire_text(&line)) {
                 Ok(()) => io.finish(0),
                 Err(failure) => {
                     let status = crate::cli::print_failed(io, &failure, "");
@@ -148,7 +148,7 @@ fn self_test(io: &mut Streams<'_>) -> i32 {
             for problem in &problems {
                 text.push_str(&format!("  - {problem}\n"));
             }
-            write_stderr(io, &PyStr::new(&text));
+            write_stderr(io, &wire_text(&text));
             io.finish(1)
         }
     }

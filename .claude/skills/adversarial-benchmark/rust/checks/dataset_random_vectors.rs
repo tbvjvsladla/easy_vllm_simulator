@@ -2,12 +2,12 @@
 //! for seeds of every shape (non-ASCII, a leading NUL, very long, the `seed:index` form `slice` uses) and bounds from
 //! 1 to 2**64 - 1 (one-word, word-boundary and two-word draws, small bounds that reject most candidates).
 
+use sweep_stop::wire_text::{WireText, wire_text};
 #[path = "dataset_common.rs"]
 mod common;
 
 use common::*;
 use sweep_stop::dataset_random::PythonRandom;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 
 #[test]
@@ -22,7 +22,7 @@ fn seeded_draws_equal_the_standard_library() {
             panic!("bound is an integer")
         };
         let bound = bound.parse::<u64>().expect("bound fits 64 bits");
-        let mut generator = PythonRandom::from_text(&PyStr::new(&seed)).expect("encodable seed");
+        let mut generator = PythonRandom::from_text(&wire_text(&seed)).expect("encodable seed");
         let drawn: Vec<String> = (0..40)
             .map(|_| generator.randbelow(bound).to_string())
             .collect();
@@ -43,10 +43,10 @@ fn seeded_draws_equal_the_standard_library() {
 #[test]
 fn a_seed_with_a_lone_surrogate_cannot_be_encoded() {
     let seed =
-        PyStr::from_code_points(vec![u32::from('a'), 0xD800, u32::from(':'), u32::from('1')]);
+        WireText::from_code_points(vec![u32::from('a'), 0xD800, u32::from(':'), u32::from('1')]);
     let failure = PythonRandom::from_text(&seed).err().expect("refused");
     assert_eq!(
-        failure.message(),
+        failure.to_string(),
         "'utf-8' codec can't encode character '\\ud800' in position 1: surrogates not allowed"
     );
 }

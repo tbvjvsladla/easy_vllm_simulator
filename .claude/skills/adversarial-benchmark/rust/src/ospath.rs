@@ -4,25 +4,25 @@
 //! Unlike [`crate::pyfs`] (which follows `pathlib`), these keep `os.path` semantics: `normpath` resolves `..` and `abspath`
 //! joins the working directory.
 
+use crate::wire_text::{WireText, wire_text, os_text};
 use crate::guidellm::Failure;
 use crate::pyfs::os_string;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::path::Path;
 
 const SLASH: u32 = '/' as u32;
 const DOT: u32 = '.' as u32;
 
-fn points(text: &PyStr) -> &[u32] {
-    text.code_points()
+fn points(text: &WireText) -> Vec<u32> {
+    text.code_points().collect()
 }
 
-fn from_points(points: &[u32]) -> PyStr {
-    PyStr::from_code_points(points.to_vec())
+fn from_points(points: &[u32]) -> WireText {
+    WireText::from_code_points(points.to_vec())
 }
 
 pub(crate) fn fspath_field(
     value: crate::campaign_record::CampaignField<'_>,
-) -> Result<PyStr, Failure> {
+) -> Result<WireText, Failure> {
     value.text_points().ok_or_else(|| {
         Failure::new(
             "TypeError",
@@ -35,31 +35,31 @@ pub(crate) fn fspath_field(
 }
 
 /// `posixpath.join(a, *parts)`.
-pub fn join(first: &PyStr, rest: &[&PyStr]) -> PyStr {
+pub fn join(first: &WireText, rest: &[&WireText]) -> WireText {
     let mut path: Vec<u32> = points(first).to_vec();
     for part in rest {
         let part = points(part);
         if part.first() == Some(&SLASH) {
             path = part.to_vec();
         } else if path.is_empty() || path.last() == Some(&SLASH) {
-            path.extend_from_slice(part);
+            path.extend_from_slice(&part);
         } else {
             path.push(SLASH);
-            path.extend_from_slice(part);
+            path.extend_from_slice(&part);
         }
     }
-    PyStr::from_code_points(path)
+    WireText::from_code_points(path)
 }
 
 /// `posixpath.join` of plain text parts.
-pub fn join_all(first: &PyStr, rest: &[&str]) -> PyStr {
-    let owned: Vec<PyStr> = rest.iter().map(|part| PyStr::new(part)).collect();
-    let refs: Vec<&PyStr> = owned.iter().collect();
+pub fn join_all(first: &WireText, rest: &[&str]) -> WireText {
+    let owned: Vec<WireText> = rest.iter().map(|part| wire_text(part)).collect();
+    let refs: Vec<&WireText> = owned.iter().collect();
     join(first, &refs)
 }
 
 /// `posixpath.split(path)` -> `(head, tail)`.
-pub fn split(path: &PyStr) -> (PyStr, PyStr) {
+pub fn split(path: &WireText) -> (WireText, WireText) {
     let all = points(path);
     let at = all
         .iter()
@@ -74,20 +74,20 @@ pub fn split(path: &PyStr) -> (PyStr, PyStr) {
 }
 
 /// `posixpath.basename(path)`.
-pub fn basename(path: &PyStr) -> PyStr {
+pub fn basename(path: &WireText) -> WireText {
     split(path).1
 }
 
 /// `posixpath.dirname(path)`.
-pub fn dirname(path: &PyStr) -> PyStr {
+pub fn dirname(path: &WireText) -> WireText {
     split(path).0
 }
 
 /// `posixpath.normpath(path)`.
-pub fn normpath(path: &PyStr) -> PyStr {
+pub fn normpath(path: &WireText) -> WireText {
     let all = points(path);
     if all.is_empty() {
-        return PyStr::new(".");
+        return wire_text(".");
     }
     let mut initial_slashes = usize::from(all[0] == SLASH);
     if initial_slashes == 1
@@ -120,28 +120,28 @@ pub fn normpath(path: &PyStr) -> PyStr {
         out.extend_from_slice(component);
     }
     if out.is_empty() {
-        PyStr::new(".")
+        wire_text(".")
     } else {
-        PyStr::from_code_points(out)
+        WireText::from_code_points(out)
     }
 }
 
 /// `os.getcwd()` as text.
-fn current_directory() -> Result<PyStr, Failure> {
+fn current_directory() -> Result<WireText, Failure> {
     use std::os::unix::ffi::OsStrExt;
     let directory = std::env::current_dir().map_err(|error| {
         Failure::new(
             crate::pyfs::os_error_class(&error),
-            &crate::cli::os_error_text(&error, &PyStr::new("")).replacen(": ''", "", 1),
+            &crate::cli::os_error_text(&error, &wire_text("")).replacen(": ''", "", 1),
         )
     })?;
-    Ok(PyStr::from_surrogateescape(
+    Ok(os_text(
         directory.as_os_str().as_bytes(),
     ))
 }
 
 /// `posixpath.abspath(path)`.
-pub fn abspath(path: &PyStr) -> Result<PyStr, Failure> {
+pub fn abspath(path: &WireText) -> Result<WireText, Failure> {
     let absolute = if points(path).first() == Some(&SLASH) {
         path.clone()
     } else {
@@ -151,13 +151,13 @@ pub fn abspath(path: &PyStr) -> Result<PyStr, Failure> {
 }
 
 /// `posixpath.relpath(path, start)` for text arguments.
-pub fn relpath(path: &PyStr, start: &PyStr) -> Result<PyStr, Failure> {
+pub fn relpath(path: &WireText, start: &WireText) -> Result<WireText, Failure> {
     if path.is_empty() {
         return Err(Failure::new("ValueError", "no path specified"));
     }
     let start_abs = abspath(start)?;
     let path_abs = abspath(path)?;
-    let pieces = |text: &PyStr| -> Vec<Vec<u32>> {
+    let pieces = |text: &WireText| -> Vec<Vec<u32>> {
         points(text)
             .split(|&p| p == SLASH)
             .filter(|piece| !piece.is_empty())
@@ -173,7 +173,7 @@ pub fn relpath(path: &PyStr, start: &PyStr) -> Result<PyStr, Failure> {
     let mut parts: Vec<Vec<u32>> = vec![vec![DOT, DOT]; start_list.len() - common];
     parts.extend(path_list[common..].iter().cloned());
     if parts.is_empty() {
-        return Ok(PyStr::new("."));
+        return Ok(wire_text("."));
     }
     let mut out: Vec<u32> = Vec::new();
     for (index, part) in parts.iter().enumerate() {
@@ -182,10 +182,10 @@ pub fn relpath(path: &PyStr, start: &PyStr) -> Result<PyStr, Failure> {
         }
         out.extend_from_slice(part);
     }
-    Ok(PyStr::from_code_points(out))
+    Ok(WireText::from_code_points(out))
 }
 
-fn stat_of(path: &PyStr, follow: bool) -> Option<std::fs::Metadata> {
+fn stat_of(path: &WireText, follow: bool) -> Option<std::fs::Metadata> {
     let os = os_string(path).ok()?;
     let target = Path::new(&os);
     if follow {
@@ -196,17 +196,17 @@ fn stat_of(path: &PyStr, follow: bool) -> Option<std::fs::Metadata> {
 }
 
 /// `os.path.isfile(path)`: any failure to stat is `False`.
-pub fn isfile(path: &PyStr) -> bool {
+pub fn isfile(path: &WireText) -> bool {
     stat_of(path, true).is_some_and(|data| data.is_file())
 }
 
 /// `os.path.isdir(path)`.
-pub fn isdir(path: &PyStr) -> bool {
+pub fn isdir(path: &WireText) -> bool {
     stat_of(path, true).is_some_and(|data| data.is_dir())
 }
 
 /// `os.path.lexists(path)`.
-pub fn lexists(path: &PyStr) -> bool {
+pub fn lexists(path: &WireText) -> bool {
     stat_of(path, false).is_some()
 }
 
@@ -214,7 +214,7 @@ pub fn lexists(path: &PyStr) -> bool {
 
 /// The entries of `directory` whose name ends with `suffix` and does not start with a dot, each joined to `directory`, in the
 /// operating system's listing order (callers that need an order sort the result). A missing or unreadable directory has none.
-pub fn entries_ending_with(directory: &PyStr, suffix: &str) -> Vec<PyStr> {
+pub fn entries_ending_with(directory: &WireText, suffix: &str) -> Vec<WireText> {
     use std::os::unix::ffi::OsStrExt;
     let Ok(os) = os_string(directory) else {
         return Vec::new();
@@ -225,8 +225,8 @@ pub fn entries_ending_with(directory: &PyStr, suffix: &str) -> Vec<PyStr> {
     let tail: Vec<u32> = suffix.chars().map(u32::from).collect();
     entries
         .flatten()
-        .map(|entry| PyStr::from_surrogateescape(entry.file_name().as_bytes()))
-        .filter(|name| name.code_points().first() != Some(&DOT) && name.code_points().ends_with(&tail))
+        .map(|entry| os_text(entry.file_name().as_bytes()))
+        .filter(|name| name.code_points().collect::<Vec<_>>().first() != Some(&DOT) && name.code_points().collect::<Vec<_>>().ends_with(&tail))
         .map(|name| join(directory, &[&name]))
         .collect()
 }
@@ -235,8 +235,8 @@ pub fn entries_ending_with(directory: &PyStr, suffix: &str) -> Vec<PyStr> {
 mod tests {
     use super::*;
 
-    fn text(value: &str) -> PyStr {
-        PyStr::new(value)
+    fn text(value: &str) -> WireText {
+        wire_text(value)
     }
 
     #[test]
@@ -252,7 +252,7 @@ mod tests {
             ("/", "/"),
         ] {
             assert_eq!(
-                normpath(&text(input)).to_utf8().unwrap(),
+                normpath(&text(input)).as_str().unwrap(),
                 expected,
                 "{input}"
             );
@@ -263,24 +263,24 @@ mod tests {
     fn split_and_join_follow_posixpath() {
         let (head, tail) = split(&text("/a/b//c"));
         assert_eq!(
-            (head.to_utf8().unwrap(), tail.to_utf8().unwrap()),
-            ("/a/b".into(), "c".into())
+            (head.as_str().unwrap(), tail.as_str().unwrap()),
+            ("/a/b", "c")
         );
         let (head, tail) = split(&text("//x"));
         assert_eq!(
-            (head.to_utf8().unwrap(), tail.to_utf8().unwrap()),
-            ("//".into(), "x".into())
+            (head.as_str().unwrap(), tail.as_str().unwrap()),
+            ("//", "x")
         );
         assert_eq!(
-            join_all(&text("a"), &["b", "/c", "d"]).to_utf8().unwrap(),
+            join_all(&text("a"), &["b", "/c", "d"]).as_str().unwrap(),
             "/c/d"
         );
-        assert_eq!(join_all(&text(""), &["b"]).to_utf8().unwrap(), "b");
+        assert_eq!(join_all(&text(""), &["b"]).as_str().unwrap(), "b");
     }
 
     #[test]
     fn relpath_counts_parents() {
-        let r = |a: &str, b: &str| relpath(&text(a), &text(b)).unwrap().to_utf8().unwrap();
+        let r = |a: &str, b: &str| relpath(&text(a), &text(b)).unwrap().into_utf8().unwrap();
         assert_eq!(r("/a/b/c", "/a/x"), "../b/c");
         assert_eq!(r("/a/b", "/a/b"), ".");
         assert!(relpath(&text(""), &text("/a")).is_err());
@@ -295,7 +295,7 @@ mod tests {
         }
         let mut found: Vec<String> = entries_ending_with(&text(&dir.to_string_lossy()), ".jsonl")
             .iter()
-            .map(|path| path.to_utf8().unwrap().rsplit('/').next().unwrap().to_string())
+            .map(|path| path.as_str().unwrap().rsplit('/').next().unwrap().to_string())
             .collect();
         found.sort();
         assert_eq!(found, ["a.jsonl", "b.jsonl"]);

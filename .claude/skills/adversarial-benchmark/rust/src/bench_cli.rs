@@ -12,6 +12,8 @@
 //! happens after the load is not guarded: those exceptions end the program with status 1 and a traceback, of
 //! which only the final `Class: message` line is reproduced. Engine-log problems are warnings.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, Outcome, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::bench_selftest::run_self_test;
 use crate::campaign_record::CampaignRecord;
@@ -20,7 +22,6 @@ use crate::cli::{
 };
 use crate::parse_bench::measure_record;
 use agent_runtime_support::json::wire::Error;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::terminal;
 
 const NATIVE_HELP: &str = "parse_bench Rust-only commands (the legacy options are unchanged; see -h):\n  parse_bench self-test     native checks on in-memory fixtures (not a measurement)\n  parse_bench native-help   this text\n";
@@ -28,28 +29,28 @@ const NATIVE_HELP: &str = "parse_bench Rust-only commands (the legacy options ar
 /// What the heavy part of a run hands back to the thread that owns the streams.
 struct Finished {
     exit_code: i32,
-    stdout: Option<PyStr>,
+    stdout: Option<WireText>,
     stderr: String,
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(PyStr::to_utf8);
-    match (first.as_deref(), args.len()) {
+fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(Text::as_str);
+    match (first, args.len()) {
         (Some("self-test"), 1) => {
             let report = run_self_test();
-            if let Err(failure) = io.print_lines(&PyStr::new(&report.stdout)) {
+            if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
                 return print_failed(io, &failure, "");
             }
-            write_stderr(io, &PyStr::new(&report.stderr));
+            write_stderr(io, &wire_text(&report.stderr));
             report.exit_code
         }
-        (Some("native-help"), 1) => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -57,7 +58,7 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     }
 }
 
-fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&PARSE_BENCH, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -65,12 +66,12 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = wire_text(&format!(
                 "{}{}: error: ",
                 PARSE_BENCH.usage(terminal::columns()),
                 PARSE_BENCH.prog
             ));
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -91,7 +92,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         Err(message) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[parse_bench] ERROR bench-json: {message}\n")),
+                &wire_text(&format!("[parse_bench] ERROR bench-json: {message}\n")),
             );
             return 2;
         }
@@ -102,7 +103,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             return print_failed(io, &failure, &finished.stderr);
         }
     }
-    write_stderr(io, &PyStr::new(&finished.stderr));
+    write_stderr(io, &wire_text(&finished.stderr));
     finished.exit_code
 }
 
@@ -116,7 +117,7 @@ fn bench_json_error(message: &str) -> Finished {
 
 /// Decodes and loads the bench file, measures, and renders the result. Runs on the large-stack thread because the
 /// document may be nested close to CPython's limit.
-fn process(bytes: &[u8], engine_path: Option<PyStr>) -> Finished {
+fn process(bytes: &[u8], engine_path: Option<WireText>) -> Finished {
     let document = match CampaignRecord::parse_file(bytes) {
         Ok(document) => document,
         // `except Exception` also catches the RecursionError of a too deeply nested document.

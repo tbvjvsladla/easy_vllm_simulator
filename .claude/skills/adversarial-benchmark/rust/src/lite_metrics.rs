@@ -8,15 +8,15 @@
 //! Metric values remain typed through table rendering and judgement. The
 //! command line and JSONL adapter own the historical output spelling.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
 use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
 use crate::pyfs::{self, FsFailure};
-use agent_runtime_support::decimal::{float_from_points, int_from_points, round_to_places, round_to_two_places};
+use agent_runtime_support::decimal::{float_from_text, int_from_text, round_to_places, round_to_two_places};
 use crate::campaign_record::RecordNumber;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::format_fixed_decimal;
@@ -127,7 +127,7 @@ impl<'a> LiteInput<'a> {
         let error = match self.type_name() {
             "dict" => {
                 return self.field(key).ok_or_else(|| {
-                    Failure::with_message("KeyError", PyStr::new(&PyStr::new(key).repr()))
+                    Failure::with_message("KeyError", wire_text(&wire_text(key).repr()))
                 })
             }
             "list" => "list indices must be integers or slices, not str".into(),
@@ -172,10 +172,10 @@ impl<'a> LiteInput<'a> {
         }
     }
 
-    fn display(self) -> PyStr {
+    fn display(self) -> WireText {
         match self {
             Self::Record(value) => value.display_text(),
-            Self::Float(_) => PyStr::new(&self.repr()),
+            Self::Float(_) => wire_text(&self.repr()),
         }
     }
 
@@ -366,7 +366,7 @@ fn python_float_sum(parts: &[f64]) -> f64 {
 
 /// What `open(path)` is asked to open: a path, or an inherited file descriptor (an `int`).
 pub(crate) enum OpenTarget {
-    Path(PyStr),
+    Path(WireText),
     Descriptor(i32),
 }
 
@@ -457,7 +457,7 @@ fn read_json_input(path: LiteInput<'_>) -> Result<Option<Vec<u8>>, Failure> {
     match open_input(path) {
         Ok(OpenTarget::Path(text)) => Ok(pyfs::read_optional_json_bytes(&text)),
         Ok(OpenTarget::Descriptor(descriptor)) => Ok(read_descriptor(descriptor).ok()),
-        Err(error) if error.class == "ValueError" => Ok(None),
+        Err(error) if error.class() == "ValueError" => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -517,7 +517,7 @@ pub struct AcceptLength {
     /// A JSON number (`int` or `float`, never `bool`), unrounded.
     value: CampaignRecord,
     /// `<leg>.spec_decode_acceptance_length`.
-    pub source: PyStr,
+    pub source: WireText,
 }
 
 impl AcceptLength {
@@ -634,7 +634,7 @@ impl EngineLog {
 
 /// The figure of a captured group (`float(raw)` or nothing for text `float` refuses), rounded to two places.
 fn rounded_group(group: Option<String>) -> Option<f64> {
-    float_from_points(PyStr::new(&group?).code_points())
+    float_from_text(&group?)
         .ok()
         .map(round_to_two_places)
 }
@@ -662,7 +662,7 @@ fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
     };
     let text = decode_log_text(&bytes);
     if let Some(raw) = first_kv_memory_group(&text) {
-        if let Ok(value) = float_from_points(PyStr::new(&raw.replace(',', "")).code_points()) {
+        if let Ok(value) = float_from_text(&raw.replace(',', "")) {
             // Bytes (large numbers) become GiB; a figure already in GiB stays.
             engine.kv_gib = Some(if value > 1e6 {
                 round_to_two_places(value / GIB)
@@ -672,7 +672,7 @@ fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
         }
     }
     engine.kv_tokens = kv_tokens_group(&text)
-        .and_then(|raw| int_from_points(PyStr::new(&raw.replace(',', "")).code_points()).ok());
+        .and_then(|raw| int_from_text(&raw.replace(',', "")).ok());
     engine.weights_gib = rounded_group(weights_group(&text));
     engine.nontorch_gib = rounded_group(nontorch_group(&text));
     let parts: Vec<f64> = [engine.weights_gib, engine.nontorch_gib, engine.kv_gib]
@@ -696,15 +696,15 @@ pub fn number_or_none(value: &Record) -> Result<Option<f64>, Failure> {
 /// The two displayed capacity strings of one node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeCapacity {
-    pub gpu: PyStr,
-    pub ram: PyStr,
+    pub gpu: WireText,
+    pub ram: WireText,
 }
 
 impl NodeCapacity {
     fn of_text(gpu: &str, ram: &str) -> NodeCapacity {
         NodeCapacity {
-            gpu: PyStr::new(gpu),
-            ram: PyStr::new(ram),
+            gpu: wire_text(gpu),
+            ram: wire_text(ram),
         }
     }
 
@@ -782,11 +782,11 @@ fn capacity_for(
 
 // ── rendering ─────────────────────────────────────────────────────────────────────────
 
-fn markdown_row(table: &mut PyStr, cells: &[&PyStr]) {
+fn markdown_row(table: &mut WireText, cells: &[&WireText]) {
     table.push_str("\n|");
     for cell in cells {
         table.push_str(" ");
-        table.push_py(cell);
+        table.push_text(cell);
         table.push_str(" |");
     }
 }
@@ -797,11 +797,11 @@ fn figure_text(
     places: u32,
     unit: &str,
     absent: &str,
-) -> Result<PyStr, Failure> {
+) -> Result<WireText, Failure> {
     if value.is_null() {
-        Ok(PyStr::new(absent))
+        Ok(wire_text(absent))
     } else {
-        Ok(PyStr::new(&format!(
+        Ok(wire_text(&format!(
             "{}{unit}",
             value.format_places(places)?
         )))
@@ -815,7 +815,7 @@ pub fn render_single(
     ttft: &Record,
     kv_gib: &Record,
     gpu_total_gib: &Record,
-) -> Result<PyStr, Failure> {
+) -> Result<WireText, Failure> {
     with_input(gen, |gen| {
         with_input(cap, |cap| {
             with_input(ttft, |ttft| {
@@ -839,8 +839,8 @@ fn single_table(
     ttft: LiteInput<'_>,
     kv_gib: LiteInput<'_>,
     gpu_total_gib: LiteInput<'_>,
-    capacity: impl FnOnce() -> Result<(PyStr, PyStr), Failure>,
-) -> Result<PyStr, Failure> {
+    capacity: impl FnOnce() -> Result<(WireText, WireText), Failure>,
+) -> Result<WireText, Failure> {
     let mut kv = figure_text(
         kv_gib,
         1,
@@ -854,15 +854,15 @@ fn single_table(
     let gen_cell = figure_text(gen, 2, " t/s", "N/A")?;
     let ttft_cell = figure_text(ttft, 0, " ms", "N/A")?;
     let (gpu_cell, ram_cell) = capacity()?;
-    let mut table = PyStr::new("| 메트릭 | 값 |\n|---|---|");
+    let mut table = wire_text("| 메트릭 | 값 |\n|---|---|");
     markdown_row(
         &mut table,
-        &[&PyStr::new("gen tokens/sec (warm)"), &gen_cell],
+        &[&wire_text("gen tokens/sec (warm)"), &gen_cell],
     );
-    markdown_row(&mut table, &[&PyStr::new("cold-start TTFT"), &ttft_cell]);
-    markdown_row(&mut table, &[&PyStr::new("GPU VRAM 점유"), &gpu_cell]);
-    markdown_row(&mut table, &[&PyStr::new("KV cache 점유"), &kv]);
-    markdown_row(&mut table, &[&PyStr::new("시스템 RAM 점유"), &ram_cell]);
+    markdown_row(&mut table, &[&wire_text("cold-start TTFT"), &ttft_cell]);
+    markdown_row(&mut table, &[&wire_text("GPU VRAM 점유"), &gpu_cell]);
+    markdown_row(&mut table, &[&wire_text("KV cache 점유"), &kv]);
+    markdown_row(&mut table, &[&wire_text("시스템 RAM 점유"), &ram_cell]);
     Ok(table)
 }
 
@@ -872,7 +872,7 @@ pub fn render_multi(
     ttft: &Record,
     caps: &Record,
     kv_gib: &Record,
-) -> Result<PyStr, Failure> {
+) -> Result<WireText, Failure> {
     with_input(gen, |gen| {
         with_input(ttft, |ttft| {
             with_input(caps, |caps| {
@@ -881,11 +881,11 @@ pub fn render_multi(
                     let main = caps.get_or("main", LiteInput::native(&empty))?;
                     let sub = caps.get("sub")?;
                     let absent = Value::String("N/A".into());
-                    let sub_column = |key: &str| -> Result<PyStr, Failure> {
+                    let sub_column = |key: &str| -> Result<WireText, Failure> {
                         if sub.is_truthy() {
                             Ok(sub.get(key)?.display())
                         } else {
-                            Ok(PyStr::new("— (probe 실패)"))
+                            Ok(wire_text("— (probe 실패)"))
                         }
                     };
                     multi_table(gen, ttft, kv, || {
@@ -906,41 +906,41 @@ fn multi_table(
     gen: LiteInput<'_>,
     ttft: LiteInput<'_>,
     kv_gib: LiteInput<'_>,
-    capacities: impl FnOnce() -> Result<(PyStr, PyStr, PyStr, PyStr), Failure>,
-) -> Result<PyStr, Failure> {
+    capacities: impl FnOnce() -> Result<(WireText, WireText, WireText, WireText), Failure>,
+) -> Result<WireText, Failure> {
     let kv_main = figure_text(kv_gib, 1, " GiB/GPU (main 로그)", "N/A (fail-soft)")?;
     let gen_cell = figure_text(gen, 2, " t/s", "N/A")?;
     let ttft_cell = figure_text(ttft, 0, " ms", "N/A")?;
     let (main_gpu, sub_gpu, main_ram, sub_ram) = capacities()?;
-    let dash = PyStr::new("—");
-    let mut table = PyStr::new("| 메트릭 | Main | Sub |\n|---|---|---|");
+    let dash = wire_text("—");
+    let mut table = wire_text("| 메트릭 | Main | Sub |\n|---|---|---|");
     markdown_row(
         &mut table,
         &[
-            &PyStr::new("gen tokens/sec (warm) [master]"),
+            &wire_text("gen tokens/sec (warm) [master]"),
             &gen_cell,
             &dash,
         ],
     );
     markdown_row(
         &mut table,
-        &[&PyStr::new("cold-start TTFT [master]"), &ttft_cell, &dash],
+        &[&wire_text("cold-start TTFT [master]"), &ttft_cell, &dash],
     );
     markdown_row(
         &mut table,
-        &[&PyStr::new("GPU VRAM 점유"), &main_gpu, &sub_gpu],
+        &[&wire_text("GPU VRAM 점유"), &main_gpu, &sub_gpu],
     );
     markdown_row(
         &mut table,
         &[
-            &PyStr::new("KV cache 점유"),
+            &wire_text("KV cache 점유"),
             &kv_main,
-            &PyStr::new("N/A (sub KV 로그 미수집)"),
+            &wire_text("N/A (sub KV 로그 미수집)"),
         ],
     );
     markdown_row(
         &mut table,
-        &[&PyStr::new("시스템 RAM 점유"), &main_ram, &sub_ram],
+        &[&wire_text("시스템 RAM 점유"), &main_ram, &sub_ram],
     );
     Ok(table)
 }
@@ -987,7 +987,7 @@ pub struct LiteMetrics {
     pub engine: EngineLog,
     pub accept_len: Option<AcceptLength>,
     pub capacity: Vec<(NodeRole, NodeCapacity)>,
-    pub table: PyStr,
+    pub table: WireText,
 }
 
 impl LiteMetrics {
@@ -1033,7 +1033,7 @@ impl LiteMetrics {
 }
 
 fn system_exit(message: String) -> Failure {
-    Failure::with_message("SystemExit", PyStr::new(&message))
+    Failure::with_message("SystemExit", wire_text(&message))
 }
 
 fn declared_topology(raw: LiteInput<'_>) -> Result<Topology, Failure> {
@@ -1158,7 +1158,7 @@ fn build_input(raw: LiteInput<'_>) -> Result<LiteMetrics, Failure> {
                     .map(|(_, node)| if gpu { &node.gpu } else { &node.ram })
                     .cloned()
                     .unwrap_or_else(|| {
-                        PyStr::new(if role == NodeRole::Main {
+                        wire_text(if role == NodeRole::Main {
                             "N/A"
                         } else {
                             "— (probe 실패)"
@@ -1233,11 +1233,11 @@ impl LiteVerdict {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Judgement {
     pub verdict: LiteVerdict,
-    pub reasons: Vec<PyStr>,
+    pub reasons: Vec<WireText>,
 }
 
 impl Judgement {
-    fn new(verdict: LiteVerdict, reasons: Vec<PyStr>) -> Judgement {
+    fn new(verdict: LiteVerdict, reasons: Vec<WireText>) -> Judgement {
         Judgement { verdict, reasons }
     }
 
@@ -1275,11 +1275,11 @@ pub fn verdict_record(verdict: &Record, reasons: &Record) -> Result<Record, Fail
 #[derive(Clone, Debug, PartialEq)]
 pub enum RequestsCheck {
     AllSucceeded,
-    Rejected(PyStr),
+    Rejected(String),
 }
 
 impl RequestsCheck {
-    fn rejection(&self) -> Option<&PyStr> {
+    fn rejection(&self) -> Option<&str> {
         match self {
             RequestsCheck::AllSucceeded => None,
             RequestsCheck::Rejected(reason) => Some(reason),
@@ -1290,7 +1290,7 @@ impl RequestsCheck {
         match self {
             RequestsCheck::AllSucceeded => Record::Array(vec![Record::Bool(true), Record::Null]),
             RequestsCheck::Rejected(reason) => {
-                Record::Array(vec![Record::Bool(false), Record::from_text(reason.clone())])
+                Record::Array(vec![Record::Bool(false), Record::string(reason)])
             }
         }
     }
@@ -1304,7 +1304,7 @@ pub fn requests_ok(bench: &Record, expected: &Record) -> Result<RequestsCheck, F
 }
 
 fn check_requests(bench: LiteInput<'_>, expected: LiteInput<'_>) -> Result<RequestsCheck, Failure> {
-    let reject = |text: String| Ok(RequestsCheck::Rejected(PyStr::new(&text)));
+    let reject = |text: String| Ok(RequestsCheck::Rejected(text));
     if !bench.is_object() {
         return reject("결과 파일 없음".to_string());
     }
@@ -1332,9 +1332,9 @@ fn check_requests(bench: LiteInput<'_>, expected: LiteInput<'_>) -> Result<Reque
 }
 
 /// `_CONNECT_ERROR_RE.search(tail)`: any alternative, ignoring case, anywhere.
-fn mentions_connect_error(tail: &PyStr) -> bool {
+fn mentions_connect_error(tail: &WireText) -> bool {
     let text: Vec<char> = tail
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .iter()
         .map(|&point| char::from_u32(point).unwrap_or('\u{fffd}'))
         .collect();
@@ -1349,26 +1349,26 @@ fn mentions_connect_error(tail: &PyStr) -> bool {
     })
 }
 
-fn contains_text(haystack: &PyStr, needle: &str) -> bool {
+fn contains_text(haystack: &WireText, needle: &str) -> bool {
     let needle: Vec<u32> = needle.chars().map(u32::from).collect();
     haystack
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .windows(needle.len())
         .any(|window| window == needle)
 }
 
 /// `str(raw.get(key) or default)`.
-fn text_or(raw: LiteInput<'_>, key: &str, default: &str) -> Result<PyStr, Failure> {
+fn text_or(raw: LiteInput<'_>, key: &str, default: &str) -> Result<WireText, Failure> {
     let value = raw.get(key)?;
     Ok(if value.is_truthy() {
         value.display()
     } else {
-        PyStr::new(default)
+        wire_text(default)
     })
 }
 
-fn reason(text: String) -> PyStr {
-    PyStr::new(&text)
+fn reason(text: String) -> WireText {
+    wire_text(&text)
 }
 
 /// `judge_lite(raw, built)`: whether the run was established. `raw` carries the inputs the shell script recorded;
@@ -1381,8 +1381,8 @@ pub fn judge_lite(raw: &Record, built: &Record) -> Result<Judgement, Failure> {
     })
 }
 
-fn is_missing_capacity(text: &PyStr) -> bool {
-    let points = text.code_points();
+fn is_missing_capacity(text: &WireText) -> bool {
+    let points = text.code_points().collect::<Vec<_>>();
     points.starts_with(&[u32::from('N'), u32::from('/'), u32::from('A')])
         || points.starts_with(&[u32::from('—')])
 }
@@ -1487,34 +1487,32 @@ fn judge_reading(
     }
     for (label, check) in [("cold", &cold_check), ("warm", &warm_check)] {
         if let Some(why) = check.rejection() {
-            let mut text = PyStr::new(&format!("{label}: "));
-            text.push_py(why);
-            reasons.push(text);
+            reasons.push(format!("{label}: {why}").into());
         }
     }
     let host = text_or(raw, "host_health_after", "")?;
     let client = text_or(raw, "client_plane_health", "")?;
-    let mut health = PyStr::new("측정 뒤 health — 호스트 평면 ");
-    health.push_py(&if host.is_empty() {
-        PyStr::new("미관측")
+    let mut health = wire_text("측정 뒤 health — 호스트 평면 ");
+    health.push_text(&if host.is_empty() {
+        wire_text("미관측")
     } else {
         host.clone()
     });
     health.push_str(" · 클라이언트 평면 ");
-    health.push_py(&if client.is_empty() {
-        PyStr::new("미관측")
+    health.push_text(&if client.is_empty() {
+        wire_text("미관측")
     } else {
         client.clone()
     });
     reasons.push(health);
-    if !host.equals("200") {
-        reasons.push(PyStr::new(
+    if !host.matches_text("200") {
+        reasons.push(wire_text(
             "서버가 측정 뒤 health 에 응답하지 않는다 — 측정 중 서버 실패",
         ));
         return Ok(Judgement::new(LiteVerdict::ServerFailed, reasons));
     }
-    if !client.equals("200") {
-        reasons.push(PyStr::new(
+    if !client.matches_text("200") {
+        reasons.push(wire_text(
             "서버는 살아 있는데 클라이언트가 도는 평면에서 닿지 않는다 — 측정 경로 불성립(하네스)",
         ));
         return Ok(Judgement::new(LiteVerdict::MeasurementPathFailed, reasons));
@@ -1524,13 +1522,13 @@ fn judge_reading(
     // `vllm bench serve` exits 0 and writes a result file (completed 0, failed N) even when the connection is
     // refused: a failure that is a connection error never reached the server.
     if mentions_connect_error(&tail) {
-        reasons.push(PyStr::new(
+        reasons.push(wire_text(
             "실패 요청이 연결 오류다(요청이 서버에 닿지 않았다) — 측정 경로 불성립(하네스)",
         ));
         return Ok(Judgement::new(LiteVerdict::MeasurementPathFailed, reasons));
     }
     if have_result {
-        reasons.push(PyStr::new(
+        reasons.push(wire_text(
             "서버에 닿았고 결과 파일이 실패 요청·빈 출력을 말한다 — 서버 응답 실패",
         ));
         return Ok(Judgement::new(LiteVerdict::ServerFailed, reasons));
@@ -1541,7 +1539,7 @@ fn judge_reading(
         )));
         return Ok(Judgement::new(LiteVerdict::ServerFailed, reasons));
     }
-    reasons.push(PyStr::new(
+    reasons.push(wire_text(
         "결과 파일 없음 · 서버 응답 실패의 증거도 없다 — 클라이언트(측정기) 실패로 읽는다",
     ));
     Ok(Judgement::new(LiteVerdict::MeasurementPathFailed, reasons))

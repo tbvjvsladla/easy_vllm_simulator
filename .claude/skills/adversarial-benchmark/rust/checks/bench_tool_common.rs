@@ -3,9 +3,9 @@
 
 #![allow(dead_code)]
 
+use sweep_stop::wire_text::{WireText, os_text};
 pub use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::{self, Format, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -110,7 +110,7 @@ pub enum Entry {
 pub type Tree = BTreeMap<Vec<u32>, Entry>;
 
 fn name_of(key: &Text<'_>) -> OsString {
-    os_string(&PyStr::from_code_points(key.code_points().collect()))
+    os_string(&WireText::from_code_points(key.code_points().collect()))
         .unwrap_or_else(|_| panic!("a tree name must be encodable"))
 }
 
@@ -177,9 +177,9 @@ impl Scratch {
             for entry in std::fs::read_dir(dir).expect("read_dir") {
                 let path = entry.expect("entry").path();
                 let relative = path.strip_prefix(base).expect("inside");
-                let name = PyStr::from_surrogateescape(relative.as_os_str().as_bytes())
+                let name = os_text(relative.as_os_str().as_bytes())
                     .code_points()
-                    .to_vec();
+                    .collect();
                 let kind = std::fs::symlink_metadata(&path)
                     .expect("metadata")
                     .file_type();

@@ -9,6 +9,7 @@
 //! The installed resolver reads native JSON and carries a selected pin and observed digests into classification.
 //! The public value functions also serve callers of the original Python-shaped API.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_points, CampaignField, CampaignRecord};
 use crate::captured_process::{
     captured_text, run_captured_in_with_display, seconds_text, ChildSettings,
@@ -19,7 +20,6 @@ use crate::guidellm::Failure;
 use crate::repeat_text::cat;
 use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::serde_json;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::time::Duration;
@@ -43,25 +43,25 @@ pub const PIN_ERROR: &str = "PinError";
 const INSPECT_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Where the pin file is when the caller names none (`PIN_RELATIVE` of the original).
-pub fn default_pin_path() -> PyStr {
+pub fn default_pin_path() -> WireText {
     match std::env::var_os(PIN_PATH_ENV) {
         Some(path) if !path.is_empty() => {
-            PyStr::from_surrogateescape(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
+            os_text(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
         }
-        _ => PyStr::new(&format!(
+        _ => wire_text(&format!(
             "{}/../bench_tool_pin.json",
             env!("CARGO_MANIFEST_DIR")
         )),
     }
 }
 
-fn pin_error(message: PyStr) -> Failure {
+fn pin_error(message: WireText) -> Failure {
     Failure::with_message(PIN_ERROR, message)
 }
 
 /// `except PinError`: the failures [`load_pin`] raises for a record that cannot be judged.
 pub fn is_pin_error(failure: &Failure) -> bool {
-    failure.class == PIN_ERROR
+    failure.class() == PIN_ERROR
 }
 
 // ── dict(...) ───────────────────────────────────────────────────────────────────
@@ -164,9 +164,9 @@ fn pin_row(value: CampaignField<'_>) -> Result<Record, Failure> {
 
 /// `open(path)` accepts text paths here; any other type is the `TypeError` Python raises for a path. An integer
 /// would be a file descriptor, which is not modelled and is refused as such.
-fn pin_path_text(path: &Record) -> Result<PyStr, Failure> {
+fn pin_path_text(path: &Record) -> Result<WireText, Failure> {
     match path {
-        Record::String(text) => Ok(PyStr::from_code_points(text.code_points().collect())),
+        Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
         Record::Integer(_) | Record::Bool(_) => Err(Failure::new(
             "NotImplementedError",
             "an integer file descriptor as the pin path is not modelled",
@@ -182,17 +182,17 @@ fn pin_path_text(path: &Record) -> Result<PyStr, Failure> {
 }
 
 /// An unreadable file, undecodable text or malformed JSON is a pin error.
-fn read_pin_document(path: &PyStr) -> Result<CampaignRecord, Failure> {
+fn read_pin_document(path: &WireText) -> Result<CampaignRecord, Failure> {
     let read = read_text(path).and_then(|text| {
         CampaignRecord::parse_text(&text)
             .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
     });
     match read {
-        Err(failure) if is_os_or_value_error(failure.class) => Err(pin_error(cat!(
+        Err(failure) if is_os_or_value_error(failure.class()) => Err(pin_error(cat!(
             "기록 파일을 읽을 수 없다(",
             path,
             "): ",
-            &failure.message,
+            &failure.message(),
         ))),
         result => result,
     }
@@ -212,7 +212,7 @@ fn sorted_keys_text(map: CampaignField<'_>) -> String {
     keys.sort_by(|left, right| left.code_points().cmp(right.code_points()));
     format!(
         "[{}]",
-        keys.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
+        keys.iter().map(WireText::repr).collect::<Vec<_>>().join(", ")
     )
 }
 
@@ -230,7 +230,7 @@ fn member<'a>(
         Ok(record
             .members()
             .iter()
-            .find(|(field, _)| field.code_points().eq(text.code_points().iter().copied()))
+            .find(|(field, _)| field.code_points().eq(text.code_points()))
             .map(|(_, value)| CampaignField::Open(value)))
     } else {
         Ok(text.to_utf8().and_then(|text| map.get(&text)))
@@ -293,9 +293,9 @@ fn select_pin<'a>(
 
 fn pin_fields(
     row: CampaignField<'_>,
-    tool: &PyStr,
-    version: &PyStr,
-) -> Result<(PyStr, Option<PyStr>), Failure> {
+    tool: &WireText,
+    version: &WireText,
+) -> Result<(WireText, Option<WireText>), Failure> {
     let image_ref = row.get("image_ref").and_then(CampaignField::text_points);
     let Some(image_ref) = image_ref.filter(|text| !text.is_blank()) else {
         return Err(pin_error(cat!(
@@ -311,8 +311,8 @@ fn pin_fields(
         return Ok((image_ref, None));
     }
     if let Some(text) = index.text_points().filter(|text| {
-        text.code_points()
-            .starts_with(PyStr::static_points("sha256:"))
+        text.code_points().collect::<Vec<_>>()
+            .starts_with(&[115, 104, 97, 50, 53, 54, 58])
     }) {
         return Ok((image_ref, Some(text)));
     }
@@ -344,17 +344,17 @@ pub fn load_pin(path: &Record, tool: &Record, version: &Record) -> Result<Record
 
 /// The fields used by the installed resolver. Version source is an open JSON field.
 pub(crate) struct Pin {
-    pub(crate) version: PyStr,
-    pub(crate) image_ref: PyStr,
-    pub(crate) index_digest: Option<PyStr>,
+    pub(crate) version: WireText,
+    pub(crate) image_ref: WireText,
+    pub(crate) index_digest: Option<WireText>,
     pub(crate) version_source: CampaignRecord,
     digests: AcceptedDigests,
 }
 
 pub(crate) fn load_installed_pin(
-    path: &PyStr,
-    tool: &PyStr,
-    version: Option<&PyStr>,
+    path: &WireText,
+    tool: &WireText,
+    version: Option<&WireText>,
 ) -> Result<Pin, Failure> {
     let document = read_pin_document(path)?;
     let tool_value = CampaignRecord::from_text(tool.clone());
@@ -411,14 +411,14 @@ impl AcceptedDigests {
         self.texts.contains(digest)
     }
 
-    pub fn texts(&self) -> impl Iterator<Item = PyStr> + '_ {
+    pub fn texts(&self) -> impl Iterator<Item = WireText> + '_ {
         self.texts
             .iter()
-            .map(|points| PyStr::from_code_points(points.clone()))
+            .map(|points| WireText::from_code_points(points.clone()))
     }
 
-    fn insert_text(&mut self, text: &PyStr) {
-        self.texts.insert(text.code_points().to_vec());
+    fn insert_text(&mut self, text: &WireText) {
+        self.texts.insert(text.code_points().collect());
     }
 
     fn add_platforms(&mut self, platforms: Option<CampaignField<'_>>) {
@@ -481,7 +481,7 @@ impl Resolution {
 pub struct Classification {
     pub resolution: Resolution,
     /// The digest that was seen: the smallest observed one the record knows, else the smallest observed one.
-    pub observed_digest: Option<PyStr>,
+    pub observed_digest: Option<WireText>,
     /// `Some(true)`: a known digest was observed; `Some(false)`: the record knows digests, none was observed;
     /// `None`: the comparison did not take place (nothing observable, or the record knows no digest).
     pub matches_record: Option<bool>,
@@ -508,8 +508,8 @@ impl Classification {
     }
 }
 
-fn record_digest(observed: &mut BTreeSet<Vec<u32>>, text: &PyStr) {
-    let points = text.code_points();
+fn record_digest(observed: &mut BTreeSet<Vec<u32>>, text: &WireText) {
+    let points = text.code_points().collect::<Vec<_>>();
     if let Some(at) = points.iter().position(|&point| point == u32::from('@')) {
         observed.insert(points[at + 1..].to_vec());
     }
@@ -569,7 +569,7 @@ fn classify_digests(observed: BTreeSet<Vec<u32>>, known: &AcceptedDigests) -> Cl
     if let Some(hit) = observed.iter().find(|digest| known.contains(digest)) {
         return Classification {
             resolution: Resolution::Resolved,
-            observed_digest: Some(PyStr::from_code_points(hit.clone())),
+            observed_digest: Some(WireText::from_code_points(hit.clone())),
             matches_record: Some(true),
         };
     }
@@ -578,14 +578,14 @@ fn classify_digests(observed: BTreeSet<Vec<u32>>, known: &AcceptedDigests) -> Cl
         observed_digest: observed
             .iter()
             .next()
-            .map(|digest| PyStr::from_code_points(digest.clone())),
+            .map(|digest| WireText::from_code_points(digest.clone())),
         matches_record: if known.is_empty() { None } else { Some(false) },
     }
 }
 
 // ── inspect ─────────────────────────────────────────────────────────────────────
 
-fn inspect_document(image_ref: &PyStr, reference: OsString) -> Result<Option<PyStr>, Failure> {
+fn inspect_document(image_ref: &WireText, reference: OsString) -> Result<Option<WireText>, Failure> {
     let command = [
         OsString::from("docker"),
         OsString::from("image"),
@@ -614,8 +614,8 @@ fn inspect_document(image_ref: &PyStr, reference: OsString) -> Result<Option<PyS
     Ok(Some(stdout.strip()))
 }
 
-fn decode_inspection(document: &PyStr) -> Result<Option<Vec<Record>>, Failure> {
-    match wire::from_code_points(document.code_points().iter().copied(), false) {
+fn decode_inspection(document: &WireText) -> Result<Option<Vec<Record>>, Failure> {
+    match wire::from_code_points(document.code_points(), false) {
         Ok(Record::Array(items)) => Ok(Some(items)),
         Ok(_) => Ok(None),
         Err(error @ wire::Error::TooDeep { .. }) => {
@@ -648,7 +648,7 @@ pub(crate) fn resolve_installed_pin(pin: &Pin) -> Result<Classification, Failure
         Some(items) => {
             let mut observed = BTreeSet::new();
             for item in items {
-                record_digest(&mut observed, &PyStr::new(&item));
+                record_digest(&mut observed, &wire_text(&item));
             }
             observed
         }

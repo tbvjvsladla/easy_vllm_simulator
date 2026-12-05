@@ -13,6 +13,7 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
@@ -27,28 +28,27 @@ use crate::resolve_topology::{
     PYTHON_ENV, TAG,
 };
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 const NATIVE_HELP: &str = "resolve_topology_api Rust-only commands:\n  resolve_topology_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_topology_api constants        the module constants as one JSON object\n  resolve_topology_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
     run_with(args, &ResolveContext::from_environment(), io)
 }
 
 /// [`run`] with an explicit context (the interpreter of the owner when a call names none).
-pub fn run_with(args: &[PyStr], context: &ResolveContext, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run_with(args: &[WireText], context: &ResolveContext, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io, context),
         Some("constants") if args.len() == 1 => {
             crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -134,7 +134,7 @@ fn dispatch(
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
@@ -158,7 +158,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: &ResolveContext) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[resolve_topology_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[resolve_topology_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -168,13 +168,13 @@ fn run_jsonl(io: &mut Streams<'_>, context: &ResolveContext) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[resolve_topology_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[resolve_topology_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, context)));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

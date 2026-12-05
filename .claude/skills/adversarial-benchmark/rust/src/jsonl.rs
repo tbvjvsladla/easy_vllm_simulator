@@ -83,7 +83,7 @@ fn unprintable(answer: &CampaignRecord, error: &EncodeError) -> String {
     let mut result = CampaignRecord::object();
     result.set_record("id", id);
     result.set("kind", "exception".into());
-    result.set("type", record_encode_failure(*error).class.into());
+    result.set("type", record_encode_failure(*error).class().into());
     result.set("message", encode_error_text(*error).into());
     result
         .dumps_ascii()

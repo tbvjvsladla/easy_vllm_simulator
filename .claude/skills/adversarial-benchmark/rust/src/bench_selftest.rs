@@ -4,10 +4,10 @@
 //! self-test; it never prints a measurement object, reads no bench file and measures no server, so it cannot be
 //! mistaken for (or substituted by) measured serving evidence.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, Outcome as Parse, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::campaign_record::CampaignRecord;
 use crate::parse_bench::{measure_record, Measurement};
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;
 
@@ -53,8 +53,8 @@ fn error_text(json: &str) -> String {
     }
 }
 
-fn args(items: &[&str]) -> Vec<PyStr> {
-    items.iter().map(|item| PyStr::new(item)).collect()
+fn args(items: &[&str]) -> Vec<WireText> {
+    items.iter().map(|item| wire_text(item)).collect()
 }
 
 fn parse_error(items: &[&str]) -> String {
@@ -164,8 +164,8 @@ pub fn run_self_test() -> SelfTestReport {
             && parse_error(&["--bench-json", "x", "--json=true"]) == "argument --json: ignored explicit argument 'true'"
             && matches!(
                 argv::parse_with(&PARSE_BENCH, &args(&["--bench", "a.json", "--e", "b.log", "--j"])),
-                Parse::Run(matches) if matches.value(BENCH_JSON).is_some_and(|v| v.equals("a.json"))
-                    && matches.value(ENGINE_LOG).is_some_and(|v| v.equals("b.log")) && matches.flag(argv::JSON_FLAG)
+                Parse::Run(matches) if matches.value(BENCH_JSON).is_some_and(|v| v.matches_text("a.json"))
+                    && matches.value(ENGINE_LOG).is_some_and(|v| v.matches_text("b.log")) && matches.flag(argv::JSON_FLAG)
             ),
     );
     rec.check(
@@ -194,7 +194,7 @@ pub fn run_self_test() -> SelfTestReport {
     }
     let names: Vec<String> = failures
         .iter()
-        .map(|name| PyStr::new(name).repr())
+        .map(|name| wire_text(name).repr())
         .collect();
     SelfTestReport {
         stdout,

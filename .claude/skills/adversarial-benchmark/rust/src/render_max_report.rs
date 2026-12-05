@@ -5,8 +5,9 @@
 //! the environment it holds for. It is deterministic, shows the ceiling without judging it (inform-only) and
 //! carries the same carry-forward warning as the other reports: a different driver or hardware invalidates it.
 
+use crate::wire_text::{WireText, WireTextExt as _};
 use crate::campaign_record::CampaignField;
-use agent_runtime_support::text::{lit, CodePointString as PyStr};
+
 use crate::report_support::{py, Res};
 use agent_runtime_support::serde_json::Value;
 
@@ -22,10 +23,10 @@ const SNAPSHOT_KEYS: [&str; 9] = [
     "image_tag",
 ];
 
-fn line(head: &str, parts: &[&PyStr], tail: &str) -> PyStr {
+fn line(head: &str, parts: &[&WireText], tail: &str) -> WireText {
     let mut text = py(head);
     for part in parts {
-        text.push_py(part);
+        text.push_text(part);
     }
     text.push_str(tail);
     text
@@ -40,7 +41,7 @@ pub fn build_md(index: &Value) -> Res<String> {
     })
 }
 
-pub(crate) fn render(index: CampaignField<'_>) -> Res<PyStr> {
+pub(crate) fn render(index: CampaignField<'_>) -> Res<WireText> {
     let meta = index.checked_get("meta")?;
     let meta_field = |key| {
         meta.map(|meta| meta.checked_get(key))
@@ -51,21 +52,21 @@ pub(crate) fn render(index: CampaignField<'_>) -> Res<PyStr> {
         value.map_or_else(|| py(missing), CampaignField::display_text)
     };
     let na_or = |value: Option<CampaignField<'_>>| {
-        value.map_or_else(|| lit!("N/A"), crate::report_support::na_field)
+        value.map_or_else(|| WireText::from("N/A"), crate::report_support::na_field)
     };
     let model = display_or(meta_field("model")?, "NA");
     let gpu = display_or(meta_field("gpu_model")?, "NA");
     let vllm = display_or(meta_field("vllm_version")?, "NA");
     let ceiling = index.checked_get("safe_ceiling_max_model_len")?;
-    let mut document = PyStr::default();
-    let mut add = |value: PyStr| {
-        document.push_py(&value);
+    let mut document = WireText::default();
+    let mut add = |value: WireText| {
+        document.push_text(&value);
         document.push_str("\n");
     };
     let text = py;
     add(line(
         "# Max 모드 — HW 안전-최대 컨텍스트 envelope: `",
-        &[&model, &lit!("` @ "), &gpu, &lit!(" · vLLM "), &vllm],
+        &[&model, &WireText::from("` @ "), &gpu, &WireText::from(" · vLLM "), &vllm],
         "",
     ));
     add(text(""));
@@ -115,7 +116,7 @@ pub(crate) fn render(index: CampaignField<'_>) -> Res<PyStr> {
                 "| ",
                 &[
                     &na_or(level.checked_get("max_model_len")?),
-                    &lit!(" | exit "),
+                    &WireText::from(" | exit "),
                     &na_or(exit),
                 ],
                 " | ✅ 안전 |",
@@ -145,7 +146,7 @@ pub(crate) fn render(index: CampaignField<'_>) -> Res<PyStr> {
     for key in SNAPSHOT_KEYS {
         add(line(
             "| ",
-            &[&py(key), &lit!(" | "), &na_or(meta_field(key)?)],
+            &[&py(key), &WireText::from(" | "), &na_or(meta_field(key)?)],
             " |",
         ));
     }

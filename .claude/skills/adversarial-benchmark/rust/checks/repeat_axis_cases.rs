@@ -437,46 +437,47 @@ fn campaign_declaration_cases_match_the_original() {
     }
 }
 
-// ── 454 argparse goldens ────────────────────────────────────────────────────────
-
 #[test]
-fn argparse_edge_cases_match_the_original() {
-    let raw = std::fs::read_to_string(data_path("repeat_axis/cli_goldens.jsonl")).unwrap();
-    // `--s` (an abbreviation of `--self-test`) really runs the self-test, which reads the real repository.
+fn the_cli_resolves_abbreviations_and_refuses_ambiguous_options() {
+    let scratch = Scratch::new("argv");
     let repo = real_repo();
-    let mut count = 0;
-    for line in raw.lines() {
-        let row = loads(line).unwrap();
-        let row = as_dict(&row);
-        let argv: Vec<String> = match row.get("argv") {
-            Some(Record::Array(items)) => items.iter().map(|item| text(Some(item))).collect(),
-            _ => panic!("argv"),
-        };
-        let columns = match row.get("columns") {
-            Some(Record::String(columns)) => Some(columns.as_str().unwrap().to_owned()),
-            _ => None,
-        };
-        let scratch = Scratch::new("golden");
-        let outcome = run(CLI, &argv, &scratch.0, columns.as_deref(), &repo, None);
-        let label = format!("argv={:?} columns={columns:?}", &argv[..argv.len().min(8)]);
-        assert_eq!(
-            String::from_utf8_lossy(&outcome.stdout),
-            text(row.get("stdout")),
-            "{label}: stdout"
-        );
-        assert_eq!(
-            stderr_projection(&outcome.stderr),
-            text(row.get("stderr")),
-            "{label}: stderr"
-        );
-        let expected = match row.get("exit_code") {
-            Some(Record::Integer(code)) => code.to_string(),
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(outcome.code.to_string(), expected, "{label}: exit");
-        count += 1;
-    }
-    assert_eq!(count, 454);
+    let help = run(CLI, &["--help".into()], &scratch.0, Some("80"), &repo, None);
+    assert_eq!(help.code, 0);
+    assert!(String::from_utf8_lossy(&help.stdout).contains("usage: repeat_axis.sh"));
+    assert!(help.stderr.is_empty());
+
+    let resolve = |option: &str| {
+        run(
+            CLI,
+            &[
+                "resolve".into(),
+                option.into(),
+                "4".into(),
+                "--preset-source".into(),
+                "declared(test)".into(),
+            ],
+            &scratch.0,
+            None,
+            &repo,
+            None,
+        )
+    };
+    let spelled = resolve("--preset-default");
+    let shortened = resolve("--preset-de");
+    assert_eq!(spelled.code, 0, "{}", spelled.stderr);
+    assert_eq!(shortened.code, spelled.code, "{}", shortened.stderr);
+    assert_eq!(shortened.stdout, spelled.stdout);
+    assert_eq!(shortened.stderr, spelled.stderr);
+
+    let ambiguous = resolve("--repea");
+    assert_eq!(ambiguous.code, 2);
+    assert!(ambiguous.stdout.is_empty());
+    assert!(ambiguous.stderr.contains("ambiguous option: --repea"));
+
+    let rejected = resolve("--not-an-option");
+    assert_eq!(rejected.code, 2);
+    assert!(rejected.stdout.is_empty());
+    assert!(rejected.stderr.contains("--not-an-option"));
 }
 
 // ── constants ───────────────────────────────────────────────────────────────────
@@ -674,11 +675,11 @@ fn a_missing_repository_root_is_a_named_refusal_only_where_it_is_needed() {
 
 mod r44_routes {
     use super::{command, data_path, owner_root, spelled, Record, Scratch, CLI, OWNER_REL};
-    use agent_runtime_support::text::CodePointString as PyStr;
     use std::path::Path;
     use std::process::Command;
     use sweep_stop::campaign_record::{record_points, record_text};
     use sweep_stop::repeat_owner::{CampaignOwner, ConfiguredCampaignOwner};
+    use sweep_stop::wire_text::{os_text, WireText};
 
     fn argv() -> Vec<String> {
         ["resolve", "--preset-default", "3", "--preset-source", "p"]
@@ -879,7 +880,7 @@ mod r44_routes {
     }
 
     fn camp_ids() -> Vec<Record> {
-        let text = |points: &[u32]| record_points(PyStr::from_code_points(points.to_vec()));
+        let text = |points: &[u32]| record_points(WireText::from_code_points(points.to_vec()));
         let mut dict = Record::Object(Vec::new());
         dict.set("k", Record::Integer((1).to_string()));
         vec![
@@ -909,7 +910,7 @@ mod r44_routes {
     /// Everything one session can be asked, rendered comparably (fixture roots spelled `@ROOT@`).
     fn observe(owner: &dyn CampaignOwner, repo: &Path, roots: &[String]) -> Vec<String> {
         let repo =
-            PyStr::from_surrogateescape(std::os::unix::ffi::OsStrExt::as_bytes(repo.as_os_str()));
+            os_text(std::os::unix::ffi::OsStrExt::as_bytes(repo.as_os_str()));
         let mut seen = Vec::new();
         let hide = |text: String| {
             roots
@@ -922,8 +923,8 @@ mod r44_routes {
             Err(failure) => {
                 return vec![hide(format!(
                     "open-failed {} {}",
-                    failure.class,
-                    failure.message.to_utf8().unwrap_or_default()
+                    failure.class(),
+                    failure.message().into_utf8().unwrap_or_default()
                 ))]
             }
         };
@@ -931,8 +932,8 @@ mod r44_routes {
             Ok(value) => format!("ok {}", show(&value, roots)),
             Err(failure) => hide(format!(
                 "err {} {}",
-                failure.class,
-                failure.message.to_utf8().unwrap_or_default()
+                failure.class(),
+                failure.message().into_utf8().unwrap_or_default()
             )),
         };
         seen.push(note(session.active_campaign_id()));

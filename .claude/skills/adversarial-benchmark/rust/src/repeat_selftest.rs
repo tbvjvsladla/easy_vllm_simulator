@@ -10,6 +10,7 @@
 //! * **G** writes and rereads real files (run boundaries, `measured.json` aggregation, idempotence, failure
 //!   injection). **H** and **B/P** are pure.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{record_points, record_text, CampaignField};
 use crate::cli::TRACEBACK_HEADER;
 use crate::guidellm::Failure;
@@ -24,7 +25,6 @@ use crate::repeat_owner::{resolve_repeats, CampaignOwner, RepoRoot, ResolveReque
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::decimal::round_to_places;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 
 /// What the self-test printed and how it ended.
@@ -81,7 +81,7 @@ impl TempRoot {
                 Err(error) => {
                     return Err(Failure::new(
                         crate::pyfs::os_error_class(&error),
-                        &crate::cli::os_error_text(&error, &PyStr::new(&path.to_string_lossy())),
+                        &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
                     ))
                 }
             }
@@ -92,8 +92,8 @@ impl TempRoot {
         ))
     }
 
-    fn text(&self) -> PyStr {
-        PyStr::new(&self.path.to_string_lossy())
+    fn text(&self) -> WireText {
+        wire_text(&self.path.to_string_lossy())
     }
 }
 
@@ -127,7 +127,7 @@ fn same(left: &Record, right: &Record) -> bool {
     CampaignField::Open(left).same_value(CampaignField::Open(right))
 }
 
-fn contains(text: &PyStr, needle: &str) -> bool {
+fn contains(text: &WireText, needle: &str) -> bool {
     let haystack = text.to_utf8().unwrap_or_default();
     haystack.contains(needle)
 }
@@ -153,7 +153,7 @@ fn into_exit(result: Result<(), Failure>, mut recorder: Recorder) -> SelfTestRep
             let names: Vec<String> = recorder
                 .failures
                 .iter()
-                .map(|name| PyStr::new(name).repr())
+                .map(|name| wire_text(name).repr())
                 .collect();
             SelfTestReport {
                 stdout: std::mem::take(&mut recorder.stdout),
@@ -188,7 +188,7 @@ pub fn run_self_test(repo_root: &RepoRoot, owner: &dyn CampaignOwner) -> SelfTes
 fn refused<T>(outcome: Result<T, Failure>) -> Result<bool, Failure> {
     match outcome {
         Ok(_) => Ok(false),
-        Err(failure) if failure.class == "RepeatAxisError" => Ok(true),
+        Err(failure) if failure.class() == "RepeatAxisError" => Ok(true),
         Err(failure) => Err(failure),
     }
 }
@@ -201,7 +201,7 @@ fn scenarios(
     let repo = repo_root.get()?.clone();
 
     // A1 — the schema minimum and the compiled-in floor are one concept.
-    let schema = pyfs::load_json_or_none(&pyfs::join_text(&repo, &PyStr::new(SCHEMA_REL)))?;
+    let schema = pyfs::load_json_or_none(&pyfs::join_text(&repo, &wire_text(SCHEMA_REL)))?;
     let minimum = ["definitions", "budgets", "properties", "repeats", "minimum"]
         .iter()
         .fold(schema.as_ref(), |node, key| {
@@ -244,7 +244,7 @@ fn pure_band_and_value_domain(rec: &mut Recorder) -> Result<(), Failure> {
     rec.check(
         "B1 역채점: 11.759/11.971/11.301 → 5.74% (audit_26091323 §2.3 원장)",
         band.percent.is_some_and(|p| round_to_places(p, 2) == 5.74)
-            && band.source.equals("measured(n=3)"),
+            && band.source.matches_text("measured(n=3)"),
         || band.to_value().repr(),
     );
     let band = band_pct(&json("[30.0]"))?;
@@ -261,7 +261,7 @@ fn pure_band_and_value_domain(rec: &mut Recorder) -> Result<(), Failure> {
     let band = band_pct(&json("[30.0, null, NaN, 30.0]"))?;
     rec.check(
         "B3 결측·NaN 은 n 에서 빠진다",
-        band.percent == Some(0.0) && band.source.equals("measured(n=2)"),
+        band.percent == Some(0.0) && band.source.matches_text("measured(n=2)"),
         || band.to_value().repr(),
     );
 
@@ -289,28 +289,28 @@ fn pure_band_and_value_domain(rec: &mut Recorder) -> Result<(), Failure> {
 
 // ── R ───────────────────────────────────────────────────────────────────────────
 
-fn write_declaration(camps: &PyStr, campaign: &str, document: &str) -> Result<(), Failure> {
+fn write_declaration(camps: &WireText, campaign: &str, document: &str) -> Result<(), Failure> {
     let path = pyfs::join(&pyfs::join(camps, campaign), "campaign.yaml");
-    pyfs::write_text(&path, &PyStr::new(document))
+    pyfs::write_text(&path, &wire_text(document))
 }
 
 fn resolution_through_owner(
     rec: &mut Recorder,
     temp: &TempRoot,
-    repo: &PyStr,
+    repo: &WireText,
     owner: &dyn CampaignOwner,
 ) -> Result<(), Failure> {
     let root = temp.text();
     let root_ref = RepoRoot::given(root.clone());
     let owner_copy = pyfs::join_text(
         &root,
-        &PyStr::new(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
+        &wire_text(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
     );
     pyfs::mkdir_parents_exist_ok(&pyfs::parent(&owner_copy))?;
     // `ci_src.read_bytes()`: a missing owner in the repository is the original's FileNotFoundError.
     let owner_source = pyfs::read_bytes(&pyfs::join_text(
         repo,
-        &PyStr::new(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
+        &wire_text(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
     ))?;
     pyfs::write_bytes(&owner_copy, &owner_source)?;
     let camps = pyfs::join(&root, "campaigns");
@@ -342,7 +342,7 @@ fn resolution_through_owner(
                 .is_some_and(|s| s.starts_with("defaulted(preset default_preset")),
         || resolved.source.repr(),
     );
-    pyfs::write_text(&pyfs::join(&camps, "ACTIVE"), &PyStr::new("camp-a\n"))?;
+    pyfs::write_text(&pyfs::join(&camps, "ACTIVE"), &wire_text("camp-a\n"))?;
     declare(Some("{\"smoke_budget_overhead_mib\": 1}"))?;
     let resolved = resolve_repeats(&preset(3, "default_preset"), &root_ref, owner)?;
     rec.check(
@@ -357,7 +357,7 @@ fn resolution_through_owner(
         resolved.count == BigInt::from(5)
             && resolved
                 .source
-                .equals("declared(campaigns/camp-a/campaign.yaml budgets.repeats)"),
+                .matches_text("declared(campaigns/camp-a/campaign.yaml budgets.repeats)"),
         || resolved.source.to_utf8().unwrap_or_default(),
     );
     let argv_request = ResolveRequest {
@@ -384,7 +384,7 @@ fn resolution_through_owner(
     );
     pyfs::write_text(
         &pyfs::join(&pyfs::join(&camps, "camp-a"), "campaign.yaml"),
-        &PyStr::new("{broken"),
+        &wire_text("{broken"),
     )?;
     let outcome = refused(resolve_repeats(&bare, &root_ref, owner))?;
     rec.check(
@@ -438,11 +438,11 @@ fn resolution_through_owner(
 // ── G ───────────────────────────────────────────────────────────────────────────
 
 struct LevelDir {
-    path: PyStr,
+    path: WireText,
 }
 
 impl LevelDir {
-    fn run_dir(&self, run: u32) -> PyStr {
+    fn run_dir(&self, run: u32) -> WireText {
         pyfs::join(&self.path, &format!("run_{run:02}"))
     }
 }
@@ -466,8 +466,8 @@ fn boundary(
 }
 
 /// `json.dumps(document)` of the self-test's own dict.
-fn dumps(document: &Record) -> PyStr {
-    PyStr::new(
+fn dumps(document: &Record) -> WireText {
+    wire_text(
         &crate::repeat_api_cli::ascii_record(document).expect("self-test documents are small"),
     )
 }
@@ -739,7 +739,7 @@ fn stop_and_repetition_condition(rec: &mut Recorder) -> Result<(), Failure> {
     let judged = |levels: &[String],
                   clamp: Option<&Record>,
                   judgment: Record|
-     -> Result<(Option<bool>, PyStr), Failure> {
+     -> Result<(Option<bool>, WireText), Failure> {
         let summary = summary_of(levels, clamp)?;
         let verdict = repetition_established(&summary, &judgment)?;
         Ok((verdict.established, verdict.reason))

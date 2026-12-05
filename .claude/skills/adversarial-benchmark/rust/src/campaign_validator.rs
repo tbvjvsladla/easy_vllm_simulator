@@ -393,12 +393,12 @@ fn predicate_p2(camp_dir: &Path) -> Vec<String> {
     let mut bench_total = 0usize;
     let pointers = doc.field("pointers").filter(|v| v.is_truthy()).and_then(list_of);
     for ptr in pointers.into_iter().flatten().filter_map(dict_of) {
-        let kind = ptr.field("kind").map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
+        let kind = ptr.field("kind").map(|v| v.display_text().into_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
         if kind != "certificate" && kind != "bench_report" {
             continue;
         }
         bench_total += 1;
-        let path_text = ptr.field("path").map(|v| v.display_text().to_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
+        let path_text = ptr.field("path").map(|v| v.display_text().into_utf8().unwrap_or_default()).unwrap_or_else(|| "None".to_string());
         let add = |node: String, bench: &mut Vec<(String, Vec<String>)>| match bench.iter_mut().find(|(n, _)| *n == node) {
             Some(slot) => slot.1.push(path_text.clone()),
             None => bench.push((node, vec![path_text.clone()])),
@@ -585,8 +585,8 @@ pub fn fill_rows(text: &str) -> Vec<usize> {
 pub fn render_declaration(
     template: &str,
     fields: agent_runtime_support::serde_json::Map<String, Value>,
-) -> Result<String, agent_runtime_support::text::Failure> {
-    use agent_runtime_support::text::Failure;
+) -> Result<String, crate::error::Failure> {
+    use crate::error::Failure;
 
     let declaration = CampaignRecord::parse(template)
         .map_err(|error| Failure::new("ValueError", &format!("{error:?}")))?;
@@ -600,7 +600,7 @@ pub fn render_declaration(
     let text = declaration
         .dumps_compact()
         .map_err(|error| Failure::new("TypeError", &format!("{error:?}")))?;
-    Ok(text.to_utf8().unwrap_or_default())
+    Ok(text.into_utf8().unwrap_or_default())
 }
 
 /// `scan_fill_file(path)`: where placeholders remain in one file.

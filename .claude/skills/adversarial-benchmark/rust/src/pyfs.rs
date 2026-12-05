@@ -6,10 +6,11 @@
 //! Mutation order matters and is kept: `write_text` creates or truncates the file *before* it encodes the text, so
 //! text that cannot be encoded leaves an empty file behind, exactly as the original does.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
+use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -23,7 +24,7 @@ const IGNORED_ERRNOS: [i32; 4] = [2, 20, 9, 40]; // ENOENT, ENOTDIR, EBADF, ELOO
 pub enum FsFailure {
     Os {
         error: std::io::Error,
-        path: PyStr,
+        path: WireText,
     },
     /// `ValueError: embedded null byte`.
     EmbeddedNul,
@@ -38,7 +39,7 @@ impl FsFailure {
                 Failure::new(os_error_class(&error), &os_error_text(&error, &path))
             }
             FsFailure::EmbeddedNul => Failure::new("ValueError", "embedded null byte"),
-            FsFailure::Encode(failure) => Failure::new("UnicodeEncodeError", &failure.message()),
+            FsFailure::Encode(failure) => Failure::new("UnicodeEncodeError", &failure.to_string()),
         }
     }
 
@@ -75,15 +76,15 @@ pub fn os_error_class(error: &std::io::Error) -> &'static str {
 }
 
 /// `os.fsencode(path)`: UTF-8 with `surrogateescape`; an embedded NUL is a `ValueError`.
-pub fn os_string(path: &PyStr) -> Result<OsString, FsFailure> {
-    let bytes = path.to_surrogateescape_bytes().map_err(FsFailure::Encode)?;
+pub fn os_string(path: &WireText) -> Result<OsString, FsFailure> {
+    let bytes = path.os_bytes().map_err(FsFailure::Encode)?;
     if bytes.contains(&0) {
         return Err(FsFailure::EmbeddedNul);
     }
     Ok(OsString::from_vec(bytes))
 }
 
-fn os_failure(error: std::io::Error, path: &PyStr) -> FsFailure {
+fn os_failure(error: std::io::Error, path: &WireText) -> FsFailure {
     FsFailure::Os {
         error,
         path: path.clone(),
@@ -94,9 +95,9 @@ fn os_failure(error: std::io::Error, path: &PyStr) -> FsFailure {
 
 /// `str(PurePosixPath(text))`: empty and `.` components dropped, `..` kept, a leading `//` (exactly two slashes)
 /// preserved, an empty result spelled `.`.
-pub fn normalize(text: &PyStr) -> PyStr {
+pub fn normalize(text: &WireText) -> WireText {
     let slash = u32::from('/');
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let leading = points.iter().take_while(|&&p| p == slash).count();
     let root: &[u32] = match leading {
         0 => &[],
@@ -116,13 +117,13 @@ pub fn normalize(text: &PyStr) -> PyStr {
         first = false;
     }
     if out.is_empty() {
-        return PyStr::new(".");
+        return wire_text(".");
     }
-    PyStr::from_code_points(out)
+    WireText::from_code_points(out)
 }
 
 /// `str(Path(base) / name)` for a relative `name` without separators.
-pub fn join(base: &PyStr, name: &str) -> PyStr {
+pub fn join(base: &WireText, name: &str) -> WireText {
     let mut joined = base.clone();
     if !joined.ends_with_code_point(u32::from('/')) {
         joined.push_str("/");
@@ -132,36 +133,36 @@ pub fn join(base: &PyStr, name: &str) -> PyStr {
 }
 
 /// `str(Path(base) / child)` where `child` is any string (an absolute `child` replaces `base`).
-pub fn join_text(base: &PyStr, child: &PyStr) -> PyStr {
-    if child.code_points().first() == Some(&u32::from('/')) {
+pub fn join_text(base: &WireText, child: &WireText) -> WireText {
+    if child.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/')) {
         return normalize(child);
     }
     let mut joined = base.clone();
     joined.push_str("/");
-    joined.push_py(child);
+    joined.push_text(child);
     normalize(&joined)
 }
 
 /// `str(Path(path).parent)`.
-pub fn parent(path: &PyStr) -> PyStr {
-    let points = path.code_points();
+pub fn parent(path: &WireText) -> WireText {
+    let points = path.code_points().collect::<Vec<_>>();
     let slash = u32::from('/');
     match points.iter().rposition(|&p| p == slash) {
-        None => PyStr::new("."),
-        Some(0) => PyStr::new("/"),
-        Some(at) => PyStr::from_code_points(points[..at].to_vec()),
+        None => wire_text("."),
+        Some(0) => wire_text("/"),
+        Some(at) => WireText::from_code_points(points[..at].to_vec()),
     }
 }
 
 // ── stat predicates ─────────────────────────────────────────────────────────────
 
-fn metadata(path: &PyStr) -> Result<std::fs::Metadata, FsFailure> {
+fn metadata(path: &WireText) -> Result<std::fs::Metadata, FsFailure> {
     let os = os_string(path)?;
     std::fs::metadata(Path::new(&os)).map_err(|error| os_failure(error, path))
 }
 
 /// `Path.is_dir()`; an error other than the ignored ones (for example `EACCES`) is raised.
-pub fn is_dir(path: &PyStr) -> Result<bool, Failure> {
+pub fn is_dir(path: &WireText) -> Result<bool, Failure> {
     match metadata(path) {
         Ok(data) => Ok(data.is_dir()),
         Err(failure) if failure.is_ignored_by_stat_predicates() => Ok(false),
@@ -170,7 +171,7 @@ pub fn is_dir(path: &PyStr) -> Result<bool, Failure> {
 }
 
 /// `Path.is_file()`.
-pub fn is_file(path: &PyStr) -> Result<bool, Failure> {
+pub fn is_file(path: &WireText) -> Result<bool, Failure> {
     match metadata(path) {
         Ok(data) => Ok(data.is_file()),
         Err(failure) if failure.is_ignored_by_stat_predicates() => Ok(false),
@@ -182,11 +183,11 @@ pub fn is_file(path: &PyStr) -> Result<bool, Failure> {
 
 /// `Path(path).mkdir(parents=True, exist_ok=True)` (CPython 3.12.3 `pathlib.Path.mkdir`): try the directory, create
 /// the parent recursively when it is missing, and accept an existing directory.
-pub fn mkdir_parents_exist_ok(path: &PyStr) -> Result<(), Failure> {
+pub fn mkdir_parents_exist_ok(path: &WireText) -> Result<(), Failure> {
     create_directory(path, true)
 }
 
-fn create_directory(path: &PyStr, parents: bool) -> Result<(), Failure> {
+fn create_directory(path: &WireText, parents: bool) -> Result<(), Failure> {
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     match std::fs::create_dir(Path::new(&os)) {
         Ok(()) => Ok(()),
@@ -204,7 +205,7 @@ fn create_directory(path: &PyStr, parents: bool) -> Result<(), Failure> {
 }
 
 /// `except OSError: if not exist_ok or not self.is_dir(): raise`
-fn existing_directory_is_fine(path: &PyStr, raised: Failure) -> Result<(), Failure> {
+fn existing_directory_is_fine(path: &WireText, raised: Failure) -> Result<(), Failure> {
     if is_dir(path)? {
         Ok(())
     } else {
@@ -215,7 +216,7 @@ fn existing_directory_is_fine(path: &PyStr, raised: Failure) -> Result<(), Failu
 // ── read and write text ─────────────────────────────────────────────────────────
 
 /// `Path.write_text(text, encoding="utf-8")`: open (create or truncate) first, then encode strictly, then write.
-pub fn write_text(path: &PyStr, text: &PyStr) -> Result<(), Failure> {
+pub fn write_text(path: &WireText, text: &WireText) -> Result<(), Failure> {
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -224,7 +225,7 @@ pub fn write_text(path: &PyStr, text: &PyStr) -> Result<(), Failure> {
         .open(Path::new(&os))
         .map_err(|error| os_failure(error, path).into_failure())?;
     let bytes = strict_utf8(text)
-        .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
+        .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
     file.write_all(&bytes).map_err(|error| {
         let detail = error.to_string();
         let message = detail
@@ -242,52 +243,46 @@ pub fn write_text(path: &PyStr, text: &PyStr) -> Result<(), Failure> {
 
 /// [`strict_utf8`] appended to `out` without a buffer of its own. On failure `out` is left as it was and the error is the
 /// one [`strict_utf8`] reports.
-pub fn strict_utf8_into(text: &PyStr, out: &mut Vec<u8>) -> Result<(), EncodeFailure> {
-    let mark = out.len();
-    let mut buffer = [0_u8; 4];
-    for &point in text.code_points() {
-        match char::from_u32(point) {
-            Some(character) => out.extend_from_slice(character.encode_utf8(&mut buffer).as_bytes()),
-            None => {
-                out.truncate(mark);
-                return Err(strict_utf8(text).expect_err("a surrogate was found"));
-            }
-        }
+pub fn strict_utf8_into(text: &WireText, out: &mut Vec<u8>) -> Result<(), EncodeFailure> {
+    if let Some(text) = text.as_str() {
+        out.extend_from_slice(text.as_bytes());
+        Ok(())
+    } else {
+        Err(strict_utf8_error(text))
     }
-    Ok(())
 }
 
 /// `text.encode("utf-8")`: any surrogate is a `UnicodeEncodeError`.
-pub fn strict_utf8(text: &PyStr) -> Result<Vec<u8>, EncodeFailure> {
-    let points = text.code_points();
-    let is_surrogate = |p: u32| (0xD800..=0xDFFF).contains(&p);
-    if let Some(start) = points.iter().position(|&p| is_surrogate(p)) {
-        let end = start
-            + points[start..]
-                .iter()
-                .take_while(|&&p| is_surrogate(p))
-                .count();
-        return Err(EncodeFailure {
-            start,
-            end,
-            first: points[start],
-        });
+pub fn strict_utf8(text: &WireText) -> Result<Vec<u8>, EncodeFailure> {
+    text.as_str()
+        .map(|text| text.as_bytes().to_vec())
+        .ok_or_else(|| strict_utf8_error(text))
+}
+
+fn strict_utf8_error(text: &WireText) -> EncodeFailure {
+    let mut points = text.code_points().enumerate();
+    let (start, first) = points
+        .find(|&(_, point)| char::from_u32(point).is_none())
+        .expect("wire text contains a non-scalar");
+    let following = points
+        .take_while(|&(_, point)| (0xD800..=0xDFFF).contains(&point))
+        .count();
+    EncodeFailure {
+        start,
+        end: start + 1 + following,
+        first,
     }
-    Ok(text
-        .to_utf8()
-        .expect("text without surrogates is UTF-8")
-        .into_bytes())
 }
 
 /// The names in a directory in the order the operating system lists them (`os.listdir`).
-pub fn list_dir(path: &PyStr) -> Result<Vec<PyStr>, Failure> {
+pub fn list_dir(path: &WireText) -> Result<Vec<WireText>, Failure> {
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     let entries = std::fs::read_dir(Path::new(&os))
         .map_err(|error| os_failure(error, path).into_failure())?;
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| os_failure(error, path).into_failure())?;
-        names.push(PyStr::from_surrogateescape(entry.file_name().as_bytes()));
+        names.push(os_text(entry.file_name().as_bytes()));
     }
     Ok(names)
 }
@@ -295,7 +290,7 @@ pub fn list_dir(path: &PyStr) -> Result<Vec<PyStr>, Failure> {
 /// `_load_json`: the JSON document of a file, or `None` for any `OSError` and `ValueError` (unreadable, not UTF-8,
 /// not JSON). A document nested beyond the interpreter's recursion limit is a `RecursionError`, which the original
 /// does not catch.
-pub fn load_json_or_none(path: &PyStr) -> Result<Option<Record>, Failure> {
+pub fn load_json_or_none(path: &WireText) -> Result<Option<Record>, Failure> {
     let Some(bytes) = read_optional_json_bytes(path) else {
         return Ok(None);
     };
@@ -304,7 +299,7 @@ pub fn load_json_or_none(path: &PyStr) -> Result<Option<Record>, Failure> {
     optional_json(decoded)
 }
 
-pub(crate) fn read_optional_json_bytes(path: &PyStr) -> Option<Vec<u8>> {
+pub(crate) fn read_optional_json_bytes(path: &WireText) -> Option<Vec<u8>> {
     let os = os_string(path).ok()?;
     std::fs::read(Path::new(&os)).ok()
 }
@@ -324,7 +319,10 @@ pub(crate) fn optional_json<T>(decoded: Result<T, wire::Error>) -> Result<Option
 }
 
 /// `Path.read_bytes()`.
-pub fn read_bytes(path: &PyStr) -> Result<Vec<u8>, Failure> {
+pub fn read_bytes(path: &WireText) -> Result<Vec<u8>, Failure> {
+    if let Some(path) = path.as_str() {
+        return read_bytes_utf8(path);
+    }
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     read_bytes_at(Path::new(&os)).map_err(|error| os_failure(error, path).into_failure())
 }
@@ -367,7 +365,7 @@ fn read_bytes_at(path: &Path) -> std::io::Result<Vec<u8>> {
 
 /// The bytes of a file handed over in blocks, for a reader that folds them (a digest) and does not need them all at
 /// once: the open, read and error behaviour is that of [`read_bytes`] (`Path.read_bytes()`), without holding the file.
-pub fn read_in_blocks(path: &PyStr, mut consume: impl FnMut(&[u8])) -> Result<(), Failure> {
+pub fn read_in_blocks(path: &WireText, mut consume: impl FnMut(&[u8])) -> Result<(), Failure> {
     use std::io::Read;
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     let mut file = std::fs::File::open(Path::new(&os))
@@ -384,19 +382,19 @@ pub fn read_in_blocks(path: &PyStr, mut consume: impl FnMut(&[u8])) -> Result<()
 }
 
 /// `Path.write_bytes(data)`: create or truncate, then write.
-pub fn write_bytes(path: &PyStr, data: &[u8]) -> Result<(), Failure> {
+pub fn write_bytes(path: &WireText, data: &[u8]) -> Result<(), Failure> {
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     std::fs::write(Path::new(&os), data).map_err(|error| os_failure(error, path).into_failure())
 }
 
 /// `Path.mkdir()` without parents and without `exist_ok`.
-pub fn mkdir_plain(path: &PyStr) -> Result<(), Failure> {
+pub fn mkdir_plain(path: &WireText) -> Result<(), Failure> {
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     std::fs::create_dir(Path::new(&os)).map_err(|error| os_failure(error, path).into_failure())
 }
 
 /// `Path.unlink()`.
-pub fn unlink(path: &PyStr) -> Result<(), Failure> {
+pub fn unlink(path: &WireText) -> Result<(), Failure> {
     let os = os_string(path).map_err(FsFailure::into_failure)?;
     std::fs::remove_file(Path::new(&os)).map_err(|error| os_failure(error, path).into_failure())
 }

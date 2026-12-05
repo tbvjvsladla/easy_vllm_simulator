@@ -1,6 +1,7 @@
 //! The original's `--self-test` (T1..T7): the length-target rule, the JSON-object arguments and the sweep offset of
 //! `slice`, each printed as `  [PASS] label` / `  [FAIL] label`.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::dataset_commands::{cmd_slice, Namespace};
 use crate::dataset_prep::{
     column_mapper, dataset_argument, target_rows, Console, Recorder, OUTPUT_COUNT_COL, PREP_META,
@@ -10,7 +11,6 @@ use crate::guidellm::Failure;
 use crate::campaign_record::CampaignField;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -26,7 +26,7 @@ fn loads(text: &str) -> Result<Record, wire::Error> {
     wire::from_str(text).map(|document| Record::decode(document.root()))
 }
 
-fn parsed(text: &PyStr) -> Record {
+fn parsed(text: &WireText) -> Record {
     loads(&text.to_utf8().expect("JSON arguments are ASCII")).expect("JSON argument")
 }
 
@@ -42,7 +42,7 @@ impl ScratchDir {
         std::fs::create_dir(&path).map_err(|error| {
             Failure::new(
                 crate::pyfs::os_error_class(&error),
-                &crate::cli::os_error_text(&error, &PyStr::new(&path.display().to_string())),
+                &crate::cli::os_error_text(&error, &wire_text(&path.display().to_string())),
             )
         })?;
         Ok(ScratchDir(path))
@@ -60,7 +60,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     let mut failures: Vec<String> = Vec::new();
     let mut check =
         |label: &str, condition: bool, console: &mut dyn Console| -> Result<(), Failure> {
-            console.print(&PyStr::new(&format!(
+            console.print(&wire_text(&format!(
                 "  [{}] {label}",
                 if condition { "PASS" } else { "FAIL" }
             )))?;
@@ -120,7 +120,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         std::fs::write(folder.join(name), text).map_err(|error| {
             Failure::new(
                 crate::pyfs::os_error_class(&error),
-                &crate::cli::os_error_text(&error, &PyStr::new(name)),
+                &crate::cli::os_error_text(&error, &wire_text(name)),
             )
         })
     };
@@ -183,12 +183,12 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     drop(scratch);
     if !failures.is_empty() {
         let list = Record::Array(failures.iter().map(|label| Record::string(label)).collect());
-        console.error(&PyStr::new(&format!(
+        console.error(&wire_text(&format!(
             "[dataset_prep] self-test FAIL {}\n",
             list.repr()
         )));
         return Ok(1);
     }
-    console.print(&PyStr::new("[dataset_prep] self-test PASS — T1~T7"))?;
+    console.print(&wire_text("[dataset_prep] self-test PASS — T1~T7"))?;
     Ok(0)
 }

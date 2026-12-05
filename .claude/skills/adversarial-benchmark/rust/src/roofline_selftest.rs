@@ -8,7 +8,7 @@
 //! lookup, the published-size cross-check and the communication-bound regime. The transcript names itself a
 //! self-test and prints no result object, so it cannot be mistaken for evidence about a served model.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::wire_text::{WireText, wire_text};
 use agent_runtime_support::json::wire::Record;
 use crate::campaign_record::CampaignField;
 use crate::roofline::{
@@ -113,8 +113,8 @@ fn sparse_model(scratch: &Scratch, name: &str, with_engram: bool) -> PathBuf {
     dir
 }
 
-fn path_text(path: &Path) -> PyStr {
-    PyStr::new(path.to_str().expect("UTF-8 scratch path"))
+fn path_text(path: &Path) -> WireText {
+    wire_text(path.to_str().expect("UTF-8 scratch path"))
 }
 
 fn kinds_text(kinds: &[(&'static str, BigInt)]) -> String {
@@ -282,7 +282,7 @@ pub fn run_self_test() -> SelfTestReport {
         path_text(&path)
     };
     let model = dense_model(&scratch, "dense-tp", None);
-    let tp_of = |manifest: Option<PyStr>, tp: Option<i64>| {
+    let tp_of = |manifest: Option<WireText>, tp: Option<i64>| {
         let mut o = options(&model);
         o.manifest = manifest;
         o.tp = tp.map(BigInt::from);
@@ -387,7 +387,7 @@ pub fn run_self_test() -> SelfTestReport {
     }
     let names: Vec<String> = failures
         .iter()
-        .map(|name| PyStr::new(name).repr())
+        .map(|name| wire_text(name).repr())
         .collect();
     SelfTestReport {
         stdout: lines,

@@ -20,6 +20,7 @@
 //! in [`crate::sweep_repeats_broad`]. Every check is evaluated as the original evaluates it: the condition and then the
 //! detail, both eagerly, a failing detail propagating as the program's exception.
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::bench_verify_support::{
     dict_of, float, get_eq, get_eq_text, get_or_empty, int, is_none, py_len, py_str, py_strip, st,
     starts_with, tuple, tuple_text, BracketChecks, DetailStyle,
@@ -33,7 +34,6 @@ use crate::verify_fixture::{
     repo_root_unknown_message, run_text_within, tail, words, write_str, TextRun,
 };
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -286,7 +286,7 @@ impl Program<'_, '_> {
         arguments.push(OsString::from("--events"));
         arguments.push(events_file.into_os_string());
         let run = self.bash("classify_cell.sh", arguments)?;
-        let decision = crate::conformance::read_record(&PyStr::new(&run.stdout))
+        let decision = crate::conformance::read_record(&wire_text(&run.stdout))
             .unwrap_or_else(|_| empty_object());
         Ok((decision, run))
     }
@@ -294,7 +294,7 @@ impl Program<'_, '_> {
 
 /// `bench_mode_line(md)`: the first line with `bench_mode: `, else `""`.
 pub(crate) fn bench_mode_line(markdown: &str) -> String {
-    splitlines(&PyStr::new(markdown))
+    splitlines(&wire_text(markdown))
         .iter()
         .map(|line| line.to_utf8().unwrap_or_default())
         .find(|line| line.contains("bench_mode: "))
@@ -546,7 +546,7 @@ impl Program<'_, '_> {
             ("measured_decode_tps", decode),
             ("rubric", rubric),
         ]);
-        crate::verify_fixture::write_text(&self.verdict_pass, &PyStr::new(&json_line(&verdict)?))?;
+        crate::verify_fixture::write_text(&self.verdict_pass, &wire_text(&json_line(&verdict)?))?;
         let run = self.report("cfg-n", &[])?;
         let markdown = run.stdout.clone();
         let cond = run.status == 0
@@ -594,7 +594,7 @@ impl Program<'_, '_> {
             Err(raised) if !raised.is_exception() => Err(raised),
             Err(raised) => Ok((
                 false,
-                raised.failure().message.to_utf8().unwrap_or_default(),
+                raised.failure().message().to_utf8().unwrap_or_default(),
             )),
         }
     }
@@ -621,7 +621,7 @@ impl Program<'_, '_> {
     fn damaged_decision_record(&mut self) -> Outcome {
         let record_path = self.n_dir.join("bench_mode.json");
         let good = read_text(&record_path)?;
-        let loaded = crate::conformance::read_record(&PyStr::new(&good))?;
+        let loaded = crate::conformance::read_record(&wire_text(&good))?;
         let stale = with_key(
             &loaded,
             "sweep_index_generated_utc",

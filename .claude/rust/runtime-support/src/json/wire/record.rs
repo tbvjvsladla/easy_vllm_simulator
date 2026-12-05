@@ -300,30 +300,58 @@ impl Text<'_> {
     /// Append a JSON string literal. In UTF-8 mode, lone surrogates are kept
     /// for the stream encoder to handle.
     pub fn push_json_string(&mut self, text: &Text<'_>, ascii: bool) {
-        self.push(u32::from('"'));
-        for point in text.code_points() {
-            match point {
-                0x22 => self.push_str("\\\""),
-                0x5c => self.push_str("\\\\"),
-                0x08 => self.push_str("\\b"),
-                0x0c => self.push_str("\\f"),
-                0x0a => self.push_str("\\n"),
-                0x0d => self.push_str("\\r"),
-                0x09 => self.push_str("\\t"),
-                p if p < 0x20 || (ascii && (0x7f..=0xffff).contains(&p)) => {
-                    self.push_str(&format!("\\u{p:04x}"));
-                }
-                p if ascii && p >= 0x10000 => {
-                    let offset = p - 0x10000;
-                    let high = 0xd800 + (offset >> 10);
-                    let low = 0xdc00 + (offset & 0x3ff);
-                    self.push_str(&format!("\\u{high:04x}\\u{low:04x}"));
-                }
-                p => self.push(p),
-            }
-        }
-        self.push(u32::from('"'));
+        append_json_string(text.code_points(), ascii, |piece| match piece {
+            JsonStringPiece::Text(text) => self.push_str(text),
+            JsonStringPiece::Point(point) => self.push(point),
+        });
     }
+}
+
+/// Append a JSON string literal from UTF-8 without a wire-text buffer.
+pub fn push_json_str(out: &mut String, text: &str, ascii: bool) {
+    append_json_string(text.chars().map(u32::from), ascii, |piece| match piece {
+        JsonStringPiece::Text(text) => out.push_str(text),
+        JsonStringPiece::Point(point) => {
+            out.push(char::from_u32(point).expect("UTF-8 input contains only scalars"));
+        }
+    });
+}
+
+enum JsonStringPiece<'a> {
+    Text(&'a str),
+    Point(u32),
+}
+
+fn append_json_string(
+    points: impl Iterator<Item = u32>,
+    ascii: bool,
+    mut push: impl FnMut(JsonStringPiece<'_>),
+) {
+    use JsonStringPiece::{Point, Text};
+
+    push(Text("\""));
+    for point in points {
+        match point {
+            0x22 => push(Text("\\\"")),
+            0x5c => push(Text("\\\\")),
+            0x08 => push(Text("\\b")),
+            0x0c => push(Text("\\f")),
+            0x0a => push(Text("\\n")),
+            0x0d => push(Text("\\r")),
+            0x09 => push(Text("\\t")),
+            point if point < 0x20 || (ascii && (0x7f..=0xffff).contains(&point)) => {
+                push(Text(&format!("\\u{point:04x}")));
+            }
+            point if ascii && point >= 0x10000 => {
+                let offset = point - 0x10000;
+                let high = 0xd800 + (offset >> 10);
+                let low = 0xdc00 + (offset & 0x3ff);
+                push(Text(&format!("\\u{high:04x}\\u{low:04x}")));
+            }
+            point => push(Point(point)),
+        }
+    }
+    push(Text("\""));
 }
 
 impl Format {

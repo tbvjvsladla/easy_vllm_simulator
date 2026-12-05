@@ -2,10 +2,10 @@
 //! (`data/conformance/helper_cases.json`, `transport_cases.json`), the decoding and newline rules of the readers
 //! against the interpreter's behaviour, and the early exit of `main` when a source is missing.
 
+use sweep_stop::wire_text::{WireTextExt as _, wire_text};
 #[path = "conformance_common.rs"]
 mod common;
 
-use agent_runtime_support::text::CodePointString as PyStr;
 use common::*;
 use sweep_stop::campaign_record::{record_int, record_points, record_text};
 use sweep_stop::conformance::{emit, read, read_optional_strict, Raised};
@@ -22,8 +22,8 @@ fn outcome_record(result: Result<Record, Raised>, stdout: Option<&Recorder>) -> 
         }
         Err(raised) => {
             record.set("kind", record_text("exception"));
-            record.set("type", record_text(raised.failure().class));
-            record.set("message", record_points(raised.failure().message.clone()));
+            record.set("type", record_text(raised.failure().class()));
+            record.set("message", record_points(raised.failure().message().clone()));
         }
     }
     if let Some(recorder) = stdout {
@@ -62,7 +62,7 @@ fn reader_cases_match_the_frozen_original() {
         let tree = Tree::new("read");
         tree.materialize(dict(field(case, "before")));
         let name = text(field(dict(field(case, "arguments")), "name"));
-        let result = read(&tree.context(), &PyStr::new(&name))
+        let result = read(&tree.context(), &wire_text(&name))
             .map(|found| found.map_or(Record::Null, |text| record_text(&text)));
         expected_matches(&outcome_record(result, None), dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
@@ -112,7 +112,7 @@ fn reader_replacement_decoding_follows_the_interpreter() {
     for (bytes, expected) in cases {
         let tree = Tree::new("decode");
         tree.write("data.txt", bytes);
-        let found = read(&tree.context(), &PyStr::new("data.txt")).expect("read");
+        let found = read(&tree.context(), &wire_text("data.txt")).expect("read");
         assert_eq!(found.as_deref(), Some(expected), "{bytes:?}");
     }
 }
@@ -123,7 +123,7 @@ fn reading_a_name_that_is_absolute_ignores_the_scripts_directory() {
     let other = Tree::new("absolute-target");
     other.write("x.txt", b"elsewhere");
     let path = other.path("x.txt").to_string_lossy().into_owned();
-    let found = read(&tree.context(), &PyStr::new(&path)).expect("read");
+    let found = read(&tree.context(), &wire_text(&path)).expect("read");
     assert_eq!(found.as_deref(), Some("elsewhere"));
 }
 
@@ -140,8 +140,8 @@ fn an_unreadable_file_is_an_os_error_not_none() {
     if std::fs::read(tree.path("data.txt")).is_ok() {
         return; // running with privileges that ignore file modes: the case cannot arise
     }
-    let error = read(&tree.context(), &PyStr::new("data.txt")).unwrap_err();
-    assert_eq!(error.failure().class, "PermissionError");
+    let error = read(&tree.context(), &wire_text("data.txt")).unwrap_err();
+    assert_eq!(error.failure().class(), "PermissionError");
     assert!(
         error
             .repr()
@@ -158,15 +158,15 @@ fn optional_strict_reads_return_empty_for_os_errors_and_raise_for_bad_utf8() {
     tree.write("bom.txt", b"\xef\xbb\xbfx");
     tree.write("bad.txt", b"ok\xffno");
     std::fs::create_dir_all(tree.path("dir")).expect("directory");
-    let path = |name: &str| PyStr::new(&tree.path(name).to_string_lossy());
+    let path = |name: &str| wire_text(&tree.path(name).to_string_lossy());
     assert_eq!(read_optional_strict(&path("good.txt")).unwrap(), "한\n글");
     assert_eq!(read_optional_strict(&path("bom.txt")).unwrap(), "\u{feff}x");
     assert_eq!(read_optional_strict(&path("missing.txt")).unwrap(), "");
     assert_eq!(read_optional_strict(&path("dir")).unwrap(), "");
     let error = read_optional_strict(&path("bad.txt")).unwrap_err();
-    assert_eq!(error.failure().class, "UnicodeDecodeError");
+    assert_eq!(error.failure().class(), "UnicodeDecodeError");
     assert_eq!(
-        error.failure().message.to_utf8().unwrap(),
+        error.failure().message().to_utf8().unwrap(),
         "'utf-8' codec can't decode byte 0xff in position 2: invalid start byte"
     );
     assert_eq!(
@@ -205,10 +205,10 @@ fn a_transport_that_cannot_start_is_reported_with_its_python_arguments() {
         &Record::Object(Vec::new()),
     )
     .unwrap_err();
-    assert_eq!(error.failure().class, "RuntimeError");
+    assert_eq!(error.failure().class(), "RuntimeError");
     assert!(error
         .failure()
-        .message
+        .message()
         .to_utf8()
         .unwrap()
         .starts_with("native reporting call failed: "));
@@ -236,9 +236,9 @@ fn native_value_delivers_a_large_request_to_a_child_that_closed_its_outputs() {
         "took {:?}",
         started.elapsed()
     );
-    assert_eq!(error.failure().class, "JSONDecodeError");
+    assert_eq!(error.failure().class(), "JSONDecodeError");
     assert_eq!(
-        error.failure().message.to_utf8().unwrap(),
+        error.failure().message().to_utf8().unwrap(),
         "Expecting value: line 1 column 1 (char 0)"
     );
     let mut row = Record::Object(Vec::new());
@@ -295,10 +295,10 @@ fn strict_read_errors_report_whole_file_positions_for_large_files() {
     truncated.extend_from_slice(b"\xe2\x82");
     tree.write("truncated.txt", &truncated);
     let message = |name: &str| {
-        read_optional_strict(&PyStr::new(&tree.path(name).to_string_lossy()))
+        read_optional_strict(&wire_text(&tree.path(name).to_string_lossy()))
             .unwrap_err()
             .failure()
-            .message
+            .message()
             .to_utf8()
             .unwrap()
     };

@@ -6,9 +6,9 @@
 //! Nothing here decides what a failure means: the callers map [`Failure`]s (`TimeoutExpired`, `OSError` classes) to
 //! the exception handling of their own original.
 
+use crate::wire_text::{WireText, wire_text};
 use crate::dataset_commands::spawn_failure;
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use rustix::event::{poll, PollFd, PollFlags};
 use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
 use rustix::io::{read, Errno};
@@ -105,7 +105,7 @@ pub(crate) fn pipe_failure(error: Errno) -> Failure {
     let io = std::io::Error::from(error);
     Failure::new(
         crate::pyfs::os_error_class(&io),
-        &crate::cli::os_error_text(&io, &PyStr::new("pipe")),
+        &crate::cli::os_error_text(&io, &wire_text("pipe")),
     )
 }
 
@@ -128,7 +128,7 @@ pub fn seconds_text(limit: Duration) -> String {
 /// when this function returns, so no reader outlives the call.
 pub fn run_captured_within(
     command: &[OsString],
-    shown: &[PyStr],
+    shown: &[WireText],
     limit: Duration,
     limit_text: &str,
 ) -> Result<Captured, Failure> {
@@ -161,7 +161,7 @@ pub struct ChildSettings {
 /// [`run_captured_within`] with the child's working directory and environment settings.
 pub fn run_captured_in(
     command: &[OsString],
-    shown: &[PyStr],
+    shown: &[WireText],
     limit: Duration,
     limit_text: &str,
     settings: &ChildSettings,
@@ -169,10 +169,10 @@ pub fn run_captured_in(
     run_captured_in_with_display(command, || command_repr(shown), limit, limit_text, settings)
 }
 
-pub(crate) fn command_repr(words: &[PyStr]) -> String {
+pub(crate) fn command_repr(words: &[WireText]) -> String {
     format!(
         "[{}]",
-        words.iter().map(PyStr::repr).collect::<Vec<_>>().join(", ")
+        words.iter().map(WireText::repr).collect::<Vec<_>>().join(", ")
     )
 }
 
@@ -198,7 +198,7 @@ pub(crate) fn run_captured_in_with_display(
 /// timeout; every bounded caller keeps [`run_captured_within`] / [`run_captured_in`].
 pub fn run_captured_unbounded(
     command: &[OsString],
-    shown: &[PyStr],
+    shown: &[WireText],
     settings: &ChildSettings,
 ) -> Result<Captured, Failure> {
     run_child(command, || command_repr(shown), None, settings)
@@ -371,9 +371,9 @@ fn captured(status: std::process::ExitStatus, stdout: Pipe, stderr: Pipe) -> Cap
 }
 
 /// A captured stream as `text=True` yields it: strict UTF-8, universal newlines.
-pub fn captured_text(bytes: &[u8]) -> Result<PyStr, Failure> {
+pub fn captured_text(bytes: &[u8]) -> Result<WireText, Failure> {
     agent_runtime_support::text::decode_file_utf8(bytes)
-        .map(|text| PyStr::new(&text))
+        .map(|text| wire_text(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
@@ -384,13 +384,13 @@ mod tests {
 
     use super::*;
 
-    fn shell(script: &str, folder: &std::path::Path) -> (Vec<OsString>, Vec<PyStr>) {
+    fn shell(script: &str, folder: &std::path::Path) -> (Vec<OsString>, Vec<WireText>) {
         let words = ["/bin/sh", "-c", script, "sh"];
         let mut command: Vec<OsString> = words.iter().map(OsString::from).collect();
         command.push(folder.as_os_str().to_owned());
         let shown = command
             .iter()
-            .map(|word| PyStr::new(&word.to_string_lossy()))
+            .map(|word| wire_text(&word.to_string_lossy()))
             .collect();
         (command, shown)
     }
@@ -421,8 +421,9 @@ mod tests {
 
     fn timed_out(outcome: Result<Captured, Failure>, limit_text: &str) {
         let failure = outcome.err().expect("the deadline must end the call");
-        assert_eq!(failure.class, "TimeoutExpired");
-        let message = failure.message.to_utf8().expect("text");
+        assert_eq!(failure.class(), "TimeoutExpired");
+        let text = failure.text();
+        let message = text.as_str().expect("text");
         assert!(
             message.starts_with("Command '['/bin/sh', '-c', "),
             "{message}"

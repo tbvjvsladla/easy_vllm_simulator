@@ -11,11 +11,12 @@
 //! `accept_len` provenance (the closed vocabulary below) is owned here because this module emits the field; the
 //! verdict module and the judge launcher import it.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::decimal::{NumberError, float_from_int, int_from_points, round_to_places};
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 use crate::report_support::ReportValue;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::Value;
@@ -56,7 +57,7 @@ pub const GPU_PEAK_BW_GBPS: [(&str, f64); 10] = [
 #[derive(Debug)]
 pub enum Stop {
     /// `_die`: `[roofline] ERROR: …` on stderr, exit 2.
-    Die(PyStr),
+    Die(WireText),
     /// An exception nothing catches: traceback, exit 1.
     Raise(NumberError),
 }
@@ -67,20 +68,20 @@ impl From<NumberError> for Stop {
     }
 }
 
-fn die(text: PyStr) -> Stop {
+fn die(text: WireText) -> Stop {
     Stop::Die(text)
 }
 
-fn cat(parts: &[&PyStr]) -> PyStr {
-    let mut out = PyStr::default();
+fn cat(parts: &[&WireText]) -> WireText {
+    let mut out = WireText::default();
     for part in parts {
-        out.push_py(part);
+        out.push_text(part);
     }
     out
 }
 
-fn lit(text: &str) -> PyStr {
-    PyStr::new(text)
+fn lit(text: &str) -> WireText {
+    wire_text(text)
 }
 
 // ── accept_len ──────────────────────────────────────────────────────────────────
@@ -186,33 +187,33 @@ fn rstrip_slashes(text: &str) -> Vec<u32> {
 }
 
 /// `os.path.join(a, b)` for strings.
-pub fn path_join(first: &PyStr, second: &PyStr) -> PyStr {
+pub fn path_join(first: &WireText, second: &WireText) -> WireText {
     let slash = u32::from('/');
-    let second_points = second.code_points();
+    let second_points = second.code_points().collect::<Vec<_>>();
     if second_points.first() == Some(&slash) {
         return second.clone();
     }
-    let mut out = first.code_points().to_vec();
+    let mut out: Vec<_> = first.code_points().collect();
     if !out.is_empty() && out.last() != Some(&slash) {
         out.push(slash);
     }
-    out.extend_from_slice(second_points);
-    PyStr::from_code_points(out)
+    out.extend(second_points);
+    WireText::from_code_points(out)
 }
 
 /// `_resolve_host_path`: container paths (`/app/models/…`, `/app/quant_models/…`) become host paths.
 pub fn resolve_host_path(
-    model_path: &PyStr,
-    nas_host_root: &PyStr,
-    quant_host_root: Option<&PyStr>,
-) -> Result<PyStr, Stop> {
+    model_path: &WireText,
+    nas_host_root: &WireText,
+    quant_host_root: Option<&WireText>,
+) -> Result<WireText, Stop> {
     let slash = u32::from('/');
-    let model = model_path.code_points();
+    let model = model_path.code_points().collect::<Vec<_>>();
     let under = |root: &[u32]| {
         model == root || {
             let mut prefix = root.to_vec();
             prefix.push(slash);
-            starts_with_points(model, &prefix)
+            starts_with_points(&model, &prefix)
         }
     };
     let quant_prefix = rstrip_slashes("/app/quant_models");
@@ -224,12 +225,12 @@ pub fn resolve_host_path(
             ])));
         };
         let relative = lstrip_slashes(&model[quant_prefix.len()..]);
-        return Ok(path_join(quant_root, &PyStr::from_code_points(relative)));
+        return Ok(path_join(quant_root, &WireText::from_code_points(relative)));
     }
     let nas_prefix = rstrip_slashes("/app/models");
     if under(&nas_prefix) {
         let relative = lstrip_slashes(&model[nas_prefix.len()..]);
-        return Ok(path_join(nas_host_root, &PyStr::from_code_points(relative)));
+        return Ok(path_join(nas_host_root, &WireText::from_code_points(relative)));
     }
     Ok(model_path.clone())
 }
@@ -242,24 +243,24 @@ fn lstrip_slashes(text: &[u32]) -> Vec<u32> {
     text[start..].to_vec()
 }
 
-fn fs_path(path: &PyStr) -> Result<PathBuf, NumberError> {
+fn fs_path(path: &WireText) -> Result<PathBuf, NumberError> {
     use std::os::unix::ffi::OsStringExt;
     let bytes = path
-        .to_surrogateescape_bytes()
-        .map_err(|failure| NumberError::new("UnicodeEncodeError", failure.message()))?;
+        .os_bytes()
+        .map_err(|failure| NumberError::new("UnicodeEncodeError", failure.to_string()))?;
     Ok(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
 }
 
-fn is_dir(path: &PyStr) -> bool {
+fn is_dir(path: &WireText) -> bool {
     fs_path(path).map(|p| p.is_dir()).unwrap_or(false)
 }
 
-fn is_file(path: &PyStr) -> bool {
+fn is_file(path: &WireText) -> bool {
     fs_path(path).map(|p| p.is_file()).unwrap_or(false)
 }
 
 /// The exception `open()` raises for an I/O failure: `[Errno N] strerror: 'path'` with the errno's subclass.
-pub(crate) fn open_error(error: &std::io::Error, path: &PyStr) -> NumberError {
+pub(crate) fn open_error(error: &std::io::Error, path: &WireText) -> NumberError {
     let class = match error.raw_os_error() {
         Some(2) => "FileNotFoundError",
         Some(13) => "PermissionError",
@@ -270,7 +271,7 @@ pub(crate) fn open_error(error: &std::io::Error, path: &PyStr) -> NumberError {
     NumberError::new(class, crate::cli::os_error_text(error, path))
 }
 
-fn read_file(path: &PyStr) -> Result<Vec<u8>, NumberError> {
+fn read_file(path: &WireText) -> Result<Vec<u8>, NumberError> {
     std::fs::read(fs_path(path)?).map_err(|error| open_error(&error, path))
 }
 
@@ -295,7 +296,7 @@ fn load_error(error: wire::Error) -> NumberError {
 }
 
 /// Loads an ordered record from a strict UTF-8 file.
-pub(crate) fn json_record(path: &PyStr) -> Result<JsonRecord, NumberError> {
+pub(crate) fn json_record(path: &WireText) -> Result<JsonRecord, NumberError> {
     JsonRecord::parse_file(&read_file(path)?).map_err(load_error)
 }
 
@@ -314,8 +315,8 @@ fn object_field<'a>(
 ) -> Result<Option<JsonField<'a>>, NumberError> {
     document
         .checked_get(key)
-        .map_err(|Failure { class, message }| {
-            NumberError::new(class, message.to_utf8().expect("field type diagnostic"))
+        .map_err(|error| {
+            NumberError::new(error.class(), error.text().to_string())
         })
 }
 
@@ -334,7 +335,7 @@ fn integer_or_flag(value: JsonField<'_>) -> Option<BigInt> {
 // ── model files ─────────────────────────────────────────────────────────────────
 
 /// A safetensors header: `{name: {data_offsets: [start, end]}}` read from the first bytes only.
-fn safetensors_header(path: &PyStr) -> Result<JsonRecord, NumberError> {
+fn safetensors_header(path: &WireText) -> Result<JsonRecord, NumberError> {
     use std::io::Read;
     // Only the header is read - weight shards run to many gigabytes.
     let mut file = std::fs::File::open(fs_path(path)?).map_err(|error| open_error(&error, path))?;
@@ -451,7 +452,7 @@ fn tensor_bytes(offsets: JsonField<'_>) -> Result<Option<BigInt>, NumberError> {
             return int_field(offsets.items().nth(index).expect("two offsets"));
         }
         if let Some(text) = offsets.text_points() {
-            return int_from_points(&[text.code_points()[index]]);
+            return int_from_points(&[text.code_points().nth(index).expect("character at parsed index")]);
         }
         Err(NumberError::new("KeyError", index.to_string()))
     };
@@ -472,7 +473,7 @@ fn json_length(value: JsonField<'_>) -> Result<usize, NumberError> {
 fn object_entries<'a>(
     value: JsonField<'a>,
     method: &str,
-) -> Result<impl Iterator<Item = (PyStr, JsonField<'a>)>, NumberError> {
+) -> Result<impl Iterator<Item = (WireText, JsonField<'a>)>, NumberError> {
     let (native, open) = match value {
         JsonField::Native(Value::Object(fields)) => (Some(fields), &[][..]),
         JsonField::Open(Record::Object(fields)) => (None, fields.as_slice()),
@@ -486,13 +487,13 @@ fn object_entries<'a>(
     Ok(native.into_iter().flatten()
         .map(|(key, value)| (lit(key), JsonField::Native(value)))
         .chain(open.iter().map(|(key, value)| {
-            (PyStr::from_code_points(key.code_points().collect()), JsonField::Open(value))
+            (WireText::from_code_points(key.code_points().collect()), JsonField::Open(value))
         })))
 }
 
 /// `sorted(set(weight_map.values()))` as shard file names.
-fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<PyStr>, NumberError> {
-    let mut names: Vec<PyStr> = Vec::new();
+fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<WireText>, NumberError> {
+    let mut names: Vec<WireText> = Vec::new();
     let mut others: Vec<&str> = Vec::new();
     for (_, value) in object_entries(weight_map, "values")? {
         match value.type_name() {
@@ -548,7 +549,7 @@ fn add_kind(kinds: &mut Vec<(&'static str, BigInt)>, kind: &'static str, bytes: 
 
 /// `_active_bytes_moe`: categorise every tensor of the index (or single file) into per-token traffic.
 pub fn active_bytes_moe(
-    host_dir: &PyStr,
+    host_dir: &WireText,
     num_experts: &Record,
     experts_per_token: &Record,
 ) -> Result<MoeBytes, Stop> {
@@ -560,12 +561,12 @@ pub fn active_bytes_moe(
 }
 
 pub(crate) fn measure_moe_bytes(
-    host_dir: &PyStr,
+    host_dir: &WireText,
     num_experts: JsonField<'_>,
     experts_per_token: JsonField<'_>,
 ) -> Result<MoeBytes, Stop> {
     let index_path = path_join(host_dir, &lit("model.safetensors.index.json"));
-    let shards: Vec<PyStr> = if is_file(&index_path) {
+    let shards: Vec<WireText> = if is_file(&index_path) {
         let blob = json_record(&index_path)?;
         // `.get("weight_map", {})`: only an absent key falls back to {}; an explicit null stays None.
         match object_field(blob.value(), "weight_map")? {
@@ -589,8 +590,8 @@ pub(crate) fn measure_moe_bytes(
     for shard in &shards {
         let header = safetensors_header(&path_join(host_dir, shard))?;
         for (name, meta) in object_entries(header.value(), "items")? {
-            let name_points = name.code_points();
-            if name.equals("__metadata__") {
+            let name_points = name.code_points().collect::<Vec<_>>();
+            if name.matches_text("__metadata__") {
                 continue;
             }
             let Some(offsets) = meta.get("data_offsets").filter(|value| value.truthy()) else {
@@ -599,10 +600,10 @@ pub(crate) fn measure_moe_bytes(
             let Some(bytes) = tensor_bytes(offsets)? else {
                 continue;
             };
-            if is_mtp(name_points) {
+            if is_mtp(&name_points) {
                 continue;
             }
-            if let Some(kind) = lookup_kind(name_points) {
+            if let Some(kind) = lookup_kind(&name_points) {
                 lookup += &bytes;
                 add_kind(&mut kinds, kind, &bytes);
                 continue;
@@ -660,9 +661,9 @@ pub(crate) fn measure_moe_bytes(
 
 /// `_total_bytes_dense`: the sum of tensor bytes over the shards named by the index (the header offsets are the
 /// authority; `metadata.total_size` is only cross-checked and a mismatch is announced on stderr).
-pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt, Stop> {
+pub fn total_bytes_dense(host_dir: &WireText, stderr: &mut String) -> Result<BigInt, Stop> {
     let index_path = path_join(host_dir, &lit("model.safetensors.index.json"));
-    let mut shard_list: Option<Vec<PyStr>> = None;
+    let mut shard_list: Option<Vec<WireText>> = None;
     let index = is_file(&index_path)
         .then(|| json_record(&index_path))
         .transpose()?;
@@ -682,15 +683,15 @@ pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt
             total_size = json_field(metadata, "total_size")?;
         }
     }
-    let names: Vec<PyStr> = match shard_list {
+    let names: Vec<WireText> = match shard_list {
         Some(list) => list,
         None => {
-            let mut listed: Vec<PyStr> = std::fs::read_dir(fs_path(host_dir)?)
+            let mut listed: Vec<WireText> = std::fs::read_dir(fs_path(host_dir)?)
                 .map_err(|error| open_error(&error, host_dir))?
                 .filter_map(Result::ok)
                 .map(|entry| {
                     use std::os::unix::ffi::OsStrExt;
-                    PyStr::from_surrogateescape(entry.file_name().as_bytes())
+                    os_text(entry.file_name().as_bytes())
                 })
                 .collect();
             listed.sort_by(|a, b| a.code_points().cmp(b.code_points()));
@@ -699,12 +700,12 @@ pub fn total_bytes_dense(host_dir: &PyStr, stderr: &mut String) -> Result<BigInt
     };
     let mut total = BigInt::zero();
     for name in names {
-        if !name.code_points().ends_with(&points(".safetensors")) {
+        if !name.code_points().collect::<Vec<_>>().ends_with(&points(".safetensors")) {
             continue;
         }
         let header = safetensors_header(&path_join(host_dir, &name))?;
         for (key, meta) in object_entries(header.value(), "items")? {
-            if key.equals("__metadata__") {
+            if key.matches_text("__metadata__") {
                 continue;
             }
             let Some(offsets) = meta.get("data_offsets").filter(|value| value.truthy()) else {
@@ -808,14 +809,14 @@ fn scale_by_power_of_two(mut value: f64, mut exponent: i64) -> f64 {
 /// The command-line values of `roofline.py` after `argparse` conversion.
 #[derive(Clone, Debug)]
 pub struct RooflineOptions {
-    pub model_path: PyStr,
-    pub nas_root: PyStr,
-    pub quant_root: Option<PyStr>,
-    pub manifest: Option<PyStr>,
+    pub model_path: WireText,
+    pub nas_root: WireText,
+    pub quant_root: Option<WireText>,
+    pub manifest: Option<WireText>,
     pub tp: Option<BigInt>,
     pub accept_len: Option<f64>,
     pub accept_len_source: Option<String>,
-    pub accept_len_evidence: Option<PyStr>,
+    pub accept_len_evidence: Option<WireText>,
     pub bandwidth_gbps: Option<f64>,
     pub interconnect_gbps: Option<f64>,
     pub act_dtype_bytes: BigInt,
@@ -824,7 +825,7 @@ pub struct RooflineOptions {
 }
 
 impl RooflineOptions {
-    pub fn new(model_path: PyStr) -> Self {
+    pub fn new(model_path: WireText) -> Self {
         RooflineOptions {
             model_path,
             nas_root: lit("/mnt/models"),
@@ -863,7 +864,7 @@ pub(crate) fn run_record(options: &RooflineOptions) -> (String, Result<JsonRecor
 }
 
 /// `yaml.safe_load(open(path, encoding="utf-8")) or {}`.
-fn load_manifest(path: &PyStr) -> Result<Value, NumberError> {
+fn load_manifest(path: &WireText) -> Result<Value, NumberError> {
     let bytes = read_file(path)?;
     let document = agent_runtime_support::yaml::from_slice(&bytes)
         .map_err(|error| NumberError::new("YAMLError", error.to_string()))?;
@@ -899,7 +900,7 @@ fn nested_text_config(cfg: JsonField<'_>) -> Result<Option<JsonField<'_>>, Failu
         })))
         .collect();
     let resolved = text_config_of_value(&shape)
-        .map_err(|error| Failure::with_message(error.class(), error.wire_message().into()))?;
+        .map_err(|error| Failure::with_message(error.class(), error.wire_message()))?;
     Ok(resolved.remapped_from.or(resolved.key).and_then(|key| cfg.get(key)))
 }
 
@@ -1210,7 +1211,7 @@ fn float_division(numerator: f64, denominator: f64) -> Result<f64, NumberError> 
 
 /// The manifest-derived tensor-parallel size: single-topology manifests count only their own node.
 fn derive_tp(
-    manifest: &PyStr,
+    manifest: &WireText,
     topology: JsonField<'_>,
     gpus_per_node: &BigInt,
 ) -> Result<(Option<BigInt>, Option<String>), NumberError> {

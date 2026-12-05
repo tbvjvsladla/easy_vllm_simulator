@@ -164,7 +164,7 @@ fn lookup(server: &Authority, mut environment: HttpEnvironment) -> bool {
             true
         }
         Err(failure) => {
-            assert_eq!(failure.class, "URLError", "{failure:?}");
+            assert_eq!(failure.class(), "URLError", "{failure:?}");
             assert!(
                 served.is_err(),
                 "an untrusted peer must never be sent the request"

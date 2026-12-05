@@ -4,12 +4,12 @@
 //! error wins when both the dump and the close fail, how large and block-sized files are read, and carriage-return
 //! translation. Everything here is a property of the generic code, not of any recorded case.
 
+use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text};
 use std::io::Write;
 use sweep_stop::guidellm::Failure;
 use sweep_stop::json_stream::{dump_indented, render_indented, open_for_writing, ChunkSink, FileSink};
 use sweep_stop::pyfs::{read_bytes, strict_utf8, strict_utf8_into};
 use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::{Record, Text};
 
 #[path = "guidellm_release_common.rs"]
@@ -23,7 +23,7 @@ type Res<T> = Result<T, Failure>;
 struct Chunks(Vec<String>);
 
 impl ChunkSink for Chunks {
-    fn write(&mut self, chunk: &PyStr) -> Res<()> {
+    fn write(&mut self, chunk: &WireText) -> Res<()> {
         self.0
             .push(chunk.to_utf8().expect("no surrogates in this document"));
         Ok(())
@@ -41,7 +41,7 @@ impl ChunkSink for Chunks {
 struct TextOnly(Vec<String>);
 
 impl ChunkSink for TextOnly {
-    fn write(&mut self, chunk: &PyStr) -> Res<()> {
+    fn write(&mut self, chunk: &WireText) -> Res<()> {
         self.0
             .push(chunk.to_utf8().expect("no surrogates in this document"));
         Ok(())
@@ -93,10 +93,10 @@ fn a_file_dump_is_byte_for_byte_the_whole_document_encoding() {
     let folder =
         std::env::temp_dir().join(format!("guidellm-write-path-{}-whole", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
-    let path = PyStr::new(folder.join("out.json").to_str().expect("path"));
+    let path = wire_text(folder.join("out.json").to_str().expect("path"));
     let mut sink = FileSink::new(open_for_writing(&path).expect("open"));
     dump_indented(&document, 2, 6, &mut sink).expect("dump");
-    sink.write(&PyStr::new("\n")).expect("newline");
+    sink.write(&wire_text("\n")).expect("newline");
     sink.close().expect("close");
     let mut expected = render_indented(&document, 2)
         .expect("whole document")
@@ -125,7 +125,7 @@ fn a_document_larger_than_the_write_buffer_and_a_very_long_string_are_written_wh
     let folder =
         std::env::temp_dir().join(format!("guidellm-write-path-{}-large", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
-    let path = PyStr::new(folder.join("big.json").to_str().expect("path"));
+    let path = wire_text(folder.join("big.json").to_str().expect("path"));
     let mut sink = FileSink::new(open_for_writing(&path).expect("open"));
     dump_indented(&document, 2, 6, &mut sink).expect("dump");
     sink.close().expect("close");
@@ -149,7 +149,7 @@ fn a_lone_surrogate_stops_the_file_after_the_chunks_before_it_whichever_entry_po
         std::process::id()
     ));
     std::fs::create_dir_all(&folder).expect("folder");
-    let path = PyStr::new(folder.join("partial.json").to_str().expect("path"));
+    let path = wire_text(folder.join("partial.json").to_str().expect("path"));
     let mut map = Record::Object(Vec::new());
     map.set("before", parse("[1, 2, {\"deep\": \"é\"}]"));
     map.set(
@@ -163,9 +163,9 @@ fn a_lone_surrogate_stops_the_file_after_the_chunks_before_it_whichever_entry_po
     let closed = sink.close();
     assert!(closed.is_ok(), "what was accepted is flushed on close");
     let failure = dumped.expect_err("the surrogate cannot be encoded");
-    assert_eq!(failure.class, "UnicodeEncodeError");
+    assert_eq!(failure.class(), "UnicodeEncodeError");
     assert_eq!(
-        failure.message.to_utf8().expect("text"),
+        failure.message().into_utf8().expect("text"),
         "'utf-8' codec can't encode character '\\ud800' in position 1: surrogates not allowed"
     );
     let partial = String::from_utf8(std::fs::read(folder.join("partial.json")).expect("file"))
@@ -181,14 +181,14 @@ fn a_lone_surrogate_stops_the_file_after_the_chunks_before_it_whichever_entry_po
 #[test]
 fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_original_reports_it() {
     // `/dev/full` accepts the open and fails every write with `ENOSPC`.
-    let path = PyStr::new("/dev/full");
+    let path = wire_text("/dev/full");
     // small document: nothing reaches the device before the close, so the dump succeeds and the close fails
     let mut sink = FileSink::new(open_for_writing(&path).expect("open /dev/full"));
     assert!(dump_indented(&parse("{\"a\": [1, 2]}"), 2, 6, &mut sink).is_ok());
     let closed = sink.close().expect_err("the flush at close fails");
-    assert_eq!(closed.class, "OSError");
+    assert_eq!(closed.class(), "OSError");
     assert_eq!(
-        closed.message.to_utf8().expect("text"),
+        closed.message().into_utf8().expect("text"),
         "[Errno 28] No space left on device"
     );
     // large document: the buffer is flushed during the dump, so the dump itself fails - and so does the close
@@ -196,13 +196,13 @@ fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_origin
     map.set("long", string(&"x".repeat(50_000)));
     let mut sink = FileSink::new(open_for_writing(&path).expect("open /dev/full"));
     let dumped = dump_indented(&map, 2, 6, &mut sink);
-    assert_eq!(dumped.expect_err("mid-dump flush").class, "OSError");
+    assert_eq!(dumped.expect_err("mid-dump flush").class(), "OSError");
     let _ = sink.close();
     // a failing text chunk still wins over nothing written: the encode error is reported, not a write error
     let mut sink = FileSink::new(open_for_writing(&path).expect("open /dev/full"));
-    let surrogate = PyStr::from_code_points(vec![0xDC80]);
+    let surrogate = WireText::from_code_points(vec![0xDC80]);
     assert_eq!(
-        sink.write(&surrogate).expect_err("encode").class,
+        sink.write(&surrogate).expect_err("encode").class(),
         "UnicodeEncodeError"
     );
     let _ = sink.write_ascii("x");
@@ -212,7 +212,7 @@ fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_origin
 fn encoding_into_a_reused_buffer_equals_strict_utf8_and_leaves_the_buffer_alone_on_failure() {
     let mut out = b"keep".to_vec();
     for text in ["", "ascii", "é中😀", "\u{0}\n\"\\"] {
-        let point_text = PyStr::new(text);
+        let point_text = wire_text(text);
         let mark = out.len();
         strict_utf8_into(&point_text, &mut out).expect("encodes");
         assert_eq!(
@@ -226,7 +226,7 @@ fn encoding_into_a_reused_buffer_equals_strict_utf8_and_leaves_the_buffer_alone_
         vec![0xDC00, 0xDC01],
         vec![0xE9, 0xDFFF],
     ] {
-        let text = PyStr::from_code_points(points);
+        let text = WireText::from_code_points(points);
         let error = strict_utf8_into(&text, &mut out).expect_err("a surrogate");
         assert_eq!(Err(error), strict_utf8(&text));
         assert_eq!(out, before, "the buffer is left as it was");
@@ -246,27 +246,27 @@ fn files_of_every_block_size_and_the_errors_are_read_as_before() {
         std::fs::File::create(&file)
             .and_then(|mut f| f.write_all(&data))
             .expect("file");
-        let read = read_bytes(&PyStr::new(file.to_str().expect("path"))).expect("read");
+        let read = read_bytes(&wire_text(file.to_str().expect("path"))).expect("read");
         assert_eq!(read, data, "{size} bytes");
     }
     let missing = folder.join("absent");
-    let failure = read_bytes(&PyStr::new(missing.to_str().expect("path"))).expect_err("missing");
-    assert_eq!(failure.class, "FileNotFoundError");
+    let failure = read_bytes(&wire_text(missing.to_str().expect("path"))).expect_err("missing");
+    assert_eq!(failure.class(), "FileNotFoundError");
     assert_eq!(
-        failure.message.to_utf8().expect("text"),
+        failure.message().into_utf8().expect("text"),
         format!(
             "[Errno 2] No such file or directory: '{}'",
             missing.display()
         )
     );
-    let failure = read_bytes(&PyStr::new(folder.to_str().expect("path"))).expect_err("a directory");
-    assert_eq!(failure.class, "IsADirectoryError");
+    let failure = read_bytes(&wire_text(folder.to_str().expect("path"))).expect_err("a directory");
+    assert_eq!(failure.class(), "IsADirectoryError");
     assert_eq!(
-        failure.message.to_utf8().expect("text"),
+        failure.message().into_utf8().expect("text"),
         format!("[Errno 21] Is a directory: '{}'", folder.display())
     );
     assert_eq!(
-        read_bytes(&PyStr::new("a\0b")).expect_err("NUL").class,
+        read_bytes(&wire_text("a\0b")).expect_err("NUL").class(),
         "ValueError"
     );
     let _ = std::fs::remove_dir_all(&folder);

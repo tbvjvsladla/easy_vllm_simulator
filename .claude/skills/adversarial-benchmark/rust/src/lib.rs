@@ -149,6 +149,7 @@ pub mod typed_wire;
 pub mod utc;
 pub mod verdict;
 pub mod verdict_cli;
+pub mod wire_text;
 mod verdict_selftest;
 mod verify_fixture;
 

@@ -4,6 +4,7 @@
 //! argument, variable and operation, the path normalisation of a claimed directory and the program's own start-up
 //! check. Every run uses a `PATH` that finds no program.
 
+use sweep_stop::wire_text::wire_text;
 #[path = "common.rs"]
 mod common;
 
@@ -270,14 +271,13 @@ fn a_nul_in_the_path_is_the_loaders_error_for_both_operations_at_library_level()
     // The operating system cannot hand a NUL in argv, so this is a library context, not a fabricated CLI call.
     use sweep_stop::assemble_sweep_meta::MapEnv;
     use sweep_stop::bench_shell::{execute, Console, Context, Ending, Operation};
-    use agent_runtime_support::text::CodePointString as PyStr;
-    let args = [PyStr::new("a\0b")];
+    let args = [wire_text("a\0b")];
     let env = MapEnv::new();
     let ended = |operation| {
         let context = Context {
             args: &args,
             env: &env,
-            stdin: PyStr::new(""),
+            stdin: wire_text(""),
             clock: &|| "2030-01-02T03:04:05Z".to_string(),
         };
         execute(operation, &context, &mut Console::default())

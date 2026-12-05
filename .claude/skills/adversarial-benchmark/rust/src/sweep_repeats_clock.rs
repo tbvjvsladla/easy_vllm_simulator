@@ -9,11 +9,11 @@
 //! the compact UTC form; the Unicode decimal digits a `str` pattern would also accept do not occur in it). The
 //! writer leaves the year unpadded, as the C library's `%Y` does.
 
+use crate::wire_text::wire_text;
 #[cfg(test)]
 use crate::campaign_record::{record_int, record_text};
 use crate::conformance::Raised;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 const FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -149,7 +149,7 @@ pub fn strptime(value: &Record) -> Result<WholeSecondTime, Raised> {
         return Err(value_error(&format!(
             "time data {} does not match format {}",
             value.repr(),
-            PyStr::new(FORMAT).repr()
+            wire_text(FORMAT).repr()
         )));
     };
     if end != characters.len() {
@@ -297,8 +297,8 @@ mod tests {
             read(text)
                 .expect_err("refused")
                 .failure()
-                .message
-                .to_utf8()
+                .message()
+                .into_utf8()
                 .expect("text")
         };
         assert_eq!(
@@ -325,10 +325,10 @@ mod tests {
     #[test]
     fn a_value_that_is_not_text_is_a_type_error_and_the_range_is_checked() {
         let refused = strptime(&record_int(5)).expect_err("not text");
-        assert_eq!(refused.failure().class, "TypeError");
+        assert_eq!(refused.failure().class(), "TypeError");
         let edge = read("9999-12-31T23:59:59Z").expect("a time");
         assert_eq!(
-            edge.plus_seconds(1).expect_err("overflow").failure().class,
+            edge.plus_seconds(1).expect_err("overflow").failure().class(),
             "OverflowError"
         );
         assert_eq!(

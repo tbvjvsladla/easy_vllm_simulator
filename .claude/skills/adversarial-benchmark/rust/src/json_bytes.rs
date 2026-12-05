@@ -6,10 +6,10 @@
 //! survives into the text, and everything else that cannot be decoded is a `UnicodeDecodeError` with CPython's text.
 //! The decoded text is then parsed by the same decoder as every other JSON text of this crate.
 
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record};
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::wire_load_failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const BOM_UTF16_LE: [u8; 2] = [0xFF, 0xFE];
@@ -73,13 +73,13 @@ pub fn loads_bytes(bytes: &[u8]) -> Result<Record, Failure> {
     let document = if let Some(utf8) = text.to_utf8() {
         wire::from_str(&utf8).map(|document| Record::decode(document.root()))
     } else {
-        wire::from_code_points(text.code_points().iter().copied(), false)
+        wire::from_code_points(text.code_points(), false)
     };
     document.map_err(|error| wire_load_failure(&error))
 }
 
 /// `data.decode(detect_encoding(data), "surrogatepass")`.
-pub fn decode_bytes(bytes: &[u8]) -> Result<PyStr, String> {
+pub fn decode_bytes(bytes: &[u8]) -> Result<WireText, String> {
     let points = match detect_encoding(bytes) {
         Encoding::Utf8 => decode_utf8(bytes)?,
         Encoding::Utf8Signature => decode_utf8(&bytes[BOM_UTF8.len()..])?,
@@ -96,7 +96,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<PyStr, String> {
         Encoding::Utf32LittleEndian => decode_utf32(bytes, 0, false)?,
         Encoding::Utf32BigEndian => decode_utf32(bytes, 0, true)?,
     };
-    Ok(PyStr::from_code_points(points))
+    Ok(WireText::from_code_points(points))
 }
 
 /// `str(UnicodeDecodeError)`: one byte is named, a longer range is given by its first and last position.
@@ -302,9 +302,9 @@ mod tests {
     #[test]
     fn surrogatepass_keeps_lone_surrogates() {
         let decoded = decode_bytes(b"\xED\xA0\x80").expect("surrogatepass");
-        assert_eq!(decoded.code_points(), &[0xD800]);
+        assert!(decoded.code_points().eq([0xD800]));
         let decoded = decode_bytes(b"\xFF\xFE\x00\xD8").expect("a lone high surrogate");
-        assert_eq!(decoded.code_points(), &[0xD800]);
+        assert!(decoded.code_points().eq([0xD800]));
     }
 
     #[test]
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn json_is_read_from_bytes() {
         let value = loads_bytes(b"\xEF\xBB\xBF{\"tag_name\":\"v1.2.3\"}").expect("BOM JSON");
-        assert_eq!(value.encode(wire::Format::Ascii).unwrap().to_utf8().unwrap(), "{\"tag_name\": \"v1.2.3\"}");
+        assert_eq!(value.encode_text(wire::Format::Ascii).unwrap().to_utf8().unwrap(), "{\"tag_name\": \"v1.2.3\"}");
         assert!(loads_bytes(b"").is_err());
     }
 }

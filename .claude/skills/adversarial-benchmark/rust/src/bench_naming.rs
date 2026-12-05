@@ -15,10 +15,11 @@
 //! The two naming exceptions are plain [`Failure`]s whose `class` is the exception name, which is the identity a
 //! bridge re-exports.
 
+use crate::wire_text::{WireText, WireTextExt as _};
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit, lit, CodePointString as PyStr};
+use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_decimal_point as is_decimal_digit};
 use agent_runtime_support::json::wire::{Record, Text};
 use crate::report_support::{
     lossy_text_ignoring_errors, py, stat_path_argument, ReportValue,
@@ -92,7 +93,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// UTC `'YYYY-MM-DDTHH:MM:SSZ'` -> `(YYMMDDHH, MM, SS)` in KST. `None`, a malformed text or a date the calendar does
 /// not have all give `("NA", "00", "00")`; nothing raises.
-pub(crate) fn kst_tokens(generated_utc: &impl ReportValue) -> (PyStr, PyStr, PyStr) {
+pub(crate) fn kst_tokens(generated_utc: &impl ReportValue) -> (WireText, WireText, WireText) {
     // The anchored UTC shape admits only decimal digits and fixed ASCII characters.
     // An isolated surrogate therefore has the same result as other malformed input.
     let text = generated_utc.as_record_field().text();
@@ -139,23 +140,23 @@ fn kst_token_strings(text: Option<&str>) -> [String; 3] {
 // ── gpu_key / measurement_ts ──────────────────────────────────────────────────
 
 /// Free-text GPU model -> file-name-safe key: `"NVIDIA GB10"` -> `"GB10"`; nothing usable -> `"NA"`.
-pub(crate) fn gpu_key(gpu_model: &impl ReportValue) -> PyStr {
+pub(crate) fn gpu_key(gpu_model: &impl ReportValue) -> WireText {
     if !gpu_model.truthy() {
-        return lit!("NA");
+        return WireText::from("NA");
     }
     gpu_key_text(&gpu_model.display())
 }
 
-pub(crate) fn gpu_key_text(text: &PyStr) -> PyStr {
-    let without_vendor = replace_all(text.code_points(), &cp("NVIDIA"), &[]);
+pub(crate) fn gpu_key_text(text: &WireText) -> WireText {
+    let without_vendor = replace_all(&text.code_points().collect::<Vec<_>>(), &cp("NVIDIA"), &[]);
     let kept: Vec<u32> = without_vendor
         .into_iter()
         .filter(|&p| char::from_u32(p).is_some_and(|c| c.is_ascii_alphanumeric()))
         .collect();
     if kept.is_empty() {
-        lit!("NA")
+        WireText::from("NA")
     } else {
-        PyStr::from_code_points(kept)
+        WireText::from_code_points(kept)
     }
 }
 
@@ -203,7 +204,7 @@ fn stamp_at(text: &[u32], at: usize) -> Option<&[u32]> {
 
 /// The measurement time a document names (`measured_utc`, `generated_utc` or `생성일`, then non-digits, then the UTC
 /// second): the first such place in the text, else `None`. A non-string argument is the `TypeError` `re` raises.
-pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<PyStr>> {
+pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<WireText>> {
     if !text.truthy() {
         return Ok(None);
     }
@@ -216,7 +217,7 @@ pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<PyStr>> {
             ),
         ));
     };
-    Ok(measurement_stamp(text_value.code_points()).map(|stamp| PyStr::from_code_points(stamp.to_vec())))
+    Ok(measurement_stamp(&text_value.code_points().collect::<Vec<_>>()).map(|stamp| WireText::from_code_points(stamp.to_vec())))
 }
 
 pub(crate) fn measurement_stamp(text: &[u32]) -> Option<&[u32]> {
@@ -267,7 +268,7 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
     };
     for name in pyfs::list_dir(&directory)? {
         if let Some(prefix) = &filter {
-            if !name.code_points().starts_with(prefix.code_points()) {
+            if !name.code_points().collect::<Vec<_>>().starts_with(&prefix.code_points().collect::<Vec<_>>()) {
                 continue;
             }
         }
@@ -278,13 +279,13 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
         let stamp = match pyfs::read_bytes(&path) {
             Ok(bytes) => {
                 let text = lossy_text_ignoring_errors(&bytes);
-                measurement_stamp(text.code_points()).map_or(Record::Null, |stamp| {
+                measurement_stamp(&text.code_points().collect::<Vec<_>>()).map_or(Record::Null, |stamp| {
                     Record::String(Text::from_code_points(stamp.to_vec()))
                 })
             }
             Err(_) => Record::Null,
         };
-        found.push((Text::from_code_points(name.code_points().to_vec()), stamp));
+        found.push((Text::from_code_points(name.code_points().collect()), stamp));
     }
     Ok(Record::Object(found))
 }
@@ -378,10 +379,10 @@ fn combination_of(rest: &[u32]) -> Option<Vec<u32>> {
 
 /// The `existing` argument as the original treats it: only a dict has usable `.items()`.
 /// `name in existing` / `existing[name]` for a container that is not a dict: always a failure of the original.
-fn non_dict_failure(existing: &impl ReportValue, name: &PyStr) -> Failure {
+fn non_dict_failure(existing: &impl ReportValue, name: &WireText) -> Failure {
     let contains = match existing.type_name() {
         "list" | "tuple" => Some(existing.items().expect("sequence items").iter().any(|item| stamp_equals(item, name))),
-        "str" => Some(contains_run(existing.as_text().expect("text").code_points(), name.code_points())),
+        "str" => Some(contains_run(&existing.as_text().expect("text").code_points().collect::<Vec<_>>(), &name.code_points().collect::<Vec<_>>())),
         _ => None,
     };
     match contains {
@@ -417,30 +418,30 @@ fn contains_run(haystack: &[u32], needle: &[u32]) -> bool {
 }
 
 struct Occupant<'a, V> {
-    name: &'a PyStr,
+    name: &'a WireText,
     stamp: &'a V,
 }
 
 /// The files occupying the slot `(token[, minute, second], combination)` across all kinds.
 fn slot_occupants<'a, V>(
-    existing: &'a [(PyStr, &'a V)],
-    token: &PyStr,
-    combination: &PyStr,
-    suffix: Option<(&PyStr, &PyStr)>,
+    existing: &'a [(WireText, &'a V)],
+    token: &WireText,
+    combination: &WireText,
+    suffix: Option<(&WireText, &WireText)>,
 ) -> Vec<Occupant<'a, V>> {
     existing
         .iter()
         .filter_map(|(name, stamp)| {
-            let parsed = parse_conventional(name.code_points())?;
-            if parsed.token != token.code_points()
-                || parsed.combination != combination.code_points()
+            let parsed = parse_conventional(&name.code_points().collect::<Vec<_>>())?;
+            if !parsed.token.iter().copied().eq(token.code_points())
+                || !parsed.combination.iter().copied().eq(combination.code_points())
             {
                 return None;
             }
             match (&suffix, &parsed.suffix) {
                 (None, None) => {}
                 (Some((minute, second)), Some((m, s)))
-                    if m == minute.code_points() && s == second.code_points() => {}
+                    if m.iter().copied().eq(minute.code_points()) && s.iter().copied().eq(second.code_points()) => {}
                 _ => return None,
             }
             Some(Occupant { name, stamp: *stamp })
@@ -458,8 +459,8 @@ enum Alignment {
 /// measurement's time, otherwise taken by another one. An unreadable occupant (no time) refuses outright.
 fn align_or_fail<V: ReportValue>(
     occupants: &[Occupant<'_, V>],
-    generated: &PyStr,
-    slot_description: &PyStr,
+    generated: &WireText,
+    slot_description: &WireText,
 ) -> Res<Alignment> {
     if occupants.is_empty() {
         return Ok(Alignment::Free);
@@ -497,11 +498,11 @@ fn align_or_fail<V: ReportValue>(
     })
 }
 
-fn message(parts: &[&str]) -> PyStr {
+fn message(parts: &[&str]) -> WireText {
     py(&parts.concat())
 }
 
-fn stamp_equals(stamp: &impl ReportValue, generated: &PyStr) -> bool {
+fn stamp_equals(stamp: &impl ReportValue, generated: &WireText) -> bool {
     stamp.as_text().as_ref() == Some(generated)
 }
 
@@ -528,13 +529,13 @@ pub(crate) fn bench_filename<V: ReportValue>(
     generated_utc: &V,
     existing: &V,
     ext: &V,
-) -> Res<PyStr> {
+) -> Res<WireText> {
     ensure_hashable(kind)?;
     let kind_text = match kind.as_text() {
         Some(text)
             if KIND_DEFAULT_EXTENSIONS
                 .iter()
-                .any(|(known, _)| text.equals(known)) =>
+                .any(|(known, _)| text.matches_text(known)) =>
         {
             text.to_utf8().expect("known kind is UTF-8")
         }
@@ -572,8 +573,8 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     meta: &V,
     generated_utc: &V,
     existing: &impl ReportValue,
-    extension: &PyStr,
-) -> Res<PyStr> {
+    extension: &WireText,
+) -> Res<WireText> {
     let meta = if meta.truthy() {
         meta
     } else {
@@ -583,28 +584,28 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     let [token, minute, second] = kst_token_strings(utc.as_deref()).map(|token| py(&token));
     let part = |key: &str| {
         meta.checked_field(key)
-            .map(|value| value.map_or_else(|| lit!("NA"), V::display))
+            .map(|value| value.map_or_else(|| WireText::from("NA"), V::display))
     };
     let mut combination = part("model")?;
     combination.push_str("_");
-    combination.push_py(&part("gpu_key")?);
+    combination.push_text(&part("gpu_key")?);
     combination.push_str("_");
-    combination.push_py(&part("vllm_version")?);
+    combination.push_text(&part("vllm_version")?);
     let generated = generated_utc.display();
-    let name_of = |suffix: Option<(&PyStr, &PyStr)>| -> PyStr {
+    let name_of = |suffix: Option<(&WireText, &WireText)>| -> WireText {
         let mut name = py(kind);
         name.push_str("_");
-        name.push_py(&token);
+        name.push_text(&token);
         if let Some((m, s)) = suffix {
             name.push_str("_");
-            name.push_py(m);
+            name.push_text(m);
             name.push_str("_");
-            name.push_py(s);
+            name.push_text(s);
         }
         name.push_str("_");
-        name.push_py(&combination);
+        name.push_text(&combination);
         name.push_str(".");
-        name.push_py(extension);
+        name.push_text(extension);
         name
     };
     let base = name_of(None);
@@ -645,15 +646,15 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
         ) {
             // A pair already placed in a `_MM_SS` slot of this measurement keeps the pair together.
             for (name, stamp) in existing_map.iter() {
-                if let Some(parsed) = parse_conventional(name.code_points()) {
+                if let Some(parsed) = parse_conventional(&name.code_points().collect::<Vec<_>>()) {
                     if let Some((m, s)) = &parsed.suffix {
-                        if parsed.token == token.code_points()
-                            && parsed.combination == combination.code_points()
+                        if parsed.token.iter().copied().eq(token.code_points())
+                            && parsed.combination.iter().copied().eq(combination.code_points())
                             && stamp_equals(*stamp, &generated)
                         {
                             return Ok(name_of(Some((
-                                &PyStr::from_code_points(m.clone()),
-                                &PyStr::from_code_points(s.clone()),
+                                &WireText::from_code_points(m.clone()),
+                                &WireText::from_code_points(s.clone()),
                             ))));
                         }
                     }
@@ -677,7 +678,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
         if stamp_equals(*stamp2, &generated) {
             return Ok(suffixed);
         }
-        let first = base_stamp.map_or_else(|| lit!("-"), ReportValue::display);
+        let first = base_stamp.map_or_else(|| WireText::from("-"), ReportValue::display);
         return Err(Failure::with_message(
             NAMING_COLLISION_EXHAUSTED,
             message(&[

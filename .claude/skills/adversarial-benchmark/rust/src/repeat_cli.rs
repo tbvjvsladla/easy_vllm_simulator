@@ -9,6 +9,8 @@
 //! Exit status: 0 success, 2 for a refusal (`RepeatAxisError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (reported as a traceback marker and the final `Class: message` line).
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{
     self, repeat_axis_args as arg, Matches, Outcome, Spec, REPEAT_AXIS,
     REPEAT_AXIS_AGGREGATE_LEVEL, REPEAT_AXIS_RECORD_RUN, REPEAT_AXIS_RESOLVE,
@@ -23,7 +25,7 @@ use crate::repeat_owner::{resolve_repeats, ConfiguredCampaignOwner, RepoRoot, Re
 use crate::repeat_selftest::run_self_test;
 use crate::terminal;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 
 /// What a run of the program is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -49,7 +51,7 @@ const SUBCOMMANDS: [(&str, &Spec); 3] = [
 const UNRECOGNIZED: &str = "unrecognized arguments: ";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, runtime, io);
     io.finish(status)
 }
@@ -66,7 +68,7 @@ enum Parsed {
     /// `-h` was reached first: print that parser's help, exit 0.
     Help(&'static Spec),
     /// `parser.error(message)` of that parser: its usage and the message on stderr, exit 2.
-    Failed(&'static Spec, PyStr),
+    Failed(&'static Spec, WireText),
     Run {
         self_test: bool,
         command: Option<Command>,
@@ -134,29 +136,29 @@ fn top_parser_sees_option(arg: &[u32]) -> bool {
     !(looks_like_negative_number(arg) || arg.contains(&u32::from(' ')))
 }
 
-fn error_text(message: &str) -> PyStr {
-    PyStr::new(message)
+fn error_text(message: &str) -> WireText {
+    wire_text(message)
 }
 
-fn unrecognized_tail(message: &PyStr) -> Option<PyStr> {
+fn unrecognized_tail(message: &WireText) -> Option<WireText> {
     let prefix = points(UNRECOGNIZED);
     message
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .strip_prefix(prefix.as_slice())
-        .map(|tail| PyStr::from_code_points(tail.to_vec()))
+        .map(|tail| WireText::from_code_points(tail.to_vec()))
 }
 
-fn unrecognized(tail: &PyStr) -> PyStr {
-    let mut message = PyStr::new(UNRECOGNIZED);
-    message.push_py(tail);
+fn unrecognized(tail: &WireText) -> WireText {
+    let mut message = wire_text(UNRECOGNIZED);
+    message.push_text(tail);
     message
 }
 
-fn join_extras(first: Option<PyStr>, second: PyStr) -> PyStr {
+fn join_extras(first: Option<WireText>, second: WireText) -> WireText {
     match first {
         Some(mut text) => {
             text.push_str(" ");
-            text.push_py(&second);
+            text.push_text(&second);
             text
         }
         None => second,
@@ -166,15 +168,15 @@ fn join_extras(first: Option<PyStr>, second: PyStr) -> PyStr {
 /// `ArgumentParser.parse_args` of the original: options of the top parser, then the subcommand word and the
 /// subparser's arguments. Unrecognized arguments of either are reported together by the top parser after the
 /// subparser has finished (so a subparser error or `-h` wins over them).
-fn parse_command_line(args: &[PyStr]) -> Parsed {
+fn parse_command_line(args: &[Text<'_>]) -> Parsed {
     let split = args
         .iter()
-        .position(|arg| !top_parser_sees_option(arg.code_points()))
+        .position(|arg| !top_parser_sees_option(&arg.code_points().collect::<Vec<_>>()))
         .unwrap_or(args.len());
     let (leading, rest) = args.split_at(split);
 
     let mut self_test = false;
-    let mut leftover: Option<PyStr> = None;
+    let mut leftover: Option<WireText> = None;
     match argv::parse_with(&REPEAT_AXIS, leading) {
         Outcome::Help => return Parsed::Help(&REPEAT_AXIS),
         Outcome::Error(message) => match unrecognized_tail(&message) {
@@ -193,16 +195,16 @@ fn parse_command_line(args: &[PyStr]) -> Parsed {
             },
         };
     };
-    if word.equals("--") && rest.len() == 1 {
+    if word.matches_text("--") && rest.len() == 1 {
         return Parsed::Failed(
             &REPEAT_AXIS,
-            unrecognized(&join_extras(leftover, PyStr::new("--"))),
+            unrecognized(&join_extras(leftover, wire_text("--"))),
         );
     }
-    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| word.equals(name)) else {
+    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| word.matches_text(name)) else {
         let choices: Vec<String> = SUBCOMMANDS
             .iter()
-            .map(|(name, _)| PyStr::new(name).repr())
+            .map(|(name, _)| wire_text(name).repr())
             .collect();
         let mut message = error_text("argument cmd: invalid choice: ");
         message.push_str(&word.repr());
@@ -236,24 +238,24 @@ fn parse_command_line(args: &[PyStr]) -> Parsed {
 // ── running ─────────────────────────────────────────────────────────────────────
 
 fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
-    let mut text = PyStr::new(TRACEBACK_HEADER);
+    let mut text = wire_text(TRACEBACK_HEADER);
     text.push_str(&failure.line());
     text.push_str("\n");
     write_stderr(io, &text);
     1
 }
 
-fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let (self_test, command) = match parse_command_line(args) {
         Parsed::Help(spec) => {
             io.print_help(spec.help(terminal::columns()));
             return 0;
         }
         Parsed::Failed(spec, message) => {
-            let mut text = PyStr::new(spec.usage(terminal::columns()));
+            let mut text = wire_text(spec.usage(terminal::columns()));
             text.push_str(spec.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -262,10 +264,10 @@ fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     };
     if self_test {
         let report = on_large_stack(|| run_self_test(&runtime.repo_root, &runtime.owner));
-        if let Err(failure) = io.print_lines(&PyStr::new(&report.stdout)) {
+        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
             return print_failed(io, &failure);
         }
-        write_stderr(io, &PyStr::new(&report.stderr));
+        write_stderr(io, &wire_text(&report.stderr));
         return report.exit_code;
     }
     let Some(command) = command else {
@@ -277,16 +279,16 @@ fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
-        Err(failure) if failure.class == "RepeatAxisError" => {
-            let mut text = PyStr::new("[repeat_axis] ERROR ");
-            text.push_py(&failure.message);
+        Err(failure) if failure.class() == "RepeatAxisError" => {
+            let mut text = wire_text("[repeat_axis] ERROR ");
+            text.push_text(&failure.message());
             text.push_str("\n");
             write_stderr(io, &text);
             2
         }
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
+            let mut text = wire_text(TRACEBACK_HEADER);
+            text.push_text(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(io, &text);
             1
@@ -297,14 +299,14 @@ fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 /// The last line of the traceback of an uncaught exception: `Class: message`. For the `SyntaxError` family
 /// (an owner whose source does not compile) the traceback shows the bare `msg`, while `str(exception)` - what the
 /// owner adapter relays - appends ` (file, line N)`; the suffix is dropped again here.
-fn traceback_line(failure: &Failure) -> PyStr {
+fn traceback_line(failure: &Failure) -> WireText {
     if !matches!(
-        failure.class,
+        failure.class(),
         "SyntaxError" | "IndentationError" | "TabError"
     ) {
         return failure.line();
     }
-    let message = failure.message.to_utf8().unwrap_or_default();
+    let message = failure.message().to_utf8().unwrap_or_default();
     let shown = message
         .strip_suffix(')')
         .and_then(|rest| rest.rsplit_once(" ("))
@@ -316,7 +318,7 @@ fn traceback_line(failure: &Failure) -> PyStr {
             !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
         })
         .map_or(message.as_str(), |(msg, _)| msg);
-    let mut text = PyStr::new(failure.class);
+    let mut text = wire_text(failure.class());
     if !shown.is_empty() {
         text.push_str(": ");
         text.push_str(shown);
@@ -339,7 +341,7 @@ fn int_value(matches: &Matches, action: usize) -> Record {
 }
 
 /// The line the command prints.
-fn execute(command: &Command, runtime: &Runtime) -> Result<PyStr, Failure> {
+fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
     match command {
         Command::Resolve(matches) => {
             use arg::resolve as option;
@@ -351,15 +353,15 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<PyStr, Failure> {
                 preset_source: text_value(matches, option::PRESET_SOURCE),
             };
             let resolved = resolve_repeats(&request, &runtime.repo_root, &runtime.owner)?;
-            let mut line = PyStr::new(&resolved.count.to_string());
+            let mut line = wire_text(&resolved.count.to_string());
             line.push_str("\u{1f}");
             let source: Vec<u32> = resolved
                 .source
-                .code_points()
+                .code_points().collect::<Vec<_>>()
                 .iter()
                 .map(|&point| if point == 0x1F { u32::from(' ') } else { point })
                 .collect();
-            line.push_py(&PyStr::from_code_points(source));
+            line.push_text(&WireText::from_code_points(source));
             line.push_str("\u{1f}");
             line.push_str(REPEAT_KIND_WARM);
             Ok(line)
@@ -398,25 +400,25 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<PyStr, Failure> {
             )?;
             let field = |key: &str| {
                 document.get(key).map_or_else(
-                    || PyStr::new("None"),
+                    || wire_text("None"),
                     |value| CampaignField::Open(value).display_text(),
                 )
             };
-            let mut line = PyStr::new("[repeat_axis] ");
-            line.push_py(
+            let mut line = wire_text("[repeat_axis] ");
+            line.push_text(
                 &matches
                     .value(option::LEVEL_DIR)
                     .cloned()
                     .unwrap_or_default(),
             );
             line.push_str(" 완주 ");
-            line.push_py(&field("repeats_completed"));
+            line.push_text(&field("repeats_completed"));
             line.push_str("/");
-            line.push_py(&CampaignField::Open(&requested).display_text());
+            line.push_text(&CampaignField::Open(&requested).display_text());
             line.push_str(" · 밴드 ");
-            line.push_py(&field("repro_band_pct"));
+            line.push_text(&field("repro_band_pct"));
             line.push_str(" (");
-            line.push_py(&field("repro_band_source"));
+            line.push_text(&field("repro_band_source"));
             line.push_str(")");
             Ok(line)
         }

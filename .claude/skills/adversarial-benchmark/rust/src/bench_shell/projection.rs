@@ -2,6 +2,7 @@
 //! derive a line or a file from it. Each is one former inline program; the document's shape is whatever the
 //! program tolerated, so a document of an unexpected type fails exactly where the original's expression did.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::document::{
     left_justified, load_failure, load_record, set_member, starts_with, write_compact, write_pretty,
 };
@@ -10,17 +11,16 @@ use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonR
 use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::native_guidellm::Runner;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
 use agent_runtime_support::serde_json::Value;
 use num_traits::Signed;
 
-fn empty_text() -> PyStr {
-    PyStr::default()
+fn empty_text() -> WireText {
+    WireText::default()
 }
 
-fn display_or_empty(field: JsonField<'_>) -> PyStr {
+fn display_or_empty(field: JsonField<'_>) -> WireText {
     if field.truthy() {
         field.display_text()
     } else {
@@ -163,7 +163,7 @@ pub(super) fn judge_model_tp(context: &Context<'_>, console: &mut Console) -> Do
     let model_path = if model_path.truthy() {
         model_path.display_text()
     } else {
-        PyStr::new("NA")
+        wire_text("NA")
     };
     let size = match size {
         Some(number) if number.is_positive() => number.to_string(),
@@ -209,7 +209,7 @@ pub(super) fn authority(context: &Context<'_>, console: &mut Console) -> Done {
 /// `print(json.dumps(sys.stdin.read()))`: the text as one ASCII JSON string.
 pub(super) fn json_escape_stdin(context: &Context<'_>, console: &mut Console) -> Done {
     let escaped = crate::repeat_api_cli::ascii_record(&crate::campaign_record::record_points(context.stdin.clone()))?;
-    console.print(PyStr::new(&escaped));
+    console.print(wire_text(&escaped));
     Ok(())
 }
 
@@ -240,7 +240,7 @@ fn write_tool_sidecar(context: &Context<'_>, mut document: JsonRecord) -> Done {
     set_member(&mut document, "endpoint", JsonRecord::from_text(endpoint))?;
     let source = context
         .non_empty("GL_BACKEND_SOURCE")
-        .unwrap_or_else(|| PyStr::new("unknown"));
+        .unwrap_or_else(|| wire_text("unknown"));
     document.set_record("backend_source", JsonRecord::from_text(source));
     let output = context.required("GL_OUT")?;
     write_pretty(&output, &document, true)?;
@@ -262,13 +262,13 @@ pub(super) fn native_tool_installation(context: &Context<'_>, console: &mut Cons
         &arg(2)?,
     )
     .map_err(|e| Failure::new("NativeGuideLlmError", &e))?;
-    console.print(PyStr::new(
+    console.print(wire_text(
         install
             .client
             .to_str()
             .expect("validated managed client path"),
     ));
-    console.print(PyStr::new(
+    console.print(wire_text(
         install
             .supervisor
             .to_str()
@@ -291,7 +291,7 @@ pub(super) fn native_tool_version(context: &Context<'_>, console: &mut Console) 
         )
         .into());
     }
-    console.print(PyStr::new(expected));
+    console.print(wire_text(expected));
     Ok(())
 }
 
@@ -390,12 +390,12 @@ pub(super) fn dry_knobs(context: &Context<'_>, console: &mut Console) -> Done {
     match knobs {
         JsonField::Native(Value::Object(knobs)) => {
             for (name, knob) in knobs {
-                console.print(dry_knob_line(PyStr::new(name), knob)?);
+                console.print(dry_knob_line(wire_text(name), knob)?);
             }
         }
         JsonField::Open(value) if knobs.is_object() => {
             for (name, knob) in value.members() {
-                console.print(dry_knob_line(PyStr::from_code_points(name.code_points().collect()), knob)?);
+                console.print(dry_knob_line(WireText::from_code_points(name.code_points().collect()), knob)?);
             }
         }
         other => {
@@ -411,7 +411,7 @@ pub(super) fn dry_knobs(context: &Context<'_>, console: &mut Console) -> Done {
     Ok(())
 }
 
-fn dry_knob_line<V: ReportValue>(name: PyStr, knob: &V) -> Result<PyStr, Failure> {
+fn dry_knob_line<V: ReportValue>(name: WireText, knob: &V) -> Result<WireText, Failure> {
     let value = knob.get_or_null("value")?;
     let source = knob.get_or_null("source")?;
     let grade = knob.get_or_null("grade")?;
@@ -425,7 +425,7 @@ fn dry_knob_line<V: ReportValue>(name: PyStr, knob: &V) -> Result<PyStr, Failure
             .collect::<Result<Vec<_>, _>>()?;
         cat!(" · 제외 ", V::array(values).display())
     } else {
-        PyStr::default()
+        WireText::default()
     };
     Ok(cat!(
         "  ",
@@ -455,7 +455,7 @@ pub(super) fn prior_levels(context: &Context<'_>, console: &mut Console) -> Done
             Ok(())
         })?;
     }
-    console.print(PyStr::new(&words.join(" ")));
+    console.print(wire_text(&words.join(" ")));
     Ok(())
 }
 
@@ -463,7 +463,7 @@ pub(super) fn prior_levels(context: &Context<'_>, console: &mut Console) -> Done
 pub(super) fn read_lite_verdict(context: &Context<'_>, console: &mut Console) -> Done {
     let raw = load_record(context.argument(0)?).unwrap_or(JsonRecord::NULL);
     let verdict = crate::lite_metrics::read_lite_verdict_record(raw.value())
-        .map_or_else(empty_text, |verdict| PyStr::new(verdict.label()));
+        .map_or_else(empty_text, |verdict| wire_text(verdict.label()));
     console.print(verdict);
     Ok(())
 }
@@ -479,7 +479,7 @@ pub(super) fn bench_mode_log(context: &Context<'_>, console: &mut Console) -> Do
     let source = record.get_or_null("bench_mode_source")?;
     let scan = record.get_or_null("events_scan")?;
     let summary = crate::classify_cell::summarize_events_scan(scan)?
-        .unwrap_or_else(|| PyStr::new("대조 노드 기록 없음"));
+        .unwrap_or_else(|| wire_text("대조 노드 기록 없음"));
     console.print(cat!(
         "[sweep_bench] bench_mode=",
         mode.display_text(),

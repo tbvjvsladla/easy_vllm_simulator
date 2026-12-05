@@ -17,6 +17,7 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::repeat_api_cli::owner_signature;
 use crate::bench_naming::{
     bench_filename, gpu_key, kst_tokens, measurement_ts, scan_bench_dir, KIND_DEFAULT_EXTENSIONS,
@@ -24,7 +25,6 @@ use crate::bench_naming::{
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use crate::render_max_report;
 use crate::render_report::{
@@ -52,7 +52,7 @@ use std::ffi::OsString;
 const NATIVE_HELP: &str = "bench_reporting_api Rust-only commands:\n  bench_reporting_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_reporting_api constants        the module constants as one JSON object\n  bench_reporting_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
     let command = match args {
         [command] => command.to_utf8(),
         _ => None,
@@ -81,7 +81,7 @@ fn run_command(command: Option<&str>, io: &mut Streams<'_>) -> i32 {
         }
         Some("native-help") => print_lines(io, NATIVE_HELP),
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -132,11 +132,11 @@ fn strings(values: &[&str]) -> Record {
     Record::Array(values.iter().map(|value| Record::string(value)).collect())
 }
 
-fn str_result(value: PyStr) -> Record {
+fn str_result(value: WireText) -> Record {
     Record::from_text(value)
 }
 
-fn lines_value(lines: Vec<PyStr>) -> Record {
+fn lines_value(lines: Vec<WireText>) -> Record {
     Record::Array(lines.into_iter().map(Record::from_text).collect())
 }
 
@@ -168,7 +168,7 @@ fn dispatch(
             "ValueError",
             &format!(
                 "operation {} is not <owner>.<function>",
-                PyStr::new(operation).repr()
+                wire_text(operation).repr()
             ),
         )
     })?;
@@ -187,7 +187,7 @@ fn dispatch(
                 return Ok(Record::string("N/A"));
             }
             let mut text = value.display();
-            text.push_py(&suffix.display());
+            text.push_text(&suffix.display());
             Ok(str_result(text))
         }
         ("render_max_report", "na") => {
@@ -474,7 +474,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[bench_reporting_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[bench_reporting_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -484,7 +484,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[bench_reporting_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[bench_reporting_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }

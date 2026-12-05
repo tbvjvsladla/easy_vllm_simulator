@@ -9,12 +9,12 @@
 //! (`<skill>/rust/target/release/parse_guidellm` finds `<skill>/fixtures/...`). Neither being a file is the
 //! original's "fixture absent" failure.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::guidellm::{build, inherit_accept_len, p99, BuildRequest, Failure, SpecAxis};
 use crate::guidellm_cli::{prefix_cache_run, Termination};
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::selftest::SelfTestReport;
 use num_bigint::BigInt;
 use std::path::PathBuf;
@@ -165,7 +165,7 @@ fn load_fixture(path: &PathBuf) -> Result<Record, Failure> {
     let bytes = std::fs::read(path).map_err(|error| {
         Failure::new(
             "OSError",
-            &crate::cli::os_error_text(&error, &PyStr::new(&path.to_string_lossy())),
+            &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
         )
     })?;
     decode_file_utf8(&bytes).map_err(wire::Error::Encoding)
@@ -304,11 +304,11 @@ fn scenarios(t: &mut Transcript) -> Run {
             },
         ) {
             Err(failure) if failure.is_value_error() => {
-                let message = failure.message.to_utf8().unwrap_or_default();
+                let message = failure.message().to_utf8().unwrap_or_default();
                 t.check(
                     &name,
                     message.contains(fragment),
-                    &format!("(실제 {})", failure.message.repr()),
+                    &format!("(실제 {})", failure.message().repr()),
                 );
             }
             Err(other) => return Err(other),
@@ -466,11 +466,11 @@ fn scenarios(t: &mut Transcript) -> Run {
     let name = "G25 ★음성대조 lite raw 포인터 문서는 거부한다(조용한 None 승계 ✗)";
     match inherit_accept_len(&pointer, &Record::string("lite_raw_x.json")) {
         Err(failure) if failure.is_value_error() => {
-            let message = failure.message.to_utf8().unwrap_or_default();
+            let message = failure.message().to_utf8().unwrap_or_default();
             t.check(
                 name,
                 message.contains("bench_warm_json") && message.contains("vllm bench serve"),
-                &format!("(실제 {})", failure.message.repr()),
+                &format!("(실제 {})", failure.message().repr()),
             );
         }
         Err(other) => return Err(other),
@@ -478,7 +478,7 @@ fn scenarios(t: &mut Transcript) -> Run {
     }
 
     // ── G26~G28 prefix cache 실행 차분 운반 ─────────────────────────────────────
-    let mut ignored = PyStr::default();
+    let mut ignored = WireText::default();
     t.check(
         "G26 관측 파일 없음 = None(0 으로 접지 않는다)",
         matches!(prefix_cache_run(None, &mut ignored), Ok(Record::Null)),
@@ -490,9 +490,9 @@ fn scenarios(t: &mut Transcript) -> Run {
         &observed,
         r#"{"provenance": "measured", "queries_delta": 100, "hits_delta": 90, "requests_delta": 18, "hit_rate_run": 0.9, "junk": 1}"#,
     )?;
-    let mut warnings = PyStr::default();
+    let mut warnings = WireText::default();
     let record = carried(prefix_cache_run(
-        Some(&PyStr::new(&observed)),
+        Some(&wire_text(&observed)),
         &mut warnings,
     ))?;
     t.check(
@@ -503,9 +503,9 @@ fn scenarios(t: &mut Transcript) -> Run {
         &format!("({})", record.repr()),
     );
     directory.write(&observed, r#"{"provenance": "unobserved", "reason": "x"}"#)?;
-    let mut warnings = PyStr::default();
+    let mut warnings = WireText::default();
     let record = carried(prefix_cache_run(
-        Some(&PyStr::new(&observed)),
+        Some(&wire_text(&observed)),
         &mut warnings,
     ))?;
     t.check(
@@ -601,7 +601,7 @@ fn number(value: &Record) -> Result<f64, Failure> {
 
 /// `latency_run["requests"]["successful"]`.
 fn successful_requests(doc: &Record) -> Result<Vec<Record>, Failure> {
-    let missing = |key: &str| Failure::new("KeyError", &PyStr::new(key).repr());
+    let missing = |key: &str| Failure::new("KeyError", &wire_text(key).repr());
     let run = doc.get("benchmarks").and_then(Record::items)
         .and_then(|items| items.first()).ok_or_else(|| missing("benchmarks"))?;
     let requests = run.get("requests").filter(|record| record.is_object()).ok_or_else(|| missing("requests"))?;
@@ -664,7 +664,7 @@ pub fn run_self_test() -> SelfTestReport {
             let names: Vec<String> = transcript
                 .failures
                 .iter()
-                .map(|name| PyStr::new(name).repr())
+                .map(|name| wire_text(name).repr())
                 .collect();
             stderr = format!(
                 "[parse_guidellm --self-test] FAIL {} 건: [{}]\n",

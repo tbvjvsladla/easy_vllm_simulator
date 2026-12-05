@@ -12,17 +12,17 @@
 //! `__file__` the original had); nothing requires that file to exist. A text profile this port does not model falls back to
 //! UTF-8 (documented residual). An observer line is written when `MANIFEST_CONTRACT_ROUTE_OBSERVER` names a file.
 
+use crate::wire_text::{WireText, wire_text, os_text};
+use crate::wire_text::encode_profiled;
 use crate::cli::{PrintFailure, Streams};
-use agent_runtime_support::text::CodePointString as CallerText;
 use crate::campaign_record::CampaignRecord;
 use agent_runtime_support::serde_json::json;
-use agent_runtime_support::text::CodePointString as Text;
 use role_contract::manifest_gate::BranchProbe;
 use role_contract::manifest_gate_cli::{
     execute, parse_exact, print_failure, print_write_failure, Answer, PrintSite,
     Unsupported,
 };
-use role_contract::pyprofile::{self, encode_stream, Errors, TextProfile};
+use role_contract::pyprofile::{self, Errors, TextProfile};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
@@ -157,7 +157,7 @@ fn observe(
         "shape": parse_exact(args).is_some().then_some("gate"),
     }));
     if let Some(bytes) = owner {
-        line.set_record("owner_path", CampaignRecord::from_text(CallerText::from_surrogateescape(bytes)));
+        line.set_record("owner_path", CampaignRecord::from_text(os_text(bytes)));
     }
     let text = line.dumps_ascii().map_err(crate::campaign_record::encode_error_text)?;
     std::fs::OpenOptions::new()
@@ -206,7 +206,7 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &m
     let last = |name: &str| namespace.get(name).and_then(|v| v.last()).cloned();
     if namespace.contains_key("--self-test") {
         let (text, status) = role_contract::manifest_self_test::run();
-        let bytes = encode_stream(&Text::new(&text), profile.stdout, Errors::Strict).unwrap_or_else(|_| text.into_bytes());
+        let bytes = encode_profiled(&wire_text(&text), profile.stdout, Errors::Strict).unwrap_or_else(|_| text.into_bytes());
         let _ = io.stdout.write_all(&bytes);
         return status;
     }
@@ -242,7 +242,7 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &m
 /// Writes the answer the way the owner's process does and returns the status.
 fn emit(io: &mut Streams<'_>, owner: &[u8], answer: &Answer, profile: &TextProfile) -> i32 {
     if let Some(printed) = &answer.stdout {
-        match encode_stream(&printed.text, profile.stdout, profile.stdout_errors) {
+        match encode_profiled(&(&printed.text).into(), profile.stdout, profile.stdout_errors) {
             Ok(bytes) => {
                 if let Err(failure) = io.print_encoded(&bytes) {
                     return write_failed(io, owner, printed.site, profile, &failure);
@@ -251,21 +251,21 @@ fn emit(io: &mut Streams<'_>, owner: &[u8], answer: &Answer, profile: &TextProfi
             Err(failure) => {
                 let crash = print_failure(owner, printed.site, &failure.message);
                 if let Some(text) = &crash.stderr {
-                    write_error_stream(io, text, profile);
+                    write_error_stream(io, &text.into(), profile);
                 }
                 return crash.status;
             }
         }
     }
     if let Some(text) = &answer.stderr {
-        write_error_stream(io, text, profile);
+        write_error_stream(io, &text.into(), profile);
     }
     answer.status
 }
 
 /// stderr: the stdout codec with `backslashreplace` (never fails).
-fn write_error_stream(io: &mut Streams<'_>, text: &Text, profile: &TextProfile) {
-    let bytes = encode_stream(text, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
+fn write_error_stream(io: &mut Streams<'_>, text: &WireText, profile: &TextProfile) {
+    let bytes = encode_profiled(text, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
     let _ = io.stderr.write_all(&bytes);
 }
 
@@ -277,7 +277,7 @@ fn write_failed(
     profile: &TextProfile,
     failure: &PrintFailure,
 ) -> i32 {
-    let text = print_write_failure(owner, site, &Text::new(&failure.line()));
-    write_error_stream(io, &text, profile);
+    let text = print_write_failure(owner, site, &agent_runtime_support::text::LegacyContractText::new(&failure.line()));
+    write_error_stream(io, &(&text).into(), profile);
     1
 }

@@ -18,10 +18,11 @@
 //! [`dump_indented`] knows nothing of files: chunks go to a [`ChunkSink`]. [`FileSink`] is the sink of a file
 //! opened the way `open(path, "w", encoding="utf-8")` does.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::pyfs::{os_error_class, os_string};
-use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
+use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use crate::campaign_record::{dump_open, record_encode_failure};
 use agent_runtime_support::json::wire::{Format, Record};
 use std::fs::File;
@@ -35,12 +36,12 @@ type Res<T> = Result<T, Failure>;
 
 /// Receives the chunks of a document in order. A failure ends the dump; chunks already accepted stay accepted.
 pub trait ChunkSink {
-    fn write(&mut self, chunk: &PyStr) -> Res<()>;
+    fn write(&mut self, chunk: &WireText) -> Res<()>;
 
     /// The same as [`ChunkSink::write`] for a chunk that is plain ASCII, so that a sink can take the text as it is. A
     /// sink that does not care keeps this default (the chunk, as text, through `write`).
     fn write_ascii(&mut self, chunk: &str) -> Res<()> {
-        self.write(&PyStr::new(chunk))
+        self.write(&wire_text(chunk))
     }
 }
 
@@ -66,7 +67,7 @@ pub fn dump_indented(
 }
 
 /// Render an ordered record as one indented document.
-pub fn render_indented(value: &Record, indent: usize) -> Res<PyStr> {
+pub fn render_indented(value: &Record, indent: usize) -> Res<WireText> {
     dump_open(value, Some(indent), false, false).map_err(record_encode_failure)
 }
 
@@ -82,8 +83,8 @@ struct Encoder<'a> {
     sink: &'a mut dyn ChunkSink,
 }
 
-fn text(piece: &str) -> PyStr {
-    PyStr::new(piece)
+fn text(piece: &str) -> WireText {
+    wire_text(piece)
 }
 
 /// Entering a generator at `frame` fails when it is deeper than the interpreter allows.
@@ -102,7 +103,7 @@ fn child_frame(parent: usize) -> Res<usize> {
 }
 
 impl Encoder<'_> {
-    fn chunk(&mut self, piece: &PyStr) -> Res<()> {
+    fn chunk(&mut self, piece: &WireText) -> Res<()> {
         self.sink.write(piece)
     }
 
@@ -153,8 +154,8 @@ impl Encoder<'_> {
             if position > 0 {
                 self.ascii(&separator)?;
             }
-            let mut encoded_key = PyStr::default();
-            PyStr::from_code_points(key.code_points().collect()).write_json(&mut encoded_key, false);
+            let mut encoded_key = WireText::default();
+            WireText::from_code_points(key.code_points().collect()).write_json(&mut encoded_key, false);
             self.chunk(&encoded_key)?;
             self.ascii(": ")?;
             self.item(item, level, frame)?;
@@ -213,7 +214,7 @@ impl Encoder<'_> {
                         }
                         Piece::Text(piece) => {
                             let mut joined = text(&lead);
-                            joined.push_py(&piece);
+                            joined.push_text(&piece);
                             self.chunk(&joined)?;
                         }
                     }
@@ -230,15 +231,15 @@ impl Encoder<'_> {
 /// character (a string, escaped as the encoder does).
 enum Piece {
     Ascii(std::borrow::Cow<'static, str>),
-    Text(PyStr),
+    Text(WireText),
 }
 
 /// A float goes through the encoder's helper one frame deeper.
 fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
     match value {
         Record::String(text) => {
-            let mut out = PyStr::default();
-            PyStr::from_code_points(text.code_points().collect()).write_json(&mut out, false);
+            let mut out = WireText::default();
+            WireText::from_code_points(text.code_points().collect()).write_json(&mut out, false);
             Ok(Piece::Text(out))
         }
         Record::Array(_) | Record::Object(_) => unreachable!("containers have their own writer"),
@@ -246,7 +247,7 @@ fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
             if matches!(scalar, Record::Float(_)) {
                 enter(frame + 1)?;
             }
-            let encoded = scalar.encode(Format::Ascii).map_err(record_encode_failure)?;
+            let encoded = scalar.encode_text(Format::Ascii).map_err(record_encode_failure)?;
             Ok(Piece::Ascii(encoded.to_utf8().expect("ASCII scalar").into()))
         }
     }
@@ -254,7 +255,7 @@ fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
 
 /// A file opened as `open(path, "w", encoding="utf-8")` opens it: created or truncated in place (through a symbolic
 /// link, keeping the file's identity) before anything is encoded.
-pub fn open_for_writing(path: &PyStr) -> Res<File> {
+pub fn open_for_writing(path: &WireText) -> Res<File> {
     let os = os_string(path).map_err(crate::pyfs::FsFailure::into_failure)?;
     std::fs::OpenOptions::new()
         .write(true)
@@ -265,7 +266,7 @@ pub fn open_for_writing(path: &PyStr) -> Res<File> {
 }
 
 fn encode_failure(failure: &EncodeFailure) -> Failure {
-    Failure::new("UnicodeEncodeError", &failure.message())
+    Failure::new("UnicodeEncodeError", &failure.to_string())
 }
 
 /// The exception of an operating-system error on an already open stream (no path in the message):
@@ -290,7 +291,7 @@ fn write_failure(error: &std::io::Error) -> Failure {
 
 /// Writes one text in one `handle.write(text)`: encoded whole first (a lone surrogate fails with nothing written),
 /// then written.
-pub fn write_text_once(file: &mut File, text: &PyStr) -> Res<()> {
+pub fn write_text_once(file: &mut File, text: &WireText) -> Res<()> {
     let bytes = crate::pyfs::strict_utf8(text).map_err(|failure| encode_failure(&failure))?;
     file.write_all(&bytes)
         .map_err(|error| write_failure(&error))
@@ -319,7 +320,7 @@ impl FileSink {
 }
 
 impl ChunkSink for FileSink {
-    fn write(&mut self, chunk: &PyStr) -> Res<()> {
+    fn write(&mut self, chunk: &WireText) -> Res<()> {
         self.scratch.clear();
         crate::pyfs::strict_utf8_into(chunk, &mut self.scratch)
             .map_err(|failure| encode_failure(&failure))?;
@@ -345,7 +346,7 @@ mod tests {
     struct Collect(Vec<String>);
 
     impl ChunkSink for Collect {
-        fn write(&mut self, chunk: &PyStr) -> Res<()> {
+        fn write(&mut self, chunk: &WireText) -> Res<()> {
             self.0.push(chunk.to_utf8().expect("UTF-8"));
             Ok(())
         }
@@ -377,9 +378,9 @@ mod tests {
         let mut sink = Collect(Vec::new());
         // the outermost container is frame 998, so only two levels below it exist (999, 1000)
         let failure = dump_indented(&value, 2, 998, &mut sink).unwrap_err();
-        assert_eq!(failure.class, "RecursionError");
+        assert_eq!(failure.class(), "RecursionError");
         assert_eq!(
-            failure.message.to_utf8().unwrap(),
+            failure.message().to_utf8().unwrap(),
             "maximum recursion depth exceeded"
         );
         assert_eq!(
@@ -394,7 +395,7 @@ mod tests {
     struct Strict(usize);
 
     impl ChunkSink for Strict {
-        fn write(&mut self, chunk: &PyStr) -> Res<()> {
+        fn write(&mut self, chunk: &WireText) -> Res<()> {
             crate::pyfs::strict_utf8(chunk)
                 .map(|bytes| self.0 += bytes.len())
                 .map_err(|failure| encode_failure(&failure))
@@ -408,24 +409,24 @@ mod tests {
         let failure = dump_indented(&in_dict, 2, 5, &mut Strict(0)).unwrap_err();
         assert!(
             failure
-                .message
+                .message()
                 .to_utf8()
                 .unwrap()
                 .contains("in position 7:"),
             "{:?}",
-            failure.message
+            failure.message()
         );
         // a list item shares its chunk with the separator in front of it ("[\n    " is 6 characters)
         let in_list = loads(r#"{"k": ["a\ud800"]}"#).unwrap();
         let failure = dump_indented(&in_list, 2, 5, &mut Strict(0)).unwrap_err();
         assert!(
             failure
-                .message
+                .message()
                 .to_utf8()
                 .unwrap()
                 .contains("in position 8:"),
             "{:?}",
-            failure.message
+            failure.message()
         );
         // an earlier, fine chunk was accepted before the failure
         let mut sink = Strict(0);

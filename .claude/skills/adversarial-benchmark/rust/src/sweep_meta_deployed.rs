@@ -7,10 +7,10 @@
 //! calls the launcher, a Python program that still assembles the index is hidden in the script, the launcher is
 //! gone, or the program behind it does not start.
 
+use crate::wire_text::WireText;
 use crate::assemble_sweep_meta::ENV_NAMES;
 use crate::captured_process::{captured_text, run_captured_in, Captured, ChildSettings};
 use crate::conformance::Raised;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -150,7 +150,7 @@ impl DeployedProducer {
     fn start_up(&self, arguments: &[&str]) -> Result<ProducerRun, Raised> {
         let mut command = self.command();
         command.extend(arguments.iter().map(OsString::from));
-        let shown: Vec<PyStr> = command
+        let shown: Vec<WireText> = command
             .iter()
             .map(|word| crate::verify_fixture::path_text(Path::new(word)))
             .collect();
@@ -173,7 +173,7 @@ impl DeployedProducer {
     /// from the inherited environment first, so nothing but `environment` reaches it.
     pub fn run(&self, environment: &[(&str, String)]) -> Result<ProducerRun, Raised> {
         let command = self.command();
-        let shown: Vec<PyStr> = command
+        let shown: Vec<WireText> = command
             .iter()
             .map(|word| crate::verify_fixture::path_text(Path::new(word)))
             .collect();
@@ -199,7 +199,7 @@ impl DeployedProducer {
 
 impl ProducerRun {
     /// The text of a stream as a verifier prints it.
-    pub fn text(bytes: &[u8]) -> Result<PyStr, Raised> {
+    pub fn text(bytes: &[u8]) -> Result<WireText, Raised> {
         captured_text(bytes).map_err(Raised::from_failure)
     }
 }

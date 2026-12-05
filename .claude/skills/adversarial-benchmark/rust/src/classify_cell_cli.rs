@@ -12,6 +12,8 @@
 //! with a traceback (only its final `Class: message` line is reproduced) and status 1. Warnings written while working
 //! come before whatever follows them, as in the original.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, classify_args as arg, Outcome, CLASSIFY_CELL};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::classify_cell::{
@@ -28,8 +30,7 @@ use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
 use crate::pyfs::os_string;
 use crate::repeat_api_cli::wire_load_failure;
-use agent_runtime_support::decimal::int_from_points;
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::decimal::int_from_code_points;
 use agent_runtime_support::json::wire::{self, Record};
 use crate::terminal;
 use num_bigint::BigInt;
@@ -37,27 +38,27 @@ use num_bigint::BigInt;
 /// What the heavy part of a run hands back to the thread that owns the streams: the lines `print` is called with, in
 /// order, then the stderr text and the status.
 struct Finished {
-    prints: Vec<PyStr>,
-    stderr: PyStr,
+    prints: Vec<WireText>,
+    stderr: WireText,
     exit_code: i32,
 }
 
 /// The parsed command line, as plain values (the worker thread owns them).
 struct CliArgs {
     serve_rc: Option<BigInt>,
-    measure_rc: Option<PyStr>,
-    started_utc: Option<PyStr>,
-    ended_utc: Option<PyStr>,
-    events: Vec<PyStr>,
-    events_from_repo: Option<PyStr>,
-    topology: Option<PyStr>,
-    manifest: Option<PyStr>,
+    measure_rc: Option<WireText>,
+    started_utc: Option<WireText>,
+    ended_utc: Option<WireText>,
+    events: Vec<WireText>,
+    events_from_repo: Option<WireText>,
+    topology: Option<WireText>,
+    manifest: Option<WireText>,
     tolerance_s: BigInt,
     cross_node_tolerance_s: Option<BigInt>,
-    cross_node_tolerance_source: Option<PyStr>,
-    sweep_index: Option<PyStr>,
+    cross_node_tolerance_source: Option<WireText>,
+    sweep_index: Option<WireText>,
     write_bench_mode: bool,
-    lite_raw: Option<PyStr>,
+    lite_raw: Option<WireText>,
 }
 
 impl CliArgs {
@@ -86,12 +87,12 @@ impl CliArgs {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let status = run_legacy(args, owners, io);
     io.finish(status)
 }
 
-fn run_legacy(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[Text<'_>], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&CLASSIFY_CELL, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -99,12 +100,12 @@ fn run_legacy(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = wire_text(&format!(
                 "{}{}: error: ",
                 CLASSIFY_CELL.usage(terminal::columns()),
                 CLASSIFY_CELL.prog
             ));
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -112,9 +113,9 @@ fn run_legacy(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     };
     if matches.flag(arg::SELF_TEST) {
         let report = on_large_stack(|| run_self_test(owners));
-        return match io.print_lines(&PyStr::new(&report.stdout)) {
+        return match io.print_lines(&wire_text(&report.stdout)) {
             Ok(()) => {
-                write_stderr(io, &PyStr::new(&report.stderr));
+                write_stderr(io, &wire_text(&report.stderr));
                 report.exit_code
             }
             Err(failure) => print_failed(io, &failure, &report.stderr),
@@ -145,7 +146,7 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
         Err(failure) => {
             let mut stderr = diagnostics.stderr;
             stderr.push_str(TRACEBACK_HEADER);
-            stderr.push_py(&failure.line());
+            stderr.push_text(&failure.line());
             stderr.push_str("\n");
             Finished {
                 prints: Vec::new(),
@@ -156,31 +157,31 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
     }
 }
 
-fn error_line(diagnostics: &mut Diagnostics, message: &str) -> Result<(Vec<PyStr>, i32), Failure> {
-    error_text(diagnostics, &PyStr::new(message))
+fn error_line(diagnostics: &mut Diagnostics, message: &str) -> Result<(Vec<WireText>, i32), Failure> {
+    error_text(diagnostics, &wire_text(message))
 }
 
 /// `sys.stderr.write("[classify_cell] ERROR %s\n" % message)` and exit 2.
 fn error_text(
     diagnostics: &mut Diagnostics,
-    message: &PyStr,
-) -> Result<(Vec<PyStr>, i32), Failure> {
+    message: &WireText,
+) -> Result<(Vec<WireText>, i32), Failure> {
     diagnostics.write(
         &cat!("[classify_cell] ERROR ", message, "\n"),
     );
     Ok((Vec::new(), 2))
 }
 
-fn truthy_text(text: &Option<PyStr>) -> bool {
+fn truthy_text(text: &Option<WireText>) -> bool {
     text.as_ref().is_some_and(|value| !value.is_empty())
 }
 
-fn text_or_none(text: &Option<PyStr>) -> Record {
+fn text_or_none(text: &Option<WireText>) -> Record {
     text.clone().map_or(Record::Null, Record::from_text)
 }
 
 /// `print(json.dumps(value, ensure_ascii=False, indent=2))`.
-fn json_print(value: &Record) -> Result<PyStr, Failure> {
+fn json_print(value: &Record) -> Result<WireText, Failure> {
     crate::json_stream::render_indented(value, 2)
 }
 
@@ -196,7 +197,7 @@ fn program(
     args: &CliArgs,
     owners: &Owners,
     diagnostics: &mut Diagnostics,
-) -> Result<(Vec<PyStr>, i32), Failure> {
+) -> Result<(Vec<WireText>, i32), Failure> {
     let sweep_index = truthy_text(&args.sweep_index);
     let cell_args: Vec<&str> = [
         ("--serve-rc", args.serve_rc.is_some()),
@@ -235,7 +236,7 @@ fn program(
         .cross_node_tolerance_s
         .clone()
         .map_or(Record::Null, |number| Record::Integer(number.to_string()));
-    let cross_source = match args.cross_node_tolerance_source.as_ref().map(PyStr::strip) {
+    let cross_source = match args.cross_node_tolerance_source.as_ref().map(WireText::strip) {
         Some(stripped) if !stripped.is_empty() => Record::from_text(stripped),
         _ => Record::Null,
     };
@@ -265,7 +266,7 @@ fn program(
         Ok(scans)
     };
     // `_scan_desc(scans, plan)`
-    let scan_desc = |scans: &[Record]| -> (Vec<Record>, PyStr) {
+    let scan_desc = |scans: &[Record]| -> (Vec<Record>, WireText) {
         let files: Vec<Record> = scans
             .iter()
             .filter_map(|scan| dict_of(scan).and_then(|map| map.get("files")))
@@ -274,15 +275,15 @@ fn program(
                 _ => Vec::new(),
             })
             .collect();
-        let mut text = PyStr::default();
+        let mut text = WireText::default();
         for (index, file) in files.iter().enumerate() {
             if index > 0 {
                 text.push_str(",");
             }
-            text.push_py(&file.display());
+            text.push_text(&file.display());
         }
         if files.is_empty() {
-            text = PyStr::new("none");
+            text = wire_text("none");
         }
         (files, text)
     };
@@ -421,7 +422,7 @@ fn program(
                             "[classify_cell] ERROR bench_mode 기록 실패(",
                             &target,
                             "): ",
-                            &failure.message,
+                            &failure.message(),
                             "\n",
                         ),
                     );
@@ -435,8 +436,8 @@ fn program(
 
     // ── cell-closing mode ────────────────────────────────────────────────────────
     let measure_rc: Record = match &args.measure_rc {
-        Some(text) if text.equals("absent") || text.is_empty() => Record::Null,
-        Some(text) => match int_from_points(text.code_points()) {
+        Some(text) if text.matches_text("absent") || text.is_empty() => Record::Null,
+        Some(text) => match int_from_code_points(text.code_points()) {
             Ok(number) => Record::Integer(number.to_string()),
             Err(_) => {
                 return error_line(diagnostics, "--measure-rc 는 정수 또는 `absent`");
@@ -522,8 +523,8 @@ fn program(
         .and_then(|started| parse_utc(&ended_text, "--ended-utc").map(|ended| (started, ended)));
     let (started, ended) = match bounds {
         Ok(bounds) => bounds,
-        Err(failure) if failure.class == "ClassifyError" => {
-            return error_text(diagnostics, &failure.message);
+        Err(failure) if failure.class() == "ClassifyError" => {
+            return error_text(diagnostics, &failure.message());
         }
         Err(failure) => return Err(failure),
     };
@@ -555,7 +556,7 @@ fn program(
         scanned_text = cat!(
             &scanned_text,
             " · ",
-            &summarize_events_scan(CampaignField::Open(&scan_doc))?.unwrap_or_else(|| PyStr::new("None")),
+            &summarize_events_scan(CampaignField::Open(&scan_doc))?.unwrap_or_else(|| wire_text("None")),
         );
     }
     let lite = read_cell_lite(&text_or_none(&args.lite_raw), Some(Moment::At(started)))?;
@@ -581,7 +582,7 @@ fn program(
 /// An `OSError` of the original (an `os_error_class` family name).
 fn is_os_error(failure: &Failure) -> bool {
     matches!(
-        failure.class,
+        failure.class(),
         "OSError"
             | "FileNotFoundError"
             | "PermissionError"
@@ -599,26 +600,26 @@ fn is_os_error(failure: &Failure) -> bool {
 
 enum ReadFailure {
     /// `OSError` or `ValueError` (the original's `except (OSError, ValueError)`): the text of `str(exception)`.
-    Unreadable(PyStr),
+    Unreadable(WireText),
     /// An exception the original does not catch.
     Raised(Failure),
 }
 
 /// `with open(path, encoding="utf-8") as handle: json.load(handle)`.
-fn read_json_file(path: &PyStr) -> Result<Record, ReadFailure> {
+fn read_json_file(path: &WireText) -> Result<Record, ReadFailure> {
     let os = match os_string(path) {
         Ok(os) => os,
         Err(error) => {
             let failure = error.into_failure();
-            return Err(ReadFailure::Unreadable(failure.message));
+            return Err(ReadFailure::Unreadable(failure.message()));
         }
     };
     let bytes = std::fs::read(std::path::Path::new(&os)).map_err(|error| {
-        ReadFailure::Unreadable(PyStr::new(&crate::cli::os_error_text(&error, path)))
+        ReadFailure::Unreadable(wire_text(&crate::cli::os_error_text(&error, path)))
     })?;
     match CampaignRecord::parse_file(&bytes) {
         Ok(value) => Ok(value.into_open()),
         Err(error @ wire::Error::TooDeep { .. }) => Err(ReadFailure::Raised(wire_load_failure(&error))),
-        Err(error) => Err(ReadFailure::Unreadable(PyStr::new(&error.to_string()))),
+        Err(error) => Err(ReadFailure::Unreadable(wire_text(&error.to_string()))),
     }
 }

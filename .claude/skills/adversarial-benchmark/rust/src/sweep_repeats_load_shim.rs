@@ -12,9 +12,9 @@
 //! The arguments and environment are those the former Python bodies read (`SHIM_ROOT`, `SHIM_CONFIG`, `SHIM_CONC`,
 //! `SHIM_OUT`, `SHIM_PLAN`); the files keep their names, keys and order.
 
+use crate::wire_text::{WireText, WireTextExt as _};
 use crate::campaign_record::{field_mut, record_int, record_text, CampaignField};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -235,8 +235,8 @@ fn run_bench() -> Result<i32, String> {
 }
 
 /// The program: `selftest_load_shim run-bench` or `selftest_load_shim lite-plan`.
-pub fn main(args: &[PyStr]) -> i32 {
-    match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn main(args: &[WireText]) -> i32 {
+    match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("run-bench") => run_bench().unwrap_or_else(|message| fail(&message)),
         Some("lite-plan") => lite_plan(),
         _ => fail("usage: selftest_load_shim run-bench | lite-plan"),

@@ -26,6 +26,7 @@
 //! * N5★ no `rubric_authority` in the state file: exit 2, measurer not called (no default is invented).
 //! * N6 negative control: reassembly (`--reassemble-only`) is not blocked without `--backend` (it is no load path).
 
+use crate::wire_text::wire_text;
 use crate::conformance::{record_eq, Raised};
 use crate::dataset_prep::Console;
 use crate::verify_fixture::{
@@ -325,7 +326,7 @@ fn run_cases(
         ],
     )?;
     let judge_argv = recorded_argv(&markers.judge_argv)?;
-    let shown_argv = agent_runtime_support::text::CodePointString::new(&judge_argv).repr();
+    let shown_argv = wire_text(&judge_argv).repr();
     checks.check(
         "N3★ 판정기가 상태 파일 권한 weak 를 받는다",
         judge_argv.contains("--authority weak"),

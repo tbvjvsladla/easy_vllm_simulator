@@ -11,12 +11,12 @@
 //! Failures are [`Raised`] values: the class and message that the transport reports, plus the `repr()` the original
 //! prints when it catches an exception and writes `repr(exc)` into a check's detail.
 
+use crate::wire_text::{WireText, wire_text, os_text};
 use crate::campaign_record::{record_int, CampaignField};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::typed_wire::bytes_repr;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::text::{decode_file_utf8, DecodeError};
 use std::path::Path;
 
@@ -56,13 +56,13 @@ pub const CERT_LITE_FIELDS: [&str; 7] = [
 /// directory; that identity across different scripts directories in one process is not modelled.)
 #[derive(Clone, Debug)]
 pub struct Context {
-    scripts_dir: PyStr,
+    scripts_dir: WireText,
     modules: std::sync::Arc<crate::conformance_native::ModuleCache>,
 }
 
 impl Context {
     /// The context for a scripts directory; a relative path is made absolute against the current directory.
-    pub fn from_path(scripts_dir: &PyStr) -> Result<Context, Failure> {
+    pub fn from_path(scripts_dir: &WireText) -> Result<Context, Failure> {
         Ok(Context {
             scripts_dir: crate::ospath::abspath(scripts_dir)?,
             modules: Default::default(),
@@ -76,7 +76,7 @@ impl Context {
         if value.is_empty() {
             return None;
         }
-        Context::from_path(&PyStr::from_surrogateescape(value.as_bytes())).ok()
+        Context::from_path(&os_text(value.as_bytes())).ok()
     }
 
     /// The scripts directory of the installation a release binary sits in: a binary at
@@ -93,7 +93,7 @@ impl Context {
             return None;
         }
         let scripts = skill.join("scripts");
-        Context::from_path(&PyStr::from_surrogateescape(scripts.as_os_str().as_bytes())).ok()
+        Context::from_path(&os_text(scripts.as_os_str().as_bytes())).ok()
     }
 
     /// The explicit environment first, then the installation of the running binary.
@@ -110,22 +110,22 @@ impl Context {
     }
 
     /// `SDIR`.
-    pub fn scripts_dir(&self) -> &PyStr {
+    pub fn scripts_dir(&self) -> &WireText {
         &self.scripts_dir
     }
 
     /// `os.path.join(SDIR, name)`.
-    pub fn join(&self, name: &PyStr) -> PyStr {
+    pub fn join(&self, name: &WireText) -> WireText {
         crate::ospath::join(&self.scripts_dir, &[name])
     }
 
     /// `os.path.dirname(SDIR)`: the skill directory (the checker finds `fixtures/` and `rust/src/` there).
-    pub fn skill_dir(&self) -> PyStr {
+    pub fn skill_dir(&self) -> WireText {
         crate::ospath::dirname(&self.scripts_dir)
     }
 
     /// `os.path.dirname(os.path.dirname(SDIR))`: the directory holding all skills.
-    pub fn skills_dir(&self) -> PyStr {
+    pub fn skills_dir(&self) -> WireText {
         crate::ospath::dirname(&self.skill_dir())
     }
 }
@@ -146,7 +146,7 @@ pub struct Raised {
     owner: Option<OwnerHierarchy>,
     /// What an owner's `SystemExit` carried (its `code`), as the interpreter would end the process with it. `None`
     /// for everything else; see [`Raised::system_exit_outcome`].
-    exit: Option<SystemExitOutcome>,
+    exit: Option<Box<SystemExitOutcome>>,
 }
 
 /// How the interpreter ends a process on `SystemExit(code)`: an integer (a `bool` is one) or `None` is an exit
@@ -158,7 +158,7 @@ pub enum SystemExitOutcome {
     /// (CPython 3.12: `PyLong_AsLong` fails and answers -1).
     Status(u8),
     /// The reason text printed with a newline to standard error; the status is 1. An empty reason is still a reason.
-    Message(PyStr),
+    Message(WireText),
 }
 
 /// The two `isinstance` facts of an owner's exception, asked of the interpreter that raised it. They are
@@ -178,7 +178,7 @@ impl Raised {
 
     /// An exception built from one message argument: `Class('message')`.
     pub fn from_failure(failure: Failure) -> Raised {
-        let repr = format!("{}({})", failure.class, failure.message.repr());
+        let repr = format!("{}({})", failure.class(), failure.message().repr());
         Raised {
             failure,
             repr,
@@ -201,7 +201,7 @@ impl Raised {
 
     /// An `OSError` of the file `path`: its message is `[Errno N] text: 'path'` and its arguments are
     /// `(errno, text)` (the file name is an attribute, not an argument).
-    pub fn os_error(error: &std::io::Error, path: &PyStr) -> Raised {
+    pub fn os_error(error: &std::io::Error, path: &WireText) -> Raised {
         let failure = Failure::new(
             crate::pyfs::os_error_class(error),
             &crate::cli::os_error_text(error, path),
@@ -209,8 +209,8 @@ impl Raised {
         let detail = error.to_string();
         let text = detail.split(" (os error").next().unwrap_or(&detail);
         let repr = match error.raw_os_error() {
-            Some(errno) => format!("{}({errno}, {})", failure.class, PyStr::new(text).repr()),
-            None => format!("{}({})", failure.class, PyStr::new(text).repr()),
+            Some(errno) => format!("{}({errno}, {})", failure.class(), wire_text(text).repr()),
+            None => format!("{}({})", failure.class(), wire_text(text).repr()),
         };
         Raised {
             failure,
@@ -276,7 +276,7 @@ impl Raised {
 
     /// Records the `SystemExit` payload the owner's interpreter reported.
     pub fn with_system_exit_outcome(mut self, outcome: SystemExitOutcome) -> Raised {
-        self.exit = Some(outcome);
+        self.exit = Some(Box::new(outcome));
         self
     }
 
@@ -284,8 +284,9 @@ impl Raised {
     /// in Rust (its message is the reason text) the message.
     pub fn system_exit_outcome(&self) -> SystemExitOutcome {
         self.exit
-            .clone()
-            .unwrap_or_else(|| SystemExitOutcome::Message(self.failure.message.clone()))
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| SystemExitOutcome::Message(self.failure.message()))
     }
 
     /// `isinstance(error, Exception)`: whether `except Exception` of the original catches it. The owner's fact when
@@ -304,7 +305,7 @@ impl Raised {
     pub fn is_system_exit(&self) -> bool {
         match self.owner {
             Some(hierarchy) => hierarchy.is_system_exit,
-            None => self.failure.class == "SystemExit",
+            None => self.failure.class() == "SystemExit",
         }
     }
 
@@ -320,7 +321,7 @@ impl Raised {
 
 // ── the two readers of the original ─────────────────────────────────────────────
 
-pub(crate) fn read_file_bytes(path: &PyStr) -> Result<Vec<u8>, Raised> {
+pub(crate) fn read_file_bytes(path: &WireText) -> Result<Vec<u8>, Raised> {
     let os = crate::pyfs::os_string(path)
         .map_err(|failure| Raised::from_failure(failure.into_failure()))?;
     std::fs::read(Path::new(&os)).map_err(|error| Raised::os_error(&error, path))
@@ -348,7 +349,7 @@ fn translate_newlines(text: &str) -> String {
 
 /// `read(name)`: the text of `SDIR/name` (UTF-8 with undecodable bytes replaced, universal newlines), or `None`
 /// when it is not a regular file. Reading a file that exists but cannot be read is an error (`OSError`).
-pub fn read(context: &Context, name: &PyStr) -> Result<Option<String>, Raised> {
+pub fn read(context: &Context, name: &WireText) -> Result<Option<String>, Raised> {
     let path = context.join(name);
     if !crate::ospath::isfile(&path) {
         return Ok(None);
@@ -360,7 +361,7 @@ pub fn read(context: &Context, name: &PyStr) -> Result<Option<String>, Raised> {
 /// The optional source reads of the original: `open(path, encoding="utf-8")` with a handler for `OSError` only.
 /// A file that cannot be opened or read gives the empty text; undecodable bytes are not an `OSError` and escape
 /// as `UnicodeDecodeError`.
-pub fn read_optional_strict(path: &PyStr) -> Result<String, Raised> {
+pub fn read_optional_strict(path: &WireText) -> Result<String, Raised> {
     let Ok(bytes) = read_file_bytes(path) else {
         return Ok(String::new());
     };
@@ -370,8 +371,8 @@ pub fn read_optional_strict(path: &PyStr) -> Result<String, Raised> {
     }
 }
 
-pub(crate) fn read_record(text: &PyStr) -> Result<Record, Raised> {
-    wire::from_code_points(text.code_points().iter().copied(), false)
+pub(crate) fn read_record(text: &WireText) -> Result<Record, Raised> {
+    wire::from_code_points(text.code_points(), false)
         .map_err(|error| Raised::from_failure(crate::repeat_api_cli::wire_load_failure(&error)))
 }
 
@@ -422,7 +423,7 @@ pub(crate) fn record_join_error(value: &Record) -> Raised {
     )
 }
 
-pub(crate) fn record_join(base: &PyStr, value: &Record) -> Result<PyStr, Raised> {
+pub(crate) fn record_join(base: &WireText, value: &Record) -> Result<WireText, Raised> {
     let text = CampaignField::Open(value)
         .text_points()
         .ok_or_else(|| record_join_error(value))?;
@@ -474,8 +475,8 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
     for item in record_items(results)? {
         let [name, good, detail] = unpack_triple(&item)?;
         let good = good.is_truthy();
-        let mut line = PyStr::new(if good { "PASS " } else { "FAIL " });
-        line.push_py(&CampaignField::Open(&name).display_text());
+        let mut line = wire_text(if good { "PASS " } else { "FAIL " });
+        line.push_text(&CampaignField::Open(&name).display_text());
         if detail.is_truthy() && !good {
             let Some(text) = CampaignField::Open(&detail).text_points() else {
                 return Err(Raised::new(
@@ -487,7 +488,7 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
                 ));
             };
             line.push_str("  — ");
-            line.push_py(&text);
+            line.push_text(&text);
         }
         console.print(&line).map_err(Raised::from_failure)?;
         all_good = all_good && good;
@@ -503,7 +504,7 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
         if all_good { "PASS" } else { "FAIL" }
     );
     console
-        .print(&PyStr::new(&summary))
+        .print(&wire_text(&summary))
         .map_err(Raised::from_failure)?;
     Ok(all_good)
 }
@@ -521,33 +522,33 @@ fn is_regex_space(c: char) -> bool {
 }
 
 /// `str.rstrip()` of the text.
-pub fn rstrip(text: &PyStr) -> PyStr {
-    let points = text.code_points();
+pub fn rstrip(text: &WireText) -> WireText {
+    let points = text.code_points().collect::<Vec<_>>();
     let end = points
         .iter()
         .rposition(|&point| char::from_u32(point).is_none_or(|c| !is_regex_space(c)))
         .map_or(0, |last| last + 1);
-    PyStr::from_code_points(points[..end].to_vec())
+    WireText::from_code_points(points[..end].to_vec())
 }
 
 /// `text[-count:]`.
-pub fn tail(text: &PyStr, count: usize) -> PyStr {
-    let points = text.code_points();
-    PyStr::from_code_points(points[points.len().saturating_sub(count)..].to_vec())
+pub fn tail(text: &WireText, count: usize) -> WireText {
+    let points = text.code_points().collect::<Vec<_>>();
+    WireText::from_code_points(points[points.len().saturating_sub(count)..].to_vec())
 }
 
 /// `str.splitlines()` (no line ends kept): the separators Python splits on, `\r\n` as one.
-pub fn splitlines(text: &PyStr) -> Vec<PyStr> {
+pub fn splitlines(text: &WireText) -> Vec<WireText> {
     const SEPARATORS: [u32; 10] = [
         0x0A, 0x0B, 0x0C, 0x0D, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029,
     ];
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let mut lines = Vec::new();
     let mut start = 0;
     let mut index = 0;
     while index < points.len() {
         if SEPARATORS.contains(&points[index]) {
-            lines.push(PyStr::from_code_points(points[start..index].to_vec()));
+            lines.push(WireText::from_code_points(points[start..index].to_vec()));
             if points[index] == 0x0D && points.get(index + 1) == Some(&0x0A) {
                 index += 1;
             }
@@ -556,7 +557,7 @@ pub fn splitlines(text: &PyStr) -> Vec<PyStr> {
         index += 1;
     }
     if start < points.len() {
-        lines.push(PyStr::from_code_points(points[start..].to_vec()));
+        lines.push(WireText::from_code_points(points[start..].to_vec()));
     }
     lines
 }
@@ -597,7 +598,7 @@ mod tests {
         // the outcome: an owner's payload when it reported one, else the Rust error's message as a reason
         assert_eq!(
             named(None).system_exit_outcome(),
-            SystemExitOutcome::Message(PyStr::new("reason"))
+            SystemExitOutcome::Message(wire_text("reason"))
         );
         let with_status = named(None).with_system_exit_outcome(SystemExitOutcome::Status(17));
         assert_eq!(
@@ -614,7 +615,7 @@ mod tests {
     use crate::dataset_prep::Recorder;
 
     fn rows(text: &str) -> Record {
-        read_record(&PyStr::new(text)).expect("literal JSON")
+        read_record(&wire_text(text)).expect("literal JSON")
     }
 
     #[test]
@@ -647,8 +648,8 @@ mod tests {
             record_index(&rows(value), "k")
                 .unwrap_err()
                 .failure()
-                .message
-                .to_utf8()
+                .message()
+                .into_utf8()
                 .unwrap()
         };
         assert_eq!(
@@ -666,8 +667,8 @@ mod tests {
             record_get(&rows("[]"), "k")
                 .unwrap_err()
                 .failure()
-                .message
-                .to_utf8()
+                .message()
+                .as_str()
                 .unwrap(),
             "'list' object has no attribute 'get'"
         );
@@ -676,9 +677,9 @@ mod tests {
     #[test]
     fn splitlines_matches_python() {
         let lines = |text: &str| -> Vec<String> {
-            splitlines(&PyStr::new(text))
+            splitlines(&wire_text(text))
                 .iter()
-                .map(|l| l.to_utf8().unwrap())
+                .map(|line| line.as_str().unwrap().to_owned())
                 .collect()
         };
         assert_eq!(lines("a\nb"), ["a", "b"]);
@@ -690,10 +691,10 @@ mod tests {
 
     #[test]
     fn rstrip_and_tail_follow_str_semantics() {
-        assert_eq!(rstrip(&PyStr::new("x \n\t")).to_utf8().unwrap(), "x");
-        assert_eq!(rstrip(&PyStr::new("  ")).to_utf8().unwrap(), "");
-        assert_eq!(tail(&PyStr::new("한글abc"), 4).to_utf8().unwrap(), "글abc");
-        assert_eq!(tail(&PyStr::new("ab"), 600).to_utf8().unwrap(), "ab");
+        assert_eq!(rstrip(&wire_text("x \n\t")).as_str().unwrap(), "x");
+        assert_eq!(rstrip(&wire_text("  ")).as_str().unwrap(), "");
+        assert_eq!(tail(&wire_text("한글abc"), 4).as_str().unwrap(), "글abc");
+        assert_eq!(tail(&wire_text("ab"), 600).as_str().unwrap(), "ab");
     }
 
     #[test]
@@ -704,9 +705,9 @@ mod tests {
             &mut console,
         )
         .unwrap_err();
-        assert_eq!(console.stdout.to_utf8().unwrap(), "PASS a\n");
+        assert_eq!(console.stdout.as_str().unwrap(), "PASS a\n");
         assert_eq!(
-            error.failure().message.to_utf8().unwrap(),
+            error.failure().message().as_str().unwrap(),
             "not enough values to unpack (expected 3, got 2)"
         );
     }
@@ -719,10 +720,10 @@ mod tests {
             &mut console,
         )
         .unwrap_err();
-        assert_eq!(console.stdout.to_utf8().unwrap(), "PASS a\n");
-        assert_eq!(error.failure().class, "TypeError");
+        assert_eq!(console.stdout.as_str().unwrap(), "PASS a\n");
+        assert_eq!(error.failure().class(), "TypeError");
         assert_eq!(
-            error.failure().message.to_utf8().unwrap(),
+            error.failure().message().as_str().unwrap(),
             "can only concatenate str (not \"dict\") to str"
         );
     }
@@ -738,7 +739,7 @@ mod tests {
         .unwrap();
         assert!(!verdict);
         assert_eq!(
-            console.stdout.to_utf8().unwrap(),
+            console.stdout.as_str().unwrap(),
             "PASS a\nFAIL n  — why\nPASS m\n\nfull ⊇ lite conformance: 2/3 FAIL\n"
         );
     }
@@ -750,7 +751,7 @@ mod tests {
         ))
         .expect("installed layout");
         assert_eq!(
-            context.scripts_dir().to_utf8().unwrap(),
+            context.scripts_dir().as_str().unwrap(),
             "/skills/adversarial-benchmark/scripts"
         );
         assert!(Context::from_installed_binary(Path::new("/elsewhere/deps/bin")).is_none());

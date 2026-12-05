@@ -13,6 +13,7 @@
 //! (2026-11-16 · plan_26111615: the former `REPEAT_AXIS_CAMPAIGN_ADAPTER` / `REPEAT_AXIS_PYTHON` /
 //! `REPEAT_AXIS_COMPAT_ADAPTER` settings and the adapter `repeat_axis_owner_query.py` are no longer used).
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_points, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
@@ -21,8 +22,6 @@ use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_RE
 use crate::repeat_text::cat;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::text::CodePointString as RuntimeStr;
 use num_bigint::BigInt;
 use role_contract::campaign::{self as campaign_read, OwnedModuleSite, RootCampaign};
 use role_contract::topology::Crash;
@@ -59,13 +58,13 @@ pub struct RepoRoot(RootState);
 enum RootState {
     #[default]
     Unset,
-    Given(PyStr),
+    Given(WireText),
     /// A value that is not a path (`Path(value)` raises `TypeError` when the root is first used).
     Invalid(String),
 }
 
 impl RepoRoot {
-    pub fn given(path: PyStr) -> Self {
+    pub fn given(path: WireText) -> Self {
         RepoRoot(RootState::Given(path))
     }
 
@@ -76,7 +75,7 @@ impl RepoRoot {
     /// A root as a caller's JSON value gives it: a string is a path, any other type fails when it is used.
     pub fn from_value(value: &Record) -> Self {
         match value {
-            Record::String(path) => RepoRoot::given(PyStr::from_code_points(path.code_points().collect())),
+            Record::String(path) => RepoRoot::given(WireText::from_code_points(path.code_points().collect())),
             other => RepoRoot(RootState::Invalid(format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'",
                 other.type_name()
@@ -88,12 +87,12 @@ impl RepoRoot {
     pub fn from_environment() -> Self {
         use std::os::unix::ffi::OsStrExt;
         match std::env::var_os(REPO_ROOT_ENV).filter(|value| !value.is_empty()) {
-            Some(value) => RepoRoot::given(PyStr::from_surrogateescape(value.as_bytes())),
+            Some(value) => RepoRoot::given(os_text(value.as_bytes())),
             None => RepoRoot::unset(),
         }
     }
 
-    pub fn get(&self) -> Result<&PyStr, Failure> {
+    pub fn get(&self) -> Result<&WireText, Failure> {
         match &self.0 {
             RootState::Given(path) => Ok(path),
             RootState::Invalid(message) => Err(Failure::new("TypeError", message)),
@@ -117,24 +116,24 @@ pub trait OwnerSession {
     /// `getattr(mod, "RESERVED_IDS", ())`.
     fn reserved_ids(&mut self) -> Result<Record, Failure>;
     /// `str(mod.derive_path("root", camp_id=camp_id))`.
-    fn derive_root_path(&mut self, camp_id: &Record) -> Result<PyStr, Failure>;
+    fn derive_root_path(&mut self, camp_id: &Record) -> Result<WireText, Failure>;
 }
 
 /// Where the owner is looked up.
 pub trait CampaignOwner {
     /// Loads the owner file under `repo_root` as the original's `_campaign_init_module` did: `Ok(None)` when the
     /// file is absent; an exception of the owner's own top level propagates.
-    fn open(&self, repo_root: &PyStr) -> Result<Option<Box<dyn OwnerSession>>, Failure>;
+    fn open(&self, repo_root: &WireText) -> Result<Option<Box<dyn OwnerSession>>, Failure>;
 }
 
 // ── the native owner ────────────────────────────────────────────────────────────
 
-fn text_of(value: &RuntimeStr) -> PyStr {
-    PyStr::from_code_points(value.code_points().to_vec())
+fn text_of(value: &agent_runtime_support::text::LegacyContractText) -> WireText {
+    value.into()
 }
 
-fn runtime_text(value: &PyStr) -> RuntimeStr {
-    RuntimeStr::from_code_points(value.code_points().to_vec())
+fn runtime_text(value: &WireText) -> agent_runtime_support::text::LegacyContractText {
+    value.clone().into()
 }
 
 /// The exception a read-side function raised, as the adapter relays it: the class name and `str(exception)`.
@@ -190,7 +189,7 @@ impl OwnerSession for NativeSession {
         ))
     }
 
-    fn derive_root_path(&mut self, camp_id: &Record) -> Result<PyStr, Failure> {
+    fn derive_root_path(&mut self, camp_id: &Record) -> Result<WireText, Failure> {
         campaign_read::derive_root_path(runtime_camp_id(camp_id), self.site.as_site())
             .map(|path| text_of(&path))
             .map_err(|crash| failure_of(&crash))
@@ -221,7 +220,7 @@ impl CampaignRoute {
 #[derive(Clone, Debug)]
 pub enum Selection {
     Absent,
-    Native { owner_path: PyStr },
+    Native { owner_path: WireText },
 }
 
 impl Selection {
@@ -261,12 +260,12 @@ impl ConfiguredCampaignOwner {
 
     /// The route of an open, decided before anything runs. The original's `is_file` comes first (the owner, then its
     /// launcher): absence of both is its answer and a `stat` failure it does not swallow propagates.
-    pub fn select(&self, repo_root: &PyStr) -> Result<Selection, Failure> {
-        let owner_path = pyfs::join_text(repo_root, &PyStr::new(CAMPAIGN_INIT_REL));
+    pub fn select(&self, repo_root: &WireText) -> Result<Selection, Failure> {
+        let owner_path = pyfs::join_text(repo_root, &wire_text(CAMPAIGN_INIT_REL));
         if pyfs::is_file(&owner_path)? {
             return Ok(Selection::Native { owner_path });
         }
-        let launcher = pyfs::join_text(repo_root, &PyStr::new(CAMPAIGN_LAUNCHER_REL));
+        let launcher = pyfs::join_text(repo_root, &wire_text(CAMPAIGN_LAUNCHER_REL));
         if pyfs::is_file(&launcher)? {
             return Ok(Selection::Native { owner_path });
         }
@@ -335,7 +334,7 @@ impl ConfiguredCampaignOwner {
 }
 
 impl CampaignOwner for ConfiguredCampaignOwner {
-    fn open(&self, repo_root: &PyStr) -> Result<Option<Box<dyn OwnerSession>>, Failure> {
+    fn open(&self, repo_root: &WireText) -> Result<Option<Box<dyn OwnerSession>>, Failure> {
         let selection = self.select(repo_root)?;
         let outcome = Self::open_selected(&selection);
         self.record(&selection, &outcome)?;
@@ -352,7 +351,7 @@ pub struct CampaignBudgets {
     pub campaign: Option<Record>,
     pub budgets: Option<Record>,
     /// Why nothing was read (empty when something was).
-    pub absence: PyStr,
+    pub absence: WireText,
 }
 
 impl CampaignBudgets {
@@ -367,7 +366,7 @@ impl CampaignBudgets {
 }
 
 pub(crate) enum BudgetDeclaration {
-    Absent(PyStr),
+    Absent(WireText),
     Read {
         campaign: Record,
         budgets: CampaignRecord,
@@ -437,7 +436,7 @@ pub fn load_campaign_budgets(
             BudgetDeclaration::Read { campaign, budgets } => CampaignBudgets {
                 campaign: Some(campaign),
                 budgets: Some(budgets.into_open()),
-                absence: PyStr::default(),
+                absence: WireText::default(),
             },
         },
     )
@@ -550,7 +549,7 @@ pub(crate) struct RepeatInputs<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedRepeats {
     pub count: BigInt,
-    pub source: PyStr,
+    pub source: WireText,
 }
 
 impl ResolvedRepeats {
@@ -594,11 +593,11 @@ pub(crate) fn resolve_repeat_inputs(
     owner: &dyn CampaignOwner,
 ) -> Result<ResolvedRepeats, Failure> {
     if !request.argv_value.is_null() && !request.argv_value.display_text().strip().is_empty() {
-        let count = parse_repeat_count(request.argv_value, || PyStr::new("--repeats"))?;
+        let count = parse_repeat_count(request.argv_value, || wire_text("--repeats"))?;
         let suffix = if request.argv_source.truthy() {
             cat!(" · ", request.argv_source.display_text())
         } else {
-            PyStr::default()
+            WireText::default()
         };
         return Ok(ResolvedRepeats {
             count,
@@ -611,7 +610,7 @@ pub(crate) fn resolve_repeat_inputs(
         )));
     }
 
-    let defaulted = |why: PyStr| -> Result<ResolvedRepeats, Failure> {
+    let defaulted = |why: WireText| -> Result<ResolvedRepeats, Failure> {
         if request.preset_default.is_null() || !request.preset_source.truthy() {
             return Err(repeat_axis_error(cat!(
                 "반복 수 선언이 없고(",

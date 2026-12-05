@@ -27,6 +27,7 @@
 //! * `self-test` - the original's own checks, run for real against the installed owners.
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::repeat_api_cli::owner_signature;
 use crate::campaign_record::CampaignField;
 use crate::classify_cell::{
@@ -42,7 +43,6 @@ use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::report_support::ReportValue;
 use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::{self, Record};
 use crate::repeat_api_cli::{
     ascii_record, print_failed, print_text, record_exception, record_operation_lines, record_result,
@@ -53,28 +53,28 @@ use crate::utc::UtcInstant;
 const NATIVE_HELP: &str = "classify_cell_api Rust-only commands:\n  classify_cell_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  classify_cell_api constants        the module constants as one JSON object\n  classify_cell_api self-test        the original's own checks, run against the installed owners (CLASSIFY_CELL_SCRIPTS_DIR)\n  classify_cell_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], owners: &Owners, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run(args: &[WireText], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(owners, io),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("self-test") if args.len() == 1 => {
             let report = on_large_stack(|| run_self_test(owners));
-            match io.print_lines(&PyStr::new(&report.stdout)) {
+            match io.print_lines(&wire_text(&report.stdout)) {
                 Ok(()) => {
-                    write_stderr(io, &PyStr::new(&report.stderr));
+                    write_stderr(io, &wire_text(&report.stderr));
                     report.exit_code
                 }
                 Err(failure) => print_failed(io, &failure),
             }
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -374,14 +374,14 @@ fn dispatch(
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
 
 /// `_miss_source` is private to the original module; the operation exposes it through the cell classification's own
 /// use (not-scanned / correlation-unavailable / correlation-miss).
-fn classify_miss_source(correlation: &Record, events_scanned: &Record) -> Result<PyStr, Failure> {
+fn classify_miss_source(correlation: &Record, events_scanned: &Record) -> Result<WireText, Failure> {
     crate::classify_cell::miss_source(correlation, events_scanned)
 }
 
@@ -416,7 +416,7 @@ fn run_jsonl(owners: &Owners, io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[classify_cell_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[classify_cell_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -426,13 +426,13 @@ fn run_jsonl(owners: &Owners, io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[classify_cell_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[classify_cell_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, owners)));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

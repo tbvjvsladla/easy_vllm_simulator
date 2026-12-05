@@ -169,15 +169,15 @@ fn child(case_id: &str) {
             "_load_json" => match load_json(&path) {
                 Ok(value) => value_record(value.unwrap_or(Record::Null)),
                 Err(failure) => exception_record(
-                    failure.class,
-                    &failure.message.to_utf8().unwrap_or_default(),
+                    failure.class(),
+                    &failure.message().into_utf8().unwrap_or_default(),
                 ),
             },
             "parse_engine_log" => match parse_engine_log(&path) {
                 Ok(engine) => value_record(engine.to_value()),
                 Err(failure) => exception_record(
-                    failure.class,
-                    &failure.message.to_utf8().unwrap_or_default(),
+                    failure.class(),
+                    &failure.message().into_utf8().unwrap_or_default(),
                 ),
             },
             other => panic!("unknown operation {other}"),

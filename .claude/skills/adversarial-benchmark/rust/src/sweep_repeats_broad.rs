@@ -3,6 +3,7 @@
 //! whole program; this file keeps the original's order: B1 init, B6, B1/B2 cell (from the broad wiring), O1–O6
 //! (new output paths, including the concurrent claim), then B3, B8, B4, B5, B7 and finally M1, M2.
 
+use crate::wire_text::wire_text;
 use crate::bench_verify_support::{dict_of, float, int, st, tuple_text};
 use crate::campaign_record::field_mut;
 use crate::conformance::{record_items, Raised};
@@ -714,7 +715,7 @@ impl Program<'_, '_> {
             None,
         )?;
         let parsed = crate::conformance::read_record(
-            &agent_runtime_support::text::CodePointString::new(&status_run.stdout),
+            &wire_text(&status_run.stdout),
         )
         .ok();
         let out_md = self.sb.temporary().join("legacy_map.md");
@@ -1247,7 +1248,7 @@ fn pop_required(value: &Record, key: &str) -> Result<Record, Raised> {
         }
         Record::Object(_) => Err(Raised::new(
             "KeyError",
-            &agent_runtime_support::text::CodePointString::new(key).repr(),
+            &wire_text(key).repr(),
         )),
         other => Err(Raised::new(
             "AttributeError",

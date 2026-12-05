@@ -36,8 +36,8 @@ fn merges_match_the_original_with_whole_trees() {
             }
             (Err(failure), "exception") => {
                 exceptions += 1;
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8()
+                failure.class() == text(field(want, "type"))
+                    && failure.message().into_utf8()
                         == Some(text(&rebase(
                             field(want, "message"),
                             "@ROOT@",

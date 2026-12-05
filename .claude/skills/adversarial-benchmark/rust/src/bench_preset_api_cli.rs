@@ -15,6 +15,7 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::bench_preset::{
     campaign_pins, check_dataset_runtime, dataset_cross_problems, dataset_shape_problem,
     grep_yaml_int, load_bindings, load_preset, parse_cli_value, parse_knob_reasons, parse_pins,
@@ -37,23 +38,22 @@ use crate::repeat_api_cli::{
 use crate::repeat_owner::RepoRoot;
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 const NATIVE_HELP: &str = "bench_preset_api Rust-only commands:\n  bench_preset_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_preset_api constants        the module constants as one JSON object\n  bench_preset_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run(args: &[WireText], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(runtime, io),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -157,7 +157,7 @@ fn repo_root_of(call: &BoundRecords<'_>) -> RepoRoot {
     }
 }
 
-fn problems_value(problems: Vec<PyStr>) -> Record {
+fn problems_value(problems: Vec<WireText>) -> Record {
     Record::Array(problems.into_iter().map(record_points).collect())
 }
 
@@ -221,7 +221,7 @@ fn evaluate_arguments(
             let name = call.get("name");
             let name_text = match &name {
                 Record::String(text) => text.as_str().unwrap_or_default().to_owned(),
-                other => return Err(Failure::with_message("KeyError", PyStr::new(&other.repr()))),
+                other => return Err(Failure::with_message("KeyError", wire_text(&other.repr()))),
             };
             Ok(dataset_shape_problem(&name_text, &call.get("value"))?
                 .map_or(Record::Null, record_points))
@@ -258,7 +258,7 @@ fn evaluate_arguments(
         "_grep_yaml_int" => {
             let call = GREP_YAML_INT.bind_records(arguments)?;
             let text = match call.get("text") {
-                Record::String(text) => PyStr::from_code_points(text.code_points().collect()),
+                Record::String(text) => WireText::from_code_points(text.code_points().collect()),
                 other => {
                     return Err(Failure::new(
                         "TypeError",
@@ -323,7 +323,7 @@ fn evaluate_arguments(
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
@@ -349,7 +349,7 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[bench_preset_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[bench_preset_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -358,13 +358,13 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[bench_preset_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[bench_preset_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, runtime)));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

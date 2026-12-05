@@ -21,6 +21,7 @@
 //! arguments · L7 a full sweep's lite leg does not publish · L8 naming key cross-check · L9 measurement configuration
 //! table of the full report · L10 contract constants between the two skills.
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::bench_naming::{bench_filename, measurement_ts};
 use crate::bench_verify_support::{
     dict_of, float, get_eq, get_eq_text, int, is_none, py_lstrip, py_str, py_strip, st,
@@ -45,7 +46,7 @@ use crate::verify_fixture::{
     write_text, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
 };
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -574,7 +575,7 @@ fn run_sandbox_cases(
                 &Record::Null,
             )
             .map_err(Raised::from_failure)?;
-            expected.equals(&names[0])
+            expected.matches_text(&names[0])
         }
         && bridge.publisher_name_matches(checks.console(), "bench_report", &names[0])?;
     checks.check(
@@ -652,7 +653,7 @@ fn run_sandbox_cases(
     let named_time = measurement_ts(&st(&report_text)).map_err(Raised::from_failure)?;
     let cond = match (&named_time, get(&raw, "measured_utc")?) {
         (Some(left), Record::String(right)) => {
-            left.code_points().iter().copied().eq(right.code_points())
+            left.code_points().eq(right.code_points())
         }
         (None, Record::Null) => true,
         _ => false,
@@ -801,7 +802,7 @@ fn run_remaining_cases(
 ) -> Result<(), Raised> {
     // ── L7 a full sweep's lite leg does not publish ─────────────────────────────────────
     let sweep_text = read_text(&scripts_dir.join("sweep_bench.sh"))?;
-    let lite_calls: Vec<String> = splitlines(&PyStr::new(&sweep_text))
+    let lite_calls: Vec<String> = splitlines(&wire_text(&sweep_text))
         .iter()
         .map(|line| line.to_utf8().unwrap_or_default())
         .filter(|line| line.contains("lite_bench.sh") && py_lstrip(line).starts_with("bash "))

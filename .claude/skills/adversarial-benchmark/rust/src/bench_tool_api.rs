@@ -14,6 +14,7 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::bench_tool_cli::main_with;
 use crate::bench_tool_pin::{
     classify_fields, default_pin_path, inspect, load_pin, DEFAULT_TOOL, DIGEST_SOURCE,
@@ -30,23 +31,22 @@ use crate::repeat_api_cli::{
     RecordArguments, RequestRow, Signature,
 };
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 const NATIVE_HELP: &str = "resolve_bench_tool_api Rust-only commands:\n  resolve_bench_tool_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_bench_tool_api constants        the module constants as one JSON object\n  resolve_bench_tool_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
         Some("constants") if args.len() == 1 => {
             crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -75,13 +75,13 @@ const SELF_TEST: Signature = owner_signature!("_self_test"; [], []);
 const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 /// `main(argv)` with `argv` a list of strings (absent: the process's own arguments, which a transport has none of).
-fn argv_of(value: &Record) -> Result<Vec<PyStr>, Failure> {
+fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
     match value {
         Record::Null => Ok(Vec::new()),
         Record::Array(items) => items
             .iter()
             .map(|item| match item {
-                Record::String(text) => Ok(PyStr::from_code_points(text.code_points().collect())),
+                Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
                 other => Err(Failure::new(
                     "TypeError",
                     &format!("argument of type '{}' is not iterable", other.type_name()),
@@ -143,7 +143,7 @@ fn dispatch(
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
@@ -180,7 +180,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[resolve_bench_tool_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[resolve_bench_tool_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -190,13 +190,13 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[resolve_bench_tool_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[resolve_bench_tool_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

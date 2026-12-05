@@ -39,8 +39,8 @@ fn every_recorded_fetch_matches_the_original_value_exception_and_request() {
             }
             (Err(failure), "exception") => {
                 exceptions += 1;
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8() == Some(text(field(want, "message")))
+                failure.class() == text(field(want, "type"))
+                    && failure.message().into_utf8() == Some(text(field(want, "message")))
             }
             _ => false,
         };
@@ -119,7 +119,7 @@ fn the_response_is_closed_after_a_value_a_decode_failure_and_a_read_failure() {
             dropped: Rc::clone(&dropped),
         };
         let outcome = fetch_latest(&repo, &transport);
-        assert_eq!(outcome.err().map(|failure| failure.class), class, "{label}");
+        assert_eq!(outcome.err().map(|failure| failure.class()), class, "{label}");
         assert_eq!(
             dropped.get(),
             1,
@@ -138,7 +138,7 @@ fn a_request_the_original_would_refuse_never_reaches_the_transport() {
     };
     for (repo, class) in [("a b", "InvalidURL"), ("a/\u{ed}", "UnicodeEncodeError")] {
         let failure = fetch_latest(&string(repo), &transport).unwrap_err();
-        assert_eq!(failure.class, class);
+        assert_eq!(failure.class(), class);
     }
     assert_eq!(dropped.get(), 0, "no response was ever opened");
 }

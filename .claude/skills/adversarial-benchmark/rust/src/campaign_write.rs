@@ -5,9 +5,9 @@
 //! `sort_keys=True`, `indent=1` (writer files) or insertion order, `indent=2` (declaration, pointers); journey lines are
 //! compact, key-sorted JSON. A refusal prints `[campaign_init] FAIL <message>` and exits with status 1.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{dump_open, record_encode_failure, CampaignField, CampaignRecord};
 use crate::lite_metrics::read_lite_verdict_record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::{self, EncodeError, Record, Text};
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -273,22 +273,22 @@ impl CampaignMembers for Fields {
 }
 
 pub(crate) trait CampaignValue {
-    fn display_text(&self) -> PyStr;
-    fn compact_text(&self) -> Result<PyStr, EncodeError>;
-    fn indented_text(&self, indent: usize) -> Result<PyStr, EncodeError>;
+    fn display_text(&self) -> WireText;
+    fn compact_text(&self) -> Result<WireText, EncodeError>;
+    fn indented_text(&self, indent: usize) -> Result<WireText, EncodeError>;
     fn into_fields(self) -> Option<Fields>;
 }
 
 impl CampaignValue for Record {
-    fn display_text(&self) -> PyStr {
+    fn display_text(&self) -> WireText {
         CampaignField::Open(self).display_text()
     }
 
-    fn compact_text(&self) -> Result<PyStr, EncodeError> {
+    fn compact_text(&self) -> Result<WireText, EncodeError> {
         dump_open(self, None, false, false)
     }
 
-    fn indented_text(&self, indent: usize) -> Result<PyStr, EncodeError> {
+    fn indented_text(&self, indent: usize) -> Result<WireText, EncodeError> {
         dump_open(self, Some(indent), false, false)
     }
 
@@ -321,7 +321,7 @@ pub(crate) fn py(text: &str) -> Record {
 }
 
 pub(crate) fn py_repr(text: &str) -> String {
-    PyStr::new(text).repr()
+    wire_text(text).repr()
 }
 
 fn py_list_repr(items: &[String]) -> String {
@@ -4513,9 +4513,9 @@ pub fn grounding_terms(decl: &Value) -> Vec<String> {
 fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
     let mut fields: Vec<_> = match decl.get("control_variables") {
         Some(CampaignField::Native(Value::Object(fields))) => fields.iter()
-            .map(|(key, value)| (PyStr::new(key), CampaignField::Native(value))).collect(),
+            .map(|(key, value)| (wire_text(key), CampaignField::Native(value))).collect(),
         Some(CampaignField::Open(value)) => value.members().iter()
-            .map(|(key, value)| (PyStr::from_code_points(key.code_points().collect()), CampaignField::Open(value))).collect(),
+            .map(|(key, value)| (WireText::from_code_points(key.code_points().collect()), CampaignField::Open(value))).collect(),
         _ => Vec::new(),
     };
     fields.sort_by(|a, b| a.0.code_points().cmp(b.0.code_points()));

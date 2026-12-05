@@ -12,9 +12,10 @@
 //! (`AttributeError` for `.get` on a non-mapping, `TypeError` for `len` of a number, and so on), and the command
 //! line decides which of those are `ValueError`s (exit 2) and which end the program (exit 1).
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use agent_runtime_support::decimal::{float_from_int, round_to_two_places};
-use agent_runtime_support::text::{lit, CodePointString as PyStr};
+
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::format_fixed_decimal;
@@ -51,7 +52,7 @@ pub const PREFIX_CACHE_KEYS: [&str; 8] = [
 const PREFIX_CACHE_WARN: f64 = 0.5;
 
 /// The exception a Python-compatible operation raises: one nominal type shared with `agent-runtime-support` (plan_26111708 A2).
-pub use agent_runtime_support::text::Failure;
+pub use crate::error::Failure;
 
 type Outcome<T> = Result<T, Failure>;
 
@@ -195,7 +196,7 @@ pub struct ErrorSplit {
     pub tool_boundary: usize,
     pub server: usize,
     /// Up to three reasons (first 200 characters) of the requests counted as server faults.
-    pub unclassified_samples: Vec<PyStr>,
+    pub unclassified_samples: Vec<WireText>,
     /// The observation exactly as the caller gave it (the original stores whatever value arrived).
     pub server_alive_at_bench_end: Record,
 }
@@ -218,18 +219,18 @@ impl Liveness {
         }
     }
 
-    fn boundary_exemption(self) -> PyStr {
+    fn boundary_exemption(self) -> &'static str {
         match self {
-            Self::Dead => lit!("disabled(server dead at bench end)"),
-            Self::Alive => lit!("enabled(server alive)"),
-            Self::Unobserved => lit!("enabled(liveness unobserved)"),
+            Self::Dead => "disabled(server dead at bench end)",
+            Self::Alive => "enabled(server alive)",
+            Self::Unobserved => "enabled(liveness unobserved)",
         }
     }
 }
 
 impl ErrorSplit {
     /// The `boundary_exemption` label: whether the tool-boundary exemption was allowed to apply.
-    pub fn boundary_exemption(&self) -> PyStr {
+    pub fn boundary_exemption(&self) -> &'static str {
         Liveness::of(&self.server_alive_at_bench_end).boundary_exemption()
     }
 
@@ -241,7 +242,7 @@ impl ErrorSplit {
                 self.unclassified_samples.iter().cloned().map(Record::from_text).collect(),
             )),
             ("server_alive_at_bench_end", self.server_alive_at_bench_end.clone()),
-            ("boundary_exemption", Record::from_text(self.boundary_exemption())),
+            ("boundary_exemption", Record::string(self.boundary_exemption())),
         ])
     }
 }
@@ -281,7 +282,7 @@ fn errored_records<'a>(run: JsonField<'a>, index: JsonField<'_>) -> Option<JsonF
                 let key = index.text_points()?;
                 JsonField::Open(
                     &map.iter()
-                        .find(|(name, _)| name.code_points().eq(key.code_points().iter().copied()))?
+                        .find(|(name, _)| name.code_points().eq(key.code_points()))?
                         .1,
                 )
             }
@@ -292,26 +293,14 @@ fn errored_records<'a>(run: JsonField<'a>, index: JsonField<'_>) -> Option<JsonF
     report_member(report_member(selected, "requests")?, "errored")
 }
 
-/// Python `str.lower()` for the purpose of matching ASCII patterns: the characters whose lower-case form holds
-/// ASCII letters are the ASCII capitals, U+0130 (`i` plus a combining dot) and the Kelvin sign U+212A (`k`).
-/// Everything else maps to code points that cannot be part of an ASCII pattern, and lone surrogates stay as they
-/// are.
-fn lower_code_points(text: &PyStr) -> Vec<char> {
-    let mut lowered = Vec::with_capacity(text.len());
-    for &point in text.code_points() {
-        match char::from_u32(point) {
-            Some(character) => lowered.extend(character.to_lowercase()),
-            None => lowered.push('\u{fffd}'),
-        }
+/// Rejection patterns are ASCII. A surrogate separates them just like any non-ASCII character.
+fn lowercase_for_patterns(text: &WireText) -> String {
+    if let Some(text) = text.as_str() {
+        return text.to_lowercase();
     }
-    lowered
-}
-
-fn contains_pattern(haystack: &[char], pattern: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    haystack
-        .windows(pattern.len())
-        .any(|window| window == pattern.as_slice())
+    text.code_points()
+        .flat_map(|point| char::from_u32(point).unwrap_or('\u{fffd}').to_lowercase())
+        .collect()
 }
 
 /// `classify_errors`: splits `requests.errored[]` into tool-boundary rejections and server faults.
@@ -342,7 +331,7 @@ pub fn classify_errors(
 struct ErrorCounts {
     tool_boundary: usize,
     server: usize,
-    samples: Vec<PyStr>,
+    samples: Vec<WireText>,
 }
 
 fn split_errors(
@@ -363,7 +352,7 @@ fn split_errors(
         let info = dict_get_or_empty(Some(record), "info")?;
         let message = match dict_get(info, "error")? {
             Some(value) if value.truthy() => value.display_text(),
-            _ => PyStr::default(),
+            _ => WireText::default(),
         };
         let produced = if truthy(dict_get(Some(record), "output_tokens")?) {
             true
@@ -371,17 +360,17 @@ fn split_errors(
             let metrics = dict_get_or_empty(Some(record), "output_metrics")?;
             truthy(dict_get(metrics, "text_tokens")?)
         };
-        let lowered = lower_code_points(&message);
+        let lowered = lowercase_for_patterns(&message);
         let hit = TOOL_BOUNDARY_ERROR_PATTERNS
             .iter()
-            .any(|pattern| contains_pattern(&lowered, pattern));
+            .any(|pattern| lowered.contains(pattern));
         if hit && produced && exemption_allowed {
             counts.tool_boundary += 1;
         } else {
             counts.server += 1;
             if !message.is_empty() && counts.samples.len() < 3 {
-                counts.samples.push(PyStr::from_code_points(
-                    message.code_points().iter().copied().take(200).collect(),
+                counts.samples.push(WireText::from_code_points(
+                    message.code_points().take(200).collect(),
                 ));
             }
         }
@@ -411,7 +400,7 @@ impl SpecAxis {
     pub fn declared_absent() -> Self {
         SpecAxis {
             accept_len: Record::Null,
-            source: Record::from_text(lit!("declared-absent")),
+            source: Record::from_text(WireText::from("declared-absent")),
         }
     }
 
@@ -503,10 +492,10 @@ pub fn inherit_accept_len(src: &Record, path: &Record) -> Outcome<SpecAxis> {
     inherit_result(JsonField::Open(src), &path.display())
 }
 
-pub(crate) fn inherit_result(src: JsonField<'_>, path: &PyStr) -> Outcome<SpecAxis> {
+pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<SpecAxis> {
     let with_path = |prefix: &str, suffix: &str| {
-        let mut text = PyStr::new(prefix);
-        text.push_py(path);
+        let mut text = wire_text(prefix);
+        text.push_text(path);
         text.push_str(suffix);
         text
     };
@@ -669,9 +658,9 @@ fn declared_concurrency(
     }
     if let Some(text) = streams.text_points() {
         Ok(text
-            .code_points()
+            .code_points().collect::<Vec<_>>()
             .get(position)
-            .map(|&point| JsonRecord::from_text(PyStr::from_code_points(vec![point]))))
+            .map(|&point| JsonRecord::from_text(WireText::from_code_points(vec![point]))))
     } else {
         Err(Failure::new("KeyError", position_repr))
     }
@@ -796,7 +785,7 @@ pub(crate) fn build_record(
     let (server_failed, error_split_source) = match &split {
         None => (
             failed.clone(),
-            lit!("unavailable(requests.errored 부재 — 전량을 서버 오류로 센다)"),
+            WireText::from("unavailable(requests.errored 부재 — 전량을 서버 오류로 센다)"),
         ),
         Some(split) => {
             // The list may be longer than the aggregate (warm-up requests are left out of the latter); summing
@@ -804,7 +793,7 @@ pub(crate) fn build_record(
             let incomplete_count = incomplete.clone().unwrap_or_else(BigInt::zero);
             (
                 Some(BigInt::from(split.server) + incomplete_count),
-                lit!("measured(requests.errored[].info.error + output_tokens)"),
+                WireText::from("measured(requests.errored[].info.error + output_tokens)"),
             )
         }
     };
@@ -831,7 +820,7 @@ pub(crate) fn build_record(
                 null_record(),
                 null_record(),
                 null_record(),
-                lit!("n/a(분류 불가)"),
+                "n/a(분류 불가)",
             ),
             Some(split) => (
                 JsonRecord::Native(split.tool_boundary.into()),
@@ -968,7 +957,7 @@ pub(crate) fn build_record(
 #[derive(Debug, PartialEq)]
 pub struct PrefixCacheCarry {
     pub record: Record,
-    pub warning: Option<PyStr>,
+    pub warning: Option<String>,
 }
 
 /// `prefix_cache_run` after the file has been loaded: a mapping yields a record holding only the closed key list
@@ -984,7 +973,7 @@ pub fn carry_prefix_cache(observation: &Record) -> Outcome<PrefixCacheCarry> {
 
 pub(crate) fn prefix_cache_record(
     observation: JsonField<'_>,
-) -> Outcome<(JsonRecord, Option<PyStr>)> {
+) -> Outcome<(JsonRecord, Option<String>)> {
     if !report_object(observation) {
         return Ok((null_record(), None));
     }
@@ -1009,11 +998,11 @@ pub(crate) fn prefix_cache_record(
             .transpose()?,
     };
     let warning = rate.map(|rate| {
-        PyStr::new(&format!(
+        format!(
             "[parse_guidellm] WARN prefix cache 실행 적중률 {} — 같은 프롬프트 반복 또는 다른 트래픽 혼입 의심(requests_delta={}). TTFT 가 cache 도움을 받았을 수 있다.\n",
             format_fixed_decimal(rate, 2),
             observation.get("requests_delta").map_or_else(|| "None".to_string(), JsonField::repr),
-        ))
+        )
     });
     Ok((record, warning))
 }
@@ -1038,6 +1027,6 @@ mod tests {
         assert_eq!(carried.record, native_record.into_open());
         assert_eq!(carried.record.get("hit_rate_run"), Some(&Record::Bool(true)));
         assert_eq!(carried.warning, native_warning);
-        assert!(carried.warning.unwrap().to_utf8().unwrap().contains("1.00"));
+        assert!(carried.warning.unwrap().contains("1.00"));
     }
 }

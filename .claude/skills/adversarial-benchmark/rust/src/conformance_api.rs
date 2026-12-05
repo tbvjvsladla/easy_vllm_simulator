@@ -16,6 +16,7 @@
 //! The scripts directory (`SDIR`) is the one of the environment variable `CONFORMANCE_SCRIPTS_DIR`; an operation that
 //! needs it fails with a `RuntimeError` when it is not set. The checks launch the real launchers found there.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::conformance::{
@@ -29,7 +30,6 @@ use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::owner_signature;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use crate::repeat_api_cli::{
     ascii_record, print_failed, print_text, record_exception, record_operation_lines,
@@ -39,23 +39,23 @@ use crate::repeat_api_cli::{
 const NATIVE_HELP: &str = "conformance_full_superset_lite_api Rust-only commands:\n  conformance_full_superset_lite_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  conformance_full_superset_lite_api constants        LITE_METRIC_KEYS and CERT_LITE_FIELDS as one JSON object\n  conformance_full_superset_lite_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
     run_with(args, Context::from_environment().as_ref(), io)
 }
 
 /// [`run`] with an explicit context (`None` = no scripts directory is known).
-pub fn run_with(args: &[PyStr], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run_with(args: &[WireText], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io, context),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -81,7 +81,7 @@ const MAIN: Signature = owner_signature!("main"; [], []);
 /// text it wrote to standard output, whichever way it ended.
 pub struct Evaluation {
     pub result: Result<Record, Failure>,
-    pub stdout: Option<PyStr>,
+    pub stdout: Option<WireText>,
 }
 
 fn needs(context: Option<&Context>) -> Result<&Context, Failure> {
@@ -167,7 +167,7 @@ fn dispatch(
         }
         other => silent(Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         ))),
     }
 }
@@ -186,7 +186,7 @@ fn is_printing(operation: &str) -> bool {
     matches!(operation, "_emit" | "main")
 }
 
-fn with_stdout(mut record: Record, stdout: Option<PyStr>) -> Record {
+fn with_stdout(mut record: Record, stdout: Option<WireText>) -> Record {
     if let Some(text) = stdout {
         record.set("stdout", record_points(text));
     }
@@ -221,7 +221,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!(
+            &wire_text(&format!(
                 "[conformance_full_superset_lite_api] ERROR stdin: {error}\n"
             )),
         );
@@ -233,7 +233,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!(
+                &wire_text(&format!(
                     "[conformance_full_superset_lite_api] ERROR stdin: {error}\n"
                 )),
             );
@@ -241,7 +241,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, context)));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

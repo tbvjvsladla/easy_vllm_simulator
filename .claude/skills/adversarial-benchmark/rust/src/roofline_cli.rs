@@ -4,10 +4,11 @@
 //! exception. The metadata-mismatch warning is written to stderr as the computation reaches it. Rust-only word:
 //! `native-help`.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, roofline_args as arg, Outcome, ROOFLINE};
 use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::cli::{on_large_stack, print_failed, raise, write_stderr, Streams};
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::roofline::{measure_moe_bytes, run_record, RooflineOptions, Stop};
 use crate::terminal;
 use num_bigint::BigInt;
@@ -15,34 +16,34 @@ use num_bigint::BigInt;
 const NATIVE_HELP: &str = "roofline Rust-only commands (the legacy options are unchanged; see -h):\n  roofline self-test               native checks on synthetic header-only fixtures (not a measurement)\n  roofline aggregate-moe --model-dir D --num-experts N --experts-per-token K\n                                   _active_bytes_moe as JSON {result: [active, dense, routed, k, n, lookup], kinds: {...}}\n  roofline yaml-load PATH          the manifest reader as a transport: repr of yaml.safe_load(open(PATH)) or Class: message\n  roofline yaml-depth PATH         the same read without the recursion limit: JSON {max, calls: [[depth, function], ...], result}\n  roofline native-help             this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    if args.len() == 1 && args[0].equals("self-test") {
+fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+    if args.len() == 1 && args[0].matches_text("self-test") {
         let report = crate::roofline_selftest::run_self_test();
-        if let Err(failure) = io.print_lines(&PyStr::new(&report.stdout)) {
+        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
             return print_failed(io, &failure, "");
         }
-        write_stderr(io, &PyStr::new(&report.stderr));
+        write_stderr(io, &wire_text(&report.stderr));
         return report.exit_code;
     }
-    if args.len() == 2 && args[0].equals("yaml-load") {
-        return run_yaml_load(&args[1], io);
+    if args.len() == 2 && args[0].matches_text("yaml-load") {
+        return run_yaml_load(&args[1].clone().into_owned(), io);
     }
-    if args.len() == 2 && args[0].equals("yaml-depth") {
-        return run_yaml_depth(&args[1], io);
+    if args.len() == 2 && args[0].matches_text("yaml-depth") {
+        return run_yaml_depth(&args[1].clone().into_owned(), io);
     }
     if args
         .first()
-        .is_some_and(|word| word.equals("aggregate-moe"))
+        .is_some_and(|word| word.matches_text("aggregate-moe"))
     {
         return run_aggregate(&args[1..], io);
     }
-    if args.len() == 1 && args[0].equals("native-help") {
-        return match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+    if args.len() == 1 && args[0].matches_text("native-help") {
+        return match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         };
@@ -54,12 +55,12 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = wire_text(&format!(
                 "{}{}: error: ",
                 ROOFLINE.usage(terminal::columns()),
                 ROOFLINE.prog
             ));
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -76,7 +77,7 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     options.accept_len = matches.float(arg::ACCEPT_LEN);
     options.accept_len_source = matches
         .value(arg::ACCEPT_LEN_SOURCE)
-        .and_then(PyStr::to_utf8);
+        .and_then(WireText::to_utf8);
     options.accept_len_evidence = matches.value(arg::ACCEPT_LEN_EVIDENCE).cloned();
     options.bandwidth_gbps = matches.float(arg::BANDWIDTH_GBPS);
     options.interconnect_gbps = matches.float(arg::INTERCONNECT_GBPS);
@@ -93,11 +94,11 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         (stderr, result.map(|result| result.dumps_cli_pretty()))
     });
     let (stderr, rendered) = finished;
-    write_stderr(io, &PyStr::new(&stderr));
+    write_stderr(io, &wire_text(&stderr));
     match rendered {
         Err(Stop::Die(message)) => {
-            let mut text = PyStr::new("[roofline] ERROR: ");
-            text.push_py(&message);
+            let mut text = wire_text("[roofline] ERROR: ");
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             2
@@ -130,8 +131,8 @@ const AGGREGATE_USAGE: &str =
     "usage: roofline aggregate-moe --model-dir DIR --num-experts N --experts-per-token K\n";
 
 /// `_active_bytes_moe(dir, n, k, kinds)` as a command: the traffic accounting a Python test can call without Python.
-fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let mut values: [Option<PyStr>; 3] = [None, None, None];
+fn run_aggregate(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+    let mut values: [Option<WireText>; 3] = [None, None, None];
     let names = ["--model-dir", "--num-experts", "--experts-per-token"];
     let mut at = 0;
     while at < args.len() {
@@ -140,24 +141,24 @@ fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             .and_then(|name| names.iter().position(|n| *n == name));
         match (slot, args.get(at + 1)) {
             (Some(slot), Some(value)) if values[slot].is_none() => {
-                values[slot] = Some(value.clone());
+                values[slot] = Some(value.clone().into_owned());
                 at += 2;
             }
             _ => {
-                write_stderr(io, &PyStr::new(AGGREGATE_USAGE));
+                write_stderr(io, &wire_text(AGGREGATE_USAGE));
                 return 2;
             }
         }
     }
     let [Some(dir), Some(experts), Some(per_token)] = values else {
-        write_stderr(io, &PyStr::new(AGGREGATE_USAGE));
+        write_stderr(io, &wire_text(AGGREGATE_USAGE));
         return 2;
     };
     let (Ok(experts), Ok(per_token)) = (
-        agent_runtime_support::decimal::int_from_points(experts.code_points()),
-        agent_runtime_support::decimal::int_from_points(per_token.code_points()),
+        agent_runtime_support::decimal::int_from_code_points(experts.code_points()),
+        agent_runtime_support::decimal::int_from_code_points(per_token.code_points()),
     ) else {
-        write_stderr(io, &PyStr::new(AGGREGATE_USAGE));
+        write_stderr(io, &wire_text(AGGREGATE_USAGE));
         return 2;
     };
     let computed = on_large_stack(move || {
@@ -191,8 +192,8 @@ fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     });
     match computed {
         Err(Stop::Die(message)) => {
-            let mut text = PyStr::new("[roofline] ERROR: ");
-            text.push_py(&message);
+            let mut text = wire_text("[roofline] ERROR: ");
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             2
@@ -215,7 +216,7 @@ fn run_aggregate(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
 /// `yaml-load PATH`: what the common YAML reader (`agent_runtime_support::yaml`) returns for the file, as compact JSON, or the
 /// failure as `YAMLError: message` (exit 1). A transport for contract tests of the reader; not used by the programs.
-fn run_yaml_load(path: &PyStr, io: &mut Streams<'_>) -> i32 {
+fn run_yaml_load(path: &WireText, io: &mut Streams<'_>) -> i32 {
     let path = path.clone();
     let outcome = on_large_stack(move || -> Result<String, String> {
         let bytes = crate::cli::read_path(&path)?;
@@ -225,12 +226,12 @@ fn run_yaml_load(path: &PyStr, io: &mut Streams<'_>) -> i32 {
         }
     });
     match outcome {
-        Ok(text) => match io.print(&PyStr::new(&text)) {
+        Ok(text) => match io.print(&wire_text(&text)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
         Err(text) => {
-            let _ = io.print(&PyStr::new(&text));
+            let _ = io.print(&wire_text(&text));
             1
         }
     }
@@ -239,7 +240,7 @@ fn run_yaml_load(path: &PyStr, io: &mut Streams<'_>) -> i32 {
 /// `yaml-depth PATH`: whether the common YAML reader takes the document within its nesting limit
 /// ([`agent_runtime_support::yaml::MAX_DEPTH`]), as one JSON object `{"limit": n, "within_limit": bool, "message": text}`
 /// (`message` is empty when the document reads). A transport for contract tests of the limit; not used by the programs.
-fn run_yaml_depth(path: &PyStr, io: &mut Streams<'_>) -> i32 {
+fn run_yaml_depth(path: &WireText, io: &mut Streams<'_>) -> i32 {
     let path = path.clone();
     let outcome = on_large_stack(move || -> Result<String, String> {
         let bytes = crate::cli::read_path(&path)?;
@@ -255,7 +256,7 @@ fn run_yaml_depth(path: &PyStr, io: &mut Streams<'_>) -> i32 {
         .to_string())
     });
     match outcome {
-        Ok(text) | Err(text) => match io.print(&PyStr::new(&text)) {
+        Ok(text) | Err(text) => match io.print(&wire_text(&text)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },

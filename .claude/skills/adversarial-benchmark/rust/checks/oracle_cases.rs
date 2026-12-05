@@ -97,7 +97,7 @@ fn jsonl_transport_matches_every_expected_outcome() {
     let input: String = cases
         .iter()
         .map(|case| {
-            let mut line = case.encode(Format::Ascii).unwrap().to_utf8().unwrap();
+            let mut line = case.encode_text(Format::Ascii).unwrap().into_utf8().unwrap();
             line.push('\n');
             line
         })
@@ -126,7 +126,7 @@ fn verdict_json_is_byte_identical_to_python_dumps() {
         let evaluation = evaluate(case.get("state").unwrap(), &now).unwrap();
         let mut rendered = evaluation.render_pretty().unwrap();
         rendered.push_str("\n");
-        let rendered = rendered.to_utf8().unwrap();
+        let rendered = rendered.into_utf8().unwrap();
         assert_eq!(
             rendered,
             wire_text(golden.get("stdout")),
@@ -183,5 +183,5 @@ fn an_unprintable_integer_is_reported_like_python_not_hidden() {
         "the sum is computed exactly"
     );
     let error = verdict.render_pretty().unwrap_err();
-    assert_eq!(error.class, "ValueError");
+    assert_eq!(error.class(), "ValueError");
 }

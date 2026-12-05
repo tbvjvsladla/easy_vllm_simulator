@@ -1,9 +1,9 @@
 //! Ordered JSON records shared by campaign declarations and benchmark artifacts.
 //! Values outside the native JSON domain keep their original wire representation.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::guidellm::Failure;
-use agent_runtime_support::decimal::{NumberError, float_from_int, float_from_points, int_from_float, int_from_points};
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::decimal::{NumberError, float_from_int, float_from_code_points, float_from_text, int_from_float, int_from_code_points, int_from_text};
 use crate::report_support::{json_text, JsonText, ReportValue};
 use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
 use agent_runtime_support::repr_text::exact;
@@ -75,19 +75,19 @@ impl CampaignRecord {
         Self::parse(&text).map(Self::into_native_if_lossless)
     }
 
-    pub(crate) fn parse_text(text: &PyStr) -> Result<Self, wire::Error> {
+    pub(crate) fn parse_text(text: &WireText) -> Result<Self, wire::Error> {
         if let Some(text) = text.to_utf8() {
             Self::parse(&text).map(Self::into_native_if_lossless)
-        } else if let Ok(bytes) = text.to_surrogateescape_bytes() {
+        } else if let Ok(bytes) = text.os_bytes() {
             wire::from_stdin(&bytes)
                 .map(|document| Self::Open(Record::decode(document.root())))
         } else {
-            wire::from_code_points(text.code_points().iter().copied(), false)
+            wire::from_code_points(text.code_points(), false)
                 .map(Self::Open)
         }
     }
 
-    pub(crate) fn load_optional(path: &PyStr) -> Result<Option<Self>, Failure> {
+    pub(crate) fn load_optional(path: &WireText) -> Result<Option<Self>, Failure> {
         let Some(bytes) = crate::pyfs::read_optional_json_bytes(path) else {
             return Ok(None);
         };
@@ -116,12 +116,12 @@ impl CampaignRecord {
         }
     }
 
-    pub(crate) fn from_text(text: PyStr) -> Self {
-        match text.to_utf8() {
-            Some(text) => Self::Native(Value::String(text)),
-            None => Self::Open(Record::String(Text::from_code_points(
-                text.code_points().to_vec(),
-            ))),
+    pub(crate) fn from_text(text: impl Into<WireText>) -> Self {
+        let text = text.into();
+        if text.as_str().is_some() {
+            Self::Native(Value::String(text.into_utf8().expect("checked UTF-8")))
+        } else {
+            Self::Open(Record::String(text))
         }
     }
 
@@ -185,11 +185,11 @@ impl CampaignRecord {
         }
     }
 
-    pub(crate) fn set_text_key(&mut self, key: PyStr, record: Self) {
+    pub(crate) fn set_text_key(&mut self, key: WireText, record: Self) {
         if let Some(key) = key.to_utf8() {
             self.set_record(&key, record);
         } else {
-            self.set_key(Text::from_code_points(key.code_points().to_vec()), record);
+            self.set_key(Text::from_code_points(key.code_points().collect()), record);
         }
     }
 
@@ -218,9 +218,7 @@ impl CampaignRecord {
 
     pub(crate) fn dumps_ascii(&self) -> Result<String, EncodeError> {
         match self {
-            Self::Native(value) => Ok(json_text(value, JsonText::AsciiWire)
-                .to_utf8()
-                .expect("ASCII JSON")),
+            Self::Native(value) => Ok(json_text(value, JsonText::AsciiWire)),
             Self::Open(value) => Ok(Self::open_ascii(value, false)?
                 .to_utf8()
                 .expect("ASCII JSON")),
@@ -228,35 +226,35 @@ impl CampaignRecord {
         }
     }
 
-    pub(crate) fn dumps_pretty(&self) -> Result<PyStr, EncodeError> {
+    pub(crate) fn dumps_pretty(&self) -> Result<WireText, EncodeError> {
         match self {
-            Self::Native(value) => Ok(json_text(value, JsonText::Pretty)),
+            Self::Native(value) => Ok(json_text(value, JsonText::Pretty).into()),
             Self::Open(value) => dump_open(value, Some(2), false, false),
 
         }
     }
 
-    pub(crate) fn dumps_compact(&self) -> Result<PyStr, EncodeError> {
+    pub(crate) fn dumps_compact(&self) -> Result<WireText, EncodeError> {
         match self {
-            Self::Native(value) => Ok(json_text(value, JsonText::Wire)),
+            Self::Native(value) => Ok(json_text(value, JsonText::Wire).into()),
             Self::Open(value) => dump_open(value, None, false, false),
 
         }
     }
 
-    pub(crate) fn dumps_cli_pretty(&self) -> Result<PyStr, EncodeError> {
+    pub(crate) fn dumps_cli_pretty(&self) -> Result<WireText, EncodeError> {
         match self {
-            Self::Native(value) => crate::report_support::cli_pretty_json(value),
+            Self::Native(value) => crate::report_support::cli_pretty_json(value).map(Into::into),
             Self::Open(value) => dump_open(value, Some(2), false, false),
 
         }
     }
 
-    pub(crate) fn open_ascii(value: &Record, tight: bool) -> Result<PyStr, EncodeError> {
+    pub(crate) fn open_ascii(value: &Record, tight: bool) -> Result<WireText, EncodeError> {
         if tight {
             dump_open(value, None, true, true)
         } else {
-            value.encode(Format::Ascii)
+            value.encode_text(Format::Ascii)
         }
     }
 }
@@ -266,25 +264,25 @@ pub(crate) fn dump_open(
     indent: Option<usize>,
     ascii: bool,
     tight: bool,
-) -> Result<PyStr, EncodeError> {
+) -> Result<WireText, EncodeError> {
     struct Layout {
         width: Option<usize>,
         ascii: bool,
         tight: bool,
     }
     impl Layout {
-        fn string(&self, out: &mut PyStr, text: &Text<'_>) {
-            PyStr::from_code_points(text.code_points().collect()).write_json(out, self.ascii);
+        fn string(&self, out: &mut WireText, text: &Text<'_>) {
+            WireText::from_code_points(text.code_points().collect()).write_json(out, self.ascii);
         }
 
-        fn indent(&self, out: &mut PyStr, depth: usize) {
+        fn indent(&self, out: &mut WireText, depth: usize) {
             if let Some(width) = self.width {
                 out.push_str("\n");
                 out.push_str(&" ".repeat(width * depth));
             }
         }
 
-        fn separator(&self, out: &mut PyStr, index: usize, depth: usize) {
+        fn separator(&self, out: &mut WireText, index: usize, depth: usize) {
             if index > 0 {
                 out.push_str(if self.width.is_some() || self.tight {
                     ","
@@ -295,7 +293,7 @@ pub(crate) fn dump_open(
             self.indent(out, depth);
         }
 
-        fn write(&self, value: &Record, out: &mut PyStr, depth: usize) -> Result<(), EncodeError> {
+        fn write(&self, value: &Record, out: &mut WireText, depth: usize) -> Result<(), EncodeError> {
             let pretty = self.width.is_some();
             match value {
                 Record::Null => out.push_str("null"),
@@ -357,7 +355,7 @@ pub(crate) fn dump_open(
         }
     }
 
-    let mut out = PyStr::default();
+    let mut out = WireText::default();
     Layout {
         width: indent,
         ascii,
@@ -463,9 +461,9 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn dumps_compact(self) -> Result<PyStr, EncodeError> {
+    pub(crate) fn dumps_compact(self) -> Result<WireText, EncodeError> {
         match self {
-            Self::Native(value) => Ok(json_text(value, JsonText::Wire)),
+            Self::Native(value) => Ok(json_text(value, JsonText::Wire).into()),
             Self::Open(value) => dump_open(value, None, false, false),
 
         }
@@ -633,12 +631,12 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn display_text(self) -> PyStr {
+    pub(crate) fn display_text(self) -> WireText {
         match self {
-            Self::Native(value) => crate::report_support::display_json(value),
+            Self::Native(value) => crate::report_support::display_json(value).into(),
             Self::Open(value) => value.text().map_or_else(
-                || PyStr::new(&value.repr()),
-                |text| PyStr::from_code_points(text.code_points().collect()),
+                || wire_text(&value.repr()),
+                Clone::clone,
             ),
 
         }
@@ -647,9 +645,7 @@ impl<'a> CampaignField<'a> {
     pub(crate) fn repr(self) -> String {
         match self {
             Self::Native(Value::String(text)) => exact::repr_str(text),
-            Self::Native(value) => crate::report_support::display_json(value)
-                .to_utf8()
-                .expect("native JSON contains Unicode text"),
+            Self::Native(value) => crate::report_support::display_json(value),
             Self::Open(value) => value.repr(),
 
         }
@@ -684,9 +680,8 @@ impl<'a> CampaignField<'a> {
 
         match self {
 
-            Self::Open(Record::String(_)) | Self::Native(Value::String(_)) => {
-                float_from_points(self.text_points().unwrap().code_points())
-            }
+            Self::Native(Value::String(text)) => float_from_text(text),
+            Self::Open(Record::String(text)) => float_from_code_points(text.code_points()),
             _ => match self.number() {
                 Some(RecordNumber::Int(number)) => float_from_int(&number),
                 Some(RecordNumber::Float(number)) => Ok(number),
@@ -705,7 +700,8 @@ impl<'a> CampaignField<'a> {
 
         match self {
 
-            Self::Open(Record::String(_)) | Self::Native(Value::String(_)) => int_from_points(self.text_points().unwrap().code_points()),
+            Self::Native(Value::String(text)) => int_from_text(text),
+            Self::Open(Record::String(text)) => int_from_code_points(text.code_points()),
             _ => match self.number() {
                 Some(RecordNumber::Int(number)) => Ok(number),
                 Some(RecordNumber::Float(number)) => int_from_float(number),
@@ -748,12 +744,12 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn text_points(self) -> Option<PyStr> {
+    pub(crate) fn text_points(self) -> Option<WireText> {
         match self {
-            Self::Native(value) => value.as_str().map(PyStr::new),
+            Self::Native(value) => value.as_str().map(wire_text),
             Self::Open(value) => value
                 .text()
-                .map(|t| PyStr::from_code_points(t.code_points().collect())),
+                .cloned(),
 
         }
     }
@@ -853,7 +849,7 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn join_text(self, separator: &str) -> Result<PyStr, Failure> {
+    pub(crate) fn join_text(self, separator: &str) -> Result<WireText, Failure> {
         match self {
             Self::Native(value @ (Value::Array(_) | Value::Object(_) | Value::String(_))) => {
                 let items = value.items()?;
@@ -870,7 +866,7 @@ impl<'a> CampaignField<'a> {
                     }
                     joined.push_str(text);
                 }
-                Ok(PyStr::new(&joined))
+                Ok(wire_text(&joined))
             }
             Self::Native(_) => Err(type_error("can only join an iterable")),
             Self::Open(value) => {
@@ -880,7 +876,7 @@ impl<'a> CampaignField<'a> {
                 ) {
                     return Err(type_error("can only join an iterable"));
                 }
-                let mut joined = PyStr::new("");
+                let mut joined = wire_text("");
                 let mut index = 0;
                 self.visit_items(|item| {
                     let text = item.text_points().ok_or_else(|| {
@@ -892,7 +888,7 @@ impl<'a> CampaignField<'a> {
                     if index > 0 {
                         joined.push_str(separator);
                     }
-                    joined.push_py(&text);
+                    joined.push_text(&text);
                     index += 1;
                     Ok(())
                 })?;
@@ -922,7 +918,7 @@ impl<'a> CampaignField<'a> {
 
     pub(crate) fn display(self) -> String {
         match self {
-            Self::Native(value) => crate::report_support::display_json(value).to_utf8(),
+            Self::Native(value) => Some(crate::report_support::display_json(value)),
             Self::Open(value) => value
                 .text()
                 .map_or_else(|| Some(value.repr()), |t| t.as_str().map(str::to_owned)),
@@ -952,8 +948,8 @@ impl JsonKey<'_> {
 }
 
 /// A native text field retaining the original code points.
-pub fn record_points(text: PyStr) -> Record {
-    Record::String(Text::from_code_points(text.code_points().to_vec()))
+pub fn record_points(text: WireText) -> Record {
+    Record::String(text)
 }
 
 /// A native text field from a Rust string.

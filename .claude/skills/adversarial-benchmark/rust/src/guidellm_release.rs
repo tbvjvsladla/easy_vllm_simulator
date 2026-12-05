@@ -13,12 +13,13 @@
 //!
 //! Wherever the original raises, [`Failure`] carries the same exception class and text.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::json_bytes::loads_bytes;
 use crate::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
 use crate::pyfs::{os_error_class, read_bytes};
-use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, CodePointString as PyStr};
+use agent_runtime_support::text::decimal_point_value as decimal_digit_value;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::{self, Record, Text};
 use std::io::Read;
@@ -52,12 +53,12 @@ pub const DIGEST_SOURCE: &str = "measured(docker image inspect .RepoDigests)";
 const MERGE_TOP_FRAME: usize = 6;
 
 /// Where the pin record is when the caller names none (`RECORD_PATH` of the original).
-pub fn default_record_path() -> PyStr {
+pub fn default_record_path() -> WireText {
     match std::env::var_os(RECORD_PATH_ENV) {
         Some(path) if !path.is_empty() => {
-            PyStr::from_surrogateescape(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
+            os_text(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()))
         }
-        _ => PyStr::new(&format!(
+        _ => wire_text(&format!(
             "{}/../bench_tool_pin.json",
             env!("CARGO_MANIFEST_DIR")
         )),
@@ -157,11 +158,11 @@ fn is_release_version(text: &[u32]) -> bool {
 
 /// `version_from_tag(tag)`: a release tag as a version string. It never guesses - anything that is not a
 /// non-empty string, or whose form is not `v?<digits>.<digits>...`, is a `ValueError`.
-pub fn version_from_tag(tag: &Record) -> Result<PyStr, Failure> {
+pub fn version_from_tag(tag: &Record) -> Result<WireText, Failure> {
     version_from_field(CampaignField::Open(tag))
 }
 
-pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<PyStr, Failure> {
+pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<WireText, Failure> {
     let Some(text) = tag.text_points() else {
         return Err(missing_tag());
     };
@@ -169,10 +170,10 @@ pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<PyStr, Failur
     if stripped.is_empty() {
         return Err(missing_tag());
     }
-    let points = stripped.code_points();
+    let points = stripped.code_points().collect::<Vec<_>>();
     let version = match points.split_first() {
         Some((first, rest)) if *first == u32::from('v') => rest,
-        _ => points,
+        _ => points.as_slice(),
     };
     if !is_release_version(version) {
         let message = format!(
@@ -181,16 +182,16 @@ pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<PyStr, Failur
         );
         return Err(Failure::new("ValueError", &message));
     }
-    Ok(PyStr::from_code_points(version.to_vec()))
+    Ok(WireText::from_code_points(version.to_vec()))
 }
 
 /// `image_ref(version, repo)`: `ghcr.io/<repo>:v<version>`, each part rendered with `%s`.
-pub fn image_ref(version: &Record, repo: &Record) -> PyStr {
-    let mut reference = PyStr::new(IMAGE_HOST);
+pub fn image_ref(version: &Record, repo: &Record) -> WireText {
+    let mut reference = wire_text(IMAGE_HOST);
     reference.push_str("/");
-    reference.push_py(&repo.display());
+    reference.push_text(&repo.display());
     reference.push_str(":v");
-    reference.push_py(&version.display());
+    reference.push_text(&version.display());
     reference
 }
 
@@ -203,8 +204,8 @@ pub fn resolution(
     published_utc: &Record,
 ) -> Record {
     let reference = image_ref(version, repo);
-    let mut pull = PyStr::new("docker pull ");
-    pull.push_py(&reference);
+    let mut pull = wire_text("docker pull ");
+    pull.push_text(&reference);
     Record::object([
         ("tool", Record::string("guidellm")),
         ("repo", repo.clone()),
@@ -222,7 +223,7 @@ pub fn resolution(
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReleaseRequest {
     /// `request.full_url`, fragment included.
-    pub full_url: PyStr,
+    pub full_url: WireText,
     /// The URL that goes on the wire: the same without the fragment.
     pub wire_url: String,
     pub method: &'static str,
@@ -261,8 +262,8 @@ fn check_selector(selector: &[u32]) -> Result<(), Failure> {
     if let Some(&found) = selector.iter().find(|&&p| p <= 0x20 || p == 0x7F) {
         let message = format!(
             "URL can't contain control characters. {} (found at least {})",
-            PyStr::from_code_points(selector.to_vec()).repr(),
-            PyStr::from_code_points(vec![found]).repr()
+            WireText::from_code_points(selector.to_vec()).repr(),
+            WireText::from_code_points(vec![found]).repr()
         );
         return Err(Failure::new("InvalidURL", &message));
     }
@@ -287,11 +288,11 @@ fn check_selector(selector: &[u32]) -> Result<(), Failure> {
 /// The request for the latest release of `repo` (`LATEST_API % repo`, `urllib.request.Request`). Fails the way
 /// `urllib`/`http.client` do before any connection is made.
 pub fn latest_request(repo: &Record) -> Result<ReleaseRequest, Failure> {
-    let mut full_url = PyStr::new(API_ORIGIN);
+    let mut full_url = wire_text(API_ORIGIN);
     full_url.push_str("/repos/");
-    full_url.push_py(&repo.display());
+    full_url.push_text(&repo.display());
     full_url.push_str("/releases/latest");
-    let points = full_url.code_points();
+    let points = full_url.code_points().collect::<Vec<_>>();
     // `Request.full_url` splits the fragment off at the last `#`; it is not sent.
     let end = points
         .iter()
@@ -398,7 +399,7 @@ fn read_document(response: &mut dyn Read) -> Result<Record, Failure> {
 
 // ── merging into the record ─────────────────────────────────────────────────────
 
-fn text_path(path: &Record) -> Result<PyStr, Failure> {
+fn text_path(path: &Record) -> Result<WireText, Failure> {
     path.as_text().ok_or_else(|| Failure::new(
         "TypeError",
         &format!("expected str, bytes or os.PathLike object, not {}", path.type_name()),
@@ -406,7 +407,7 @@ fn text_path(path: &Record) -> Result<PyStr, Failure> {
 }
 
 /// `json.load(open(path, encoding="utf-8"))`.
-pub fn load_record(path: &PyStr) -> Result<Record, Failure> {
+pub fn load_record(path: &WireText) -> Result<Record, Failure> {
     let bytes = read_bytes(path)?;
     let text = agent_runtime_support::text::decode_file_utf8(&bytes)
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?;
@@ -529,7 +530,7 @@ pub fn merge_record(path: &Record, res: &Record, digest: &Record) -> Result<Reco
     // newline follows, and closing flushes what was accepted whether or not the dump failed.
     let mut sink = FileSink::new(open_for_writing(&record_path)?);
     let dumped = dump_indented(&document, 2, MERGE_TOP_FRAME, &mut sink)
-        .and_then(|()| sink.write(&PyStr::new("\n")));
+        .and_then(|()| sink.write(&wire_text("\n")));
     let closed = sink.close();
     closed?;
     dumped?;
@@ -560,7 +561,7 @@ mod tests {
             ("v1.2\n", "1.2"),
         ] {
             let got = version_from_tag(&tag(given)).unwrap_or_else(|e| panic!("{given:?}: {e:?}"));
-            assert!(got.equals(version), "{given:?}");
+            assert!(got.matches_text(version), "{given:?}");
         }
         for bad in [
             "v",
@@ -573,7 +574,7 @@ mod tests {
             "v1.2é",
         ] {
             assert_eq!(
-                version_from_tag(&tag(bad)).unwrap_err().class,
+                version_from_tag(&tag(bad)).unwrap_err().class(),
                 "ValueError",
                 "{bad:?}"
             );
@@ -588,7 +589,7 @@ mod tests {
             assert_eq!(
                 version_from_tag(&bad)
                     .unwrap_err()
-                    .message
+                    .message()
                     .to_utf8()
                     .as_deref(),
                 Some("릴리즈 응답에 tag_name 이 없다")
@@ -610,13 +611,13 @@ mod tests {
             "https://api.github.com/repos/a/b/releases/latest"
         );
         assert_eq!(
-            latest_request(&Record::string("a b")).unwrap_err().class,
+            latest_request(&Record::string("a b")).unwrap_err().class(),
             "InvalidURL"
         );
         let non_ascii = latest_request(&Record::string("a/é")).unwrap_err();
-        assert_eq!(non_ascii.class, "UnicodeEncodeError");
+        assert_eq!(non_ascii.class(), "UnicodeEncodeError");
         assert_eq!(
-            non_ascii.message.to_utf8().unwrap(),
+            non_ascii.message().to_utf8().unwrap(),
             "'ascii' codec can't encode character '\\xe9' in position 13: ordinal not in range(128)"
         );
         // the fragment is split off at the last `#` and never sent

@@ -4,7 +4,7 @@ use role_contract::scan_node::Failure;
 use role_contract::scan_node_files::{
     read_manifest_field, read_manifest_topology, Files, ManifestReadError,
 };
-use role_contract::scan_node_manifest::Clock;
+use sweep_stop::scan_node_boundary::ScanClock;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
@@ -34,7 +34,7 @@ fn local_clock_follows_the_system_zone_like_date() {
         // the hour may roll between the two reads: compare the neighbours as well
         std::env::set_var("TZ", zone);
         let before = date_hour(zone);
-        let ours = LocalClock.local_hour().to_utf8().expect("ascii");
+        let ours = LocalClock.local_hour();
         let after = date_hour(zone);
         assert!(
             ours == before || ours == after,
@@ -51,7 +51,7 @@ fn fixed_clock_hands_back_the_literal_it_was_given() {
         hour: "2026110910".into(),
         provenance: "a literal of the check",
     };
-    assert_eq!(clock.local_hour().to_utf8().as_deref(), Some("2026110910"));
+    assert_eq!(clock.local_hour(), "2026110910");
     assert_eq!(clock.provenance, "a literal of the check");
 }
 

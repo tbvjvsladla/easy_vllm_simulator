@@ -13,11 +13,11 @@
 //! [`FixedRoleContract`] is the production source. A check may install another one (`Owners::with_role_source`) to hand
 //! the classifier crafted typed values; no production path does.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::classify_cell_owner::{Descriptor, Raised};
 use crate::guidellm::Failure;
 use crate::typed_wire::Argument;
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::load::LoadFailure;
 use std::ffi::OsStr;
 use std::fmt::Debug;
@@ -33,14 +33,14 @@ pub const BRIDGE_ERROR: &str = "RoleContractBridgeError";
 #[derive(Clone, Debug)]
 pub struct RoleFailure {
     pub class: &'static str,
-    pub message: PyStr,
+    pub message: WireText,
 }
 
 impl RoleFailure {
     pub fn new(class: &'static str, message: &str) -> Self {
         RoleFailure {
             class,
-            message: PyStr::new(message),
+            message: wire_text(message),
         }
     }
 }
@@ -48,7 +48,7 @@ impl RoleFailure {
 /// The two operations of the owner the classifier asks for. `load_yaml` answers the document, `evaluate_manifest` the
 /// result for a document and a topology (with the owner's default `role`).
 pub trait RoleSource: Send + Sync + Debug {
-    fn load_yaml(&self, path: &PyStr) -> Result<Argument, RoleFailure>;
+    fn load_yaml(&self, path: &WireText) -> Result<Argument, RoleFailure>;
     fn evaluate_manifest(
         &self,
         document: &Argument,
@@ -74,20 +74,20 @@ fn errno_class(errno: i32) -> &'static str {
     }
 }
 
-fn failure_of(failure: LoadFailure<PathBuf>, path: &PyStr) -> RoleFailure {
+fn failure_of(failure: LoadFailure<PathBuf>, path: &WireText) -> RoleFailure {
     match failure {
         LoadFailure::EmbeddedNull => RoleFailure::new("ValueError", "embedded null byte"),
         LoadFailure::Os { error, .. } => RoleFailure {
             class: errno_class(error.raw_os_error().unwrap_or(0)),
-            message: PyStr::new(&crate::cli::os_error_text(&error, path)),
+            message: wire_text(&crate::cli::os_error_text(&error, path)),
         },
         LoadFailure::Yaml(error) => RoleFailure::new("YAMLError", &error.to_string()),
     }
 }
 
 impl FixedRoleContract {
-    fn load(path: &PyStr) -> Result<Value, RoleFailure> {
-        let bytes = path.to_surrogateescape_bytes().map_err(|_| {
+    fn load(path: &WireText) -> Result<Value, RoleFailure> {
+        let bytes = path.os_bytes().map_err(|_| {
             bridge("outside the role-contract profile (path_encoding): the path cannot be encoded for the file system")
         })?;
         role_contract::load::load_yaml_at(Path::new(OsStr::from_bytes(&bytes)))
@@ -274,7 +274,7 @@ impl NativeRole {
     }
 
     /// `contract.load_yaml(manifest_path)`: the document, held as one shared value.
-    pub fn load_yaml(&mut self, manifest_path: &PyStr) -> Result<Raised<Descriptor>, Failure> {
+    pub fn load_yaml(&mut self, manifest_path: &WireText) -> Result<Raised<Descriptor>, Failure> {
         let loaded = match &self.source {
             Some(source) => source.load_yaml(manifest_path).map(RoleDocument::Fixture),
             None => FixedRoleContract::load(manifest_path).map(RoleDocument::Native),

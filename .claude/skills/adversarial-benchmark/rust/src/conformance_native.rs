@@ -11,6 +11,7 @@
 //! call into this crate's own library, so a broken launcher or a missing binary shows up here as it does in the
 //! original.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::captured_process::{run_captured_in, run_captured_unbounded, ChildSettings};
@@ -24,7 +25,6 @@ use agent_runtime_support::json::python_default;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Value};
 use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,18 +39,18 @@ const REPORTING_REQUEST_ID: &str = "conformance";
 /// The stream decoding of `subprocess.run(..., text=True)`: strict UTF-8, universal newlines.
 struct TextRun {
     status: i64,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: WireText,
+    stderr: WireText,
 }
 
 /// The exception of a failed `subprocess.run`: a timeout carries the command and the limit as its arguments; an
 /// operating-system error carries `(errno, text)`.
-fn process_failure(failure: Failure, shown: &[PyStr], limit_text: &str) -> Raised {
-    if failure.class == "TimeoutExpired" {
+fn process_failure(failure: Failure, shown: &[WireText], limit_text: &str) -> Raised {
+    if failure.class() == "TimeoutExpired" {
         let command = crate::captured_process::command_repr(shown);
         return Raised::with_repr(failure, format!("TimeoutExpired({command}, {limit_text})"));
     }
-    let message = failure.message.to_utf8().unwrap_or_default();
+    let message = failure.message().to_utf8().unwrap_or_default();
     let parsed = message
         .strip_prefix("[Errno ")
         .and_then(|rest| rest.split_once("] "))
@@ -63,7 +63,7 @@ fn process_failure(failure: Failure, shown: &[PyStr], limit_text: &str) -> Raise
         });
     match parsed {
         Some((errno, text)) => {
-            let repr = format!("{}({errno}, {})", failure.class, PyStr::new(&text).repr());
+            let repr = format!("{}({errno}, {})", failure.class(), wire_text(&text).repr());
             Raised::with_repr(failure, repr)
         }
         None => Raised::from_failure(failure),
@@ -73,7 +73,7 @@ fn process_failure(failure: Failure, shown: &[PyStr], limit_text: &str) -> Raise
 /// `subprocess.run(command, input=..., capture_output=True, text=True, timeout=...)`; `limit` is the timeout and the
 /// text of its `str()`, or `None` for the calls the original makes without a timeout.
 fn run_text(
-    command: &[PyStr],
+    command: &[WireText],
     input: Option<&str>,
     limit: Option<(Duration, &str)>,
 ) -> Result<TextRun, Raised> {
@@ -101,13 +101,13 @@ fn run_text(
         .map_err(|error| Raised::decoding(&captured.stderr, &error))?;
     Ok(TextRun {
         status: captured.status,
-        stdout: PyStr::new(&stdout),
-        stderr: PyStr::new(&stderr),
+        stdout: wire_text(&stdout),
+        stderr: wire_text(&stderr),
     })
 }
 
-fn bash_command(context: &Context, launcher: &str, arguments: &[&PyStr]) -> Vec<PyStr> {
-    let mut command = vec![PyStr::new("bash"), context.join(&PyStr::new(launcher))];
+fn bash_command(context: &Context, launcher: &str, arguments: &[&WireText]) -> Vec<WireText> {
+    let mut command = vec![wire_text("bash"), context.join(&wire_text(launcher))];
     command.extend(arguments.iter().map(|argument| (*argument).clone()));
     command
 }
@@ -119,9 +119,9 @@ fn child_limit() -> (Duration, String) {
     )
 }
 
-fn runtime_error(message: &PyStr, prefix: &str) -> Raised {
-    let mut text = PyStr::new(prefix);
-    text.push_py(message);
+fn runtime_error(message: &WireText, prefix: &str) -> Raised {
+    let mut text = wire_text(prefix);
+    text.push_text(message);
     Raised::from_failure(Failure::with_message("RuntimeError", text))
 }
 
@@ -137,7 +137,7 @@ pub fn native_value(
     context: &Context,
     operation: &Record,
     arguments: &Record,
-) -> Result<PyStr, Raised> {
+) -> Result<WireText, Raised> {
     native_record_value(
         context,
         CampaignField::Open(operation),
@@ -149,7 +149,7 @@ pub(crate) fn native_record_value(
     context: &Context,
     operation: CampaignField<'_>,
     arguments: CampaignField<'_>,
-) -> Result<PyStr, Raised> {
+) -> Result<WireText, Raised> {
     let mut row = CampaignRecord::object();
     row.set("id", REPORTING_REQUEST_ID.into());
     row.set_record("operation", operation.to_record());
@@ -163,7 +163,7 @@ pub(crate) fn native_fixture_value(
     context: &Context,
     operation: &str,
     arguments: &Value,
-) -> Result<PyStr, Raised> {
+) -> Result<WireText, Raised> {
     let request = json!({
         "id": REPORTING_REQUEST_ID,
         "operation": operation,
@@ -172,11 +172,11 @@ pub(crate) fn native_fixture_value(
     reporting_value(context, &python_default(&request))
 }
 
-fn reporting_value(context: &Context, request: &str) -> Result<PyStr, Raised> {
+fn reporting_value(context: &Context, request: &str) -> Result<WireText, Raised> {
     let command = bash_command(
         context,
         "bench_reporting_api.sh",
-        &[&PyStr::new("evaluate-jsonl")],
+        &[&wire_text("evaluate-jsonl")],
     );
     let (limit, limit_text) = child_limit();
     let run = run_text(
@@ -203,7 +203,7 @@ fn reporting_value(context: &Context, request: &str) -> Result<PyStr, Raised> {
         }
     }
     Err(runtime_error(
-        &PyStr::new(&result.repr()),
+        &wire_text(&result.repr()),
         "native reporting returned no text: ",
     ))
 }
@@ -266,9 +266,9 @@ impl Drop for ScratchDirectory {
     }
 }
 
-fn path_text(path: &Path) -> PyStr {
+fn path_text(path: &Path) -> WireText {
     use std::os::unix::ffi::OsStrExt;
-    PyStr::from_surrogateescape(path.as_os_str().as_bytes())
+    os_text(path.as_os_str().as_bytes())
 }
 
 fn write_json(path: &Path, value: &Record) -> Result<(), Raised> {
@@ -298,13 +298,13 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
         &raw,
         &object([("lite_verdict", record_text("server_failed"))]),
     )?;
-    let run = |arguments: &[PyStr]| -> Result<TextRun, Raised> {
-        let refs: Vec<&PyStr> = arguments.iter().collect();
+    let run = |arguments: &[WireText]| -> Result<TextRun, Raised> {
+        let refs: Vec<&WireText> = arguments.iter().collect();
         let command = bash_command(context, "publish_benchmark_record.sh", &refs);
         let (limit, limit_text) = child_limit();
         run_text(&command, None, Some((limit, &limit_text)))
     };
-    let text = |value: &str| PyStr::new(value);
+    let text = |value: &str| wire_text(value);
     let beta = run(&[text("--lite-raw-json"), path_text(&raw), text("--stdout")])?;
     let mut index = object([
         ("meta", Record::Object(Vec::new())),
@@ -462,14 +462,14 @@ pub struct LiteBindings {
 
 /// The transport to the lite metrics owner: the launcher the adapter would use.
 pub struct LiteMetrics {
-    launcher: PyStr,
+    launcher: WireText,
 }
 
 impl LiteMetrics {
     /// The launcher `lite_metrics_api.sh` of the scripts directory, in its directory after symbolic links are followed
     /// (the former Python adapter's `Path(adapter).resolve().with_name(...)`; nothing depends on that adapter file).
     pub fn beside_adapter(context: &Context) -> LiteMetrics {
-        let adapter = context.join(&PyStr::new("lite_metrics_api.sh"));
+        let adapter = context.join(&wire_text("lite_metrics_api.sh"));
         let resolved = crate::pyfs::os_string(&adapter)
             .ok()
             .and_then(|os| std::fs::canonicalize(Path::new(&os)).ok())
@@ -477,21 +477,21 @@ impl LiteMetrics {
             .unwrap_or(adapter);
         let directory = crate::ospath::dirname(&resolved);
         LiteMetrics {
-            launcher: crate::ospath::join(&directory, &[&PyStr::new("lite_metrics_api.sh")]),
+            launcher: crate::ospath::join(&directory, &[&wire_text("lite_metrics_api.sh")]),
         }
     }
 
-    fn run(&self, arguments: &[&str], payload: Option<&str>) -> Result<PyStr, Raised> {
-        let mut command = vec![PyStr::new("bash"), self.launcher.clone()];
-        command.extend(arguments.iter().map(|argument| PyStr::new(argument)));
+    fn run(&self, arguments: &[&str], payload: Option<&str>) -> Result<WireText, Raised> {
+        let mut command = vec![wire_text("bash"), self.launcher.clone()];
+        command.extend(arguments.iter().map(|argument| wire_text(argument)));
         // `subprocess.run` of the original adapter has no `timeout`: no limit is invented here either.
         let run = run_text(&command, payload, None)?;
         if run.status != 0 || !run.stderr.is_empty() {
-            let mut message = PyStr::new(&format!(
+            let mut message = wire_text(&format!(
                 "lite metrics native transport failed ({}): ",
                 run.status
             ));
-            message.push_py(&rstrip(&run.stderr));
+            message.push_text(&rstrip(&run.stderr));
             return Err(Raised::from_failure(Failure::with_message(
                 "RuntimeError",
                 message,
@@ -526,10 +526,10 @@ impl LiteMetrics {
             Ok(LiteBindings { verdicts, exit })
         };
         read().map_err(|error| {
-            if IMPORT_CAUGHT.contains(&error.failure().class) {
+            if IMPORT_CAUGHT.contains(&error.failure().class()) {
                 Raised::from_failure(Failure::with_message(
                     "ImportError",
-                    error.failure().message.clone(),
+                    error.failure().message().clone(),
                 ))
             } else {
                 error
@@ -574,7 +574,7 @@ impl LiteMetrics {
         if record_text_is(&kind, "value") {
             return match record_index(&record, "value_json")? {
                 Record::String(json) => {
-                    read_record(&PyStr::from_code_points(json.code_points().collect()))
+                    read_record(&WireText::from_code_points(json.code_points().collect()))
                 }
                 other => Err(Raised::new(
                     "TypeError",
@@ -632,16 +632,16 @@ fn reported_exception(record: &Record) -> Raised {
         .to_utf8()
         .and_then(|text| BUILTIN_EXCEPTIONS.iter().find(|known| **known == text));
     let Some(class) = known else {
-        let mut text = PyStr::new("lite metrics native owner reported ");
-        text.push_py(&class_name);
+        let mut text = wire_text("lite metrics native owner reported ");
+        text.push_text(&class_name);
         text.push_str(": ");
-        text.push_py(&CampaignField::Open(&message).display_text());
+        text.push_text(&CampaignField::Open(&message).display_text());
         return Raised::from_failure(Failure::with_message("RuntimeError", text));
     };
     if *class == "KeyError" {
         let argument = match &message {
             Record::String(text) => {
-                literal_value(&PyStr::from_code_points(text.code_points().collect()))
+                literal_value(&WireText::from_code_points(text.code_points().collect()))
                     .unwrap_or_else(|| message.clone())
             }
             other => other.clone(),
@@ -660,7 +660,7 @@ fn reported_exception(record: &Record) -> Raised {
 /// `ast.literal_eval(text)` for the literals a `KeyError` message holds: a quoted string, an integer, `None`,
 /// `True`, `False`. Anything else is left to the caller (the original keeps the message itself when the text is not a
 /// literal; richer literals are outside this port's scope).
-fn literal_value(text: &PyStr) -> Option<Record> {
+fn literal_value(text: &WireText) -> Option<Record> {
     let source = text.to_utf8()?;
     let source = source.trim_start_matches([' ', '\t']);
     match source {
@@ -693,9 +693,9 @@ fn literal_value(text: &PyStr) -> Option<Record> {
 }
 
 /// The `TypeError` of passing a value that is not text where the original joins a path.
-pub fn path_argument(value: &Record) -> Result<PyStr, Raised> {
+pub fn path_argument(value: &Record) -> Result<WireText, Raised> {
     match value {
-        Record::String(text) => Ok(PyStr::from_code_points(text.code_points().collect())),
+        Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
         other => Err(record_join_error(other)),
     }
 }
@@ -705,13 +705,13 @@ mod tests {
     use super::*;
 
     fn record(text: &str) -> Record {
-        read_record(&PyStr::new(text)).expect("literal JSON")
+        read_record(&wire_text(text)).expect("literal JSON")
     }
 
     #[test]
     fn a_reported_key_error_carries_the_key_as_its_argument() {
         let raised = reported_exception(&record(r#"{"type": "KeyError", "message": "'raw'"}"#));
-        assert_eq!(raised.failure().class, "KeyError");
+        assert_eq!(raised.failure().class(), "KeyError");
         assert_eq!(raised.repr(), "KeyError('raw')");
         let odd = reported_exception(&record(
             r#"{"type": "KeyError", "message": "not a literal"}"#,
@@ -723,21 +723,21 @@ mod tests {
     fn a_reported_class_outside_the_builtins_is_a_runtime_error_naming_it() {
         let raised =
             reported_exception(&record(r#"{"type": "JSONDecodeError", "message": "bad"}"#));
-        assert_eq!(raised.failure().class, "RuntimeError");
+        assert_eq!(raised.failure().class(), "RuntimeError");
         assert_eq!(
-            raised.failure().message.to_utf8().unwrap(),
+            raised.failure().message().to_utf8().unwrap(),
             "lite metrics native owner reported JSONDecodeError: bad"
         );
         let known = reported_exception(&record(r#"{"type": "ValueError", "message": "bad"}"#));
         assert_eq!(known.repr(), "ValueError('bad')");
         let not_exception =
             reported_exception(&record(r#"{"type": "KeyboardInterrupt", "message": "x"}"#));
-        assert_eq!(not_exception.failure().class, "RuntimeError");
+        assert_eq!(not_exception.failure().class(), "RuntimeError");
     }
 
     #[test]
     fn literals_of_key_error_messages_are_read_like_python() {
-        let value = |text: &str| literal_value(&PyStr::new(text)).map(|v| v.repr());
+        let value = |text: &str| literal_value(&wire_text(text)).map(|v| v.repr());
         assert_eq!(value("'a\\'b'").as_deref(), Some("\"a'b\""));
         assert_eq!(value("\"x\"").as_deref(), Some("'x'"));
         assert_eq!(value("5").as_deref(), Some("5"));
@@ -748,7 +748,7 @@ mod tests {
 
     #[test]
     fn process_failures_keep_their_python_arguments() {
-        let shown = [PyStr::new("bash"), PyStr::new("x.sh")];
+        let shown = [wire_text("bash"), wire_text("x.sh")];
         let timeout = process_failure(
             Failure::new(
                 "TimeoutExpired",

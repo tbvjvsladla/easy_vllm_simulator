@@ -14,11 +14,11 @@
 //!
 //! [`SweepMeta::build_meta`] is also what the lite report check (`selftest_lite_report`, L8) uses.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::bench_verify_support::{py_str, py_strip, st};
 use crate::captured_process::{run_captured_in, ChildSettings};
 use crate::conformance::{record_eq, splitlines, Raised};
 use crate::dataset_prep::Console;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use crate::campaign_record::{record_int, record_text};
 use crate::sweep_meta_deployed::{DeployedProducer, ProducerRun};
@@ -790,7 +790,7 @@ fn run_spec_axis(
         scripts_dir.as_os_str().to_os_string(),
         arguments_file.clone().into_os_string(),
     ];
-    let shown: Vec<PyStr> = command
+    let shown: Vec<WireText> = command
         .iter()
         .map(|word| crate::verify_fixture::path_text(Path::new(word)))
         .collect();
@@ -816,7 +816,7 @@ fn run_spec_axis(
             ),
         ));
     }
-    let arguments = splitlines(&PyStr::new(&read_text(&arguments_file)?))
+    let arguments = splitlines(&wire_text(&read_text(&arguments_file)?))
         .iter()
         .map(|line| line.to_utf8().unwrap_or_default())
         .collect();
@@ -834,8 +834,8 @@ fn run_spec_axis(
 /// A `Raised` as the original's progress lines show it: `type(exc).__name__: exc`.
 fn exception_text(raised: &Raised) -> (String, String) {
     (
-        raised.failure().class.to_string(),
-        raised.failure().message.to_utf8().unwrap_or_default(),
+        raised.failure().class().to_string(),
+        raised.failure().message().to_utf8().unwrap_or_default(),
     )
 }
 
@@ -870,11 +870,11 @@ pub fn main(
 ) -> Result<i32, Raised> {
     let say = |console: &mut dyn Console, line: &str| -> Result<(), Raised> {
         console
-            .print(&PyStr::new(line))
+            .print(&wire_text(line))
             .map_err(Raised::from_failure)
     };
     let Some(repo_root) = repo_root else {
-        console.error(&PyStr::new(&format!(
+        console.error(&wire_text(&format!(
             "{}\n",
             repo_root_unknown_message(PROGRAM)
         )));
@@ -895,7 +895,7 @@ pub fn main(
             if !record_eq(&got, &want.value()) {
                 failures.push(format!(
                     "{prefix}: meta[{}] = {} (기대 {})",
-                    PyStr::new(key).repr(),
+                    wire_text(key).repr(),
                     got.repr(),
                     want.value().repr()
                 ));
@@ -989,13 +989,13 @@ pub fn main(
             None if !py_strip(&run.log).is_empty() => failures.push(format!(
                 "{}: 절삭 로그가 비어 있어야 한다: {}",
                 case.name,
-                PyStr::new(&crate::verify_fixture::tail(&run.log, 200)).repr()
+                wire_text(&crate::verify_fixture::tail(&run.log, 200)).repr()
             )),
             Some(phrase) if !run.log.contains(phrase) => failures.push(format!(
                 "{}: 절삭 로그에 {} 없음: {}",
                 case.name,
-                PyStr::new(phrase).repr(),
-                PyStr::new(&crate::verify_fixture::tail(&run.log, 300)).repr()
+                wire_text(phrase).repr(),
+                wire_text(&crate::verify_fixture::tail(&run.log, 300)).repr()
             )),
             _ => {}
         }
@@ -1007,10 +1007,10 @@ pub fn main(
     // Negative control: the pointer document itself as the inheritance source is refused (why the call site
     // had to be corrected). The owner of that refusal is the native GuideLLM library.
     let pointer = pointer_document("lite_warm_x.json");
-    match crate::guidellm::inherit_result(crate::campaign_record::CampaignField::Open(&pointer), &PyStr::new("lite_raw_x.json")) {
+    match crate::guidellm::inherit_result(crate::campaign_record::CampaignField::Open(&pointer), &wire_text("lite_raw_x.json")) {
         Ok(_) => failures
             .push("W1 음성대조: 포인터 문서가 승계원으로 수용됐다(조용한 None 승계)".to_string()),
-        Err(failure) if failure.class == "ValueError" => {}
+        Err(failure) if failure.class() == "ValueError" => {}
         Err(failure) => return Err(Raised::from_failure(failure)),
     }
 
@@ -1038,7 +1038,7 @@ pub fn main(
             if !record_eq(&got, &want.value()) {
                 failures.push(format!(
                     "실 config {name}: meta[{}] = {} (기대 {})",
-                    PyStr::new(key).repr(),
+                    wire_text(key).repr(),
                     got.repr(),
                     want.value().repr()
                 ));
@@ -1079,9 +1079,9 @@ pub fn main(
             if !record_eq(&got, &st(expected)) {
                 failures.push(format!(
                     "실로그 {name}: meta[{}] = {} (기대 {})",
-                    PyStr::new(key).repr(),
+                    wire_text(key).repr(),
                     got.repr(),
-                    PyStr::new(expected).repr()
+                    wire_text(expected).repr()
                 ));
             } else if verbose {
                 say(
@@ -1097,7 +1097,7 @@ pub fn main(
         for failure in &failures {
             report.push_str(&format!("  - {failure}\n"));
         }
-        console.error(&PyStr::new(&report));
+        console.error(&wire_text(&report));
         return Ok(1);
     }
     say(

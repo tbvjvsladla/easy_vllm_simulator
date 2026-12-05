@@ -8,10 +8,10 @@
 //! (class and message) CPython raises. Paths are `pathlib` paths: their text is normalised and an `OSError` names the
 //! normalised text.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord, RecordNumber};
 use crate::guidellm::Failure;
 use crate::pyfs;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::text::{decode_file_utf8, decode_utf8};
 use crate::repeat_api_cli::wire_load_failure;
@@ -35,22 +35,22 @@ const TARGET_TOLERANCE: i64 = 8;
 /// Where the original program writes `sys.stdout` and `sys.stderr` while a command runs.
 pub trait Console {
     /// `print(line)`: the text is encoded for the stream first, so a lone surrogate is a `UnicodeEncodeError`.
-    fn print(&mut self, line: &PyStr) -> Result<(), Failure>;
+    fn print(&mut self, line: &WireText) -> Result<(), Failure>;
     /// `sys.stdout.write(text)`: the text as it is, no newline added (a partial line stays partial).
-    fn write(&mut self, text: &PyStr) -> Result<(), Failure>;
+    fn write(&mut self, text: &WireText) -> Result<(), Failure>;
     /// `sys.stdout.flush()`.
     fn flush(&mut self) -> Result<(), Failure>;
     /// `parser.print_help()`: one write of the whole text.
     fn help(&mut self, text: &str);
     /// `sys.stderr.write(text)`.
-    fn error(&mut self, text: &PyStr);
+    fn error(&mut self, text: &WireText);
 }
 
 /// A console that keeps what was written (the transport and the self-test use it).
 #[derive(Default)]
 pub struct Recorder {
-    pub stdout: PyStr,
-    pub stderr: PyStr,
+    pub stdout: WireText,
+    pub stderr: WireText,
 }
 
 impl Console for Recorder {
@@ -58,19 +58,19 @@ impl Console for Recorder {
         Ok(())
     }
 
-    fn write(&mut self, text: &PyStr) -> Result<(), Failure> {
-        if let Err(failure) = text.to_surrogateescape_bytes() {
-            return Err(Failure::new("UnicodeEncodeError", &failure.message()));
+    fn write(&mut self, text: &WireText) -> Result<(), Failure> {
+        if let Err(failure) = text.os_bytes() {
+            return Err(Failure::new("UnicodeEncodeError", &failure.to_string()));
         }
-        self.stdout.push_py(text);
+        self.stdout.push_text(text);
         Ok(())
     }
 
-    fn print(&mut self, line: &PyStr) -> Result<(), Failure> {
-        if let Err(failure) = line.to_surrogateescape_bytes() {
-            return Err(Failure::new("UnicodeEncodeError", &failure.message()));
+    fn print(&mut self, line: &WireText) -> Result<(), Failure> {
+        if let Err(failure) = line.os_bytes() {
+            return Err(Failure::new("UnicodeEncodeError", &failure.to_string()));
         }
-        self.stdout.push_py(line);
+        self.stdout.push_text(line);
         self.stdout.push_str("\n");
         Ok(())
     }
@@ -79,77 +79,77 @@ impl Console for Recorder {
         self.stdout.push_str(text);
     }
 
-    fn error(&mut self, text: &PyStr) {
-        self.stderr.push_py(text);
+    fn error(&mut self, text: &WireText) {
+        self.stderr.push_text(text);
     }
 }
 
 // ── Python plumbing shared by the commands ──────────────────────────────────────
 
 /// `_die(rc, msg)`: the message on standard error, then `SystemExit(rc)`.
-pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &PyStr) -> Failure {
-    let mut text = PyStr::new("[dataset_prep] ");
-    text.push_py(message);
+pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &WireText) -> Failure {
+    let mut text = wire_text("[dataset_prep] ");
+    text.push_text(message);
     text.push_str("\n");
     console.error(&text);
     Failure::new("SystemExit", &rc.to_string())
 }
 
 /// `Path(value)` rendered as `str(path)`: only a string (or path-like) is accepted, and the text is normalised.
-pub(crate) fn path_text(value: JsonField<'_>) -> Result<PyStr, Failure> {
+pub(crate) fn path_text(value: JsonField<'_>) -> Result<WireText, Failure> {
     value.text_points().map(|text| pyfs::normalize(&text)).ok_or_else(|| {
         Failure::new(
             "TypeError",
             &format!(
                 "argument should be a str or an os.PathLike object where __fspath__ returns a str, not {}",
-                PyStr::new(value.type_name()).repr(),
+                wire_text(value.type_name()).repr(),
             ),
         )
     })
 }
 
 /// `Path.name`.
-pub(crate) fn path_name(path: &PyStr) -> PyStr {
-    let points = path.code_points();
+pub(crate) fn path_name(path: &WireText) -> WireText {
+    let points = path.code_points().collect::<Vec<_>>();
     if points == [u32::from('.')] {
-        return PyStr::default();
+        return WireText::default();
     }
     let start = points
         .iter()
         .rposition(|&point| point == u32::from('/'))
         .map_or(0, |at| at + 1);
-    PyStr::from_code_points(points[start..].to_vec())
+    WireText::from_code_points(points[start..].to_vec())
 }
 
 /// `Path / name` for a name that holds no separator.
-pub(crate) fn child_path(base: &PyStr, name: &PyStr) -> PyStr {
+pub(crate) fn child_path(base: &WireText, name: &WireText) -> WireText {
     pyfs::join_text(base, name)
 }
 
 pub(crate) use crate::campaign_record::record_encode_failure as dump_failure;
 
-pub(crate) fn pretty_document(value: &JsonRecord) -> Result<PyStr, Failure> {
+pub(crate) fn pretty_document(value: &JsonRecord) -> Result<WireText, Failure> {
     let mut text = value.dumps_pretty().map_err(dump_failure)?;
     text.push_str("\n");
     Ok(text)
 }
 
 /// `Path.read_text(encoding="utf-8")`.
-pub(crate) fn read_text(path: &PyStr) -> Result<PyStr, Failure> {
+pub(crate) fn read_text(path: &WireText) -> Result<WireText, Failure> {
     let bytes = pyfs::read_bytes(path)?;
     decode_file_utf8(&bytes)
-        .map(|text| PyStr::new(&text))
+        .map(|text| wire_text(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
 /// A named UTF-8 JSON file.
-pub(crate) fn read_json(path: &PyStr) -> Result<JsonRecord, Failure> {
+pub(crate) fn read_json(path: &WireText) -> Result<JsonRecord, Failure> {
     let bytes = pyfs::read_bytes(path)?;
     JsonRecord::parse_file(&bytes).map_err(|error| wire_load_failure(&error))
 }
 
 /// The count in one prepared row, after the line reader has validated UTF-8.
-pub(crate) fn prepared_count(line: &PyStr) -> Result<Record, Failure> {
+pub(crate) fn prepared_count(line: &WireText) -> Result<Record, Failure> {
     let text = line.to_utf8().expect("prepared lines were decoded as UTF-8");
     let doc = wire::from_str(&text).map_err(|error| wire_load_failure(&error))?;
     let row = Record::decode(doc.root());
@@ -194,8 +194,8 @@ pub(crate) fn load_spec(
     let normalised = path_text(path)?;
     let spec = match read_json(&normalised) {
         Ok(spec) => spec,
-        Err(failure) if is_os_or_value_error(failure.class) => {
-            let message = cat!("데이터셋 해소값(", path.display_text(), ")을 읽지 못했다: ", failure.message);
+        Err(failure) if is_os_or_value_error(failure.class()) => {
+            let message = cat!("데이터셋 해소값(", path.display_text(), ")을 읽지 못했다: ", failure.message());
             return Err(die(console, 2, &message));
         }
         Err(failure) => return Err(failure),
@@ -231,7 +231,7 @@ pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
             continue;
         }
         let encoded = pyfs::strict_utf8(name)
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
+            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
         outer.update(&encoded);
         let mut inner = Context::new(&SHA256);
         pyfs::read_in_blocks(&path, |block| inner.update(block))?;
@@ -243,16 +243,16 @@ pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
 // ── argument builders ───────────────────────────────────────────────────────────
 
 /// `json.dumps(value, separators=(",", ":"))` (ASCII output).
-pub(crate) fn tight_dumps(value: JsonRecord) -> Result<PyStr, Failure> {
+pub(crate) fn tight_dumps(value: JsonRecord) -> Result<WireText, Failure> {
     match value {
-        JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight)),
+        JsonRecord::Native(value) => Ok(json_text(&value, JsonText::AsciiTight).into()),
         JsonRecord::Open(value) => JsonRecord::open_ascii(&value, true).map_err(dump_failure),
     }
 }
 
 /// `column_mapper_arg(spec, with_counts)`: the GuideLLM column mapper as one JSON object. Giving
 /// `column_mappings` replaces GuideLLM's whole default mapping, so the measuring form names all three columns.
-pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<PyStr, Failure> {
+pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<WireText, Failure> {
     let text_column = spec.required("column_map")?.required("text_column")?;
     let mut mappings = JsonRecord::object();
     mappings.set_record("text_column", text_column.to_record());
@@ -268,7 +268,7 @@ pub(crate) fn column_mapper(spec: JsonField<'_>, with_counts: bool) -> Result<Py
 
 /// `data_arg(kind, path)`: the `--data` argument as one JSON object; a single file is read as a `Dataset`
 /// (`split=train`).
-pub(crate) fn dataset_argument(kind: JsonField<'_>, path: JsonField<'_>) -> Result<PyStr, Failure> {
+pub(crate) fn dataset_argument(kind: JsonField<'_>, path: JsonField<'_>) -> Result<WireText, Failure> {
     let mut split = JsonRecord::object();
     split.set("split", "train".into());
     let mut data = JsonRecord::object();
@@ -594,12 +594,12 @@ const READ_CHUNK: usize = 8192;
 /// start of the pending bytes of that chunk. Universal newlines turn `\r\n` and `\r` into `\n`; a `\r` that ends a
 /// chunk waits for the next chunk.
 pub struct TextLines {
-    pub lines: Vec<PyStr>,
+    pub lines: Vec<WireText>,
     pub failure: Option<Failure>,
 }
 
 /// `path.open(encoding="utf-8")` read to its end; the open itself can fail (`FileNotFoundError`, ...).
-pub fn text_lines(path: &PyStr) -> Result<TextLines, Failure> {
+pub fn text_lines(path: &WireText) -> Result<TextLines, Failure> {
     let bytes = pyfs::read_bytes(path)?;
     Ok(decode_lines(&bytes))
 }
@@ -629,7 +629,7 @@ pub(crate) const TEXT_READ_CHUNK: usize = READ_CHUNK;
 /// reader that needs only the first lines can stop feeding once it has them, as the interpreter's iteration does.
 #[derive(Default)]
 pub(crate) struct LineDecoder {
-    pub(crate) lines: Vec<PyStr>,
+    pub(crate) lines: Vec<WireText>,
     current: Vec<u32>,
     pending: Vec<u8>,
     held_return: bool,
@@ -645,7 +645,7 @@ impl LineDecoder {
                 self.held_return = false;
                 self.current.push(newline);
                 self.lines
-                    .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
+                    .push(WireText::from_code_points(std::mem::take(&mut self.current)));
                 if point == newline {
                     continue;
                 }
@@ -655,7 +655,7 @@ impl LineDecoder {
             } else if point == newline {
                 self.current.push(newline);
                 self.lines
-                    .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
+                    .push(WireText::from_code_points(std::mem::take(&mut self.current)));
             } else {
                 self.current.push(point);
             }
@@ -688,11 +688,11 @@ impl LineDecoder {
         if self.held_return {
             self.current.push(u32::from('\n'));
             self.lines
-                .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
+                .push(WireText::from_code_points(std::mem::take(&mut self.current)));
         }
         if !self.current.is_empty() {
             self.lines
-                .push(PyStr::from_code_points(std::mem::take(&mut self.current)));
+                .push(WireText::from_code_points(std::mem::take(&mut self.current)));
         }
         Ok(())
     }
@@ -704,6 +704,6 @@ fn invalid_utf8(bytes: &[u8]) -> Failure {
     Failure::new("UnicodeDecodeError", &error.to_string())
 }
 
-pub(crate) fn ends_with_newline(line: &PyStr) -> bool {
+pub(crate) fn ends_with_newline(line: &WireText) -> bool {
     line.ends_with_code_point(u32::from('\n'))
 }

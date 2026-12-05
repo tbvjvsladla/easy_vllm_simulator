@@ -7,6 +7,7 @@
 //! directory where the checks change files; nothing in the installation is touched. A missing installed file is a
 //! failure of the suite, not a skipped check.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::bench_preset::{
     self, dumps_sorted, load_bindings, load_preset, resolve_text, resolve_transport, serving_caps,
     validate_preset, ResolveArguments, SkillDir, BINDINGS_REL, DATASET_KNOBS, KNOB_KEYS,
@@ -22,7 +23,6 @@ use crate::repeat_axis::SCHEMA_REL;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use ring::digest::{digest, SHA256};
 use std::path::{Path, PathBuf};
 
@@ -216,7 +216,7 @@ impl Suite {
 fn rejected<T>(result: Result<T, Failure>) -> Result<bool, Failure> {
     match result {
         Ok(_) => Ok(false),
-        Err(failure) if failure.class == bench_preset::PRESET_ERROR => Ok(true),
+        Err(failure) if failure.class() == bench_preset::PRESET_ERROR => Ok(true),
         Err(other) => Err(other),
     }
 }
@@ -235,9 +235,9 @@ impl Scratch {
         Ok(Scratch(path))
     }
 
-    fn text(&self, rel: &str) -> PyStr {
+    fn text(&self, rel: &str) -> WireText {
         use std::os::unix::ffi::OsStrExt;
-        PyStr::from_surrogateescape(self.0.join(rel).as_os_str().as_bytes())
+        os_text(self.0.join(rel).as_os_str().as_bytes())
     }
 }
 
@@ -269,22 +269,22 @@ fn write(path: &Path, text: &str) -> Result<(), Failure> {
     std::fs::write(path, text).map_err(|error| Failure::new("OSError", &error.to_string()))
 }
 
-fn to_path(text: &PyStr) -> PathBuf {
+fn to_path(text: &WireText) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
     PathBuf::from(std::ffi::OsString::from_vec(
-        text.to_surrogateescape_bytes().unwrap_or_default(),
+        text.os_bytes().unwrap_or_default(),
     ))
 }
 
 /// The last line of the traceback of an exception that ends the suite. The suite reaches the preset program as the
 /// module `bench_preset` (the original imports it, whether run standalone or through `--self-test`), so a
 /// `PresetError` that escapes it is shown with that module name; every other class is shown as it is.
-fn uncaught_line(failure: &Failure) -> PyStr {
-    if failure.class != bench_preset::PRESET_ERROR {
+fn uncaught_line(failure: &Failure) -> WireText {
+    if failure.class() != bench_preset::PRESET_ERROR {
         return failure.line();
     }
-    let mut line = PyStr::new("bench_preset.");
-    line.push_py(&failure.line());
+    let mut line = wire_text("bench_preset.");
+    line.push_text(&failure.line());
     line
 }
 
@@ -414,7 +414,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         bench_preset::equal_records(&bindings, &dict(vec![("full-bench", s("guide-llm"))])),
         &|| bindings.repr(),
     );
-    let schema_path = pyfs::join_text(runtime.repo_root.get()?, &PyStr::new(SCHEMA_REL));
+    let schema_path = pyfs::join_text(runtime.repo_root.get()?, &wire_text(SCHEMA_REL));
     let schema_bytes = pyfs::read_bytes(&schema_path)?;
     let schema = crate::campaign_record::CampaignRecord::parse_file(&schema_bytes)
         .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?
@@ -595,7 +595,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
     );
     let long_ctx_text = {
         use std::os::unix::ffi::OsStrExt;
-        PyStr::from_surrogateescape(long_ctx.as_os_str().as_bytes())
+        os_text(long_ctx.as_os_str().as_bytes())
     };
     let by_path = load_preset(&record_points(long_ctx_text.clone()), &isolated)?;
     suite.ck(
@@ -632,7 +632,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         .map_err(|error| Failure::new("OSError", &error.to_string()))?;
     let installed_owner = pyfs::join_text(
         runtime.repo_root.get()?,
-        &PyStr::new(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
+        &wire_text(crate::repeat_owner::CAMPAIGN_LAUNCHER_REL),
     );
     std::fs::copy(to_path(&installed_owner), &owner_copy).map_err(|error| {
         Failure::new("OSError", &format!("{}: {error}", installed_owner.repr()))

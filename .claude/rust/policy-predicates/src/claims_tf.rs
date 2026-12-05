@@ -321,8 +321,8 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C1() -> R {
     let cli = read(SCAN_NODE_CLI_RS)?;
     let cond = "if a.emit_manifest && gate_ok && (a.topology.equals(\"single\") || a.topology.equals(\"multi\")) {";
     let gate_ok = "let mut gate_ok = report_member(gate.value(), \"status\").text_is(\"ok\");";
-    let emit = "stdout.push(manifest::emit_observed_manifest(&manifest_scan, clock)?);";
-    req(cli.contains(cond) && cli.contains(gate_ok) && cli.contains(emit) && count(&cli, "emit_observed_manifest(") == 1
+    let emit = "stdout.push(manifest::emit_observed_manifest_text(&manifest_scan, &clock.local_hour()));";
+    req(cli.contains(cond) && cli.contains(gate_ok) && cli.contains(emit) && count(&cli, "emit_observed_manifest_text(") == 1
         && index(&cli, gate_ok)? < index(&cli, cond)? && index(&cli, cond)? < index(&cli, emit)?,
         "the Flag-attestation emit call must be gated on gate.status=='ok' AND a CONFIRMED (non-auto) topology -- a regression loosening this condition would let emit_observed_manifest stamp complete:true/branch_verified:true on a blocked or speculative gate")?;
 
@@ -702,7 +702,12 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
     ];
     let fields = fields.into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
     let text = render_declaration(&read("campaigns/_template/campaign.yaml")?, fields)
-        .map_err(|error| Fail::new(error.class, error.message.to_utf8().unwrap_or_default()))?;
+        .map_err(|error| {
+            Fail::new(
+                error.class(),
+                error.text().as_str().unwrap_or_default().to_owned(),
+            )
+        })?;
     write(&camp.join("campaign.yaml"), &text)?;
     let st = camp.join("phases/main/serve.status.json");
     let body = |source: &str| format!("{{\"schema_version\": 1, \"node_id\": \"main\", \"phase\": \"serve\", \"cell_id\": \"cell-a\", \"state\": \"done\", \"proof\": {{\"predicate\": \"health200\", \"ok\": true, \"source\": {}}}}}", json_str(source));

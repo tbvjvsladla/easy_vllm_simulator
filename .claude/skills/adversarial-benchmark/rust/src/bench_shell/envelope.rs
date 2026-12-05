@@ -1,5 +1,6 @@
 //! The two records of the max-model-len envelope walk: one level's result and the index of the whole walk.
 
+use crate::wire_text::{WireText, wire_text};
 use super::document::write_pretty;
 use super::{Console, Context, Done};
 use crate::campaign_record::CampaignRecord as JsonRecord;
@@ -7,15 +8,15 @@ use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::lite_engine_log::decode_log_text;
 use crate::ospath;
-use agent_runtime_support::decimal::int_from_points;
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
+use agent_runtime_support::decimal::int_from_code_points;
+use agent_runtime_support::text::is_space_point as is_python_space;
 use crate::repeat_text::cat;
 use crate::sweep_meta_scan as scan;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 
-fn int_of(text: &PyStr) -> Result<BigInt, Failure> {
-    int_from_points(text.code_points()).map_err(Failure::from)
+fn int_of(text: &WireText) -> Result<BigInt, Failure> {
+    int_from_code_points(text.code_points()).map_err(Failure::from)
 }
 
 /// `max-level`: one level's result as a JSON line (`ML`, `SE`, `ST` from the environment).
@@ -33,7 +34,7 @@ pub(super) fn max_level(context: &Context<'_>, console: &mut Console) -> Done {
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`, or nothing for any `OSError`.
-fn read_text(path: &PyStr) -> Vec<char> {
+fn read_text(path: &WireText) -> Vec<char> {
     match crate::pyfs::read_bytes(path) {
         Ok(bytes) => decode_log_text(&bytes),
         Err(_) => Vec::new(),
@@ -41,27 +42,27 @@ fn read_text(path: &PyStr) -> Vec<char> {
 }
 
 /// `text.split()`: the words between whitespace of any Unicode kind.
-fn words(text: &PyStr) -> Vec<PyStr> {
-    text.code_points()
+fn words(text: &WireText) -> Vec<WireText> {
+    text.code_points().collect::<Vec<_>>()
         .split(|&point| is_python_space(point))
         .filter(|word| !word.is_empty())
-        .map(|word| PyStr::from_code_points(word.to_vec()))
+        .map(|word| WireText::from_code_points(word.to_vec()))
         .collect()
 }
 
 /// A declared value of the config or manifest text, `"NA"`-style fallback applied by the caller.
-fn declared(text: &[char], key: &str) -> Option<PyStr> {
+fn declared(text: &[char], key: &str) -> Option<WireText> {
     scan::grep_yaml(text, key)
         .filter(|value| !value.is_empty())
-        .map(|value| PyStr::new(&value))
+        .map(|value| wire_text(&value))
 }
 
-fn or_text(value: Option<PyStr>, default: &str) -> PyStr {
-    value.unwrap_or_else(|| PyStr::new(default))
+fn or_text(value: Option<WireText>, default: &str) -> WireText {
+    value.unwrap_or_else(|| wire_text(default))
 }
 
 /// One level's recorded result, or the `safe` default when the level directory has no readable result.
-fn level_result(max_dir: &PyStr, level: &BigInt) -> Result<JsonRecord, Failure> {
+fn level_result(max_dir: &WireText, level: &BigInt) -> Result<JsonRecord, Failure> {
     let path = ospath::join_all(
         &ospath::join_all(max_dir, &[&format!("level_{level}")]),
         &["result.json"],
@@ -99,7 +100,7 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     let vllm = match context.non_empty("EASY_VLLM_VERSION") {
         Some(version) => version,
         None => or_text(
-            scan::comment_version(&serve_config).map(|v| PyStr::new(&v)),
+            scan::comment_version(&serve_config).map(|v| wire_text(&v)),
             "NA",
         ),
     };

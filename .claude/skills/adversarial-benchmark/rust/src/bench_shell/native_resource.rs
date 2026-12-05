@@ -1,6 +1,6 @@
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::{native_attachment, Console, Context, Done, Stop};
 use crate::native_guidellm::Runner;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::{
     json,
     serde_json::{self, json, Value},
@@ -222,7 +222,7 @@ fn decision(request: &Value, scope: &Value, id: &str, choice: &str) -> Result<Va
 }
 
 fn print(console: &mut Console, value: &Value) {
-    console.print(PyStr::new(&value.to_string()));
+    console.print(wire_text(&value.to_string()));
 }
 
 fn report(result: Result<(), String>, console: &mut Console) -> Done {
@@ -332,7 +332,7 @@ pub(super) fn check(context: &Context<'_>, console: &mut Console) -> Done {
 pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
         let scope_len = 6;
     if !matches!(context.args.get(scope_len..), Some([separator, subcommand, ..])
-        if separator.equals("--") && subcommand.equals("run"))
+        if separator.matches_text("--") && subcommand.matches_text("run"))
     {
         return report(
             Err(
@@ -359,7 +359,7 @@ pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
             return show_pending(&dir, &live, &record, console);
         }
         let runner =
-            Runner::from_env().map_err(|error| error.message.to_utf8().unwrap_or_default())?;
+            Runner::from_env().map_err(|error| error.message().to_utf8().unwrap_or_default())?;
         let budget_mib = runner.budget_mib();
         let bytes = budget_bytes(budget_mib).ok_or("invalid declared benchmark budget")?;
         let capacity = observe(runner.supervisor(), budget_mib)?;
@@ -443,12 +443,12 @@ pub(super) fn reply(context: &Context<'_>, console: &mut Console) -> Done {
 }
 
 fn args<T>(
-    arguments: &[PyStr],
+    arguments: &[WireText],
     use_scope: impl FnOnce(Scope<'_>, &[String]) -> Result<T, String>,
 ) -> Result<T, String> {
     let values = arguments
         .iter()
-        .map(PyStr::to_utf8)
+        .map(WireText::to_utf8)
         .collect::<Option<Vec<_>>>()
         .ok_or("resource decision inputs must be UTF-8")?;
     let [repo, topology, cell, run, campaign, extra @ ..] = values.as_slice() else {

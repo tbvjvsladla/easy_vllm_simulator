@@ -1,4 +1,4 @@
-//! The typed graph wire of the in-process `manifest_contract` bridge: the SAME encoding the original-capture observer writes for a Python
+//! The typed graph wire used by the scanner and classifier fixtures. It preserves the encoding of the captured Python
 //! value (`{"t":"str","utf8_surrogatepass_hex":..}`, `{"t":"int","sign":..,"hex":..}`, containers with a traversal-order `id`, `{"t":"ref","id":n}`
 //! for sharing and cycles, `{"t":"float","repr":..,"nan_id":n}` for NaN objects). The decoder owns arguments for one call.
 //!
@@ -12,8 +12,7 @@ use num_bigint::{BigInt, Sign};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// The decode error of a `date`/`datetime` wire value: the YAML reader has no timestamp type, so the bridge cannot rebuild one and answers
-/// `unsupported` (see `manifest_contract_bridge::serve`).
+/// A recorded `date` or `datetime` has no corresponding type in the native YAML reader.
 pub const TIMESTAMP_UNSUPPORTED: &str =
     "a date or datetime value is not carried by the YAML reader";
 

@@ -13,9 +13,11 @@
 //! [`Spec::usage`] / [`Spec::help`]; widths beyond the last captured step share its layout. How the width is found is in
 //! [`crate::terminal`].
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::help_layouts::Layout;
-use agent_runtime_support::decimal::{float_from_points, int_from_points};
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::decimal::{float_from_code_points, int_from_code_points};
+use agent_runtime_support::decimal::is_decimal;
 use num_bigint::BigInt;
 
 /// The program name argparse derives from `sys.argv[0]` of the original `sweep_stop.py`.
@@ -146,11 +148,11 @@ impl Spec {
         self.layout_for(columns).help
     }
 
-    fn lookup(&self, option_string: &[u32]) -> Option<usize> {
+    fn lookup(&self, option_string: &[u8]) -> Option<(&'static str, usize)> {
         self.options
             .iter()
-            .find(|(name, _)| equals(option_string, name))
-            .map(|&(_, action)| action)
+            .copied()
+            .find(|(name, _)| name.as_bytes() == option_string)
     }
 }
 
@@ -918,9 +920,9 @@ pub fn help(columns: u32) -> &'static str {
 /// The values a successful parse produced, indexed by action: the last value given, and whether it was seen.
 #[derive(Debug)]
 pub struct Matches {
-    values: Vec<Option<PyStr>>,
+    values: Vec<Option<WireText>>,
     /// Every value of an `append` action, in command-line order.
-    appended: Vec<Vec<PyStr>>,
+    appended: Vec<Vec<WireText>>,
     seen: Vec<bool>,
     numbers: Vec<Option<ArgNumber>>,
 }
@@ -943,12 +945,12 @@ impl Matches {
     }
 
     /// The value of a `Kind::Value` action, if given.
-    pub fn value(&self, action: usize) -> Option<&PyStr> {
+    pub fn value(&self, action: usize) -> Option<&WireText> {
         self.values[action].as_ref()
     }
 
     /// Every value an `append` action collected, in command-line order (empty when it was not given).
-    pub fn values_of(&self, action: usize) -> &[PyStr] {
+    pub fn values_of(&self, action: usize) -> &[WireText] {
         &self.appended[action]
     }
 
@@ -980,13 +982,13 @@ pub enum Outcome {
     /// `-h` was reached before any error: print help and exit 0.
     Help,
     /// `parser.error(message)`: usage and `prog: error: message` on stderr, exit 2.
-    Error(PyStr),
+    Error(WireText),
 }
 
 #[derive(Debug, Default)]
 pub struct LegacyArgs {
-    pub state: Option<PyStr>,
-    pub now_utc: Option<PyStr>,
+    pub state: Option<WireText>,
+    pub now_utc: Option<WireText>,
     pub self_test: bool,
 }
 
@@ -996,166 +998,140 @@ pub enum Parsed {
     /// `-h` was reached before any error: print help and exit 0.
     Help,
     /// `parser.error(message)`: usage and `prog: error: message` on stderr, exit 2.
-    Error(PyStr),
+    Error(WireText),
 }
-
-type Points = Vec<u32>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Separator {
     Absent,
-    /// A short option followed directly by more characters (`-hx`): argparse's empty string.
     Joined,
     Equals,
 }
 
 struct OptionTuple {
     action: Option<usize>,
-    option_string: Points,
+    option_string: &'static str,
     separator: Separator,
-    explicit: Option<Points>,
+    explicit: Option<WireText>,
 }
 
-fn points(text: &str) -> Points {
-    text.chars().map(u32::from).collect()
+fn tail(text: &Text<'_>, skip: usize) -> WireText {
+    if let Some(text) = text.as_str() {
+        let start = text.char_indices().nth(skip).map_or(text.len(), |(at, _)| at);
+        return text[start..].to_owned().into();
+    }
+    WireText::from_code_points(text.code_points().skip(skip).collect())
 }
 
-fn equals(candidate: &[u32], text: &str) -> bool {
-    candidate.iter().copied().eq(text.chars().map(u32::from))
+fn attached_value(arg: &Text<'_>) -> Option<(String, WireText)> {
+    if let Some(text) = arg.as_str() {
+        return text.split_once('=').map(|(head, value)| {
+            (head.to_owned(), value.to_owned().into())
+        });
+    }
+    let at = arg.code_points().position(|point| point == u32::from('='))?;
+    let prefix = arg
+        .code_points()
+        .take(at)
+        .map(char::from_u32)
+        .collect::<Option<String>>()?;
+    Some((prefix, tail(arg, at + 1)))
 }
 
-fn starts_with(candidate: &[u32], prefix: &[u32]) -> bool {
-    candidate.starts_with(prefix)
-}
-
-fn text(parts: &[&[u32]]) -> PyStr {
-    PyStr::from_code_points(parts.concat())
-}
-
-fn quoted(value: &[u32]) -> String {
-    PyStr::from_code_points(value.to_vec()).repr()
-}
-
-/// `^-\d+$|^-\d*\.\d+$` with Unicode digits; `$` also matches before one trailing newline.
-fn is_negative_number(arg: &[u32]) -> bool {
-    let candidates = [arg, arg.strip_suffix(&[0x0A]).unwrap_or(arg)];
-    candidates.iter().any(|body| {
-        let Some(rest) = body.strip_prefix(&[u32::from('-')]) else {
-            return false;
-        };
-        let digits = |slice: &[u32]| slice.iter().all(|&c| is_decimal_digit(c));
-        match rest.iter().position(|&c| c == u32::from('.')) {
-            None => !rest.is_empty() && digits(rest),
-            Some(dot) => {
-                digits(&rest[..dot]) && !rest[dot + 1..].is_empty() && digits(&rest[dot + 1..])
-            }
-        }
-    })
-}
-
-/// `_get_option_tuples` for an argument that starts with `-` and is at least two characters long.
-fn option_tuples(spec: &Spec, arg: &[u32]) -> Vec<OptionTuple> {
-    let dash = u32::from('-');
-    let mut result = Vec::new();
-    if arg[1] == dash {
-        let (prefix, separator, explicit) = match arg.iter().position(|&c| c == u32::from('=')) {
-            Some(at) => (&arg[..at], Separator::Equals, Some(arg[at + 1..].to_vec())),
-            None => (arg, Separator::Absent, None),
-        };
-        for &(name, action) in spec.options {
-            if starts_with(&points(name), prefix) {
-                result.push(OptionTuple {
-                    action: Some(action),
-                    option_string: points(name),
-                    separator,
-                    explicit: explicit.clone(),
-                });
-            }
-        }
-    } else {
-        let (short_prefix, short_explicit) = arg.split_at(2);
-        for &(name, action) in spec.options {
-            let name_points = points(name);
-            if name_points == short_prefix {
-                result.push(OptionTuple {
-                    action: Some(action),
-                    option_string: name_points,
-                    separator: Separator::Joined,
-                    explicit: Some(short_explicit.to_vec()),
-                });
-            } else if starts_with(&name_points, arg) {
-                result.push(OptionTuple {
-                    action: Some(action),
-                    option_string: name_points,
-                    separator: Separator::Absent,
-                    explicit: None,
-                });
-            }
+/// A leading minus before Unicode decimal digits, optionally a fraction, is positional.
+fn is_negative_number(arg: &str) -> bool {
+    let arg = arg.strip_suffix('\n').unwrap_or(arg);
+    let Some(rest) = arg.strip_prefix('-') else {
+        return false;
+    };
+    match rest.split_once('.') {
+        None => !rest.is_empty() && rest.chars().all(is_decimal),
+        Some((whole, fraction)) => {
+            whole.chars().all(is_decimal)
+                && !fraction.is_empty()
+                && fraction.chars().all(is_decimal)
         }
     }
-    result
 }
 
-/// `_parse_optional`: `Ok(None)` means the argument is positional-like. An ambiguous prefix is a parser error.
-fn parse_optional(spec: &Spec, arg: &[u32]) -> Result<Option<OptionTuple>, PyStr> {
-    if arg.first() != Some(&u32::from('-')) {
+fn option_tuples(spec: &Spec, arg: &Text<'_>) -> Vec<OptionTuple> {
+    let second = arg.code_points().nth(1);
+    let long = second == Some(u32::from('-'));
+    let attached = long.then(|| attached_value(arg)).flatten();
+    let prefix = attached.as_ref().map(|(name, _)| name.as_str()).or_else(|| arg.as_str());
+    let mut matches = Vec::new();
+    for &(option_string, action) in spec.options {
+        let candidate = if !long
+            && option_string.len() == 2
+            && second == Some(u32::from(option_string.as_bytes()[1]))
+        {
+            (Separator::Joined, Some(tail(arg, 2)))
+        } else if prefix.is_some_and(|prefix| option_string.starts_with(prefix)) {
+            attached.as_ref().map_or((Separator::Absent, None), |(_, value)| {
+                (Separator::Equals, Some(value.clone()))
+            })
+        } else {
+            continue;
+        };
+        matches.push(OptionTuple {
+            action: Some(action),
+            option_string,
+            separator: candidate.0,
+            explicit: candidate.1,
+        });
+    }
+    matches
+}
+
+fn parse_optional(spec: &Spec, arg: &Text<'_>) -> Result<Option<OptionTuple>, WireText> {
+    if arg.code_points().next() != Some(u32::from('-')) || arg.matches_text("-") {
         return Ok(None);
     }
-    if let Some(action) = spec.lookup(arg) {
+    let plain = arg.as_str();
+    if let Some((name, action)) = plain.and_then(|arg| spec.lookup(arg.as_bytes())) {
         return Ok(Some(OptionTuple {
             action: Some(action),
-            option_string: arg.to_vec(),
+            option_string: name,
             separator: Separator::Absent,
             explicit: None,
         }));
     }
-    if arg.len() == 1 {
-        return Ok(None);
-    }
-    if let Some(at) = arg.iter().position(|&c| c == u32::from('=')) {
-        if let Some(action) = spec.lookup(&arg[..at]) {
+    if let Some((name, value)) = attached_value(arg) {
+        if let Some((name, action)) = spec.lookup(name.as_bytes()) {
             return Ok(Some(OptionTuple {
                 action: Some(action),
-                option_string: arg[..at].to_vec(),
+                option_string: name,
                 separator: Separator::Equals,
-                explicit: Some(arg[at + 1..].to_vec()),
+                explicit: Some(value),
             }));
         }
     }
     let mut candidates = option_tuples(spec, arg);
     if candidates.len() > 1 {
-        let names: Vec<String> = candidates
-            .iter()
-            .map(|tuple| {
-                PyStr::from_code_points(tuple.option_string.clone())
-                    .to_utf8()
-                    .unwrap_or_default()
-            })
-            .collect();
-        let joined = points(&names.join(", "));
-        return Err(text(&[
-            &points("ambiguous option: ")[..],
+        let names: Vec<&str> = candidates.iter().map(|tuple| tuple.option_string).collect();
+        return Err(crate::repeat_text::cat!(
+            "ambiguous option: ",
             arg,
-            &points(" could match ")[..],
-            &joined[..],
-        ]));
+            " could match ",
+            names.join(", ")
+        ));
     }
     if let Some(only) = candidates.pop() {
         return Ok(Some(only));
     }
-    if is_negative_number(arg) || arg.contains(&u32::from(' ')) {
+    if plain.is_some_and(is_negative_number) || arg.code_points().any(|point| point == u32::from(' ')) {
         return Ok(None);
     }
     Ok(Some(OptionTuple {
         action: None,
-        option_string: arg.to_vec(),
+        option_string: "",
         separator: Separator::Absent,
         explicit: None,
     }))
 }
 
-fn argument_error(spec: &Spec, action: usize, message: &str) -> PyStr {
-    PyStr::new(&format!(
+fn argument_error(spec: &Spec, action: usize, message: &str) -> WireText {
+    wire_text(&format!(
         "argument {}: {message}",
         spec.actions[action].name
     ))
@@ -1165,11 +1141,11 @@ fn argument_error(spec: &Spec, action: usize, message: &str) -> PyStr {
 enum Consumed {
     Next(usize),
     Help,
-    Error(PyStr),
+    Error(WireText),
 }
 
 /// Parses the arguments of the original `sweep_stop.py` (without the program name).
-pub fn parse(args: &[PyStr]) -> Parsed {
+pub fn parse(args: &[Text<'_>]) -> Parsed {
     match parse_with(&SWEEP_STOP, args) {
         Outcome::Help => Parsed::Help,
         Outcome::Error(message) => Parsed::Error(message),
@@ -1183,12 +1159,12 @@ pub fn parse(args: &[PyStr]) -> Parsed {
 
 /// Whether `argparse` classifies the argument as an option string (`O`) rather than a value (`A`) for this parser, or
 /// refuses it (an ambiguous abbreviation).
-pub(crate) fn is_option_like(spec: &Spec, argument: &PyStr) -> Result<bool, PyStr> {
-    parse_optional(spec, argument.code_points()).map(|found| found.is_some())
+pub(crate) fn is_option_like(spec: &Spec, argument: &Text<'_>) -> Result<bool, WireText> {
+    parse_optional(spec, argument).map(|found| found.is_some())
 }
 
 /// Parses `args` (without the program name) the way `ArgumentParser.parse_args` of the given parser does.
-pub fn parse_with(spec: &Spec, args: &[PyStr]) -> Outcome {
+pub fn parse_with(spec: &Spec, args: &[Text<'_>]) -> Outcome {
     match parse_known_with(spec, args) {
         Known::Help => Outcome::Help,
         Known::Error(message) => Outcome::Error(message),
@@ -1204,33 +1180,32 @@ pub fn parse_with(spec: &Spec, args: &[PyStr]) -> Outcome {
 /// What `ArgumentParser.parse_known_args` of one parser leaves: the values, and the arguments it did not recognise.
 #[derive(Debug)]
 pub enum Known {
-    Run(Matches, Vec<PyStr>),
+    Run(Matches, Vec<WireText>),
     /// `-h` was reached before any error.
     Help,
     /// `parser.error(message)`.
-    Error(PyStr),
+    Error(WireText),
 }
 
 /// `parser.error("unrecognized arguments: ...")` text for the leftover arguments.
-pub fn unrecognized(extras: &[PyStr]) -> PyStr {
-    let mut message = PyStr::new("unrecognized arguments: ");
+pub fn unrecognized(extras: &[Text<'_>]) -> WireText {
+    let mut message = wire_text("unrecognized arguments: ");
     for (position, extra) in extras.iter().enumerate() {
         if position > 0 {
             message.push_str(" ");
         }
-        message.push_py(extra);
+        message.push_text(extra);
     }
     message
 }
 
 /// `parse_known_args`: required actions are checked, leftover arguments are returned instead of refused.
-pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
-    let args: Vec<&[u32]> = args.iter().map(PyStr::code_points).collect();
+pub fn parse_known_with(spec: &Spec, args: &[Text<'_>]) -> Known {
     let mut pattern: Vec<char> = Vec::with_capacity(args.len());
     let mut tuples: Vec<Option<OptionTuple>> = Vec::with_capacity(args.len());
     let mut index = 0;
     while index < args.len() {
-        if equals(args[index], "--") {
+        if args[index].matches_text("--") {
             pattern.push('-');
             tuples.push(None);
             for _ in index + 1..args.len() {
@@ -1239,7 +1214,7 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
             }
             break;
         }
-        match parse_optional(spec, args[index]) {
+        match parse_optional(spec, &args[index]) {
             Err(message) => return Known::Error(message),
             Ok(None) => {
                 pattern.push('A');
@@ -1254,23 +1229,19 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
     }
 
     let mut parsed = Matches::new(spec);
-    let mut extras: Vec<PyStr> = Vec::new();
+    let mut extras: Vec<WireText> = Vec::new();
     let last_option = tuples.iter().rposition(Option::is_some);
     let mut start = 0;
     while last_option.is_some_and(|last| start <= last) {
         let next = (start..tuples.len())
             .find(|&i| tuples[i].is_some())
             .expect("an option remains");
-        extras.extend(
-            args[start..next]
-                .iter()
-                .map(|a| PyStr::from_code_points(a.to_vec())),
-        );
+        extras.extend(args[start..next].iter().cloned().map(Text::into_owned));
         start = next;
         match consume_optional(
             spec,
             start,
-            &args,
+            args,
             &pattern,
             &mut tuples,
             &mut extras,
@@ -1281,11 +1252,7 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
             Consumed::Error(message) => return Known::Error(message),
         }
     }
-    extras.extend(
-        args[start..]
-            .iter()
-            .map(|a| PyStr::from_code_points(a.to_vec())),
-    );
+    extras.extend(args[start..].iter().cloned().map(Text::into_owned));
     // argparse checks required actions before `parse_args` looks at the leftover arguments.
     let missing: Vec<&str> = spec
         .actions
@@ -1295,7 +1262,7 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
         .map(|(_, action)| action.name)
         .collect();
     if !missing.is_empty() {
-        return Known::Error(PyStr::new(&format!(
+        return Known::Error(wire_text(&format!(
             "the following arguments are required: {}",
             missing.join(", ")
         )));
@@ -1304,9 +1271,9 @@ pub fn parse_known_with(spec: &Spec, args: &[PyStr]) -> Known {
 }
 
 /// `_get_values` for a value option: the `type=` conversion, then the `choices` check.
-fn convert_value(definition: &ActionDef, text: &PyStr) -> Result<Option<ArgNumber>, PyStr> {
+fn convert_value(definition: &ActionDef, text: &Text<'_>) -> Result<Option<ArgNumber>, WireText> {
     let invalid = |kind: &str| {
-        PyStr::new(&format!(
+        wire_text(&format!(
             "argument {}: invalid {kind} value: {}",
             definition.name,
             text.repr()
@@ -1315,21 +1282,21 @@ fn convert_value(definition: &ActionDef, text: &PyStr) -> Result<Option<ArgNumbe
     let number = match definition.conversion {
         Conversion::Text => None,
         Conversion::Float => Some(ArgNumber::Float(
-            float_from_points(text.code_points()).map_err(|_| invalid("float"))?,
+            float_from_code_points(text.code_points()).map_err(|_| invalid("float"))?,
         )),
         Conversion::Int => Some(ArgNumber::Int(
-            int_from_points(text.code_points()).map_err(|_| invalid("int"))?,
+            int_from_code_points(text.code_points()).map_err(|_| invalid("int"))?,
         )),
     };
     if !definition.choices.is_empty()
-        && !definition.choices.iter().any(|choice| text.equals(choice))
+        && !definition.choices.iter().any(|choice| text.matches_text(choice))
     {
         let allowed: Vec<String> = definition
             .choices
             .iter()
-            .map(|choice| PyStr::new(choice).repr())
+            .map(|choice| wire_text(choice).repr())
             .collect();
-        return Err(PyStr::new(&format!(
+        return Err(wire_text(&format!(
             "argument {}: invalid choice: {} (choose from {})",
             definition.name,
             text.repr(),
@@ -1342,10 +1309,10 @@ fn convert_value(definition: &ActionDef, text: &PyStr) -> Result<Option<ArgNumbe
 fn consume_optional(
     spec: &Spec,
     start: usize,
-    args: &[&[u32]],
+    args: &[Text<'_>],
     pattern: &[char],
     tuples: &mut [Option<OptionTuple>],
-    extras: &mut Vec<PyStr>,
+    extras: &mut Vec<WireText>,
     parsed: &mut Matches,
 ) -> Consumed {
     let tuple = tuples[start].take().expect("start indexes an option");
@@ -1355,56 +1322,55 @@ fn consume_optional(
         tuple.separator,
         tuple.explicit,
     );
-    let mut queued: Vec<(usize, Vec<PyStr>)> = Vec::new();
+    let mut queued: Vec<(usize, Vec<WireText>)> = Vec::new();
     let stop;
     loop {
         let Some(current) = action else {
-            extras.push(PyStr::from_code_points(args[start].to_vec()));
+            extras.push(args[start].clone().into_owned());
             return Consumed::Next(start + 1);
         };
-        if let Some(value) = explicit.clone() {
+        if let Some(value) = explicit.take() {
             let takes = usize::from(matches!(
                 spec.actions[current].kind,
                 Kind::Value | Kind::Append
             ));
-            if takes == 0 && option_string[1] != u32::from('-') && !value.is_empty() {
-                if separator == Separator::Equals || value[0] == u32::from('-') {
+            if takes == 0 && !option_string.starts_with("--") && !value.is_empty() {
+                if separator == Separator::Equals || value.code_points().next() == Some(u32::from('-')) {
                     return Consumed::Error(argument_error(
                         spec,
                         current,
-                        &format!("ignored explicit argument {}", quoted(&value)),
+                        &format!("ignored explicit argument {}", value.repr()),
                     ));
                 }
                 queued.push((current, Vec::new()));
-                let dash = option_string[0];
-                option_string = vec![dash, value[0]];
-                if let Some(next_action) = spec.lookup(&option_string) {
+                let next = value.code_points().next().and_then(|point| u8::try_from(point).ok());
+                if let Some((name, next_action)) = next.and_then(|short| spec.lookup(&[b'-', short])) {
+                    option_string = name;
                     action = Some(next_action);
-                    let rest = value[1..].to_vec();
+                    let rest = tail(&value, 1);
                     if rest.is_empty() {
                         separator = Separator::Absent;
-                        explicit = None;
-                    } else if rest[0] == u32::from('=') {
+                    } else if rest.code_points().next() == Some(u32::from('=')) {
                         separator = Separator::Equals;
-                        explicit = Some(rest[1..].to_vec());
+                        explicit = Some(tail(&rest, 1));
                     } else {
                         separator = Separator::Joined;
                         explicit = Some(rest);
                     }
                 } else {
-                    extras.push(PyStr::from_code_points([&[dash][..], &value].concat()));
+                    extras.push(crate::repeat_text::cat!("-", value));
                     stop = start + 1;
                     break;
                 }
             } else if takes == 1 {
                 stop = start + 1;
-                queued.push((current, vec![PyStr::from_code_points(value)]));
+                queued.push((current, vec![value]));
                 break;
             } else {
                 return Consumed::Error(argument_error(
                     spec,
                     current,
-                    &format!("ignored explicit argument {}", quoted(&value)),
+                    &format!("ignored explicit argument {}", value.repr()),
                 ));
             }
         } else {
@@ -1416,10 +1382,7 @@ fn consume_optional(
                 return Consumed::Error(argument_error(spec, current, "expected one argument"));
             }
             stop = start + 1 + wanted;
-            let values = args[start + 1..stop]
-                .iter()
-                .map(|a| PyStr::from_code_points(a.to_vec()))
-                .collect();
+            let values = args[start + 1..stop].iter().cloned().map(Text::into_owned).collect();
             queued.push((current, values));
             break;
         }
@@ -1453,7 +1416,7 @@ mod tests {
     use super::*;
 
     fn parse_strs(args: &[&str]) -> Parsed {
-        parse(&args.iter().map(|a| PyStr::new(a)).collect::<Vec<_>>())
+        parse(&args.iter().map(|a| wire_text(a)).collect::<Vec<_>>())
     }
 
     fn error_of(args: &[&str]) -> String {

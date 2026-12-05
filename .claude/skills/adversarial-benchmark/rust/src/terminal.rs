@@ -10,22 +10,18 @@
 //! The environment is read from the running process only; nothing here changes the terminal, locale or any
 //! profile.
 
-use agent_runtime_support::text::{decimal_point_value as decimal_digit_value, is_space_point as is_python_space, CodePointString as PyStr};
+use agent_runtime_support::decimal::int_from_text;
+use num_bigint::Sign;
 
 const FALLBACK_COLUMNS: u32 = 80;
-/// `sys.get_int_max_str_digits()` default: longer decimal strings make `int()` raise `ValueError`.
-const MAX_INT_DIGITS: usize = 4300;
-
 /// Terminal width in columns for this process.
 pub fn columns() -> u32 {
-    use std::os::unix::ffi::OsStrExt;
-    let from_env =
-        std::env::var_os("COLUMNS").map(|value| PyStr::from_surrogateescape(value.as_bytes()));
-    resolve(from_env.as_ref(), stdout_columns)
+    let from_env = std::env::var("COLUMNS").ok();
+    resolve(from_env.as_deref(), stdout_columns)
 }
 
 /// `shutil.get_terminal_size().columns` given the `COLUMNS` value (if set) and a way to ask file descriptor 1.
-pub fn resolve(columns_env: Option<&PyStr>, query_stdout: impl FnOnce() -> Option<u16>) -> u32 {
+pub fn resolve(columns_env: Option<&str>, query_stdout: impl FnOnce() -> Option<u16>) -> u32 {
     match columns_env.and_then(parse_python_int) {
         Some(columns) if columns > 0 => u32::try_from(columns).unwrap_or(u32::MAX),
         _ => query_stdout()
@@ -44,44 +40,13 @@ fn stdout_columns() -> Option<u16> {
 /// Python `int(text)` for a decimal `str`, `None` where it raises `ValueError`. Values beyond `i128` saturate.
 ///
 /// Accepts surrounding Unicode whitespace, a sign, Unicode decimal digits and single underscores between digits.
-pub fn parse_python_int(text: &PyStr) -> Option<i128> {
-    // `_PyUnicode_TransformDecimalAndSpaceToASCII`: ASCII (below DEL) is kept, other whitespace becomes a space,
-    // other decimal digits become ASCII digits, anything else cannot be part of a number.
-    let mut ascii = String::with_capacity(text.len());
-    for &point in text.code_points() {
-        if point < 127 {
-            ascii.push(char::from(point as u8));
-        } else if is_python_space(point) {
-            ascii.push(' ');
-        } else {
-            ascii.push(char::from_digit(decimal_digit_value(point)?, 10)?);
-        }
-    }
-    let trimmed = ascii.trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r'));
-    let (negative, body) = match trimmed.as_bytes().first()? {
-        b'-' => (true, &trimmed[1..]),
-        b'+' => (false, &trimmed[1..]),
-        _ => (false, trimmed),
-    };
-    let groups: Vec<&str> = body.split('_').collect();
-    if groups
-        .iter()
-        .any(|group| group.is_empty() || !group.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return None;
-    }
-    if groups.iter().map(|group| group.len()).sum::<usize>() > MAX_INT_DIGITS {
-        return None;
-    }
-    let magnitude = groups
-        .iter()
-        .flat_map(|group| group.bytes())
-        .fold(0_i128, |value, digit| {
-            value
-                .saturating_mul(10)
-                .saturating_add(i128::from(digit - b'0'))
-        });
-    Some(if negative { -magnitude } else { magnitude })
+pub fn parse_python_int(text: &str) -> Option<i128> {
+    let value = int_from_text(text).ok()?;
+    Some(match i128::try_from(&value) {
+        Ok(value) => value.max(-i128::MAX),
+        Err(_) if value.sign() == Sign::Minus => -i128::MAX,
+        Err(_) => i128::MAX,
+    })
 }
 
 #[cfg(test)]
@@ -89,7 +54,7 @@ mod tests {
     use super::*;
 
     fn int(text: &str) -> Option<i128> {
-        parse_python_int(&PyStr::new(text))
+        parse_python_int(text)
     }
 
     #[test]
@@ -135,23 +100,23 @@ mod tests {
     #[test]
     fn environment_first_then_stdout_then_eighty() {
         let never = || -> Option<u16> { panic!("a positive COLUMNS must not query the terminal") };
-        assert_eq!(resolve(Some(&PyStr::new("٦٠")), never), 60);
-        assert_eq!(resolve(Some(&PyStr::new(" 4_0 ")), never), 40);
+        assert_eq!(resolve(Some("٦٠"), never), 60);
+        assert_eq!(resolve(Some(" 4_0 "), never), 40);
         assert_eq!(
             resolve(
-                Some(&PyStr::new("999999999999999999999999999999999999999")),
+                Some("999999999999999999999999999999999999999"),
                 never
             ),
             u32::MAX
         );
         for unusable in ["0", "-5", "abc", "", "1e2", "4__0"] {
             assert_eq!(
-                resolve(Some(&PyStr::new(unusable)), || Some(55)),
+                resolve(Some(unusable), || Some(55)),
                 55,
                 "{unusable:?} falls back to the terminal"
             );
             assert_eq!(
-                resolve(Some(&PyStr::new(unusable)), || None),
+                resolve(Some(unusable), || None),
                 80,
                 "{unusable:?} without a terminal"
             );

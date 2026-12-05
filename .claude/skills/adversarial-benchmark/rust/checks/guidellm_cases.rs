@@ -17,6 +17,7 @@
 //! before the `Traceback` line and in the final `Class: message` line only (the packaged expectations already hold
 //! exactly that projection). Nothing is skipped or loosened per case.
 
+use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 #[path = "common.rs"]
 mod common;
 
@@ -25,7 +26,6 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::{Format, Record};
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_guidellm");
@@ -66,19 +66,19 @@ fn jsonl(name: &str) -> Vec<Record> {
         .collect()
 }
 
-fn s(record: &Record, key: &str) -> PyStr {
+fn s(record: &Record, key: &str) -> WireText {
     match record.get(key) {
-        Some(Record::String(text)) => PyStr::from_code_points(text.code_points().collect()),
+        Some(Record::String(text)) => WireText::from_code_points(text.code_points().collect()),
         other => panic!("{key}: expected a string, got {other:?}"),
     }
 }
 
-fn argv_of(record: &Record) -> Vec<PyStr> {
+fn argv_of(record: &Record) -> Vec<WireText> {
     match record.get("argv") {
         Some(Record::Array(items)) => items
             .iter()
             .map(|item| match item {
-                Record::String(text) => PyStr::from_code_points(text.code_points().collect()),
+                Record::String(text) => WireText::from_code_points(text.code_points().collect()),
                 other => panic!("argv item {other:?}"),
             })
             .collect(),
@@ -94,9 +94,9 @@ fn exit_of(record: &Record) -> i32 {
         .expect("exit_code")
 }
 
-fn expand(text: &PyStr, dir: &str) -> PyStr {
+fn expand(text: &WireText, dir: &str) -> WireText {
     let token: Vec<u32> = "@DIR@".chars().map(u32::from).collect();
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let mut out = Vec::with_capacity(points.len());
     let mut at = 0;
     while at < points.len() {
@@ -108,7 +108,7 @@ fn expand(text: &PyStr, dir: &str) -> PyStr {
             at += 1;
         }
     }
-    PyStr::from_code_points(out)
+    WireText::from_code_points(out)
 }
 
 fn scratch(label: &str) -> PathBuf {
@@ -145,11 +145,11 @@ fn stage_inputs(dst: &Path) {
 
 struct Seen {
     exit: Option<i32>,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: WireText,
+    stderr: WireText,
 }
 
-fn run(dir: &Path, columns: Option<&str>, args: &[PyStr], envs: &[(&str, &Path)]) -> Seen {
+fn run(dir: &Path, columns: Option<&str>, args: &[WireText], envs: &[(&str, &Path)]) -> Seen {
     use std::os::unix::ffi::OsStringExt;
     let mut cmd = std::process::Command::new(BIN);
     cmd.current_dir(dir)
@@ -164,7 +164,7 @@ fn run(dir: &Path, columns: Option<&str>, args: &[PyStr], envs: &[(&str, &Path)]
     }
     for arg in args {
         cmd.arg(std::ffi::OsString::from_vec(
-            arg.to_surrogateescape_bytes().expect("argv is encodable"),
+            arg.os_bytes().expect("argv is encodable"),
         ));
     }
     let output = cmd
@@ -173,12 +173,12 @@ fn run(dir: &Path, columns: Option<&str>, args: &[PyStr], envs: &[(&str, &Path)]
         .expect("run parse_guidellm");
     Seen {
         exit: output.status.code(),
-        stdout: PyStr::from_surrogateescape(&output.stdout),
-        stderr: PyStr::from_surrogateescape(&output.stderr),
+        stdout: os_text(&output.stdout),
+        stderr: os_text(&output.stderr),
     }
 }
 
-fn split_traceback(stderr: &PyStr) -> (String, Option<String>) {
+fn split_traceback(stderr: &WireText) -> (String, Option<String>) {
     let text = String::from_utf8_lossy(&stderr.to_backslashreplace_bytes()).into_owned();
     match text.split_once(TRACEBACK) {
         Some((head, tail)) => (
@@ -194,8 +194,8 @@ fn split_traceback(stderr: &PyStr) -> (String, Option<String>) {
 
 fn differences(
     want_exit: i32,
-    want_out: &PyStr,
-    want_err: &PyStr,
+    want_out: &WireText,
+    want_err: &WireText,
     seen: &Seen,
 ) -> Vec<&'static str> {
     let mut problems = Vec::new();
@@ -298,9 +298,9 @@ fn frozen_cli_engine_and_spec_source_cases_match() {
     for case in &cases {
         let group = s(case, "group").to_utf8().unwrap();
         *tally.entry(group.clone()).or_default() += 1;
-        let argv: Vec<PyStr> = argv_of(case).iter().map(|a| expand(a, &dir_text)).collect();
+        let argv: Vec<WireText> = argv_of(case).iter().map(|a| expand(a, &dir_text)).collect();
         // The self-test reads the owner's real report at run time (the launcher supplies this variable).
-        let sample = argv.iter().any(|a| a.equals("--self-test")).then(fixture);
+        let sample = argv.iter().any(|a| a.matches_text("--self-test")).then(fixture);
         let envs: Vec<(&str, &Path)> = sample
             .iter()
             .map(|path| ("PARSE_GUIDELLM_FIXTURE", path.as_path()))
@@ -339,12 +339,12 @@ fn self_test_is_the_original_transcript_for_the_real_fixture() {
     let seen = run(
         &dir,
         None,
-        &[PyStr::new("--self-test")],
+        &[wire_text("--self-test")],
         &[("PARSE_GUIDELLM_FIXTURE", &sample)],
     );
     let original = std::fs::read(data_path("guidellm/original-selftest.stdout")).unwrap();
     assert_eq!(seen.exit, Some(0), "{:?}", seen.stderr.to_utf8());
-    assert_eq!(seen.stdout, PyStr::from_surrogateescape(&original));
+    assert_eq!(seen.stdout, os_text(&original));
     assert!(seen.stderr.is_empty());
     assert!(
         seen.stdout.to_utf8().unwrap().contains("G1~G29 전부 통과"),
@@ -359,7 +359,7 @@ fn a_missing_fixture_is_an_actual_failed_self_test() {
     let seen = run(
         &dir,
         None,
-        &[PyStr::new("--self-test")],
+        &[wire_text("--self-test")],
         &[("PARSE_GUIDELLM_FIXTURE", &absent)],
     );
     let stdout = seen.stdout.to_utf8().unwrap();
@@ -401,7 +401,7 @@ fn json_nesting_boundary_matches_in_all_four_read_contexts() {
         let head = s(&heads, &kind).to_utf8().unwrap();
         let text = format!("{head}{}0{}}}", "[".repeat(depth), "]".repeat(depth));
         std::fs::write(depth_dir.join(format!("{kind}-{depth}.json")), text).unwrap();
-        let argv: Vec<PyStr> = argv_of(case).iter().map(|a| expand(a, &dir_text)).collect();
+        let argv: Vec<WireText> = argv_of(case).iter().map(|a| expand(a, &dir_text)).collect();
         let seen = run(&dir, None, &argv, &[]);
         if exit_of(case) == 1 {
             rejected += 1;
@@ -453,7 +453,7 @@ fn worker_extra_counterexamples_match() {
                         .collect()
                 } else {
                     // text files may hold lone surrogates written as the interpreter wrote them
-                    content_bytes(&PyStr::from_code_points(content.code_points().collect()))
+                    content_bytes(&WireText::from_code_points(content.code_points().collect()))
                 };
                 let dir_text = dir.to_str().unwrap();
                 let bytes = if binary.contains(&name) {
@@ -467,9 +467,9 @@ fn worker_extra_counterexamples_match() {
             }
         }
         let dir_text = dir.to_str().unwrap().to_string();
-        let expand_d = |text: &PyStr| {
+        let expand_d = |text: &WireText| {
             let token: Vec<u32> = "@D@".chars().map(u32::from).collect();
-            let points = text.code_points();
+            let points = text.code_points().collect::<Vec<_>>();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
             while at < points.len() {
@@ -481,9 +481,9 @@ fn worker_extra_counterexamples_match() {
                     at += 1;
                 }
             }
-            PyStr::from_code_points(out)
+            WireText::from_code_points(out)
         };
-        let argv: Vec<PyStr> = argv_of(case).iter().map(&expand_d).collect();
+        let argv: Vec<WireText> = argv_of(case).iter().map(&expand_d).collect();
         let seen = run(&dir, None, &argv, &[("PARSE_GUIDELLM_FIXTURE", &fixture())]);
         let problems = differences(
             exit_of(case),
@@ -501,9 +501,9 @@ fn worker_extra_counterexamples_match() {
 
 /// The UTF-8 bytes of a text file as the interpreter's `open(..., 'w')` wrote them in the capture (a lone
 /// surrogate cannot be written there; the capture used the `surrogatepass` spelling, which is what this emits).
-fn content_bytes(text: &PyStr) -> Vec<u8> {
+fn content_bytes(text: &WireText) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for &point in text.code_points() {
+    for point in text.code_points() {
         match char::from_u32(point) {
             Some(character) => {
                 let mut buffer = [0u8; 4];
@@ -543,7 +543,7 @@ fn usage_help_and_argument_errors_follow_the_terminal_width() {
 #[test]
 fn native_words_bench_tool_and_helper_usage() {
     let dir = scratch("native");
-    let seen = run(&dir, None, &[PyStr::new("bench-tool")], &[]);
+    let seen = run(&dir, None, &[wire_text("bench-tool")], &[]);
     assert_eq!(
         (
             seen.exit,
@@ -552,7 +552,7 @@ fn native_words_bench_tool_and_helper_usage() {
         ),
         (Some(0), "guidellm\n", true)
     );
-    let seen = run(&dir, None, &[PyStr::new("native-help")], &[]);
+    let seen = run(&dir, None, &[wire_text("native-help")], &[]);
     let help = seen.stdout.to_utf8().unwrap();
     assert_eq!(seen.exit, Some(0));
     for word in [
@@ -567,11 +567,11 @@ fn native_words_bench_tool_and_helper_usage() {
     let seen = run(
         &dir,
         None,
-        &[PyStr::new("bench-tool"), PyStr::new("x")],
+        &[wire_text("bench-tool"), wire_text("x")],
         &[],
     );
     assert_eq!(seen.exit, Some(2));
-    let seen = run(&dir, None, &[PyStr::new("spec-source")], &[]);
+    let seen = run(&dir, None, &[wire_text("spec-source")], &[]);
     assert_eq!(seen.exit, Some(2));
     assert_eq!(
         seen.stderr.to_utf8().unwrap(),
@@ -725,7 +725,7 @@ fn run_with_descriptor(case: &Record, dir: &Path) -> (Seen, usize) {
         .to_string()
         .parse()
         .unwrap();
-    let open = if s(case, "mode").equals("w") {
+    let open = if s(case, "mode").matches_text("w") {
         "exec 3>>\"$1\""
     } else {
         "exec 3<\"$1\""
@@ -769,8 +769,8 @@ fn run_with_descriptor(case: &Record, dir: &Path) -> (Seen, usize) {
     (
         Seen {
             exit: Some(exit),
-            stdout: PyStr::from_surrogateescape(&read("out")),
-            stderr: PyStr::from_surrogateescape(&read("err")),
+            stdout: os_text(&read("out")),
+            stderr: os_text(&read("err")),
         },
         left,
     )
@@ -801,7 +801,7 @@ fn a_descriptor_pointer_reads_the_current_offset_of_the_shared_description() {
         let mut problems =
             differences(exit_of(case), &s(case, "stdout"), &s(case, "stderr"), &seen);
         // The helper moved the shared offset exactly as the original's file object did.
-        if left != size - after && !s(case, "mode").equals("w") {
+        if left != size - after && !s(case, "mode").matches_text("w") {
             problems.push("shared offset");
         }
         if !problems.is_empty() {
@@ -877,21 +877,21 @@ fn numeric_pointers_outside_a_descriptor_keep_the_original_errors() {
             &dir,
             None,
             &[
-                PyStr::new("spec-source"),
-                PyStr::new("--lite-raw"),
-                PyStr::new(raw.to_str().unwrap()),
+                wire_text("spec-source"),
+                wire_text("--lite-raw"),
+                wire_text(raw.to_str().unwrap()),
             ],
             &[],
         );
-        let want_err = PyStr::new(stderr);
-        let problems = differences(exit, &PyStr::new(stdout), &want_err, &seen);
+        let want_err = wire_text(stderr);
+        let problems = differences(exit, &wire_text(stdout), &want_err, &seen);
         let hit_traceback = seen.stderr.to_utf8().unwrap().contains("Traceback");
         // Uncaught ones (TypeError/OverflowError) end in a traceback whose last line is compared.
         let problems = if hit_traceback {
             differences(
                 exit,
-                &PyStr::new(stdout),
-                &PyStr::new(&format!("{TRACEBACK}{}", stderr)),
+                &wire_text(stdout),
+                &wire_text(&format!("{TRACEBACK}{}", stderr)),
                 &seen,
             )
         } else {

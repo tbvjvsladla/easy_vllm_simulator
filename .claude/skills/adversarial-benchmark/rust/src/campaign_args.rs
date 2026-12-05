@@ -10,6 +10,7 @@
 //! unset = 80 columns, `campaign_init_help::HELP`); another terminal width re-wraps argparse's text and that layout is not
 //! reproduced (documented residual, the same one as the other ported parsers).
 
+use crate::wire_text::wire_text;
 use crate::campaign_write::Args;
 use std::collections::BTreeMap;
 
@@ -160,7 +161,7 @@ pub enum Parsed {
 }
 
 fn repr(text: &str) -> String {
-    agent_runtime_support::text::CodePointString::new(text).repr()
+    wire_text(text).repr()
 }
 
 /// `_negative_number_matcher` = `^-\d+$|^-\d*\.\d+$`.

@@ -2,14 +2,14 @@
 //! directory (a sweep opened and a cell recorded, the run counters, a claimed output directory, a refusal and an
 //! uncaught failure) and checks what came out. The full behaviour contract is the registered checks, not this.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::{execute, Console, Context, Ending, Operation, PROGRAM};
 use crate::assemble_sweep_meta::MapEnv;
 use crate::cli::{write_stderr, Streams};
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::path::Path;
 
-fn arguments(words: &[&str]) -> Vec<PyStr> {
-    words.iter().map(|word| PyStr::new(word)).collect()
+fn arguments(words: &[&str]) -> Vec<WireText> {
+    words.iter().map(|word| wire_text(word)).collect()
 }
 
 fn run_one(operation: Operation, args: &[&str], env: &MapEnv, stdin: &str) -> (Console, Ending) {
@@ -17,7 +17,7 @@ fn run_one(operation: Operation, args: &[&str], env: &MapEnv, stdin: &str) -> (C
     let context = Context {
         args: &args,
         env,
-        stdin: PyStr::new(stdin),
+        stdin: wire_text(stdin),
         clock: &|| "2030-01-02T03:04:05Z".to_string(),
     };
     let mut console = Console::default();
@@ -29,7 +29,7 @@ fn first_line(console: &Console) -> String {
     console
         .stdout_lines()
         .first()
-        .and_then(PyStr::to_utf8)
+        .and_then(WireText::to_utf8)
         .unwrap_or_default()
 }
 
@@ -103,7 +103,7 @@ fn check_all(root: &Path) -> Result<usize, Vec<String>> {
     let (console, ended) = run_one(Operation::DatasetKind, &[&state], &env, "");
     expect(
         console.stdout_lines().is_empty()
-            && matches!(&ended, Ending::Raised(failure) if failure.class == "KeyError"),
+            && matches!(&ended, Ending::Raised(failure) if failure.class() == "KeyError"),
         "a document without the member ends with the KeyError of the lookup",
     );
     let repo = root.to_string_lossy().into_owned();
@@ -163,7 +163,7 @@ pub(super) fn run(io: &mut Streams<'_>) -> i32 {
     match outcome {
         Ok(count) => {
             let line = format!("[{PROGRAM}] self-test OK — {count} checks of the real operations on a private directory");
-            match io.print(&PyStr::new(&line)) {
+            match io.print(&wire_text(&line)) {
                 Ok(()) => 0,
                 Err(failure) => crate::cli::print_failed(io, &failure, ""),
             }
@@ -173,7 +173,7 @@ pub(super) fn run(io: &mut Streams<'_>) -> i32 {
             for problem in &problems {
                 text.push_str(&format!("  - {problem}\n"));
             }
-            write_stderr(io, &PyStr::new(&text));
+            write_stderr(io, &wire_text(&text));
             1
         }
     }

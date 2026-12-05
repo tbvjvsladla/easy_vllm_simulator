@@ -8,6 +8,9 @@ pub use compat::sort_with;
 pub use diagnostic::Failure;
 pub use points::{CodePointString, EncodeFailure};
 
+/// Text still required by role-contract stream, scanner and fixture callbacks.
+pub type LegacyContractText = CodePointString;
+
 /// A `PyStr` for text fixed in the source, converted once for this use site and a plain pointer copy afterwards.
 #[macro_export]
 macro_rules! lit {

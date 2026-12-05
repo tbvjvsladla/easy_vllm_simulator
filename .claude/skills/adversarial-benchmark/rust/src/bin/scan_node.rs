@@ -1,8 +1,8 @@
+use sweep_stop::wire_text::{WireText, os_text};
 use std::io::{stderr, stdin, stdout, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::cli::Streams;
-use agent_runtime_support::text::CodePointString as PyStr;
 use sweep_stop::scan_node_boundary::{LocalClock, StdFiles};
 use sweep_stop::scan_node_cli::{
     narrow_env_mode, run as run_cli, StdLocal, World, NARROW_ENV_MODE_FLAG, OWNER_ENV,
@@ -37,9 +37,9 @@ fn main() -> ExitCode {
         };
         return ExitCode::from(u8::try_from(status).unwrap_or(1));
     }
-    let arguments: Vec<PyStr> = std::env::args_os()
+    let arguments: Vec<WireText> = std::env::args_os()
         .skip(1)
-        .map(|arg| PyStr::from_surrogateescape(arg.as_bytes()))
+        .map(|arg| os_text(arg.as_bytes()))
         .collect();
     let (mut input, mut output, mut errors) = (stdin().lock(), stdout().lock(), stderr().lock());
     let (host, files, clock, local) = (StdHost::direct(), StdFiles, LocalClock, StdLocal);

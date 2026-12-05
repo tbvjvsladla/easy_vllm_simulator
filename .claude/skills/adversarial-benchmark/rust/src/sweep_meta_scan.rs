@@ -10,6 +10,7 @@
 //!
 //! The texts are decoded file contents (valid characters), so everything works on `&[char]`.
 
+use crate::wire_text::wire_text;
 use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space};
 
 fn is_space(character: char) -> bool {
@@ -753,8 +754,8 @@ fn digits_after_name(text: &[char]) -> Result<Option<num_bigint::BigInt>, ScanFa
         if at == from {
             continue;
         }
-        let group = agent_runtime_support::text::CodePointString::new(&to_string(&text[from..at]));
-        return match agent_runtime_support::decimal::int_from_points(group.code_points()) {
+        let group = wire_text(&to_string(&text[from..at]));
+        return match agent_runtime_support::decimal::int_from_code_points(group.code_points()) {
             Ok(number) => Ok(Some(number)),
             Err(error) => Err(ScanFailure {
                 class: error.class,

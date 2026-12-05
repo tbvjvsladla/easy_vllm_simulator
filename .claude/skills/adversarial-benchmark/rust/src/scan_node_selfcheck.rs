@@ -4,7 +4,7 @@
 
 use crate::scan_node_boundary::{FixedClock, StdFiles};
 use agent_runtime_support::json::wire::{self, Format, Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::text::LegacyContractText;
 use role_contract::scan_node_fixture::{FixtureFields, FixtureValue};
 use num_bigint::{BigInt, Sign};
 use role_contract::scan_node::{self as scan, Failure, GateArgs, GateReportValue, Raised, Res};
@@ -36,15 +36,15 @@ fn items(value: &Record) -> &[Record] {
 }
 
 fn canon(value: &Record) -> String {
-    value.encode(Format::Ascii).expect("fixture record").to_utf8().expect("ASCII")
+    value.encode_text(Format::Ascii).expect("fixture record").into_utf8().expect("ASCII")
 }
 
-fn points(text: &Text<'_>) -> PyStr {
-    PyStr::from_code_points(text.code_points().collect())
+fn points(text: &Text<'_>) -> LegacyContractText {
+    text.clone().into()
 }
 
-fn wire_text(text: &PyStr) -> Record {
-    Record::String(Text::from_code_points(text.code_points().to_vec()))
+fn wire_text(text: &LegacyContractText) -> Record {
+    Record::String(text.into())
 }
 
 fn unhex(value: &str) -> Vec<u8> {
@@ -439,7 +439,7 @@ pub fn run_golden(source: &str) -> Outcome {
             provenance: "the local hour of the row's own recorded before/after bracket",
         };
         let operation = text_of(get(row, "operation"));
-        let result = replay(&operation, &args, &clock);
+        let result = replay(&operation, &args, &crate::scan_node_boundary::ContractClock(&clock));
         let status = match &result {
             Ok(_) => "returned",
             Err(Failure::Raised(_)) => "raised",

@@ -15,6 +15,7 @@
 //!
 //! The figures are unit fixtures (invented timestamps and codes), never a measurement.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::classify_cell::{
     bench_mode_kind, bench_mode_record_path, classify, classify_bench_mode, declared_lite_record,
     events_node_plan, kill_events_in_window, parse_utc, read_bench_mode_record, read_cell_lite,
@@ -35,7 +36,6 @@ use crate::ospath;
 use crate::report_support::ReportValue;
 use crate::repeat_api_cli::ascii_record;
 use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::{self, Record};
 use crate::selftest::SelfTestReport;
 use crate::stdout::StdoutProfile;
@@ -89,8 +89,8 @@ fn dict_of(record: &Record) -> Option<&Record> {
     record.is_object().then_some(record)
 }
 
-fn loads_text(text: &PyStr) -> Result<Record, wire::Error> {
-    wire::from_code_points(text.code_points().iter().copied(), false)
+fn loads_text(text: &WireText) -> Result<Record, wire::Error> {
+    wire::from_code_points(text.code_points(), false)
 }
 
 fn arr(items: Vec<Record>) -> Record {
@@ -349,7 +349,7 @@ impl Drop for TempDir {
 
 /// The original's `main(argv)` called in process with its streams captured: `(exit status, stdout JSON or {})`.
 fn cli(owners: &Owners, argv: &[&str]) -> (i32, Record) {
-    let args: Vec<PyStr> = argv.iter().map(|item| PyStr::new(item)).collect();
+    let args: Vec<WireText> = argv.iter().map(|item| wire_text(item)).collect();
     let (mut input, mut output, mut errors) =
         (std::io::empty(), Vec::<u8>::new(), Vec::<u8>::new());
     let status = classify_cell_cli::run(
@@ -362,7 +362,7 @@ fn cli(owners: &Owners, argv: &[&str]) -> (i32, Record) {
             StdoutProfile::default(),
         ),
     );
-    let parsed = decode_file_utf8(&output).map(|text| PyStr::new(&text))
+    let parsed = decode_file_utf8(&output).map(|text| wire_text(&text))
         .ok()
         .and_then(|text| {
             if text.is_blank() {
@@ -416,7 +416,7 @@ fn io_failure(error: &std::io::Error) -> Failure {
 // ── `K-mirror`: the fetch script's default destination ───────────────────────────
 
 fn is_py_space(point: u32) -> bool {
-    PyStr::from_code_points(vec![point]).is_blank()
+    WireText::from_code_points(vec![point]).is_blank()
 }
 
 /// `re.findall(r'^DEST="\$\{DEST:-\$\{SRC%/\}/([^}"]+)\}"\s*$', source, re.MULTILINE)`.
@@ -500,7 +500,7 @@ pub fn run_self_test(owners: &Owners) -> SelfTestReport {
         let listed: Vec<String> = recorder
             .failures
             .iter()
-            .map(|name| PyStr::new(name).repr())
+            .map(|name| wire_text(name).repr())
             .collect();
         return SelfTestReport {
             stdout: recorder.stdout,
@@ -1970,7 +1970,7 @@ fn k_mirror(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         return Ok(());
     }
     let bytes = crate::pyfs::read_bytes(&fetch)?;
-    let source = decode_file_utf8(&bytes).map(|text| PyStr::new(&text))
+    let source = decode_file_utf8(&bytes).map(|text| wire_text(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))?
         .to_utf8()
         .unwrap_or_default();

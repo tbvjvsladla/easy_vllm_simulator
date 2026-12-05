@@ -11,6 +11,7 @@
 //! reader, the events-scan summary, the lite-verdict reader, the GPU key, the dataset argument builders); no rule is
 //! restated here.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 mod broad;
 mod document;
 mod envelope;
@@ -24,7 +25,6 @@ mod sweep_path;
 use crate::assemble_sweep_meta::{current_utc_text, EnvSource, ProcessEnv};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::build_method::{read_installed, BuildMethod, Error};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -149,10 +149,10 @@ pub fn operation_names() -> impl Iterator<Item = &'static str> {
 }
 
 impl Operation {
-    pub fn named(name: &PyStr) -> Option<Operation> {
+    pub fn named(name: &WireText) -> Option<Operation> {
         OPERATIONS
             .iter()
-            .find(|(own, _)| name.equals(own))
+            .find(|(own, _)| name.matches_text(own))
             .map(|&(_, operation)| operation)
     }
 
@@ -201,13 +201,13 @@ pub(crate) type Done = Result<(), Stop>;
 /// What an operation has printed so far: standard output as lines (`print`), standard error as text.
 #[derive(Default)]
 pub struct Console {
-    lines: Vec<PyStr>,
-    errors: PyStr,
+    lines: Vec<WireText>,
+    errors: WireText,
 }
 
 impl Console {
     /// `print(text)`.
-    pub(crate) fn print(&mut self, text: PyStr) {
+    pub(crate) fn print(&mut self, text: WireText) {
         self.lines.push(text);
     }
 
@@ -216,11 +216,11 @@ impl Console {
         self.errors.push_str(text);
     }
 
-    pub fn stdout_lines(&self) -> &[PyStr] {
+    pub fn stdout_lines(&self) -> &[WireText] {
         &self.lines
     }
 
-    pub fn stderr_text(&self) -> &PyStr {
+    pub fn stderr_text(&self) -> &WireText {
         &self.errors
     }
 }
@@ -228,29 +228,29 @@ impl Console {
 /// Everything an operation may look at: its arguments (after the operation name), the environment, the decoded
 /// standard input (empty for an operation that does not read it) and the clock.
 pub struct Context<'a> {
-    pub args: &'a [PyStr],
+    pub args: &'a [WireText],
     pub env: &'a dyn EnvSource,
-    pub stdin: PyStr,
+    pub stdin: WireText,
     pub clock: &'a dyn Fn() -> String,
 }
 
 impl Context<'_> {
     /// `sys.argv[position + 1]`.
-    pub(crate) fn argument(&self, position: usize) -> Result<&PyStr, Failure> {
+    pub(crate) fn argument(&self, position: usize) -> Result<&WireText, Failure> {
         self.args
             .get(position)
             .ok_or_else(|| Failure::new("IndexError", "list index out of range"))
     }
 
     /// `os.environ[name]`.
-    pub(crate) fn required(&self, name: &str) -> Result<PyStr, Failure> {
+    pub(crate) fn required(&self, name: &str) -> Result<WireText, Failure> {
         self.env
             .get(name)
-            .ok_or_else(|| Failure::with_message("KeyError", PyStr::new(&PyStr::new(name).repr())))
+            .ok_or_else(|| Failure::with_message("KeyError", wire_text(&wire_text(name).repr())))
     }
 
     /// `os.environ.get(name) or None`: unset and empty are both nothing.
-    pub(crate) fn non_empty(&self, name: &str) -> Option<PyStr> {
+    pub(crate) fn non_empty(&self, name: &str) -> Option<WireText> {
         self.env.get(name).filter(|value| !value.is_empty())
     }
 }
@@ -328,8 +328,8 @@ fn perform(operation: Operation, context: &Context<'_>, console: &mut Console) -
     }
 }
 
-fn resolve_build_method(args: &[PyStr], console: &mut Console) -> Done {
-    fn resolve(args: &[PyStr]) -> Result<BuildMethod, String> {
+fn resolve_build_method(args: &[WireText], console: &mut Console) -> Done {
+    fn resolve(args: &[WireText]) -> Result<BuildMethod, String> {
         let (repo, topology, requested) = match args {
             [repo, topology] => (repo, topology, None),
             [repo, topology, requested] => (repo, topology, Some(requested)),
@@ -341,7 +341,7 @@ fn resolve_build_method(args: &[PyStr], console: &mut Console) -> Done {
             }
         };
         let repo = repo
-            .to_surrogateescape_bytes()
+            .os_bytes()
             .map_err(|_| "repository path cannot be encoded")?;
         if repo.is_empty() {
             return Err("repository path must be nonempty".into());
@@ -367,7 +367,7 @@ fn resolve_build_method(args: &[PyStr], console: &mut Console) -> Done {
 
     match resolve(args) {
         Ok(method) => {
-            console.print(PyStr::new(method.as_str()));
+            console.print(wire_text(method.as_str()));
             Ok(())
         }
         Err(error) => {
@@ -386,24 +386,24 @@ fn traceback_class(class: &str) -> String {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[WireText], io: &mut Streams<'_>) -> i32 {
     let Some(first) = args.first() else {
-        write_stderr(io, &PyStr::new(USAGE));
+        write_stderr(io, &wire_text(USAGE));
         return 2;
     };
-    if first.equals("--self-test") && args.len() == 1 {
+    if first.matches_text("--self-test") && args.len() == 1 {
         return selftest::run(io);
     }
     let Some(operation) = Operation::named(first) else {
         let shown = first.to_utf8().unwrap_or_default();
         write_stderr(
             io,
-            &PyStr::new(&format!(
+            &wire_text(&format!(
                 "{USAGE}[{PROGRAM}] ERROR 알 수 없는 연산: {shown}\n"
             )),
         );
@@ -417,7 +417,7 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             Err(failure) => return emit(io, &Console::default(), Ending::Raised(failure)),
         }
     } else {
-        PyStr::default()
+        WireText::default()
     };
     let context = Context {
         args: &args[1..],
@@ -434,10 +434,10 @@ fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 /// (CPython opens `sys.stdin` with `newline="\n"` on POSIX). A read that fails, whatever was read before it, raises the
 /// operating-system error as Python words it (`IsADirectoryError: [Errno 21] Is a directory`); the bytes read so far are
 /// dropped, as the interpreter drops them.
-fn read_stdin(reader: &mut dyn std::io::Read) -> Result<PyStr, Failure> {
+fn read_stdin(reader: &mut dyn std::io::Read) -> Result<WireText, Failure> {
     let mut bytes = Vec::new();
     match reader.read_to_end(&mut bytes) {
-        Ok(_) => Ok(PyStr::from_surrogateescape(&bytes)),
+        Ok(_) => Ok(os_text(&bytes)),
         Err(error) => Err(crate::json_stream::stream_failure(&error)),
     }
 }
@@ -458,10 +458,10 @@ pub(crate) fn emit(io: &mut Streams<'_>, console: &Console, ended: Ending) -> i3
         Ending::Exit(status) => status,
         Ending::Raised(failure) => {
             stderr_so_far.push_str(TRACEBACK_HEADER);
-            stderr_so_far.push_str(&traceback_class(failure.class));
-            if !failure.message.is_empty() {
+            stderr_so_far.push_str(&traceback_class(failure.class()));
+            if !failure.message().is_empty() {
                 stderr_so_far.push_str(": ");
-                stderr_so_far.push_py(&failure.message);
+                stderr_so_far.push_text(&failure.message());
             }
             stderr_so_far.push_str("\n");
             1
@@ -494,9 +494,9 @@ mod tests {
     #[test]
     fn a_read_error_after_some_bytes_is_the_python_error_and_the_bytes_are_dropped() {
         let failure = read_stdin(&mut FailsAfter(b"partial\n")).expect_err("the read fails");
-        assert_eq!(failure.class, "IsADirectoryError");
+        assert_eq!(failure.class(), "IsADirectoryError");
         assert_eq!(
-            failure.message.to_utf8().unwrap(),
+            failure.message().into_utf8().unwrap(),
             "[Errno 21] Is a directory"
         );
     }
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn a_complete_read_keeps_carriage_returns_and_undecodable_bytes() {
         let text = read_stdin(&mut &b"a\r\n\xff"[..]).expect("reads");
-        assert_eq!(text.code_points(), [0x61, 0x0D, 0x0A, 0xDCFF]);
+        assert!(text.code_points().eq([0x61, 0x0D, 0x0A, 0xDCFF]));
     }
 
     #[test]
@@ -517,7 +517,7 @@ mod tests {
         }
         let failure = read_stdin(&mut Fails(5)).expect_err("EIO");
         assert_eq!(
-            (failure.class, failure.message.to_utf8().unwrap()),
+            (failure.class(), failure.message().into_utf8().unwrap()),
             ("OSError", "[Errno 5] Input/output error".to_string())
         );
     }

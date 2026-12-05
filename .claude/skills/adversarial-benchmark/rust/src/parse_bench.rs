@@ -10,10 +10,10 @@
 //! 2. the engine log, whose problems are only warnings;
 //! 3. the remaining `float` fields of the result.
 
+use crate::wire_text::wire_text;
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::engine_log::{decode_replacing, generation_throughputs};
-use agent_runtime_support::decimal::{NumberError, float_from_points, round_to_two_places};
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::decimal::{NumberError, float_from_code_points, round_to_two_places};
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -165,8 +165,8 @@ fn engine_throughput_max(source: EngineLogSource<'_>) -> Result<Option<f64>, Str
     let text = decode_replacing(&bytes);
     let mut values = Vec::new();
     for found in generation_throughputs(&text) {
-        let digits = PyStr::new(&found.replace(',', ""));
-        values.push(float_from_points(digits.code_points()).map_err(|error| error.message)?);
+        let digits = wire_text(&found.replace(',', ""));
+        values.push(float_from_code_points(digits.code_points()).map_err(|error| error.message)?);
     }
     let mut values = values.into_iter();
     let Some(mut best) = values.next() else {
@@ -313,7 +313,7 @@ mod tests {
             .into_record()
             .dumps_cli_pretty()
             .unwrap()
-            .to_utf8()
+            .into_utf8()
             .unwrap();
         assert!(printed.starts_with("{\n  \"decode_tps\": 50.0,\n  \"decode_tps_mean\": 40.0,"));
         assert!(

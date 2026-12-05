@@ -12,6 +12,8 @@
 //! Exit status: 0 success, 2 for a refusal (`PresetError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (a traceback marker and the final `Class: message` line).
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{
     self, bench_preset_args as arg, Matches, Outcome, Spec, BENCH_PRESET, BENCH_PRESET_DEFAULT,
     BENCH_PRESET_RESOLVE, BENCH_PRESET_VALIDATE,
@@ -32,7 +34,7 @@ use crate::repeat_text::cat;
 use crate::terminal;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, CodePointString as PyStr};
+use agent_runtime_support::text::is_decimal_point as is_decimal_digit;
 
 /// What a run is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -60,7 +62,7 @@ const SUBCOMMANDS: [(&str, &Spec); 3] = [
 const UNRECOGNIZED: &str = "unrecognized arguments: ";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, runtime, io);
     io.finish(status)
 }
@@ -77,7 +79,7 @@ enum Parsed {
     /// `-h` was reached first: print that parser's help, exit 0.
     Help(&'static Spec),
     /// `parser.error(message)` of that parser: its usage and the message on stderr, exit 2.
-    Failed(&'static Spec, PyStr),
+    Failed(&'static Spec, WireText),
     Run {
         self_test: bool,
         command: Option<Command>,
@@ -144,25 +146,25 @@ fn top_parser_sees_option(arg: &[u32]) -> bool {
     !(looks_like_negative_number(arg) || arg.contains(&u32::from(' ')))
 }
 
-fn unrecognized_tail(message: &PyStr) -> Option<PyStr> {
+fn unrecognized_tail(message: &WireText) -> Option<WireText> {
     let prefix = points(UNRECOGNIZED);
     message
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .strip_prefix(prefix.as_slice())
-        .map(|tail| PyStr::from_code_points(tail.to_vec()))
+        .map(|tail| WireText::from_code_points(tail.to_vec()))
 }
 
-fn unrecognized(tail: &PyStr) -> PyStr {
-    let mut message = PyStr::new(UNRECOGNIZED);
-    message.push_py(tail);
+fn unrecognized(tail: &WireText) -> WireText {
+    let mut message = wire_text(UNRECOGNIZED);
+    message.push_text(tail);
     message
 }
 
-fn join_extras(first: Option<PyStr>, second: PyStr) -> PyStr {
+fn join_extras(first: Option<WireText>, second: WireText) -> WireText {
     match first {
         Some(mut text) => {
             text.push_str(" ");
-            text.push_py(&second);
+            text.push_text(&second);
             text
         }
         None => second,
@@ -172,15 +174,15 @@ fn join_extras(first: Option<PyStr>, second: PyStr) -> PyStr {
 /// `ArgumentParser.parse_args` of the original: options of the top parser, then the subcommand word and the
 /// subparser's arguments. Unrecognized arguments of either are reported together by the top parser after the
 /// subparser has finished (so a subparser error or `-h` wins over them).
-fn parse_command_line(args: &[PyStr]) -> Parsed {
+fn parse_command_line(args: &[Text<'_>]) -> Parsed {
     let split = args
         .iter()
-        .position(|arg| !top_parser_sees_option(arg.code_points()))
+        .position(|arg| !top_parser_sees_option(&arg.code_points().collect::<Vec<_>>()))
         .unwrap_or(args.len());
     let (leading, rest) = args.split_at(split);
 
     let mut self_test = false;
-    let mut leftover: Option<PyStr> = None;
+    let mut leftover: Option<WireText> = None;
     match argv::parse_with(&BENCH_PRESET, leading) {
         Outcome::Help => return Parsed::Help(&BENCH_PRESET),
         Outcome::Error(message) => match unrecognized_tail(&message) {
@@ -199,18 +201,18 @@ fn parse_command_line(args: &[PyStr]) -> Parsed {
             },
         };
     };
-    if word.equals("--") && rest.len() == 1 {
+    if word.matches_text("--") && rest.len() == 1 {
         return Parsed::Failed(
             &BENCH_PRESET,
-            unrecognized(&join_extras(leftover, PyStr::new("--"))),
+            unrecognized(&join_extras(leftover, wire_text("--"))),
         );
     }
-    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| word.equals(name)) else {
+    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| word.matches_text(name)) else {
         let choices: Vec<String> = SUBCOMMANDS
             .iter()
-            .map(|(name, _)| PyStr::new(name).repr())
+            .map(|(name, _)| wire_text(name).repr())
             .collect();
-        let mut message = PyStr::new("argument cmd: invalid choice: ");
+        let mut message = wire_text("argument cmd: invalid choice: ");
         message.push_str(&word.repr());
         message.push_str(&format!(" (choose from {})", choices.join(", ")));
         return Parsed::Failed(&BENCH_PRESET, message);
@@ -242,24 +244,24 @@ fn parse_command_line(args: &[PyStr]) -> Parsed {
 // ── running ─────────────────────────────────────────────────────────────────────
 
 fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
-    let mut text = PyStr::new(TRACEBACK_HEADER);
+    let mut text = wire_text(TRACEBACK_HEADER);
     text.push_str(&failure.line());
     text.push_str("\n");
     write_stderr(io, &text);
     1
 }
 
-fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let (self_test, command) = match parse_command_line(args) {
         Parsed::Help(spec) => {
             io.print_help(spec.help(terminal::columns()));
             return 0;
         }
         Parsed::Failed(spec, message) => {
-            let mut text = PyStr::new(spec.usage(terminal::columns()));
+            let mut text = wire_text(spec.usage(terminal::columns()));
             text.push_str(spec.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -268,10 +270,10 @@ fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     };
     if self_test {
         let report = on_large_stack(|| run_self_test(runtime));
-        if let Err(failure) = io.print_lines(&PyStr::new(&report.stdout)) {
+        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
             return print_failed(io, &failure);
         }
-        write_stderr(io, &PyStr::new(&report.stderr));
+        write_stderr(io, &wire_text(&report.stderr));
         return report.exit_code;
     }
     let Some(command) = command else {
@@ -289,16 +291,16 @@ fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             }
             0
         }
-        Err(failure) if failure.class == bench_preset::PRESET_ERROR => {
-            let mut text = PyStr::new("[bench_preset] ERROR ");
-            text.push_py(&failure.message);
+        Err(failure) if failure.class() == bench_preset::PRESET_ERROR => {
+            let mut text = wire_text("[bench_preset] ERROR ");
+            text.push_text(&failure.message());
             text.push_str("\n");
             write_stderr(io, &text);
             2
         }
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
+            let mut text = wire_text(TRACEBACK_HEADER);
+            text.push_text(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(io, &text);
             1
@@ -308,24 +310,24 @@ fn dispatch(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 
 /// The last line of the traceback of an uncaught exception: `Class: message`. For the `SyntaxError` family
 /// the traceback shows the bare `msg` while `str(exception)` appends ` (file, line N)`; the suffix is dropped.
-fn traceback_line(failure: &Failure) -> PyStr {
+fn traceback_line(failure: &Failure) -> WireText {
     // An exception class of another module is printed with its module: the original's `repeat_axis.RepeatAxisError`
     // (a `PresetError` is defined in the program itself, `__main__`, and is never printed bare because it is caught).
-    if failure.class == "RepeatAxisError" {
-        let mut text = PyStr::new("repeat_axis.RepeatAxisError");
-        if !failure.message.is_empty() {
+    if failure.class() == "RepeatAxisError" {
+        let mut text = wire_text("repeat_axis.RepeatAxisError");
+        if !failure.message().is_empty() {
             text.push_str(": ");
-            text.push_py(&failure.message);
+            text.push_text(&failure.message());
         }
         return text;
     }
     if !matches!(
-        failure.class,
+        failure.class(),
         "SyntaxError" | "IndentationError" | "TabError"
     ) {
         return failure.line();
     }
-    let message = failure.message.to_utf8().unwrap_or_default();
+    let message = failure.message().to_utf8().unwrap_or_default();
     let shown = message
         .strip_suffix(')')
         .and_then(|rest| rest.rsplit_once(" ("))
@@ -337,7 +339,7 @@ fn traceback_line(failure: &Failure) -> PyStr {
             !line.is_empty() && line.bytes().all(|byte| byte.is_ascii_digit())
         })
         .map_or(message.as_str(), |(msg, _)| msg);
-    let mut text = PyStr::new(failure.class);
+    let mut text = wire_text(failure.class());
     if !shown.is_empty() {
         text.push_str(": ");
         text.push_str(shown);
@@ -363,7 +365,7 @@ fn texts_value(matches: &Matches, action: usize) -> Record {
 }
 
 /// What the command prints (one `print` per line); the file side effects have happened by then.
-fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> {
+fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<WireText>, Failure> {
     match command {
         Command::Validate(matches) => {
             let preset = text_value(matches, arg::validate::PRESET);
@@ -375,7 +377,7 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> 
     }
 }
 
-fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> {
+fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<WireText>, Failure> {
     let preset = text_value(matches, arg::default::PRESET);
     let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
     let knob = matches
@@ -409,28 +411,28 @@ fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fail
     let name = if preset.is_truthy() {
         CampaignField::Open(&preset).display_text()
     } else {
-        PyStr::new(DEFAULT_PRESET)
+        wire_text(DEFAULT_PRESET)
     };
     Ok(vec![cat!(shown, "\u{1f}", name)])
 }
 
 /// `str(path.relative_to(root))`, or `None` when `path` is not under `root`.
-fn relative_to(path: &PyStr, root: &PyStr) -> Option<PyStr> {
+fn relative_to(path: &WireText, root: &WireText) -> Option<WireText> {
     let path = pyfs::normalize(path);
     let root = pyfs::normalize(root);
     if path == root {
-        return Some(PyStr::new("."));
+        return Some(wire_text("."));
     }
     let mut prefix = root.clone();
     if !prefix.ends_with_code_point(u32::from('/')) {
         prefix.push_str("/");
     }
-    path.code_points()
-        .strip_prefix(prefix.code_points())
-        .map(|rest| PyStr::from_code_points(rest.to_vec()))
+    path.code_points().collect::<Vec<_>>()
+        .strip_prefix(prefix.code_points().collect::<Vec<_>>().as_slice())
+        .map(|rest| WireText::from_code_points(rest.to_vec()))
 }
 
-fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Failure> {
+fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<WireText>, Failure> {
     use arg::resolve as option;
     let blank = |value: &Record| {
         CampaignField::Open(value)
@@ -439,13 +441,13 @@ fn resolve_lines(matches: &Matches, runtime: &Runtime) -> Result<Vec<PyStr>, Fai
     };
     let pinned_by = text_value(matches, option::PINNED_BY);
     if blank(&pinned_by) {
-        return Err(preset_error(PyStr::new(
+        return Err(preset_error(wire_text(
             "--pinned-by 는 사람 발화의 전사다 — 빈 값은 귀속이 아니다",
         )));
     }
     let approved_by = text_value(matches, option::APPROVED_BY);
     if blank(&approved_by) {
-        return Err(preset_error(PyStr::new(
+        return Err(preset_error(wire_text(
             "--approved-by 는 사람 발화의 전사다 — 빈 값은 승인이 아니다",
         )));
     }
@@ -512,7 +514,7 @@ fn write_resolution<V: ResolveValue>(
     runtime: &Runtime,
     loaded: &bench_preset::LoadedPreset<Value>,
     resolution: Resolution<V>,
-) -> Result<Vec<PyStr>, Failure> {
+) -> Result<Vec<WireText>, Failure> {
     use arg::resolve as option;
     let mut output_record = resolution.block.clone().into_record();
     let relative = relative_to(&loaded.path, runtime.repo_root.get()?);
@@ -548,7 +550,7 @@ fn write_resolution<V: ResolveValue>(
             let value = resolution
                 .values
                 .field(spec.name)
-                .map_or_else(PyStr::default, ResolveValue::shell_text);
+                .map_or_else(WireText::default, ResolveValue::shell_text);
             lines.push(cat!(shell_key, "\u{1f}", value));
         }
     }
@@ -557,15 +559,15 @@ fn write_resolution<V: ResolveValue>(
         .field("knobs")
         .and_then(|knobs| knobs.field("repeats"))
         .and_then(|record| record.field("repeats_source"))
-        .map_or_else(PyStr::default, ResolveValue::display_text);
+        .map_or_else(WireText::default, ResolveValue::display_text);
     let cleaned: Vec<u32> = repeats_source_text
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .iter()
         .map(|&p| if p == 0x1F { u32::from(' ') } else { p })
         .collect();
     lines.push(cat!(
         "REPEATS_SOURCE\u{1f}",
-        PyStr::from_code_points(cleaned)
+        WireText::from_code_points(cleaned)
     ));
     lines.push(cat!("REPEAT_KIND\u{1f}", REPEAT_KIND));
     lines.push(cat!("PRESET_PATH\u{1f}", shown_path));
@@ -574,7 +576,7 @@ fn write_resolution<V: ResolveValue>(
         resolution
             .values
             .field("dataset_kind")
-            .map_or(PyStr::new("None"), ResolveValue::display_text)
+            .map_or(wire_text("None"), ResolveValue::display_text)
     ));
     Ok(lines)
 }

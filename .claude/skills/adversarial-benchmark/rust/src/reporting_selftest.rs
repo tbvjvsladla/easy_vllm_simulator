@@ -8,12 +8,12 @@
 //! Both return the transcript the original prints, so a run is compared by its text and exit status, not by a
 //! printed "success".
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::bench_naming::{
     bench_filename, gpu_key, kst_tokens, measurement_ts, scan_bench_dir,
     NAMING_COLLISION_EXHAUSTED, NAMING_SOURCE_UNREADABLE,
 };
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::campaign_record::{record_int, record_text};
 use agent_runtime_support::json::wire::{self, Record};
 use crate::render_sweep_map::{assert_no_ranking, build, render_markdown, FORBIDDEN_HEADERS};
@@ -65,14 +65,14 @@ fn cell_at(doc: &mut Record, index: usize, key: &str, new: Record) {
     map.set("cells", Record::Array(cells));
 }
 
-fn text_of(value: &PyStr) -> String {
+fn text_of(value: &WireText) -> String {
     value.to_utf8().unwrap_or_default()
 }
 
 fn rank_error_has(result: Res<()>, needle: &str) -> bool {
     match result {
         Err(failure) => {
-            failure.class == "RenderError" && text_of(&failure.message).contains(needle)
+            failure.class() == "RenderError" && text_of(&failure.message()).contains(needle)
         }
         Ok(()) => false,
     }
@@ -324,7 +324,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
     } else {
         let shown: Vec<String> = failures
             .iter()
-            .map(|name| PyStr::new(name).repr())
+            .map(|name| wire_text(name).repr())
             .collect();
         SweepMapReport {
             stdout,
@@ -372,7 +372,7 @@ fn tokens(utc: &Record) -> (String, String, String) {
 /// Expects `result` to fail with `class`; a success is the self-test's `AssertionError(message)`.
 fn expect_failure(result: Res<String>, class: &str, message: &str) -> Res<()> {
     match result {
-        Err(failure) if failure.class == class => Ok(()),
+        Err(failure) if failure.class() == class => Ok(()),
         Err(failure) => Err(failure),
         Ok(_) => Err(Failure::new("AssertionError", message)),
     }
@@ -410,7 +410,7 @@ fn write_file(path: &std::path::Path, text: &str) -> Res<()> {
     std::fs::write(path, text).map_err(|error| {
         Failure::new(
             crate::pyfs::os_error_class(&error),
-            &crate::cli::os_error_text(&error, &PyStr::new(&path.to_string_lossy())),
+            &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
         )
     })
 }
@@ -458,7 +458,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         let actual = text_of(&gpu_key(&given));
         require(
             actual == expected,
-            &format!("gpu_key {} -> {}", given.repr(), PyStr::new(&actual).repr()),
+            &format!("gpu_key {} -> {}", given.repr(), wire_text(&actual).repr()),
         )?;
     }
 

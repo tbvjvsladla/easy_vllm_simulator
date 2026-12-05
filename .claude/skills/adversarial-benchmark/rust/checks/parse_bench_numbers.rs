@@ -26,11 +26,11 @@ fn conversions_match_the_interpreter() {
         let want = wire_text(record.get("want"));
         let input = wire_points(record.get("input"));
         let got = match kind {
-            "float_str" => match float_from_points(input.code_points()) {
+            "float_str" => match float_from_points(&input.code_points().collect::<Vec<_>>()) {
                 Ok(number) => float_repr(number),
                 Err(error) => error.class.to_string(),
             },
-            "int_str" => match int_from_points(input.code_points()) {
+            "int_str" => match int_from_points(&input.code_points().collect::<Vec<_>>()) {
                 Ok(number) => number.to_string(),
                 Err(error) => format!(
                     "{}:{}",
@@ -39,15 +39,15 @@ fn conversions_match_the_interpreter() {
                 ),
             },
             "float_int" => {
-                let number: BigInt = input.to_utf8().unwrap().parse().unwrap();
+                let number: BigInt = input.as_str().unwrap().parse().unwrap();
                 match float_from_int(&number) {
                     Ok(value) => float_repr(value),
                     Err(error) => error.class.to_string(),
                 }
             }
             "round2" => {
-                let text = input.to_utf8().unwrap();
-                let number: f64 = match text.as_str() {
+                let text = input.as_str().unwrap();
+                let number: f64 = match text {
                     "inf" => f64::INFINITY,
                     "-inf" => f64::NEG_INFINITY,
                     "nan" => f64::NAN,

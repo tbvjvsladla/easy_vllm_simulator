@@ -7,6 +7,8 @@
 //! network; an empty one means "none declared". Any other exception ends the program with a traceback marker and
 //! `Class: message` on standard error and status 1.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, resolve_guidellm_args as arg, Outcome, RESOLVE_GUIDELLM};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::json_stream::render_indented;
@@ -21,18 +23,17 @@ use crate::guidellm_release::{
 };
 use crate::guidellm_release_http::HttpsTransport;
 use crate::guidellm_release_selftest::self_test;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::terminal;
 
 /// Runs the program with the production HTTPS transport and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console, &HttpsTransport::from_process()) {
         Ok(status) => status,
-        Err(failure) if failure.class == "SystemExit" => exit_status(&failure),
+        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
+            let mut text = wire_text(TRACEBACK_HEADER);
+            text.push_text(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(console.io, &text);
             1
@@ -42,8 +43,8 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-fn traceback_line(failure: &Failure) -> PyStr {
-    let class = match failure.class {
+fn traceback_line(failure: &Failure) -> WireText {
+    let class = match failure.class() {
         "JSONDecodeError" => "json.decoder.JSONDecodeError",
         "InvalidURL" => "http.client.InvalidURL",
         "IncompleteRead" => "http.client.IncompleteRead",
@@ -51,10 +52,10 @@ fn traceback_line(failure: &Failure) -> PyStr {
         "HTTPError" => "urllib.error.HTTPError",
         other => other,
     };
-    let mut text = PyStr::new(class);
-    if !failure.message.is_empty() {
+    let mut text = wire_text(class);
+    if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_py(&failure.message);
+        text.push_text(&failure.message());
     }
     text
 }
@@ -62,7 +63,7 @@ fn traceback_line(failure: &Failure) -> PyStr {
 /// `main(argv)` with the given transport for the release lookup: the exit status, or the exception that ends the
 /// program (`SystemExit` included).
 pub fn main_with(
-    args: &[PyStr],
+    args: &[Text<'_>],
     console: &mut dyn Console,
     transport: &dyn ReleaseTransport,
 ) -> Result<i32, Failure> {
@@ -73,10 +74,10 @@ pub fn main_with(
             return Err(Failure::new("SystemExit", "0"));
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(RESOLVE_GUIDELLM.usage(terminal::columns()));
+            let mut text = wire_text(RESOLVE_GUIDELLM.usage(terminal::columns()));
             text.push_str(RESOLVE_GUIDELLM.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
             return Err(Failure::new("SystemExit", "2"));
@@ -102,18 +103,18 @@ pub fn main_with(
         ),
         None => match latest_resolution(&repo, transport) {
             Ok(res) => res,
-            Err(failure) if is_os_error(failure.class) => {
-                let mut message = PyStr::new(&format!(
-                    "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ", failure.class,
+            Err(failure) if is_os_error(failure.class()) => {
+                let mut message = wire_text(&format!(
+                    "[resolve_guidellm] UNRESOLVED 최신 릴리즈를 조회하지 못했다({}: ", failure.class(),
                 ));
-                message.push_py(&failure.message);
+                message.push_text(&failure.message());
                 message.push_str(").\n  → 조용히 옛 버전으로 떨어지지 않는다. 쓸 버전을 선언하라: --version <x.y.z>\n");
                 console.error(&message);
                 return Ok(RC_UNRESOLVED);
             }
-            Err(failure) if is_value_error(failure.class) => {
-                let mut message = PyStr::new("[resolve_guidellm] ERROR ");
-                message.push_py(&failure.message);
+            Err(failure) if is_value_error(failure.class()) => {
+                let mut message = wire_text("[resolve_guidellm] ERROR ");
+                message.push_text(&failure.message());
                 message.push_str("\n");
                 console.error(&message);
                 return Ok(RC_ARGS);
@@ -138,7 +139,7 @@ pub fn main_with(
         let document = render_indented(&res, 2)?;
         console.print(&document)?;
     } else {
-        let mut summary = PyStr::default();
+        let mut summary = WireText::default();
         for (prefix, field) in [
             ("guidellm ", "version"),
             (" (", "version_source"),
@@ -146,7 +147,7 @@ pub fn main_with(
             ("\n  ", "pull_command"),
         ] {
             summary.push_str(prefix);
-            summary.push_py(&res.get_or_null(field)?.display());
+            summary.push_text(&res.get_or_null(field)?.display());
         }
         console.print(&summary)?;
     }
@@ -162,8 +163,8 @@ pub fn latest_resolution(
     let release = fetch_latest(repo, transport)?;
     let tag = release.get_or_null("tag_name")?;
     let version = version_from_tag(tag)?;
-    let mut source = PyStr::new("measured(GitHub Releases latest · ");
-    source.push_py(&repo.display());
+    let mut source = wire_text("measured(GitHub Releases latest · ");
+    source.push_text(&repo.display());
     source.push_str(")");
     let published = release.get_or_null("published_at")?;
     Ok(resolution(

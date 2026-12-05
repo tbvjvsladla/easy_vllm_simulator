@@ -15,10 +15,10 @@
 //!   here; no number or text is copied into a bridge).
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{record_points, record_text};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::repeat_axis::{
     band_pct, parse_repeats, repetition_established, summarize_record, SummarizeRequest, AGGREGATE_KEYS,
     BAND_FORMULA, BAND_METRIC, CAMPAIGN_INIT_REL, IMPLEMENTED_REPEAT_KINDS, REPEAT_KINDS,
@@ -40,18 +40,18 @@ const NATIVE_HELP: &str = "repeat_axis_api Rust-only commands:\n  repeat_axis_ap
 pub(crate) const JSON_VALUES_ENCODING: &str = "json-values-v1";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run(args: &[WireText], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(runtime, io),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -59,14 +59,14 @@ pub fn run(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 }
 
 pub(crate) fn print_text(io: &mut Streams<'_>, text: &str) -> i32 {
-    match io.print(&PyStr::new(text)) {
+    match io.print(&wire_text(text)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }
 }
 
 pub(crate) fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
-    let mut text = PyStr::new(TRACEBACK_HEADER);
+    let mut text = wire_text(TRACEBACK_HEADER);
     text.push_str(&failure.line());
     text.push_str("\n");
     write_stderr(io, &text);
@@ -313,7 +313,7 @@ fn evaluate_operation(
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
@@ -512,7 +512,7 @@ fn wire_type(value: WireValue<'_>) -> &'static str {
 }
 
 pub(crate) fn ascii_record(record: &wire::Record) -> Result<String, Failure> {
-    record.encode(wire::Format::Ascii)
+    record.encode_text(wire::Format::Ascii)
         .map(|points| points.to_utf8().expect("ASCII JSON"))
         .map_err(crate::campaign_record::record_encode_failure)
 }
@@ -526,8 +526,8 @@ pub(crate) fn record_exception(id: wire::Record, failure: &Failure, encoding: Wi
         fields.set("encoding", Record::String(JSON_VALUES_ENCODING.to_owned().into()));
     }
     fields.set("kind", Record::String("exception".to_owned().into()));
-    fields.set("type", Record::String(failure.class.to_owned().into()));
-    fields.set("message", Record::String(Text::from_code_points(failure.message.code_points().to_vec())));
+    fields.set("type", Record::String(failure.class().to_owned().into()));
+    fields.set("message", Record::String(Text::from_code_points(failure.message().code_points().collect())));
     fields
 }
 
@@ -602,7 +602,7 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[repeat_axis_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[repeat_axis_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -611,13 +611,13 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[repeat_axis_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[repeat_axis_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, runtime)));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }
@@ -625,5 +625,5 @@ fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 
 /// Whether a failure is the configuration refusal of a missing repository root (for callers that map it).
 pub fn is_configuration_error(failure: &Failure) -> bool {
-    failure.class == CONFIGURATION_ERROR
+    failure.class() == CONFIGURATION_ERROR
 }

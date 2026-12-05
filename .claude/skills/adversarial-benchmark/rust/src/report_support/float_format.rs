@@ -1,9 +1,9 @@
 //! Percent conversions for the single float argument accepted by reporting's `fnum`.
 //! Layout, width, and precision use Python code points so literal text retains lone surrogates.
 
+use crate::wire_text::WireText;
 use crate::guidellm::Failure;
 use crate::campaign_record::RecordNumber;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::repr_text::{
     format_exponent_decimal, format_fixed_decimal, format_general_decimal,
@@ -30,8 +30,8 @@ fn type_error(message: &str) -> Failure {
 }
 
 /// `fmt % value` where `fmt` is a string and `value` one float.
-pub(super) fn percent_float(layout: &PyStr, value: f64) -> Result<PyStr, Failure> {
-    let fmt = layout.code_points();
+pub(super) fn percent_float(layout: &WireText, value: f64) -> Result<WireText, Failure> {
+    let fmt = layout.code_points().collect::<Vec<_>>();
     let mut out: Vec<u32> = Vec::with_capacity(fmt.len() + 8);
     let mut index = 0;
     let mut consumed = false;
@@ -169,7 +169,7 @@ pub(super) fn percent_float(layout: &PyStr, value: f64) -> Result<PyStr, Failure
             "not all arguments converted during string formatting",
         ));
     }
-    Ok(PyStr::from_code_points(out))
+    Ok(WireText::from_code_points(out))
 }
 
 fn digit_value(code_point: u32) -> Option<usize> {

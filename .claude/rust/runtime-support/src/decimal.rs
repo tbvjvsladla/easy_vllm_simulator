@@ -183,13 +183,12 @@ impl std::error::Error for NumberError {}
 /// `_PyUnicode_TransformDecimalAndSpaceToASCII`: how `float(str)` and `int(str)` see their argument. ASCII text is
 /// used as is; otherwise characters above U+007E become a space (Unicode whitespace), an ASCII digit (Unicode
 /// decimal digit) or `?`, which ends the text because nothing after it can make the literal valid.
-fn transform_decimal_and_space(text: &[u32]) -> Vec<u8> {
-    let points = text;
-    if points.iter().all(|&point| point < 128) {
-        return points.iter().map(|&point| point as u8).collect();
+fn transform_decimal_and_space(points: impl Iterator<Item = u32> + Clone) -> Vec<u8> {
+    if points.clone().all(|point| point < 128) {
+        return points.map(|point| point as u8).collect();
     }
-    let mut out = Vec::with_capacity(points.len());
-    for &point in points {
+    let mut out = Vec::with_capacity(points.size_hint().0);
+    for point in points {
         if point < 127 {
             out.push(point as u8);
         } else if char::from_u32(point).is_some_and(char::is_whitespace) {
@@ -209,10 +208,13 @@ fn is_ascii_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r')
 }
 
-fn float_value_error(original: &[u32]) -> NumberError {
+fn float_value_error(original: impl Iterator<Item = u32> + Clone) -> NumberError {
     NumberError::new(
         "ValueError",
-        format!("could not convert string to float: {}", crate::repr_text::exact::repr_code_points(original.iter().copied(), 0)),
+        format!(
+            "could not convert string to float: {}",
+            crate::repr_text::exact::repr_code_points(original, 0)
+        ),
     )
 }
 
@@ -248,8 +250,18 @@ fn remove_underscores(text: &[u8]) -> Option<Vec<u8>> {
 
 /// `float(str)`.
 pub fn float_from_points(original: &[u32]) -> Result<f64, NumberError> {
-    let invalid = || float_value_error(original);
-    let ascii = transform_decimal_and_space(original);
+    float_from_code_points(original.iter().copied())
+}
+
+pub fn float_from_text(original: &str) -> Result<f64, NumberError> {
+    float_from_code_points(original.chars().map(u32::from))
+}
+
+pub fn float_from_code_points(
+    original: impl Iterator<Item = u32> + Clone,
+) -> Result<f64, NumberError> {
+    let invalid = || float_value_error(original.clone());
+    let ascii = transform_decimal_and_space(original.clone());
     let cleaned = remove_underscores(&ascii).ok_or_else(invalid)?;
     let start = cleaned
         .iter()
@@ -326,13 +338,13 @@ pub fn float_from_int(number: &BigInt) -> Result<f64, NumberError> {
     }
 }
 
-fn int_value_error(original: &[u32]) -> NumberError {
+fn int_value_error(original: impl Iterator<Item = u32> + Clone) -> NumberError {
     NumberError::new(
         "ValueError",
         // CPython formats the argument with `%.200R`: the repr is cut to 200 characters.
         format!(
             "invalid literal for int() with base 10: {}",
-            crate::repr_text::exact::repr_code_points(original.iter().copied(), 0).chars().take(200).collect::<String>()
+            crate::repr_text::exact::repr_code_points(original, 0).chars().take(200).collect::<String>()
         ),
     )
 }
@@ -340,8 +352,18 @@ fn int_value_error(original: &[u32]) -> NumberError {
 /// `int(str)` in base 10: surrounding ASCII whitespace, one sign, digits with single underscores between them.
 /// A literal with more than 4300 digits is refused, but only once it is otherwise valid.
 pub fn int_from_points(original: &[u32]) -> Result<BigInt, NumberError> {
-    let invalid = || int_value_error(original);
-    let ascii = transform_decimal_and_space(original);
+    int_from_code_points(original.iter().copied())
+}
+
+pub fn int_from_text(original: &str) -> Result<BigInt, NumberError> {
+    int_from_code_points(original.chars().map(u32::from))
+}
+
+pub fn int_from_code_points(
+    original: impl Iterator<Item = u32> + Clone,
+) -> Result<BigInt, NumberError> {
+    let invalid = || int_value_error(original.clone());
+    let ascii = transform_decimal_and_space(original.clone());
     let mut index = ascii
         .iter()
         .position(|&byte| !is_ascii_space(byte))

@@ -82,7 +82,7 @@ fn st_opts(kw: &Kw) -> (Record, Vec<String>) {
         opts,
         errors
             .iter()
-            .map(|e| e.to_utf8().unwrap_or_default())
+            .map(|e| e.as_str().map(str::to_owned).unwrap_or_default())
             .collect(),
     )
 }
@@ -508,12 +508,12 @@ pub fn run_self_test() -> SelfTestReport {
     let basis = v
         .as_ref()
         .and_then(|v| at(v, &["rubric", "spec_axis", "basis"]))
-        .map(|b| b.display().to_utf8().unwrap_or_default())
+        .map(|b| b.display().into_utf8().unwrap_or_default())
         .unwrap_or_default();
     let mismatch = v
         .as_ref()
         .and_then(|v| at(v, &["rubric", "spec_axis", "mismatch"]))
-        .map(|b| b.display().to_utf8().unwrap_or_default())
+        .map(|b| b.display().into_utf8().unwrap_or_default())
         .unwrap_or_default();
     rec.check(
         "T19c",

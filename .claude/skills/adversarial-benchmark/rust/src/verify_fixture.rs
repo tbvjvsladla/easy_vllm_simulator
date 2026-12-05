@@ -9,6 +9,7 @@
 //!
 //! Failures are [`Raised`] values: the exception class and message the original's traceback ends with.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::set_field;
 use crate::campaign_record::{record_int, record_text};
 use crate::captured_process::{captured_text, run_captured_in, ChildSettings};
@@ -18,7 +19,6 @@ use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -93,8 +93,8 @@ pub fn repo_root_unknown_message(program: &str) -> String {
 
 // ── paths and files ──────────────────────────────────────────────────────────────
 
-pub fn path_text(path: &Path) -> PyStr {
-    PyStr::from_surrogateescape(path.as_os_str().as_bytes())
+pub fn path_text(path: &Path) -> WireText {
+    os_text(path.as_os_str().as_bytes())
 }
 
 fn os_failure(error: &std::io::Error, path: &Path) -> Raised {
@@ -179,11 +179,11 @@ pub fn write_bytes(path: &Path, data: &[u8]) -> Result<(), Raised> {
 /// `json.loads(path.read_text(encoding="utf-8"))`.
 pub fn load_json(path: &Path) -> Result<Record, Raised> {
     let text = read_text(path)?;
-    read_record(&PyStr::new(&text))
+    read_record(&wire_text(&text))
 }
 
 /// The fixtures' `_write`: parent folders first, then the text as UTF-8.
-pub fn write_text(path: &Path, text: &PyStr) -> Result<(), Raised> {
+pub fn write_text(path: &Path, text: &WireText) -> Result<(), Raised> {
     if let Some(parent) = path.parent() {
         pyfs::mkdir_parents_exist_ok(&path_text(parent)).map_err(from_failure)?;
     }
@@ -191,7 +191,7 @@ pub fn write_text(path: &Path, text: &PyStr) -> Result<(), Raised> {
 }
 
 pub fn write_str(path: &Path, text: &str) -> Result<(), Raised> {
-    write_text(path, &PyStr::new(text))
+    write_text(path, &wire_text(text))
 }
 
 /// `Path.chmod(mode)`.
@@ -420,10 +420,10 @@ pub struct TextRun {
     pub stderr: String,
 }
 
-fn command_words(words: &[OsString]) -> (Vec<PyStr>, Vec<OsString>) {
+fn command_words(words: &[OsString]) -> (Vec<WireText>, Vec<OsString>) {
     let shown = words
         .iter()
-        .map(|word| PyStr::from_surrogateescape(word.as_bytes()))
+        .map(|word| os_text(word.as_bytes()))
         .collect();
     (shown, words.to_vec())
 }
@@ -586,7 +586,7 @@ impl<'a> Checks<'a> {
     pub fn check(&mut self, label: &str, condition: bool, detail: &str) -> Result<(), Raised> {
         let verdict = if condition { "PASS" } else { "FAIL" };
         self.console
-            .print(&PyStr::new(&format!("  {verdict} {label}")))
+            .print(&wire_text(&format!("  {verdict} {label}")))
             .map_err(from_failure)?;
         if !condition {
             self.failures.push(if detail.is_empty() {
@@ -603,12 +603,12 @@ impl<'a> Checks<'a> {
     }
 
     pub fn print(&mut self, line: &str) -> Result<(), Raised> {
-        self.console.print(&PyStr::new(line)).map_err(from_failure)
+        self.console.print(&wire_text(line)).map_err(from_failure)
     }
 
     /// `print(line, file=sys.stderr)`.
     pub fn print_error(&mut self, line: &str) {
-        self.console.error(&PyStr::new(&format!("{line}\n")));
+        self.console.error(&wire_text(&format!("{line}\n")));
     }
 }
 
@@ -652,20 +652,20 @@ pub fn object(entries: Vec<(&str, Record)>) -> Record {
 }
 
 /// ASCII-escaped JSON using the default separators.
-pub fn dumps(value: &Record) -> Result<PyStr, Raised> {
+pub fn dumps(value: &Record) -> Result<WireText, Raised> {
     value
-        .encode(agent_runtime_support::json::wire::Format::Ascii)
+        .encode_text(agent_runtime_support::json::wire::Format::Ascii)
         .map_err(crate::campaign_record::record_encode_failure)
         .map_err(from_failure)
 }
 
-pub fn dumps_unicode(value: &Record) -> Result<PyStr, Raised> {
+pub fn dumps_unicode(value: &Record) -> Result<WireText, Raised> {
     crate::campaign_record::dump_open(value, None, false, false)
         .map_err(crate::campaign_record::record_encode_failure)
         .map_err(from_failure)
 }
 
-pub fn dumps_pretty(value: &Record) -> Result<PyStr, Raised> {
+pub fn dumps_pretty(value: &Record) -> Result<WireText, Raised> {
     crate::json_stream::render_indented(value, 2).map_err(from_failure)
 }
 
@@ -1008,7 +1008,7 @@ mod tests {
         std::fs::hard_link(&source, &alias).expect("alias");
         let inode = std::fs::metadata(&source).expect("metadata").ino();
         let refused = copy2(&source, &alias).expect_err("the same file is refused");
-        assert_eq!(refused.failure().class, "SameFileError");
+        assert_eq!(refused.failure().class(), "SameFileError");
         assert_eq!(refused.qualified_class(), Some("shutil.SameFileError"));
         let other = directory.path().join("other");
         copy2(&source, &other).expect("a different destination is written");
@@ -1055,7 +1055,7 @@ mod tests {
             with_id(&value, "c")
                 .expect_err("refused")
                 .failure()
-                .message
+                .message()
                 .to_utf8()
                 .expect("text")
         };
@@ -1085,7 +1085,7 @@ mod tests {
             contains(&Record::Null, "PyYAML")
                 .expect_err("not iterable")
                 .failure()
-                .message
+                .message()
                 .to_utf8()
                 .expect("text"),
             "argument of type 'NoneType' is not iterable"
@@ -1108,7 +1108,7 @@ mod tests {
             without_key(list(Vec::new()), "x")
                 .expect_err("no pop")
                 .failure()
-                .message
+                .message()
                 .to_utf8()
                 .expect("text"),
             "'list' object has no attribute 'pop'"
@@ -1172,10 +1172,10 @@ mod tests {
 
         let missing = directory.path().join("missing");
         let error = copy2(&missing, &destination).expect_err("no source");
-        assert_eq!(error.failure().class, "FileNotFoundError");
+        assert_eq!(error.failure().class(), "FileNotFoundError");
         assert!(error
             .failure()
-            .message
+            .message()
             .to_utf8()
             .expect("text")
             .ends_with(&format!("'{}'", missing.display())));
@@ -1183,7 +1183,7 @@ mod tests {
         let error = copy2(&source, &into_missing_directory).expect_err("no destination");
         assert!(error
             .failure()
-            .message
+            .message()
             .to_utf8()
             .expect("text")
             .ends_with(&format!("'{}'", into_missing_directory.display())));
@@ -1263,7 +1263,7 @@ mod tests {
         );
         let error =
             first_usable_temporary_root(&[missing.clone(), file.clone()]).expect_err("none");
-        assert_eq!(error.failure().class, "FileNotFoundError");
+        assert_eq!(error.failure().class(), "FileNotFoundError");
         let expected = format!(
             "[Errno 2] No usable temporary directory found in {}",
             Record::Array(vec![
@@ -1272,6 +1272,6 @@ mod tests {
             ])
             .repr()
         );
-        assert_eq!(error.failure().message.to_utf8().expect("text"), expected);
+        assert_eq!(error.failure().message().to_utf8().expect("text"), expected);
     }
 }

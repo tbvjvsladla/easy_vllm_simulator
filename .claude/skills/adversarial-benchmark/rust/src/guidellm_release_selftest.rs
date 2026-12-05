@@ -2,6 +2,7 @@
 //! built-in stand-in for the network, a record merge on a scratch file, and the shape of the shipped pin record, each
 //! printed as `  [PASS] name` or `  [FAIL] name detail`.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::guidellm_release::{
@@ -11,7 +12,6 @@ use crate::guidellm_release::{
 use crate::report_support::ReportValue;
 use crate::repeat_api_cli::ascii_record;
 use crate::pyfs;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use std::io::{Cursor, Read};
 
@@ -37,11 +37,11 @@ impl Report<'_> {
     /// `check(name, condition, detail="")`.
     fn check(&mut self, name: &str, condition: bool, detail: &str) -> Result<(), Failure> {
         if condition {
-            self.console.print(&PyStr::new(&format!("  [PASS] {name}")))
+            self.console.print(&wire_text(&format!("  [PASS] {name}")))
         } else {
             self.failures.push(name.to_string());
             self.console
-                .print(&PyStr::new(&format!("  [FAIL] {name} {detail}")))
+                .print(&wire_text(&format!("  [FAIL] {name} {detail}")))
         }
     }
 }
@@ -73,8 +73,8 @@ impl ScratchFolder {
         }
     }
 
-    fn file(&self, name: &str) -> PyStr {
-        PyStr::from_surrogateescape(std::os::unix::ffi::OsStrExt::as_bytes(
+    fn file(&self, name: &str) -> WireText {
+        os_text(std::os::unix::ffi::OsStrExt::as_bytes(
             self.0.join(name).as_os_str(),
         ))
     }
@@ -109,13 +109,13 @@ fn shipped_record_shape() -> Result<(bool, String), Failure> {
     match outcome {
         Ok(found) => Ok((found, String::new())),
         Err(failure)
-            if is_os_error(failure.class)
-                || is_value_error(failure.class)
-                || matches!(failure.class, "KeyError" | "TypeError") =>
+            if is_os_error(failure.class())
+                || is_value_error(failure.class())
+                || matches!(failure.class(), "KeyError" | "TypeError") =>
         {
             Ok((
                 false,
-                format!("({})", failure.message.to_utf8().unwrap_or_default()),
+                format!("({})", failure.message().to_utf8().unwrap_or_default()),
             ))
         }
         Err(failure) => Err(failure),
@@ -132,12 +132,12 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
 
     report.check(
         "T1 태그 v0.7.3 → 0.7.3",
-        version_from_tag(&Record::string("v0.7.3")).is_ok_and(|v| v.equals("0.7.3")),
+        version_from_tag(&Record::string("v0.7.3")).is_ok_and(|v| v.matches_text("0.7.3")),
         "",
     )?;
     report.check(
         "T2 v 없는 태그도 읽는다",
-        version_from_tag(&Record::string("0.8.0")).is_ok_and(|v| v.equals("0.8.0")),
+        version_from_tag(&Record::string("0.8.0")).is_ok_and(|v| v.matches_text("0.8.0")),
         "",
     )?;
     for bad in [
@@ -150,7 +150,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let name = format!("T3 형태가 아니면 거부({})", bad.repr());
         match version_from_tag(&bad) {
             Ok(_) => report.check(&name, false, "(예외가 나지 않았다)")?,
-            Err(failure) if is_value_error(failure.class) || failure.class == "TypeError" => {
+            Err(failure) if is_value_error(failure.class()) || failure.class() == "TypeError" => {
                 report.check(&name, true, "")?;
             }
             Err(failure) => return Err(failure),
@@ -158,7 +158,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     }
     report.check(
         "T4 이미지 참조 조립",
-        image_ref(&Record::string("0.7.3"), &default_repo).equals("ghcr.io/vllm-project/guidellm:v0.7.3"),
+        image_ref(&Record::string("0.7.3"), &default_repo).matches_text("ghcr.io/vllm-project/guidellm:v0.7.3"),
         "",
     )?;
 
@@ -254,7 +254,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     )?;
 
     if report.failures.is_empty() {
-        report.console.print(&PyStr::new(
+        report.console.print(&wire_text(
             "[resolve_guidellm --self-test] OK — T1~T9 전부 통과",
         ))?;
         Ok(0)
@@ -265,7 +265,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             report.failures.len(),
             listed.repr()
         );
-        report.console.error(&PyStr::new(&message));
+        report.console.error(&wire_text(&message));
         Ok(1)
     }
 }

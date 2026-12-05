@@ -17,22 +17,23 @@
 //! **Effects.** The probes are real (`scan_node_host`); in this module the host-local facts (`platform.node()`,
 //! `getpass.getuser()`, `os.getcwd()`, `os.path.isdir`) come from [`Local`], so an own check can hand in fixed values.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::argv::{parse_with, ActionDef, Conversion, Kind, Outcome, Spec};
 use crate::campaign_record::{CampaignField as ReportField, CampaignRecord as ScanReport};
 use crate::cli::{on_large_stack, write_stderr, Streams, TRACEBACK_HEADER};
-use agent_runtime_support::text::CodePointString as BStr;
 use crate::scan_node_build_method::{self as method_cli, CAPABILITY_FLAG, METHOD_FLAG};
 use crate::terminal;
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
+use agent_runtime_support::text::LegacyContractText;
 use role_contract::build_method::{BuildMethod, Error as MethodError, ManifestPolicy};
 use role_contract::scan_node::{
     self as scan, Failure, GateReportValue, ObservedGate, Res, ScanTopology,
 };
 use role_contract::scan_node_files::{self as files, Files, ManifestReadError};
-use role_contract::scan_node_manifest::{self as manifest, Clock, ManifestScan, ScannedNode};
+use role_contract::scan_node_manifest::{self as manifest, ManifestScan, ScannedNode};
+use crate::scan_node_boundary::ScanClock;
 use role_contract::scan_node_probe::{self as probe, Host};
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
@@ -218,7 +219,7 @@ fn os_error(error: &std::io::Error) -> scan::Raised {
         }
         None => ("OSError", error.to_string()),
     };
-    scan::Raised::with_message(class, PyStr::new(&text))
+    scan::Raised::with_message(class, LegacyContractText::new(&text))
 }
 
 /// `getpass.getuser()` over its inputs (the environment, the passwd text, the uid) so that every branch is testable without touching the
@@ -291,26 +292,26 @@ impl Local for StdLocal {
 pub struct World<'a> {
     pub host: &'a (dyn Host + Sync),
     pub files: &'a (dyn Files + Sync),
-    pub clock: &'a (dyn Clock + Sync),
+    pub clock: &'a (dyn ScanClock + Sync),
     pub local: &'a (dyn Local + Sync),
 }
 
 /// This crate's own string type (what the argparse port and the streams use) <-> the common package's (what the business uses).
-fn b(text: &PyStr) -> BStr {
-    BStr::from_code_points(text.code_points().to_vec())
+fn b(text: &WireText) -> WireText {
+    WireText::from_code_points(text.code_points().collect())
 }
 
 /// The result of the heavy part: the text of the two streams and the status.
 struct Finished {
-    stdout: Vec<PyStr>,
-    stderr: PyStr,
+    stdout: Vec<WireText>,
+    stderr: WireText,
     exit_code: i32,
 }
 
 /// A `Host` seen through the program's own stderr: the diagnostic lines of the probes join the program's stderr text in order.
 struct Tee<'a> {
     inner: &'a (dyn Host + Sync),
-    stderr: &'a RefCell<PyStr>,
+    stderr: &'a RefCell<WireText>,
 }
 
 impl Host for Tee<'_> {
@@ -343,16 +344,16 @@ impl Host for Tee<'_> {
     fn machine(&self) -> String {
         self.inner.machine()
     }
-    fn stderr_line(&self, text: &PyStr) {
+    fn stderr_line(&self, text: &LegacyContractText) {
         let mut sink = self.stderr.borrow_mut();
-        sink.push_py(text);
+        sink.push_text(&text.into());
         sink.push_str("\n");
     }
-    fn peer_error(&self, _what: &str, _cause: &PyStr) {}
+    fn peer_error(&self, _what: &str, _cause: &LegacyContractText) {}
 }
 
 fn report_os(value: &OsStr) -> ScanReport {
-    ScanReport::from_text(PyStr::from_surrogateescape(value.as_bytes()))
+    ScanReport::from_text(os_text(value.as_bytes()))
 }
 
 fn report(entries: impl IntoIterator<Item = (&'static str, ScanReport)>) -> ScanReport {
@@ -373,8 +374,11 @@ impl GateReportValue for ScanReport {
     fn literal(value: &str) -> Self {
         Self::Native(value.into())
     }
-    fn lossless(value: PyStr) -> Self {
-        Self::from_text(value)
+    fn lossless(value: LegacyContractText) -> Self {
+        Self::from_text(WireText::from(&value))
+    }
+    fn wire_text(value: agent_runtime_support::json::wire::Text<'_>) -> Self {
+        Self::from_text(value.into_owned())
     }
     fn number(value: f64) -> Self {
         Self::from_float(value)
@@ -413,14 +417,14 @@ pub fn observed_gate_status(args: &ObservedGate<'_>) -> Res<(String, String, i64
 }
 
 /// How the program ends on a `Failure`: the original's traceback ending, or the named boundary.
-fn ends_with(failure: &Failure, stderr: &RefCell<PyStr>) -> i32 {
+fn ends_with(failure: &Failure, stderr: &RefCell<WireText>) -> i32 {
     let mut sink = stderr.borrow_mut();
     match failure {
         Failure::Raised(raised) => {
             sink.push_str(TRACEBACK_HEADER);
             sink.push_str(raised.class);
             sink.push_str(": ");
-            sink.push_py(&raised.message);
+            sink.push_text(&(&raised.message).into());
             sink.push_str("\n");
             1
         }
@@ -434,9 +438,9 @@ fn ends_with(failure: &Failure, stderr: &RefCell<PyStr>) -> i32 {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
+pub fn run(arguments: &[WireText], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
     if let Some((first, rest)) = arguments.split_first() {
-        if first.equals(method_cli::RESOLVE_FLAG) {
+        if first.matches_text(method_cli::RESOLVE_FLAG) {
             return method_cli::run_resolver(rest, io);
         }
     }
@@ -450,12 +454,12 @@ pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
             return io.finish(0);
         }
         Outcome::Error(message) => {
-            let mut text = BStr::new(&format!(
+            let mut text = wire_text(&format!(
                 "{}{}: error: ",
                 SCAN_NODE.usage(terminal::columns()),
                 SCAN_NODE.prog
             ));
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return io.finish(2);
@@ -464,13 +468,14 @@ pub fn run(arguments: &[BStr], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
     let (build_method, docker_capable) = match parse_install_method(&matches) {
         Ok(options) => options,
         Err(error) => {
-            write_stderr(io, &PyStr::new(&format!("[scan_node] {error}\n")));
+            write_stderr(io, &wire_text(&format!("[scan_node] {error}\n")));
             return io.finish(role_contract::EXIT_USAGE);
         }
     };
     if matches.flag(args::SELF_TEST) {
-        let (text, status) = role_contract::scan_node_selftest::run(world.host, world.files, world.clock);
-        if let Err(failure) = io.write_plain(&b(&PyStr::new(&text))) {
+        let clock = crate::scan_node_boundary::ContractClock(world.clock);
+        let (text, status) = role_contract::scan_node_selftest::run(world.host, world.files, &clock);
+        if let Err(failure) = io.write_plain(&b(&wire_text(&text))) {
             return crate::cli::print_failed(io, &failure, "");
         }
         return io.finish(status);
@@ -574,9 +579,9 @@ impl Parsed {
                 .value(id)
                 .map(|value| {
                     value
-                        .to_surrogateescape_bytes()
+                        .os_bytes()
                         .map(OsString::from_vec)
-                        .map_err(|error| scan::raise("UnicodeEncodeError", &error.message()))
+                        .map_err(|error| scan::raise("UnicodeEncodeError", &error.to_string()))
                 })
                 .transpose()
         };
@@ -605,7 +610,7 @@ impl Parsed {
             manifest: path_arg(args::MANIFEST)?,
             check_egress: matches.flag(args::CHECK_EGRESS),
             sub_work_dir: path_arg(args::SUB_WORK_DIR)?,
-            model_source: matches.value(args::MODEL_SOURCE).and_then(BStr::to_utf8),
+            model_source: matches.value(args::MODEL_SOURCE).and_then(WireText::to_utf8),
             emit_sub_manifest: path_arg(args::EMIT_SUB_MANIFEST)?,
             build_method,
             docker_capable,
@@ -617,15 +622,15 @@ fn process(
     args: Res<Parsed>,
     host: &(dyn Host + Sync),
     files: &(dyn Files + Sync),
-    clock: &(dyn Clock + Sync),
+    clock: &(dyn ScanClock + Sync),
     local: &(dyn Local + Sync),
 ) -> Finished {
-    let stderr = RefCell::new(PyStr::default());
+    let stderr = RefCell::new(WireText::default());
     let tee = Tee {
         inner: host,
         stderr: &stderr,
     };
-    let mut stdout: Vec<PyStr> = Vec::new();
+    let mut stdout: Vec<WireText> = Vec::new();
     let code =
         match args.and_then(|a| scan_flow(&a, &tee, files, clock, local, &stderr, &mut stdout)) {
             Ok(code) => code,
@@ -638,7 +643,7 @@ fn process(
     }
 }
 
-fn say(stderr: &RefCell<PyStr>, line: &str) {
+fn say(stderr: &RefCell<WireText>, line: &str) {
     stderr.borrow_mut().push_str(line);
 }
 
@@ -647,10 +652,10 @@ fn scan_flow(
     a: &Parsed,
     host: &Tee<'_>,
     files: &dyn Files,
-    clock: &dyn Clock,
+    clock: &dyn ScanClock,
     local: &dyn Local,
-    stderr: &RefCell<PyStr>,
-    stdout: &mut Vec<PyStr>,
+    stderr: &RefCell<WireText>,
+    stdout: &mut Vec<WireText>,
 ) -> Res<i32> {
     // fail-closed interview gate before any probe
     let gate_code = scan::emit_gate(a.emit_manifest, Some(a.topology.as_str()));
@@ -725,7 +730,7 @@ fn scan_flow(
             );
         } else {
             if let Some(resolved) = probe::scan_loopback_address(host, main_node_host)? {
-                let mut message = PyStr::new("[scan] FAIL: multi 인데 main.host=");
+                let mut message = wire_text("[scan] FAIL: multi 인데 main.host=");
                 message.push_str(&agent_runtime_support::repr_text::exact::repr_str(
                     main_node_host,
                 ));
@@ -734,7 +739,7 @@ fn scan_flow(
                 message.push_str(")으로 해소되고 인터커넥트 iface(");
                 message.push_str(socket_iface.as_deref().unwrap_or("None"));
                 message.push_str(") IPv4 도 얻지 못했다 — 이 값이 Ray head 주소가 되면 서브가 붙을 수 없다(분산 서빙 구조적 불가). manifest.nodes[main].host 에 서브가 도달 가능한 IP 를 직접 지정하라.\n");
-                stderr.borrow_mut().push_py(&message);
+                stderr.borrow_mut().push_text(&message);
                 return Ok(2);
             }
             main_node.set(
@@ -944,7 +949,7 @@ fn scan_flow(
         stderr
             .borrow_mut()
             .push_str("[scan] FAIL(F10): manifest 가 존재하나 판독 불가 — ");
-        stderr.borrow_mut().push_py(error);
+        stderr.borrow_mut().push_text(&error.into());
         say(stderr, "\n");
         say(stderr, "[scan]        판독 불가를 '부재' 로 접으면 3자일치 게이트가 통째로 skip 된다(무증거 통과).\n");
     }
@@ -1007,10 +1012,10 @@ fn scan_flow(
                 .collect();
             gate.set("status", "blocked".into());
             gate.set_record("reasons", ScanReport::array(reasons));
-            let mut note = PyStr::new("서브 HW 동질성 미충족(fail-closed) — 표기 드리프트(동일 GPU 다른 문자열) 등 오탐 판단 시 HITL 우회 = manifest nodes[sub].hw_verified 수동 기입이 권위(plan_26063021_14_37 D3) — ");
+            let mut note = wire_text("서브 HW 동질성 미충족(fail-closed) — 표기 드리프트(동일 GPU 다른 문자열) 등 오탐 판단 시 HITL 우회 = manifest nodes[sub].hw_verified 수동 기입이 권위(plan_26063021_14_37 D3) — ");
             let previous = report_member(gate.value(), "note");
             if !previous.is_null() {
-                note.push_py(&previous.display_text());
+                note.push_text(&previous.display_text());
             }
             gate.set_record("note", ScanReport::from_text(note));
             exit_code = 2;
@@ -1065,8 +1070,8 @@ fn scan_flow(
     }
 
     let nodes = manifest_nodes(result.value());
-    let model_source = report_member(result.value(), "model_source").text_points();
-    let nas_model_path = report_member(result.value(), "nas_model_path").text_points();
+    let model_source = report_member(result.value(), "model_source").text_points().map(Into::into);
+    let nas_model_path = report_member(result.value(), "nas_model_path").text_points().map(Into::into);
     let manifest_scan = ManifestScan {
         topology: a.topology,
         hardware: &hardware,
@@ -1109,13 +1114,13 @@ fn scan_flow(
         .dumps_cli_pretty()
         .map_err(|error| scan::raise("ValueError", &crate::campaign_record::encode_error_text(error)))?;
     stdout.push(rendered);
-    stdout.push(PyStr::new("\n"));
+    stdout.push(wire_text("\n"));
     if a.emit_manifest && gate_ok && (a.topology.equals("single") || a.topology.equals("multi")) {
-        stdout.push(PyStr::new(
+        stdout.push(wire_text(
             "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n",
         ));
-        stdout.push(manifest::emit_observed_manifest(&manifest_scan, clock)?);
-        stdout.push(PyStr::new(&yaml::to_block_text(&Value::Object(
+        stdout.push(manifest::emit_observed_manifest_text(&manifest_scan, &clock.local_hour()));
+        stdout.push(wire_text(&yaml::to_block_text(&Value::Object(
             install_policy.fields(),
         ))));
     }
@@ -1159,11 +1164,11 @@ fn manifest_nodes(report: ReportField<'_>) -> Vec<ScannedNode> {
             };
             Some(ScannedNode {
                 role,
-                host: node.get("host")?.text_points()?,
-                node_id: node.get("node_id").and_then(ReportField::text_points),
-                hostname: node.get("hostname").and_then(ReportField::text_points),
-                ssh_user: node.get("ssh_user").and_then(ReportField::text_points),
-                work_dir: node.get("work_dir").and_then(ReportField::text_points),
+                host: node.get("host")?.text_points()?.into(),
+                node_id: node.get("node_id").and_then(ReportField::text_points).map(Into::into),
+                hostname: node.get("hostname").and_then(ReportField::text_points).map(Into::into),
+                ssh_user: node.get("ssh_user").and_then(ReportField::text_points).map(Into::into),
+                work_dir: node.get("work_dir").and_then(ReportField::text_points).map(Into::into),
             })
         })
         .collect()

@@ -9,10 +9,11 @@
 //! c (user target) and expected (roofline × MBU) are admitted only through [`rubric_candidate`], the single
 //! predicate that keeps a zero, negative, non-finite or non-numeric value from becoming a vacuous floor.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as VerdictDocument};
-use agent_runtime_support::decimal::{NumberError, float_from_points, round_to_places};
+use agent_runtime_support::decimal::{NumberError, float_from_code_points, float_from_text, round_to_places};
 use crate::campaign_record::RecordNumber;
-use agent_runtime_support::text::{lit, CodePointString as PyStr};
+
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::serde_json::{Map, Number, Value};
@@ -69,41 +70,41 @@ impl Authority {
 
 // ── small helpers over untyped values ────────────────────────────────────────────
 
-/// Concatenates message pieces (text may carry lone surrogates, so pieces are code-point strings).
-fn message(parts: &[&PyStr]) -> PyStr {
-    let mut points = Vec::with_capacity(parts.iter().map(|part| part.len()).sum());
+/// Concatenates display text, preserving any lone surrogates until encoding.
+fn message(parts: &[&WireText]) -> WireText {
+    let mut message = WireText::default();
     for part in parts {
-        points.extend_from_slice(part.code_points());
+        message.push_text(part);
     }
-    PyStr::from_code_points(points)
+    message
 }
 
-fn t(text: &str) -> PyStr {
-    PyStr::new(text)
+fn t(text: &str) -> WireText {
+    wire_text(text)
 }
 
-fn float_text(number: f64) -> PyStr {
-    PyStr::new(&agent_runtime_support::repr_text::exact::float_repr(number))
+fn float_text(number: f64) -> WireText {
+    wire_text(&agent_runtime_support::repr_text::exact::float_repr(number))
 }
 
 /// The text of one of the ladder's source labels, shared like a literal.
-fn source_text(label: &str) -> PyStr {
+fn source_text(label: &str) -> WireText {
     match label {
-        SRC_E => lit!(SRC_E),
-        SRC_C => lit!(SRC_C),
-        SRC_EXPECTED => lit!(SRC_EXPECTED),
-        other => PyStr::new(other),
+        SRC_E => WireText::from(SRC_E),
+        SRC_C => WireText::from(SRC_C),
+        SRC_EXPECTED => WireText::from(SRC_EXPECTED),
+        other => wire_text(other),
     }
 }
 
 /// `PASS` / `REFUTE` and the two strategy labels as shared text.
-fn verdict_text(label: &str) -> PyStr {
+fn verdict_text(label: &str) -> WireText {
     match label {
-        "PASS" => lit!("PASS"),
-        "REFUTE" => lit!("REFUTE"),
-        "strategy" => lit!("strategy"),
-        "structural?" => lit!("structural?"),
-        other => PyStr::new(other),
+        "PASS" => WireText::from("PASS"),
+        "REFUTE" => WireText::from("REFUTE"),
+        "strategy" => WireText::from("strategy"),
+        "structural?" => WireText::from("structural?"),
+        other => wire_text(other),
     }
 }
 
@@ -126,11 +127,11 @@ impl<V> Candidate<V> {
         }
     }
 
-    pub fn state_text(&self) -> PyStr {
+    pub fn state_text(&self) -> WireText {
         match self {
-            Candidate::Unset => lit!("unset"),
-            Candidate::Invalid(_) => lit!("invalid"),
-            Candidate::Valid(_) => lit!("valid"),
+            Candidate::Unset => WireText::from("unset"),
+            Candidate::Invalid(_) => WireText::from("invalid"),
+            Candidate::Valid(_) => WireText::from("valid"),
         }
     }
 }
@@ -224,13 +225,13 @@ impl Default for CliArguments {
 }
 
 /// The validated option object in its field order.
-pub fn validate_cli(arguments: &CliArguments) -> Result<(Record, Vec<PyStr>), NumberError> {
+pub fn validate_cli(arguments: &CliArguments) -> Result<(Record, Vec<WireText>), NumberError> {
     validate_cli_record(arguments).map(|(options, errors)| (options.into_open(), errors))
 }
 
 pub(crate) fn validate_cli_record(
     arguments: &CliArguments,
-) -> Result<(VerdictDocument, Vec<PyStr>), NumberError> {
+) -> Result<(VerdictDocument, Vec<WireText>), NumberError> {
     let native = || -> Option<CliArguments<Value>> {
         Some(CliArguments {
             authority: arguments.authority.project()?,
@@ -256,26 +257,26 @@ pub(crate) fn validate_cli_record(
 /// `_validate_cli`: the options and the (possibly empty) list of input errors.
 fn validate_values<V: VerdictValue>(
     arguments: &CliArguments<V>,
-) -> Result<(V, Vec<PyStr>), VerdictError> {
-    let mut errors: Vec<PyStr> = Vec::new();
+) -> Result<(V, Vec<WireText>), VerdictError> {
+    let mut errors: Vec<WireText> = Vec::new();
     let authority = &arguments.authority;
     let selected = Authority::read(|name| authority.equals_text(name));
-    let r = |value: &V| PyStr::new(&value.repr());
+    let r = |value: &V| wire_text(&value.repr());
 
     if selected.is_none() {
         errors.push(message(&[
-            &lit!("--authority 는 "),
+            &WireText::from("--authority 는 "),
             &t(&AUTHORITIES.join("|")),
-            &lit!(" 중 하나여야 한다(받은 값: "),
+            &WireText::from(" 중 하나여야 한다(받은 값: "),
             &r(authority),
-            &lit!(")"),
+            &WireText::from(")"),
         ]));
     }
     if selected == Some(Authority::Explore) && arguments.target_tps.type_name() != "NoneType" {
-        errors.push(lit!("--authority explore 인데 --target-tps 가 주어졌다 — explore 는 정의상 **목표를 세우지 않는 상태**다(모순). 목표를 세우려면 --authority explicit 을 쓰라."));
+        errors.push(WireText::from("--authority explore 인데 --target-tps 가 주어졌다 — explore 는 정의상 **목표를 세우지 않는 상태**다(모순). 목표를 세우려면 --authority explicit 을 쓰라."));
     }
     if selected == Some(Authority::Explicit) && arguments.target_tps.type_name() == "NoneType" {
-        errors.push(lit!("--authority explicit 인데 --target-tps 부재 — 명시적 권한은 사용자 목표(c)를 정본으로 요구한다(fail-closed)."));
+        errors.push(WireText::from("--authority explicit 인데 --target-tps 부재 — 명시적 권한은 사용자 목표(c)를 정본으로 요구한다(fail-closed)."));
     }
     for (flag, raw) in [
         ("--target-tps", &arguments.target_tps),
@@ -287,9 +288,9 @@ fn validate_values<V: VerdictValue>(
         if !matches!(candidate(raw)?, Candidate::Valid(_)) {
             errors.push(message(&[
                 &t(flag),
-                &lit!("="),
+                &WireText::from("="),
                 &r(raw),
-                &lit!(" 은 루브릭이 될 수 없다(유한 양수 아님) — 이 값이 정본으로 낙찰되면 floor=0 인 **공허 PASS**(어떤 측정치도 통과)가 만들어진다. 목표 미설정(광범위 탐색)을 원하면 `--authority explore` 를 쓰고 --target-tps 는 넘기지 마십시오."),
+                &WireText::from(" 은 루브릭이 될 수 없다(유한 양수 아님) — 이 값이 정본으로 낙찰되면 floor=0 인 **공허 PASS**(어떤 측정치도 통과)가 만들어진다. 목표 미설정(광범위 탐색)을 원하면 `--authority explore` 를 쓰고 --target-tps 는 넘기지 마십시오."),
             ]));
         }
     }
@@ -299,9 +300,9 @@ fn validate_values<V: VerdictValue>(
         Some(value) if tolerance_ok && (0.0..1.0).contains(&value) => Some(value),
         _ => {
             errors.push(message(&[
-                &lit!("--tolerance="),
+                &WireText::from("--tolerance="),
                 &r(&arguments.tolerance),
-                &lit!(" 는 0 ≤ tol < 1 이어야 한다 — tol=1 이면 floor=primary×0=0 이라 루브릭 값과 무관하게 **공허 PASS** 가 된다(같은 결함의 두 번째 입구)."),
+                &WireText::from(" 는 0 ≤ tol < 1 이어야 한다 — tol=1 이면 floor=primary×0=0 이라 루브릭 값과 무관하게 **공허 PASS** 가 된다(같은 결함의 두 번째 입구)."),
             ]));
             None
         }
@@ -309,11 +310,11 @@ fn validate_values<V: VerdictValue>(
 
     if !one_of(&arguments.spec_declared, &SPEC_DECLARED) {
         errors.push(message(&[
-            &lit!("--spec-declared 는 "),
+            &WireText::from("--spec-declared 는 "),
             &t(&SPEC_DECLARED.join("|")),
-            &lit!(" 중 하나여야 한다(받은 값: "),
+            &WireText::from(" 중 하나여야 한다(받은 값: "),
             &r(&arguments.spec_declared),
-            &lit!(")"),
+            &WireText::from(")"),
         ]));
     }
 
@@ -326,7 +327,7 @@ fn validate_values<V: VerdictValue>(
             if piece.strip().is_empty() {
                 continue;
             }
-            match float_from_points(piece.code_points()) {
+            match float_from_code_points(piece.code_points()) {
                 Ok(number) => parsed.push(number),
                 Err(_) => {
                     failed = true;
@@ -336,11 +337,11 @@ fn validate_values<V: VerdictValue>(
         }
         if failed {
             errors.push(message(&[
-                &lit!("--node-vram-gib 파싱 실패: "),
+                &WireText::from("--node-vram-gib 파싱 실패: "),
                 &r(&arguments.node_vram_gib),
             ]));
         } else if parsed.len() < 2 {
-            errors.push(lit!(
+            errors.push(WireText::from(
                 "--node-vram-gib 은 2개 이상 노드값 필요(멀티노드 전용)"
             ));
         } else {
@@ -358,30 +359,30 @@ fn validate_values<V: VerdictValue>(
         None => V::null(),
     };
     let opts = V::object([
-        (lit!("authority"), authority.clone()),
-        (lit!("reference_tps"), arguments.reference_tps.clone()),
-        (lit!("target_tps"), arguments.target_tps.clone()),
+        (WireText::from("authority"), authority.clone()),
+        (WireText::from("reference_tps"), arguments.reference_tps.clone()),
+        (WireText::from("target_tps"), arguments.target_tps.clone()),
         (
-            lit!("tolerance"),
+            WireText::from("tolerance"),
             tolerance.map(V::float).transpose()?.unwrap_or_else(V::null),
         ),
-        (lit!("node_vram"), node_vram),
-        (lit!("balance_tol"), arguments.balance_tol.clone()),
-        (lit!("spec_declared"), arguments.spec_declared.clone()),
+        (WireText::from("node_vram"), node_vram),
+        (WireText::from("balance_tol"), arguments.balance_tol.clone()),
+        (WireText::from("spec_declared"), arguments.spec_declared.clone()),
     ]);
     Ok((opts, errors))
 }
 
-fn split_on(text: &PyStr, separator: char) -> Vec<PyStr> {
+fn split_on(text: &WireText, separator: char) -> Vec<WireText> {
     let mut pieces = vec![Vec::new()];
-    for &point in text.code_points() {
+    for point in text.code_points() {
         if point == u32::from(separator) {
             pieces.push(Vec::new());
         } else {
             pieces.last_mut().expect("never empty").push(point);
         }
     }
-    pieces.into_iter().map(PyStr::from_code_points).collect()
+    pieces.into_iter().map(WireText::from_code_points).collect()
 }
 
 enum VerdictError {
@@ -410,25 +411,25 @@ trait VerdictValue: Clone + 'static {
     fn boolean(value: bool) -> Self;
     fn integer(value: i64) -> Self;
     fn list(items: Vec<Self>) -> Self;
-    fn text(text: PyStr) -> Self;
+    fn text(text: WireText) -> Self;
     fn string(text: &str) -> Self {
-        Self::text(PyStr::new(text))
+        Self::text(wire_text(text))
     }
     fn from_number(number: RecordNumber) -> Result<Self, VerdictError>;
     fn float(value: f64) -> Result<Self, VerdictError> {
         Self::from_number(RecordNumber::Float(value))
     }
-    fn object<const N: usize>(items: [(PyStr, Self); N]) -> Self;
+    fn object<const N: usize>(items: [(WireText, Self); N]) -> Self;
     fn number(&self) -> Option<RecordNumber>;
     fn field(&self, key: &str) -> Option<&Self>;
-    fn set_field(&mut self, key: PyStr, value: Self);
+    fn set_field(&mut self, key: WireText, value: Self);
     fn push_field_list(&mut self, key: &str, value: Self);
     fn elements(&self) -> Result<Vec<Self>, NumberError>;
     fn repr(&self) -> String;
     fn type_name(&self) -> &'static str;
     fn is_truthy(&self) -> bool;
     fn equals_text(&self, label: &str) -> bool;
-    fn display_text(&self) -> PyStr;
+    fn display_text(&self) -> WireText;
     fn as_field(&self) -> JsonField<'_>;
     fn to_float(&self) -> Result<f64, NumberError>;
     fn required(&self, key: &str) -> Result<&Self, NumberError>;
@@ -450,7 +451,7 @@ impl VerdictValue for Value {
     fn list(items: Vec<Self>) -> Self {
         Self::Array(items)
     }
-    fn text(text: PyStr) -> Self {
+    fn text(text: WireText) -> Self {
         Self::String(
             text.to_utf8()
                 .expect("native verdict only contains Unicode text"),
@@ -471,7 +472,7 @@ impl VerdictValue for Value {
         .map(Self::Number)
         .ok_or(VerdictError::OutsideJson)
     }
-    fn object<const N: usize>(items: [(PyStr, Self); N]) -> Self {
+    fn object<const N: usize>(items: [(WireText, Self); N]) -> Self {
         Self::Object(
             items
                 .into_iter()
@@ -485,7 +486,7 @@ impl VerdictValue for Value {
     fn field(&self, key: &str) -> Option<&Self> {
         self.get(key)
     }
-    fn set_field(&mut self, key: PyStr, value: Self) {
+    fn set_field(&mut self, key: WireText, value: Self) {
         self.as_object_mut()
             .expect("verdict record")
             .insert(key.to_utf8().expect("verdict field name"), value);
@@ -518,8 +519,8 @@ impl VerdictValue for Value {
     fn equals_text(&self, label: &str) -> bool {
         self.as_str() == Some(label)
     }
-    fn display_text(&self) -> PyStr {
-        crate::report_support::display_json(self)
+    fn display_text(&self) -> WireText {
+        crate::report_support::display_json(self).into()
     }
     fn as_field(&self) -> JsonField<'_> {
         JsonField::Native(self)
@@ -528,7 +529,7 @@ impl VerdictValue for Value {
         match self {
             Self::Bool(flag) => Ok(f64::from(u8::from(*flag))),
             Self::Number(number) => Ok(number.as_f64().expect("finite JSON number")),
-            Self::String(text) => float_from_points(PyStr::new(text).code_points()),
+            Self::String(text) => float_from_text(text),
             other => Err(NumberError::new(
                 "TypeError",
                 format!(
@@ -543,7 +544,7 @@ impl VerdictValue for Value {
             Self::Object(map) => {
                 return map
                     .get(key)
-                    .ok_or_else(|| NumberError::new("KeyError", PyStr::new(key).repr()))
+                    .ok_or_else(|| NumberError::new("KeyError", wire_text(key).repr()))
             }
             Self::Array(_) => "list indices must be integers or slices, not str".into(),
             Self::String(_) => "string indices must be integers, not 'str'".into(),
@@ -574,7 +575,7 @@ impl VerdictValue for Record {
         Self::Array(items)
     }
 
-    fn text(text: PyStr) -> Self {
+    fn text(text: WireText) -> Self {
         crate::report_support::ReportValue::from_text(text)
     }
 
@@ -585,11 +586,11 @@ impl VerdictValue for Record {
         })
     }
 
-    fn object<const N: usize>(items: [(PyStr, Self); N]) -> Self {
+    fn object<const N: usize>(items: [(WireText, Self); N]) -> Self {
         Self::Object(
             items
                 .into_iter()
-                .map(|(key, value)| (Text::from_code_points(key.code_points().to_vec()), value))
+                .map(|(key, value)| (Text::from_code_points(key.code_points().collect()), value))
                 .collect(),
         )
     }
@@ -602,17 +603,17 @@ impl VerdictValue for Record {
         self.get(key)
     }
 
-    fn set_field(&mut self, key: PyStr, value: Self) {
+    fn set_field(&mut self, key: WireText, value: Self) {
         let Self::Object(fields) = self else {
             unreachable!("verdict record");
         };
         if let Some((_, previous)) = fields
             .iter_mut()
-            .find(|(name, _)| name.code_points().eq(key.code_points().iter().copied()))
+            .find(|(name, _)| name.code_points().eq(key.code_points()))
         {
             *previous = value;
         } else {
-            fields.push((Text::from_code_points(key.code_points().to_vec()), value));
+            fields.push((Text::from_code_points(key.code_points().collect()), value));
         }
     }
 
@@ -650,7 +651,7 @@ impl VerdictValue for Record {
         self.as_field().text_is(label)
     }
 
-    fn display_text(&self) -> PyStr {
+    fn display_text(&self) -> WireText {
         self.as_field().display_text()
     }
 
@@ -666,8 +667,8 @@ impl VerdictValue for Record {
     fn required(&self, key: &str) -> Result<&Self, NumberError> {
         crate::report_support::ReportValue::required(self, key).map_err(|error| {
             NumberError::new(
-                error.class,
-                error.message.to_utf8().expect("lookup diagnostic"),
+                error.class(),
+                error.message().to_utf8().expect("lookup diagnostic"),
             )
         })
     }
@@ -697,7 +698,7 @@ fn required<'a, V: VerdictValue>(document: &'a V, key: &str) -> Result<&'a V, Nu
     document.required(key)
 }
 
-fn display<V: VerdictValue>(value: &V) -> PyStr {
+fn display<V: VerdictValue>(value: &V) -> WireText {
     value.display_text()
 }
 
@@ -879,110 +880,110 @@ fn spec_axis<V: VerdictValue>(
         _ => None,
     };
     let has_value = source_has_value && value.is_some();
-    let r = |v: &V| PyStr::new(&v.repr());
+    let r = |v: &V| wire_text(&v.repr());
     let mut axis = V::object([
-        (lit!("declared"), spec_declared.clone()),
-        (lit!("accept_len"), raw.clone()),
-        (lit!("accept_len_source"), source.clone()),
+        (WireText::from("declared"), spec_declared.clone()),
+        (WireText::from("accept_len"), raw.clone()),
+        (WireText::from("accept_len_source"), source.clone()),
         (
-            lit!("accept_len_evidence"),
+            WireText::from("accept_len_evidence"),
             field_or_none(roofline, "accept_len_evidence")?.clone(),
         ),
-        (lit!("measured_spec_on"), V::boolean(measured_spec_on)),
-        (lit!("limit"), V::null()),
-        (lit!("basis"), V::null()),
-        (lit!("missing"), V::boolean(false)),
-        (lit!("mismatch"), V::null()),
+        (WireText::from("measured_spec_on"), V::boolean(measured_spec_on)),
+        (WireText::from("limit"), V::null()),
+        (WireText::from("basis"), V::null()),
+        (WireText::from("missing"), V::boolean(false)),
+        (WireText::from("mismatch"), V::null()),
     ]);
     if equals_label(spec_declared, "on") {
         if has_value {
-            axis.set_field(lit!("limit"), V::text(lit!("R_token")));
+            axis.set_field(WireText::from("limit"), V::text(WireText::from("R_token")));
             axis.set_field(
-                lit!("basis"),
+                WireText::from("basis"),
                 V::text(message(&[
-                    &lit!("spec 선언 on ∧ accept_len 출처="),
+                    &WireText::from("spec 선언 on ∧ accept_len 출처="),
                     &display(source),
                 ])),
             );
         } else {
-            axis.set_field(lit!("missing"), V::boolean(true));
+            axis.set_field(WireText::from("missing"), V::boolean(true));
             let why = if !one_of(source, &ACCEPT_LEN_SOURCES) {
-                lit!("roofline.accept_len_source 부재(구세대 산출물 — 값의 출처를 말하지 못한다)")
+                WireText::from("roofline.accept_len_source 부재(구세대 산출물 — 값의 출처를 말하지 못한다)")
             } else if source_has_value {
                 message(&[
-                    &lit!("accept_len="),
+                    &WireText::from("accept_len="),
                     &r(raw),
-                    &lit!(" 무효(유한 ∧ ≥1 아님)"),
+                    &WireText::from(" 무효(유한 ∧ ≥1 아님)"),
                 ])
             } else {
                 message(&[
-                    &lit!("accept_len 출처="),
+                    &WireText::from("accept_len 출처="),
                     &display(source),
-                    &lit!("(실측·명시 없음)"),
+                    &WireText::from("(실측·명시 없음)"),
                 ])
             };
             axis.set_field(
-                lit!("basis"),
-                V::text(message(&[&lit!("spec 선언 on 인데 "), &why])),
+                WireText::from("basis"),
+                V::text(message(&[&WireText::from("spec 선언 on 인데 "), &why])),
             );
         }
     } else if equals_label(spec_declared, "off") {
         if measured_spec_on {
-            axis.set_field(lit!("limit"), V::text(lit!("R_token")));
+            axis.set_field(WireText::from("limit"), V::text(WireText::from("R_token")));
             axis.set_field(
-                lit!("basis"),
-                V::text(lit!("선언 off ↔ 실측 spec_on — 측정 우선")),
+                WireText::from("basis"),
+                V::text(WireText::from("선언 off ↔ 실측 spec_on — 측정 우선")),
             );
             let accept = r(field_or_none(measured, "accept_len")?);
             axis.set_field(
-                lit!("mismatch"),
+                WireText::from("mismatch"),
                 V::text(message(&[
-                    &lit!("YES(declared=off · measured spec_on accept_len="),
+                    &WireText::from("YES(declared=off · measured spec_on accept_len="),
                     &accept,
-                    &lit!(")"),
+                    &WireText::from(")"),
                 ])),
             );
         } else if has_value && value.is_some_and(|number| number > 1.0) {
-            axis.set_field(lit!("limit"), V::text(lit!("R_fp")));
+            axis.set_field(WireText::from("limit"), V::text(WireText::from("R_fp")));
             axis.set_field(
-                lit!("basis"),
+                WireText::from("basis"),
                 V::text(message(&[
-                    &lit!("선언 off ∧ 실측 spec_off 인데 accept_len 출처="),
+                    &WireText::from("선언 off ∧ 실측 spec_off 인데 accept_len 출처="),
                     &display(source),
-                    &lit!(" 값="),
+                    &WireText::from(" 값="),
                     &r(raw),
-                    &lit!(" 이 R_token·expected_achievable 에 곱해졌다 — 상한은 R_fp"),
+                    &WireText::from(" 이 R_token·expected_achievable 에 곱해졌다 — 상한은 R_fp"),
                 ])),
             );
             axis.set_field(
-                lit!("mismatch"),
+                WireText::from("mismatch"),
                 V::text(message(&[
-                    &lit!("YES(declared=off · accept_len_source="),
+                    &WireText::from("YES(declared=off · accept_len_source="),
                     &display(source),
-                    &lit!(" accept_len="),
+                    &WireText::from(" accept_len="),
                     &r(raw),
-                    &lit!(")"),
+                    &WireText::from(")"),
                 ])),
             );
         } else {
-            axis.set_field(lit!("limit"), V::text(lit!("R_fp")));
+            axis.set_field(WireText::from("limit"), V::text(WireText::from("R_fp")));
             axis.set_field(
-                lit!("basis"),
-                V::text(lit!("spec 미선언(off) — accept_len 1.0 이 정상(결손 아님)")),
+                WireText::from("basis"),
+                V::text(WireText::from("spec 미선언(off) — accept_len 1.0 이 정상(결손 아님)")),
             );
         }
     } else {
         axis.set_field(
-            lit!("limit"),
+            WireText::from("limit"),
             V::text(if measured_spec_on {
-                lit!("R_token")
+                WireText::from("R_token")
             } else {
-                lit!("R_fp")
+                WireText::from("R_fp")
             }),
         );
         axis.set_field(
-            lit!("basis"),
-            V::text(lit!(
+            WireText::from("basis"),
+            V::text(WireText::from(
                 "spec 선언 지문 부재(unknown) — 종전 규율(measured.spec_on) 보존"
             )),
         );
@@ -1020,17 +1021,17 @@ fn build_ladder<V: VerdictValue>(
     let mut admitted = Vec::new();
     let mut candidates = Vec::new();
     for (label, state) in slots {
-        let mut entry = V::object([(lit!("source"), V::text(source_text(label)))]);
+        let mut entry = V::object([(WireText::from("source"), V::text(source_text(label)))]);
         match state {
-            None => entry.set_field(lit!("state"), V::text(lit!("absent-by-authority"))),
+            None => entry.set_field(WireText::from("state"), V::text(WireText::from("absent-by-authority"))),
             Some(candidate) => {
-                entry.set_field(lit!("state"), V::text(candidate.state_text()));
+                entry.set_field(WireText::from("state"), V::text(candidate.state_text()));
                 match candidate {
                     Candidate::Valid(value) => {
                         admitted.push((label, value));
-                        entry.set_field(lit!("value"), V::float(value)?);
+                        entry.set_field(WireText::from("value"), V::float(value)?);
                     }
-                    Candidate::Invalid(value) => entry.set_field(lit!("value"), value),
+                    Candidate::Invalid(value) => entry.set_field(WireText::from("value"), value),
                     Candidate::Unset => {}
                 }
             }
@@ -1046,7 +1047,7 @@ fn build_ladder<V: VerdictValue>(
 // ── build_verdict ───────────────────────────────────────────────────────────────
 
 /// `dict(base)` followed by `.update(extra)`: existing keys keep their position, new keys are appended.
-fn updated<V: VerdictValue, const N: usize>(mut map: V, extra: [(PyStr, V); N]) -> V {
+fn updated<V: VerdictValue, const N: usize>(mut map: V, extra: [(WireText, V); N]) -> V {
     for (key, value) in extra {
         map.set_field(key, value);
     }
@@ -1079,26 +1080,26 @@ fn evaluate_verdict<V: VerdictValue>(
 
     if !field_or_none(measured, "measurement_ok")?.is_truthy() || !measure_ok {
         let reason = message(&[
-            &lit!("측정 실패(completed="),
+            &WireText::from("측정 실패(completed="),
             &display(field_or_none(measured, "completed")?),
-            &lit!(" failed="),
+            &WireText::from(" failed="),
             &display(field_or_none(measured, "failed")?),
-            &lit!(" decode_tps="),
-            &PyStr::new(&field_or_none(measured, "decode_tps")?.repr()),
-            &lit!(") — 재측정 필요"),
+            &WireText::from(" decode_tps="),
+            &wire_text(&field_or_none(measured, "decode_tps")?.repr()),
+            &WireText::from(") — 재측정 필요"),
         ]);
         return Ok(V::object([
-            (lit!("verdict"), V::text(lit!("INVALID"))),
-            (lit!("failure_axis"), V::null()),
-            (lit!("structural_or_strategy"), V::null()),
-            (lit!("reason"), V::text(reason)),
+            (WireText::from("verdict"), V::text(WireText::from("INVALID"))),
+            (WireText::from("failure_axis"), V::null()),
+            (WireText::from("structural_or_strategy"), V::null()),
+            (WireText::from("reason"), V::text(reason)),
             (
-                lit!("measured_decode_tps"),
+                WireText::from("measured_decode_tps"),
                 field_or_none(measured, "decode_tps")?.clone(),
             ),
-            (lit!("rubric"), V::null()),
-            (lit!("reason_code"), V::null()),
-            (lit!("e_search"), e_search),
+            (WireText::from("rubric"), V::null()),
+            (WireText::from("reason_code"), V::null()),
+            (WireText::from("e_search"), e_search),
         ]));
     }
     let measure = measure.expect("ok implies a value");
@@ -1122,16 +1123,16 @@ fn evaluate_verdict<V: VerdictValue>(
     };
 
     let mut rubric_common = V::object([
-        (lit!("tolerance"), tolerance.clone()),
-        (lit!("R_fp"), r_fp.clone()),
-        (lit!("R_token"), r_token.clone()),
-        (lit!("expected_achievable"), expected.clone()),
+        (WireText::from("tolerance"), tolerance.clone()),
+        (WireText::from("R_fp"), r_fp.clone()),
+        (WireText::from("R_token"), r_token.clone()),
+        (WireText::from("expected_achievable"), expected.clone()),
         (
-            lit!("reference_E"),
+            WireText::from("reference_E"),
             required(opts, "reference_tps")?.clone(),
         ),
-        (lit!("target_c"), target_c_out),
-        (lit!("authority"), authority.clone()),
+        (WireText::from("target_c"), target_c_out),
+        (WireText::from("authority"), authority.clone()),
     ]);
     let Some(selected) = selected else {
         return Err(match authority.type_name() {
@@ -1143,10 +1144,10 @@ fn evaluate_verdict<V: VerdictValue>(
         }
         .into());
     };
-    rubric_common.set_field(lit!("authority_note"), V::string(selected.note()));
-    rubric_common.set_field(lit!("loop_until_done"), V::boolean(loop_until_done));
+    rubric_common.set_field(WireText::from("authority_note"), V::string(selected.note()));
+    rubric_common.set_field(WireText::from("loop_until_done"), V::boolean(loop_until_done));
     rubric_common.set_field(
-        lit!("candidates"),
+        WireText::from("candidates"),
         V::list(std::mem::take(&mut ladder.candidates)),
     );
 
@@ -1164,38 +1165,38 @@ fn evaluate_verdict<V: VerdictValue>(
         V::null()
     };
     let axis_limit = axis_text("limit");
-    rubric_common.set_field(lit!("spec_axis"), spec_axis);
+    rubric_common.set_field(WireText::from("spec_axis"), spec_axis);
 
     if axis_missing.is_truthy() {
         let rubric = updated(
             rubric_common,
             [
-                (lit!("primary"), V::null()),
-                (lit!("source"), V::null()),
-                (lit!("floor"), V::null()),
-                (lit!("ratio_M_over_primary"), V::null()),
+                (WireText::from("primary"), V::null()),
+                (WireText::from("source"), V::null()),
+                (WireText::from("floor"), V::null()),
+                (WireText::from("ratio_M_over_primary"), V::null()),
             ],
         );
         let reason = message(&[
-            &lit!("루브릭 못 세움("),
+            &WireText::from("루브릭 못 세움("),
             &t(REASON_SPEC_ACCEPT_LEN_MISSING),
-            &lit!("): "),
+            &WireText::from("): "),
             &display(&axis_basis),
-            &lit!(". accept_len 은 R_token 과 expected_achievable(= realistic_fraction × accept_len × R_fp) 양쪽에 곱해지므로 1.0 으로 메우면 물리 상한과 합격선이 함께 내려간다 — 자동 대체하지 않는다."),
+            &WireText::from(". accept_len 은 R_token 과 expected_achievable(= realistic_fraction × accept_len × R_fp) 양쪽에 곱해지므로 1.0 으로 메우면 물리 상한과 합격선이 함께 내려간다 — 자동 대체하지 않는다."),
         ]);
         return Ok(V::object([
-            (lit!("verdict"), V::text(lit!("NEEDS_RUBRIC"))),
-            (lit!("failure_axis"), V::text(lit!("establish"))),
-            (lit!("reason_code"), V::string(REASON_SPEC_ACCEPT_LEN_MISSING)),
-            (lit!("structural_or_strategy"), V::null()),
-            (lit!("reason"), V::text(reason)),
-            (lit!("measured_decode_tps"), V::float(measure)?),
-            (lit!("measured_spec_on"), V::boolean(spec_on)),
-            (lit!("measured_accept_len"), accept_measured),
-            (lit!("rubric"), rubric),
-            (lit!("authority"), authority.clone()),
-            (lit!("e_search"), e_search),
-            (lit!("ask_user"), V::text(lit!("spec(speculative) 이 선언된 서빙인데 accept_len 실측이 없습니다. 판정 레벨의 측정이 수용길이를 싣도록 재측정하거나(lite 레그 `vllm bench serve` 의 spec_decode_acceptance_length), 값을 알고 있으면 `judge_bench.sh --accept-len L` 로 명시하세요(출처는 declared 로 기록됩니다)."))),
+            (WireText::from("verdict"), V::text(WireText::from("NEEDS_RUBRIC"))),
+            (WireText::from("failure_axis"), V::text(WireText::from("establish"))),
+            (WireText::from("reason_code"), V::string(REASON_SPEC_ACCEPT_LEN_MISSING)),
+            (WireText::from("structural_or_strategy"), V::null()),
+            (WireText::from("reason"), V::text(reason)),
+            (WireText::from("measured_decode_tps"), V::float(measure)?),
+            (WireText::from("measured_spec_on"), V::boolean(spec_on)),
+            (WireText::from("measured_accept_len"), accept_measured),
+            (WireText::from("rubric"), rubric),
+            (WireText::from("authority"), authority.clone()),
+            (WireText::from("e_search"), e_search),
+            (WireText::from("ask_user"), V::text(WireText::from("spec(speculative) 이 선언된 서빙인데 accept_len 실측이 없습니다. 판정 레벨의 측정이 수용길이를 싣도록 재측정하거나(lite 레그 `vllm bench serve` 의 spec_decode_acceptance_length), 값을 알고 있으면 `judge_bench.sh --accept-len L` 로 명시하세요(출처는 declared 로 기록됩니다)."))),
         ]));
     }
 
@@ -1203,30 +1204,30 @@ fn evaluate_verdict<V: VerdictValue>(
         let rubric = updated(
             rubric_common,
             [
-                (lit!("primary"), V::null()),
-                (lit!("source"), V::null()),
-                (lit!("floor"), V::null()),
-                (lit!("ratio_M_over_primary"), V::null()),
+                (WireText::from("primary"), V::null()),
+                (WireText::from("source"), V::null()),
+                (WireText::from("floor"), V::null()),
+                (WireText::from("ratio_M_over_primary"), V::null()),
             ],
         );
         let ask = message(&[
-            &lit!("동일 HW("),
+            &WireText::from("동일 HW("),
             &display(field_or_none(roofline, "gpu_model")?),
-            &lit!(", tp="),
+            &WireText::from(", tp="),
             &display(field_or_none(roofline, "tp")?),
-            &lit!(")에서 이 모델의 정상 디코드 t/s 레퍼런스를 제공해 주세요."),
+            &WireText::from(")에서 이 모델의 정상 디코드 t/s 레퍼런스를 제공해 주세요."),
         ]);
         return Ok(V::object([
-            (lit!("verdict"), V::text(lit!("NEEDS_RUBRIC"))),
-            (lit!("failure_axis"), V::text(lit!("establish"))),
-            (lit!("structural_or_strategy"), V::null()),
-            (lit!("reason"), V::text(lit!("루브릭 못 세움: 사다리의 유효 후보가 없다(부재 또는 invalid) → (c) 사용자 백스톱 필요"))),
-            (lit!("reason_code"), V::null()),
-            (lit!("measured_decode_tps"), V::float(measure)?),
-            (lit!("rubric"), rubric),
-            (lit!("authority"), authority.clone()),
-            (lit!("e_search"), e_search),
-            (lit!("ask_user"), V::text(ask)),
+            (WireText::from("verdict"), V::text(WireText::from("NEEDS_RUBRIC"))),
+            (WireText::from("failure_axis"), V::text(WireText::from("establish"))),
+            (WireText::from("structural_or_strategy"), V::null()),
+            (WireText::from("reason"), V::text(WireText::from("루브릭 못 세움: 사다리의 유효 후보가 없다(부재 또는 invalid) → (c) 사용자 백스톱 필요"))),
+            (WireText::from("reason_code"), V::null()),
+            (WireText::from("measured_decode_tps"), V::float(measure)?),
+            (WireText::from("rubric"), rubric),
+            (WireText::from("authority"), authority.clone()),
+            (WireText::from("e_search"), e_search),
+            (WireText::from("ask_user"), V::text(ask)),
         ]));
     }
 
@@ -1238,35 +1239,35 @@ fn evaluate_verdict<V: VerdictValue>(
         r_fp.clone()
     };
     let limit_source = if limit_is_token {
-        lit!("R_token(spec on)")
+        WireText::from("R_token(spec on)")
     } else {
-        lit!("R_fp(spec off)")
+        WireText::from("R_fp(spec off)")
     };
     let mut physical = V::object([
-        (lit!("limit_source"), V::text(limit_source.clone())),
-        (lit!("limit_tps"), physical_limit.clone()),
-        (lit!("exceeds"), V::boolean(false)),
-        (lit!("required_bandwidth_gbps"), V::null()),
+        (WireText::from("limit_source"), V::text(limit_source.clone())),
+        (WireText::from("limit_tps"), physical_limit.clone()),
+        (WireText::from("exceeds"), V::boolean(false)),
+        (WireText::from("required_bandwidth_gbps"), V::null()),
     ]);
     let primary_value = V::float(primary)?;
     if positive(&physical_limit)
         && compare_values(Compare::Greater, &primary_value, &physical_limit)?
     {
-        physical.set_field(lit!("exceeds"), V::boolean(true));
+        physical.set_field(WireText::from("exceeds"), V::boolean(true));
         let bandwidth = field_or_none(roofline, "bandwidth_gbps")?;
         if positive(bandwidth) {
             let product = multiply_values(bandwidth, &primary_value)?;
             let required = divide_values(&product, &physical_limit)?;
-            physical.set_field(lit!("required_bandwidth_gbps"), rounded(required, 1)?);
+            physical.set_field(WireText::from("required_bandwidth_gbps"), rounded(required, 1)?);
         }
         let rubric = updated(
             rubric_common,
             [
-                (lit!("primary"), primary_value.clone()),
-                (lit!("source"), V::text(source_text(primary_source))),
-                (lit!("floor"), V::null()),
-                (lit!("ratio_M_over_primary"), V::null()),
-                (lit!("physical"), physical.clone()),
+                (WireText::from("primary"), primary_value.clone()),
+                (WireText::from("source"), V::text(source_text(primary_source))),
+                (WireText::from("floor"), V::null()),
+                (WireText::from("ratio_M_over_primary"), V::null()),
+                (WireText::from("physical"), physical.clone()),
             ],
         );
         let required = physical
@@ -1275,44 +1276,44 @@ fn evaluate_verdict<V: VerdictValue>(
             .unwrap_or_else(V::null);
         let required_text = if required.is_truthy() {
             message(&[
-                &lit!(" — 달성하려면 "),
+                &WireText::from(" — 달성하려면 "),
                 &display(&required),
-                &lit!(" GB/s 가 필요하나 이 HW 는 "),
+                &WireText::from(" GB/s 가 필요하나 이 HW 는 "),
                 &display(field_or_none(roofline, "bandwidth_gbps")?),
-                &lit!(" GB/s 다"),
+                &WireText::from(" GB/s 다"),
             ])
         } else {
-            PyStr::default()
+            WireText::default()
         };
         let reason = message(&[
-            &lit!("루브릭 못 세움(물리 초과): 정본 문턱 "),
+            &WireText::from("루브릭 못 세움(물리 초과): 정본 문턱 "),
             &float_text(primary),
-            &lit!(" t/s ["),
+            &WireText::from(" t/s ["),
             &source_text(primary_source),
-            &lit!("] 가 이 구성의 물리 상한 "),
+            &WireText::from("] 가 이 구성의 물리 상한 "),
             &display(&physical_limit),
-            &lit!(" t/s ["),
+            &WireText::from(" t/s ["),
             &limit_source,
-            &lit!("] 를 넘는다"),
+            &WireText::from("] 를 넘는다"),
             &required_text,
-            &lit!(". 도달 불가능한 문턱으로 낸 REFUTE 는 측정이 아니라 루브릭의 결함이다."),
+            &WireText::from(". 도달 불가능한 문턱으로 낸 REFUTE 는 측정이 아니라 루브릭의 결함이다."),
         ]);
         let ask = message(&[
-            &lit!("문턱 "),
+            &WireText::from("문턱 "),
             &float_text(primary),
-            &lit!(" t/s 의 출처가 **이 구성과 like-with-like** 인지 확인해 주세요 (같은 모델·HW 라도 양자화 범위·커널 백엔드가 다르면 active 바이트가 달라져 루프라인이 달라집니다). like-with-like 수치가 없으면 --e-search empty 로 재판정하세요."),
+            &WireText::from(" t/s 의 출처가 **이 구성과 like-with-like** 인지 확인해 주세요 (같은 모델·HW 라도 양자화 범위·커널 백엔드가 다르면 active 바이트가 달라져 루프라인이 달라집니다). like-with-like 수치가 없으면 --e-search empty 로 재판정하세요."),
         ]);
         return Ok(V::object([
-            (lit!("verdict"), V::text(lit!("NEEDS_RUBRIC"))),
-            (lit!("failure_axis"), V::text(lit!("establish"))),
-            (lit!("reason_code"), V::null()),
-            (lit!("structural_or_strategy"), V::null()),
-            (lit!("reason"), V::text(reason)),
-            (lit!("measured_decode_tps"), V::float(measure)?),
-            (lit!("rubric"), rubric),
-            (lit!("authority"), authority.clone()),
-            (lit!("e_search"), e_search),
-            (lit!("ask_user"), V::text(ask)),
+            (WireText::from("verdict"), V::text(WireText::from("NEEDS_RUBRIC"))),
+            (WireText::from("failure_axis"), V::text(WireText::from("establish"))),
+            (WireText::from("reason_code"), V::null()),
+            (WireText::from("structural_or_strategy"), V::null()),
+            (WireText::from("reason"), V::text(reason)),
+            (WireText::from("measured_decode_tps"), V::float(measure)?),
+            (WireText::from("rubric"), rubric),
+            (WireText::from("authority"), authority.clone()),
+            (WireText::from("e_search"), e_search),
+            (WireText::from("ask_user"), V::text(ask)),
         ]));
     }
 
@@ -1321,13 +1322,13 @@ fn evaluate_verdict<V: VerdictValue>(
     let floor = floor_value.number().expect("float times number").to_f64()?;
     let passed = measure >= floor;
     let ratio = round_to_places(measure / primary, 3);
-    rubric_common.set_field(lit!("physical"), physical);
+    rubric_common.set_field(WireText::from("physical"), physical);
 
     let mut notes: Vec<V> = Vec::new();
     let mut reasons: Vec<V> = Vec::new();
     let mut refuted_claims: Vec<V> = Vec::new();
 
-    let mut spec_hint: Option<PyStr> = None;
+    let mut spec_hint: Option<WireText> = None;
     let spec_supported = opts
         .field("spec_supported")
         .cloned()
@@ -1343,13 +1344,13 @@ fn evaluate_verdict<V: VerdictValue>(
         )?
     {
         let hint = message(&[
-            &lit!("speculative(MTP) OFF 감지(accept_len="),
+            &WireText::from("speculative(MTP) OFF 감지(accept_len="),
             &display(&accept_measured),
-            &lit!("). 지원 모델인데 미사용 → R_token("),
+            &WireText::from("). 지원 모델인데 미사용 → R_token("),
             &display(&r_token),
-            &lit!(") 대비 단일패스 R_fp("),
+            &WireText::from(") 대비 단일패스 R_fp("),
             &display(&r_fp),
-            &lit!(")에 묶임. enable 권장."),
+            &WireText::from(")에 묶임. enable 권장."),
         ]);
         notes.push(V::text(hint.clone()));
         spec_hint = Some(hint);
@@ -1361,68 +1362,68 @@ fn evaluate_verdict<V: VerdictValue>(
     let mut structural: Option<&str> = None;
     if passed {
         reasons.push(V::text(message(&[
-            &lit!("M("),
+            &WireText::from("M("),
             &float_text(measure),
-            &lit!(") ≥ "),
+            &WireText::from(") ≥ "),
             &float_text(primary),
-            &lit!("×(1−"),
+            &WireText::from("×(1−"),
             &t(&tolerance_text),
-            &lit!(")="),
+            &WireText::from(")="),
             &t(&floor_text),
-            &lit!(" ["),
+            &WireText::from(" ["),
             &source_text(primary_source),
-            &lit!("] → 충족"),
+            &WireText::from("] → 충족"),
         ])));
     } else {
         verdict = "REFUTE";
         reasons.push(V::text(message(&[
-            &lit!("M("),
+            &WireText::from("M("),
             &float_text(measure),
-            &lit!(") < "),
+            &WireText::from(") < "),
             &float_text(primary),
-            &lit!("×(1−"),
+            &WireText::from("×(1−"),
             &t(&tolerance_text),
-            &lit!(")="),
+            &WireText::from(")="),
             &t(&floor_text),
-            &lit!(" ["),
+            &WireText::from(" ["),
             &source_text(primary_source),
-            &lit!("] (ratio "),
+            &WireText::from("] (ratio "),
             &float_text(ratio),
-            &lit!(") → 기대 이하"),
+            &WireText::from(") → 기대 이하"),
         ])));
         let claim_reason = message(&[
-            &lit!("단일스트림 디코드 "),
+            &WireText::from("단일스트림 디코드 "),
             &float_text(measure),
-            &lit!(" t/s 가 루브릭 "),
+            &WireText::from(" t/s 가 루브릭 "),
             &float_text(primary),
-            &lit!(" t/s("),
+            &WireText::from(" t/s("),
             &source_text(primary_source),
-            &lit!(")의 "),
+            &WireText::from(")의 "),
             &float_text(ratio),
-            &lit!("배 — floor "),
+            &WireText::from("배 — floor "),
             &t(&floor_text),
-            &lit!(" 미달"),
+            &WireText::from(" 미달"),
         ]);
         let evidence = V::object([
             (
-                lit!("measured"),
+                WireText::from("measured"),
                 field_or_none(measured, "decode_tps")?.clone(),
             ),
             (
-                lit!("engine_cross"),
+                WireText::from("engine_cross"),
                 field_or_none(measured, "engine_gen_throughput_max")?.clone(),
             ),
-            (lit!("R_fp"), r_fp.clone()),
-            (lit!("R_token"), r_token.clone()),
-            (lit!("expected"), expected.clone()),
+            (WireText::from("R_fp"), r_fp.clone()),
+            (WireText::from("R_token"), r_token.clone()),
+            (WireText::from("expected"), expected.clone()),
         ]);
         refuted_claims.push(V::object([
             (
-                lit!("claim"),
-                V::text(lit!("서빙이 충분히 빠르다(production/agent-ready)")),
+                WireText::from("claim"),
+                V::text(WireText::from("서빙이 충분히 빠르다(production/agent-ready)")),
             ),
-            (lit!("reason"), V::text(claim_reason)),
-            (lit!("evidence"), evidence),
+            (WireText::from("reason"), V::text(claim_reason)),
+            (WireText::from("evidence"), evidence),
         ]));
         if spec_hint.is_some() {
             structural = Some("strategy");
@@ -1439,9 +1440,9 @@ fn evaluate_verdict<V: VerdictValue>(
         {
             structural = Some("structural?");
             notes.push(V::text(message(&[
-                &lit!("spec on 인데도 expected("),
+                &WireText::from("spec on 인데도 expected("),
                 &display(&expected),
-                &lit!(
+                &WireText::from(
                     ") 한참 아래 → 커널/이미지/백엔드 구조 의심(escalation 후보 — 외부 확증 필요)."
                 ),
             ])));
@@ -1452,7 +1453,7 @@ fn evaluate_verdict<V: VerdictValue>(
             ));
         }
         if !loop_until_done {
-            notes.push(V::text(lit!("explore: loop-until-done 해제 상태 — 이 REFUTE 는 재탐색 강제가 아니라 **벽 지도 데이터**다(다음 항목으로 진행 가능). reconciliation_cap 규율은 불변.")));
+            notes.push(V::text(WireText::from("explore: loop-until-done 해제 상태 — 이 REFUTE 는 재탐색 강제가 아니라 **벽 지도 데이터**다(다음 항목으로 진행 가능). reconciliation_cap 규율은 불변.")));
         }
     }
 
@@ -1469,35 +1470,35 @@ fn evaluate_verdict<V: VerdictValue>(
     let rubric = updated(
         rubric_common,
         [
-            (lit!("primary"), primary_value),
-            (lit!("source"), V::text(source_text(primary_source))),
-            (lit!("floor"), rounded(floor, 2)?),
-            (lit!("ratio_M_over_primary"), V::float(ratio)?),
+            (WireText::from("primary"), primary_value),
+            (WireText::from("source"), V::text(source_text(primary_source))),
+            (WireText::from("floor"), rounded(floor, 2)?),
+            (WireText::from("ratio_M_over_primary"), V::float(ratio)?),
         ],
     );
     let mut out = V::object([
-        (lit!("verdict"), V::text(verdict_text(verdict))),
-        (lit!("failure_axis"), V::text(lit!("meet"))),
-        (lit!("reason_code"), V::null()),
+        (WireText::from("verdict"), V::text(verdict_text(verdict))),
+        (WireText::from("failure_axis"), V::text(WireText::from("meet"))),
+        (WireText::from("reason_code"), V::null()),
         (
-            lit!("structural_or_strategy"),
+            WireText::from("structural_or_strategy"),
             if verdict == "REFUTE" { structural.map_or(V::null(), |label| V::text(verdict_text(label))) } else { V::null() },
         ),
-        (lit!("measured_decode_tps"), V::float(measure)?),
-        (lit!("measured_spec_on"), V::boolean(spec_on)),
-        (lit!("measured_accept_len"), accept_measured),
-        (lit!("rubric"), rubric),
-        (lit!("e_search"), e_search),
-        (lit!("reasons"), V::list(reasons)),
-        (lit!("refuted_claims"), V::list(refuted_claims)),
-        (lit!("diagnosis_hint"), V::list(notes)),
-        (lit!("note"), V::text(lit!("게이트=결정론(이 규칙). LLM Devil's Advocate 는 E 외부검색·정성 진단·재탐색힌트만 보탠다(최종 structural/strategy = LLM+HITL)."))),
+        (WireText::from("measured_decode_tps"), V::float(measure)?),
+        (WireText::from("measured_spec_on"), V::boolean(spec_on)),
+        (WireText::from("measured_accept_len"), accept_measured),
+        (WireText::from("rubric"), rubric),
+        (WireText::from("e_search"), e_search),
+        (WireText::from("reasons"), V::list(reasons)),
+        (WireText::from("refuted_claims"), V::list(refuted_claims)),
+        (WireText::from("diagnosis_hint"), V::list(notes)),
+        (WireText::from("note"), V::text(WireText::from("게이트=결정론(이 규칙). LLM Devil's Advocate 는 E 외부검색·정성 진단·재탐색힌트만 보탠다(최종 structural/strategy = LLM+HITL)."))),
     ]);
     if verdict == "PASS" {
-        out.set_field(lit!("failure_axis"), V::text(lit!("meet")));
+        out.set_field(WireText::from("failure_axis"), V::text(WireText::from("meet")));
     }
     if let Some(text) = warning {
-        out.set_field(lit!("warning"), V::string(text));
+        out.set_field(WireText::from("warning"), V::string(text));
     }
 
     let node_values = opts.field("node_vram").cloned().unwrap_or_else(V::null);
@@ -1538,44 +1539,44 @@ fn apply_balance<V: VerdictValue>(
     let balance_tol = required(opts, "balance_tol")?;
     let pass = compare_values(Compare::LessEqual, &V::float(deviation)?, balance_tol)?;
     let balance = V::object([
-        (lit!("node_vram_gib"), node_values.clone()),
-        (lit!("max_gib"), maximum.clone()),
-        (lit!("min_gib"), minimum.clone()),
-        (lit!("balance_dev"), rounded(deviation, 4)?),
-        (lit!("tolerance"), balance_tol.clone()),
-        (lit!("pass"), V::boolean(pass)),
-        (lit!("gates_verdict"), V::boolean(gates)),
+        (WireText::from("node_vram_gib"), node_values.clone()),
+        (WireText::from("max_gib"), maximum.clone()),
+        (WireText::from("min_gib"), minimum.clone()),
+        (WireText::from("balance_dev"), rounded(deviation, 4)?),
+        (WireText::from("tolerance"), balance_tol.clone()),
+        (WireText::from("pass"), V::boolean(pass)),
+        (WireText::from("gates_verdict"), V::boolean(gates)),
     ]);
-    out.set_field(lit!("balance"), balance.clone());
+    out.set_field(WireText::from("balance"), balance.clone());
     if !pass && gates {
-        out.set_field(lit!("verdict"), V::text(lit!("REFUTE")));
-        out.set_field(lit!("failure_axis"), V::text(lit!("balance")));
+        out.set_field(WireText::from("verdict"), V::text(WireText::from("REFUTE")));
+        out.set_field(WireText::from("failure_axis"), V::text(WireText::from("balance")));
         let percent = multiply_values(balance_tol, &V::integer(100))?
             .as_field()
             .coerce_integer()?;
         let dev4 = format_fixed_decimal(deviation, 4);
         let tolerance2 = format_percent(balance_tol, 2)?;
         let (max2, min2) = (format_percent(&maximum, 2)?, format_percent(&minimum, 2)?);
-        let claim = PyStr::new(&format!(
+        let claim = wire_text(&format!(
             "멀티노드 VRAM 배분이 균형적이다(≤{percent}% 편차)"
         ));
-        let reason = PyStr::new(&format!(
+        let reason = wire_text(&format!(
             "balance_dev={dev4} > tolerance={tolerance2} (max={max2}GiB min={min2}GiB)"
         ));
         out.push_field_list(
             "refuted_claims",
             V::object([
-                (lit!("claim"), V::text(claim)),
-                (lit!("reason"), V::text(reason)),
-                (lit!("evidence"), balance),
+                (WireText::from("claim"), V::text(claim)),
+                (WireText::from("reason"), V::text(reason)),
+                (WireText::from("evidence"), balance),
             ]),
         );
-        out.push_field_list( "diagnosis_hint", V::text(lit!("노드간 VRAM 편차 초과 → recipe-explorer 재탐색(per-GPU 클램프 재산정 — plan_26070809_47_07 §4.8).")));
+        out.push_field_list( "diagnosis_hint", V::text(WireText::from("노드간 VRAM 편차 초과 → recipe-explorer 재탐색(per-GPU 클램프 재산정 — plan_26070809_47_07 §4.8).")));
     } else if !pass {
         let dev4 = format_fixed_decimal(deviation, 4);
         let tolerance2 = format_percent(balance_tol, 2)?;
         let (max2, min2) = (format_percent(&maximum, 2)?, format_percent(&minimum, 2)?);
-        out.push_field_list( "diagnosis_hint", V::text(PyStr::new(&format!(
+        out.push_field_list( "diagnosis_hint", V::text(wire_text(&format!(
             "explore: 노드간 VRAM 편차 초과(balance_dev={dev4} > tol={tolerance2} · max={max2}GiB min={min2}GiB) — **서술**이다(게이트 ✗). verdict 를 뒤집지 않으며 벽 지도 데이터로만 기록된다(SKILL.md §2.1 — explore 의 승격 자격은 서빙 성립(기능) ∧ 유효 측정). 균형이 필요하면 recipe-explorer per-GPU 클램프 재산정."
         ))));
     }

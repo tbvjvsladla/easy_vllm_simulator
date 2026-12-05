@@ -12,15 +12,14 @@
 //! A text profile this port does not model falls back to UTF-8 (documented residual). An observer line is written when
 //! `CAMPAIGN_READ_ROUTE_OBSERVER` names a file; an unwritable requested file is a control failure.
 
+use crate::wire_text::{WireText, wire_text, os_text};
 use crate::cli::{PrintFailure, Streams};
-use agent_runtime_support::text::CodePointString as CallerText;
 use crate::campaign_record::CampaignRecord;
-use agent_runtime_support::text::CodePointString as Text;
 use agent_runtime_support::serde_json::json;
 use role_contract::campaign::{self, Derived, OwnedModuleSite};
-use role_contract::pyprofile::{self, encode_stream, Errors, TextProfile};
+use role_contract::pyprofile::{self, Errors, TextProfile};
 use role_contract::topology::{Crash, Detail, Frame, Where};
-use role_contract::topology_cli::push_frame;
+use crate::wire_text::{encode_profiled, push_owner_frame};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
@@ -276,9 +275,9 @@ enum Native {
     /// `print(text)` succeeds: the encoded text (without the newline).
     Line(Vec<u8>),
     /// `PurgeGateRefusal`: `[campaign_init] FAIL <message>` on stderr, status 1.
-    Refusal(Text),
+    Refusal(WireText),
     /// An exception the owner does not handle: the whole traceback on stderr, status 1.
-    Traceback { text: Text, outcome: &'static str },
+    Traceback { text: WireText, outcome: &'static str },
 }
 
 impl Native {
@@ -323,28 +322,28 @@ fn owner_frame(file: &[u8], frame: &OwnerFrame) -> Frame {
     }
 }
 
-fn render(frames: &[Frame], class: &str, message: &Text) -> Text {
-    let mut last = Text::new(class);
+fn render(frames: &[Frame], class: &str, message: &WireText) -> WireText {
+    let mut last = wire_text(class);
     last.push_str(": ");
-    last.push_py(message);
+    last.push_text(message);
     render_final(frames, &last)
 }
 
 /// A traceback whose last line (`Class: message`) is already formed.
-fn render_final(frames: &[Frame], last_line: &Text) -> Text {
-    let mut out = Text::new("Traceback (most recent call last):\n");
+fn render_final(frames: &[Frame], last_line: &WireText) -> WireText {
+    let mut out = wire_text("Traceback (most recent call last):\n");
     for frame in frames {
-        push_frame(&mut out, frame);
+        push_owner_frame(&mut out, frame);
     }
-    out.push_py(last_line);
+    out.push_text(last_line);
     out.push_str("\n");
     out
 }
 
 /// The module-level traceback of an import that fails on `REPO_ROOT = Path(__file__).resolve().parents[4]`.
-pub fn import_traceback(owner: &[u8], crash: &Crash) -> Text {
-    let mut out = Text::new("Traceback (most recent call last):\n");
-    push_frame(&mut out, &owner_frame(owner, &IMPORT_REPO_ROOT));
+pub fn import_traceback(owner: &[u8], crash: &Crash) -> WireText {
+    let mut out = wire_text("Traceback (most recent call last):\n");
+    push_owner_frame(&mut out, &owner_frame(owner, &IMPORT_REPO_ROOT));
     // Python marks the receiver with `~` and the subscript with `^`.
     let code = IMPORT_REPO_ROOT.code;
     let expression = code.trim_start_matches("REPO_ROOT = ");
@@ -357,11 +356,11 @@ pub fn import_traceback(owner: &[u8], crash: &Crash) -> Text {
         "^".repeat(SUBSCRIPT.chars().count())
     ));
     for frame in Frame::pathlib_parents_index() {
-        push_frame(&mut out, &frame);
+        push_owner_frame(&mut out, &frame);
     }
     out.push_str(crash.class);
     out.push_str(": ");
-    out.push_py(&crash.message);
+    out.push_text(&(&crash.message).into());
     out.push_str("\n");
     out
 }
@@ -415,11 +414,11 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
             ))
         }
     };
-    let answered: Result<Text, Crash> = match command {
+    let answered: Result<WireText, Crash> = match command {
         Command::Active => campaign::active_campaign_id(None, &site.root, &site.file)
-            .map(|id| Text::new(&id)),
+            .map(|id| wire_text(&id)),
         Command::Derive(request) => {
-            let camp = request.campaign_id.as_deref().map(Text::new);
+            let camp = request.campaign_id.as_deref().map(agent_runtime_support::text::LegacyContractText::new);
             match campaign::derive_path(
                 &request.kind,
                 request.cell.as_deref(),
@@ -429,8 +428,8 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
                 None,
                 site.as_site(),
             ) {
-                Ok(Derived::Path(bytes)) => Ok(pyprofile::fs_decode(&bytes)),
-                Ok(Derived::Refusal(refusal)) => return Ok(Native::Refusal(Text::new(&refusal.0))),
+                Ok(Derived::Path(bytes)) => Ok((&pyprofile::fs_decode(&bytes)).into()),
+                Ok(Derived::Refusal(refusal)) => return Ok(Native::Refusal(wire_text(&refusal.0))),
                 Err(crash) => Err(crash),
             }
         }
@@ -448,14 +447,14 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
                 text: render(
                     &active_stack(&site, entry, &crash),
                     crash.class,
-                    &crash.message,
+                    &(&crash.message).into(),
                 ),
                 outcome: "crash",
             })
         }
     };
     Ok(
-        match encode_stream(&text, profile.stdout, profile.stdout_errors) {
+        match encode_profiled(&text, profile.stdout, profile.stdout_errors) {
             Ok(bytes) => Native::Line(bytes),
             Err(failure) => Native::Traceback {
                 text: render(
@@ -464,7 +463,7 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
                         owner_frame(&site.file, entry.print()),
                     ],
                     "UnicodeEncodeError",
-                    &Text::new(&failure.message),
+                    &wire_text(&failure.message),
                 ),
                 outcome: "encode",
             },
@@ -502,7 +501,7 @@ fn observe(
         // The observer carries a non-UTF-8 owner path via the historical ASCII surrogate escapes.
         line.set_record(
             "owner_path",
-            CampaignRecord::from_text(CallerText::from_surrogateescape(bytes)),
+            CampaignRecord::from_text(os_text(bytes)),
         );
     }
     let text = line.dumps_ascii().map_err(crate::campaign_record::encode_error_text)?;
@@ -565,8 +564,8 @@ fn answer(command: &Command, args: &[Vec<u8>], env: &Environment, io: &mut Strea
             Err(failure) => write_failed(io, owner, command, &profile, &failure),
         },
         Native::Refusal(message) => {
-            let mut text = Text::new("[campaign_init] FAIL ");
-            text.push_py(&message);
+            let mut text = wire_text("[campaign_init] FAIL ");
+            text.push_text(&message);
             text.push_str("\n");
             write_error_stream(io, &text, &profile);
             1
@@ -579,8 +578,8 @@ fn answer(command: &Command, args: &[Vec<u8>], env: &Environment, io: &mut Strea
 }
 
 /// stderr: the stdout codec with `backslashreplace` (never fails).
-fn write_error_stream(io: &mut Streams<'_>, text: &Text, profile: &TextProfile) {
-    let bytes = encode_stream(text, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
+fn write_error_stream(io: &mut Streams<'_>, text: &WireText, profile: &TextProfile) {
+    let bytes = encode_profiled(text, profile.stdout, Errors::BackslashReplace).unwrap_or_default();
     let _ = io.stderr.write_all(&bytes);
 }
 
@@ -601,7 +600,7 @@ fn write_failed(
             owner_frame(owner, &MODULE_EXIT),
             owner_frame(owner, entry.print()),
         ],
-        &Text::new(&failure.line()),
+        &wire_text(&failure.line()),
     );
     write_error_stream(io, &text, profile);
     1

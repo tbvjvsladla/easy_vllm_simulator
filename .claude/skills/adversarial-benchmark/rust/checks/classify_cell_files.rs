@@ -9,8 +9,8 @@
 //! that DO exercise the role library (the unused 617-digit key and cycle, the 5000-digit value, a violation) run it for
 //! real. No Python runs anywhere in this file.
 
+use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text};
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -121,9 +121,9 @@ fn a_record_that_cannot_be_encoded_leaves_the_old_record_and_no_temporary_file()
         (r#"["\udcff"]"#, "character '\\udcff' in position 5"),
     ] {
         let failure = write_bench_mode_record(&sweep, &json(record)).expect_err(record);
-        assert_eq!(failure.class, "UnicodeEncodeError", "{record}");
+        assert_eq!(failure.class(), "UnicodeEncodeError", "{record}");
         assert_eq!(
-            failure.message.to_utf8().expect("ASCII message"),
+            failure.message().into_utf8().expect("ASCII message"),
             format!("'utf-8' codec can't encode {position}: surrogates not allowed"),
             "{record}"
         );
@@ -142,8 +142,8 @@ fn a_record_slot_that_is_a_directory_fails_in_replace_and_is_cleaned_up() {
     let sweep = s(root.join("sweep_index.json").to_str().expect("UTF-8"));
     let failure =
         write_bench_mode_record(&sweep, &json("{}")).expect_err("a directory is not replaced");
-    assert_eq!(failure.class, "IsADirectoryError");
-    let message = failure.message.to_utf8().expect("message");
+    assert_eq!(failure.class(), "IsADirectoryError");
+    let message = failure.message().into_utf8().expect("message");
     assert!(
         message.starts_with("[Errno 21] Is a directory: '"),
         "{message}"
@@ -189,8 +189,8 @@ fn a_missing_directory_is_the_open_error_of_the_temporary_name() {
         .to_str()
         .expect("UTF-8"));
     let failure = write_bench_mode_record(&sweep, &json("{}")).expect_err("no directory");
-    assert_eq!(failure.class, "FileNotFoundError");
-    let message = failure.message.to_utf8().expect("message");
+    assert_eq!(failure.class(), "FileNotFoundError");
+    let message = failure.message().into_utf8().expect("message");
     assert!(
         message.starts_with("[Errno 2] No such file or directory: '"),
         "{message}"
@@ -385,8 +385,8 @@ impl Layout {
         Layout { root }
     }
 
-    fn scripts(&self) -> PyStr {
-        PyStr::new(
+    fn scripts(&self) -> WireText {
+        wire_text(
             self.root
                 .join(".claude/skills/adversarial-benchmark/scripts")
                 .to_str()
@@ -522,7 +522,7 @@ fn an_unconfigured_scripts_directory_is_a_named_error_not_an_absent_owner() {
     let failure = owners
         .resolve_self_node(&s("/anywhere"))
         .expect_err("needs the scripts directory");
-    assert_eq!(failure.class, CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), CONFIGURATION_ERROR);
     let failure = events_node_plan(
         &s("single"),
         &Record::Null,
@@ -532,7 +532,7 @@ fn an_unconfigured_scripts_directory_is_a_named_error_not_an_absent_owner() {
         &owners,
     )
     .expect_err("a plan that asks the resolver needs it too");
-    assert_eq!(failure.class, CONFIGURATION_ERROR);
+    assert_eq!(failure.class(), CONFIGURATION_ERROR);
 }
 
 /// A CHECK-ONLY role source: what the stand-in owners of the original's checks returned or raised, as typed values of the
@@ -551,7 +551,7 @@ impl std::fmt::Debug for StandIn {
 impl RoleSource for StandIn {
     fn load_yaml(
         &self,
-        _path: &agent_runtime_support::text::CodePointString,
+        _path: &WireText,
     ) -> Result<Q, RoleFailure> {
         self.load.clone()
     }
@@ -811,8 +811,8 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     .expect_err("a non-str code");
     assert_eq!(
         (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
+            failure.class(),
+            failure.message().into_utf8().expect("text").as_str()
         ),
         (
             "TypeError",
@@ -827,7 +827,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     )
     .expect_err("a non-dict violation");
     assert_eq!(
-        failure.message.to_utf8().expect("text"),
+        failure.message().into_utf8().expect("text"),
         "'int' object has no attribute 'get'"
     );
 
@@ -868,8 +868,8 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     .expect_err("unhashable");
     assert_eq!(
         (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
+            failure.class(),
+            failure.message().into_utf8().expect("text").as_str()
         ),
         ("TypeError", "unhashable type: 'list'")
     );
@@ -880,7 +880,7 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
     )
     .expect_err("unhashable");
     assert_eq!(
-        failure.message.to_utf8().expect("text"),
+        failure.message().into_utf8().expect("text"),
         "unhashable type: 'list'"
     );
     let plan = plan_with(
@@ -899,15 +899,15 @@ fn owner_answers_and_exceptions_become_the_originals_plan_reports() {
         plan_with("evalraise", Ok(nodes()), raising("KeyError", "'x'")).expect_err("propagates");
     assert_eq!(
         (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
+            failure.class(),
+            failure.message().into_utf8().expect("text").as_str()
         ),
         ("KeyError", "'x'")
     );
     // row `evalnotdict`: so does a result that has no `.get`.
     let failure = plan_with("evalnotdict", Ok(nodes()), Ok(qi(5))).expect_err("propagates");
     assert_eq!(
-        failure.message.to_utf8().expect("text"),
+        failure.message().into_utf8().expect("text"),
         "'int' object has no attribute 'get'"
     );
 }
@@ -968,7 +968,7 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
     let failure = plan_with("readcycle", Ok(nodes_of(vec![cyclic_role])), Ok(clean()))
         .expect_err("a tuple role that contains itself cannot be materialised");
     assert_eq!(
-        failure.class,
+        failure.class(),
         BRIDGE_ERROR,
         "{}",
         failure.line().to_utf8().expect("text")
@@ -1004,8 +1004,8 @@ fn a_huge_integer_the_classifier_reads_is_rejected_as_a_non_string_code() {
     .expect_err("an integer code is not a string");
     assert_eq!(
         (
-            failure.class,
-            failure.message.to_utf8().expect("text").as_str()
+            failure.class(),
+            failure.message().into_utf8().expect("text").as_str()
         ),
         (
             "TypeError",

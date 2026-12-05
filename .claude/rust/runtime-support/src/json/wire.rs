@@ -8,7 +8,7 @@ use std::fmt;
 use std::ops::Range;
 
 mod record;
-pub use record::{EncodeError, Format, ProjectionError, Record};
+pub use record::{push_json_str, EncodeError, Format, ProjectionError, Record};
 
 // Limits of the existing state and CLI reader.
 const MAX_DEPTH: usize = 9997;

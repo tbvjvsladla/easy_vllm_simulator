@@ -6,6 +6,7 @@
 //! is a failure, not a skipped check. The transcript says on every line that it is a self-test; the figures are
 //! fixture values and unit arithmetic, never a measurement of a server.
 
+use crate::wire_text::WireTextExt as _;
 use crate::lite_engine_log::{
     decode_log_text, first_kv_memory_group, kv_tokens_group, nontorch_group, weights_group,
 };
@@ -16,7 +17,6 @@ use crate::lite_metrics::{
 };
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::selftest::SelfTestReport;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ fn core_checks(rec: &mut Recorder) {
         matches!(
             accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": 1.2345}"#), &Record::string("warm")),
             Ok(Some(accept)) if accept.value() == Record::Float(1.2345)
-                && accept.source.equals("warm.spec_decode_acceptance_length")
+                && accept.source.matches_text("warm.spec_decode_acceptance_length")
         ) && matches!(
             accept_len_from_bench(&document(r#"{"spec_decode_acceptance_length": true}"#), &Record::string("warm")),
             Ok(None)
@@ -165,12 +165,12 @@ fn core_checks(rec: &mut Recorder) {
     rec.check(
         "node capacity: nvidia-smi figure, else the master's serve-log total, else N/A (never invented)",
         node_capacity(&node, &engine, &Record::Bool(false)).is_ok_and(|cap| {
-            cap.gpu.equals("8.0 GiB (50%)") && cap.ram.equals("16.0 GiB (50%)")
+            cap.gpu.matches_text("8.0 GiB (50%)") && cap.ram.matches_text("16.0 GiB (50%)")
         }) && node_capacity(&unified, &engine, &Record::Bool(true))
-            .is_ok_and(|cap| cap.gpu.equals("~34.2 GiB (serve-log 분해; nvidia-smi N/A)"))
+            .is_ok_and(|cap| cap.gpu.matches_text("~34.2 GiB (serve-log 분해; nvidia-smi N/A)"))
             && node_capacity(&unified, &engine, &Record::Bool(false)).is_ok_and(|cap| {
-                cap.gpu.equals("N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)")
-                    && cap.ram.equals("N/A")
+                cap.gpu.matches_text("N/A (통합메모리 nvidia-smi 미보고 · serve-log 분해 없음)")
+                    && cap.ram.matches_text("N/A")
             }),
     );
     let cap = document(r#"{"gpu": "8 GiB", "ram": "16 GiB"}"#);
@@ -184,7 +184,7 @@ fn core_checks(rec: &mut Recorder) {
     rec.check(
         "single table: five rows, KV share of the GPU total",
         single.is_ok_and(|table| {
-            table.equals(
+            table.matches_text(
                 "| 메트릭 | 값 |\n|---|---|\n| gen tokens/sec (warm) | 40.00 t/s |\n| cold-start TTFT | 126 ms |\n| GPU VRAM 점유 | 8 GiB |\n| KV cache 점유 | 20.0 GiB (125%) |\n| 시스템 RAM 점유 | 16 GiB |",
             )
         }),
@@ -208,9 +208,9 @@ fn core_checks(rec: &mut Recorder) {
         requests_ok(&document(r#"{"completed": 1, "failed": 0, "total_output_tokens": 10}"#), &Record::int(1))
             == Ok(RequestsCheck::AllSucceeded)
             && requests_ok(&Record::Null, &Record::int(1))
-                == Ok(RequestsCheck::Rejected(PyStr::new("결과 파일 없음")))
+                == Ok(RequestsCheck::Rejected("결과 파일 없음".to_owned()))
             && requests_ok(&document(r#"{"completed": 2, "failed": 0, "total_output_tokens": 10}"#), &Record::int(1))
-                == Ok(RequestsCheck::Rejected(PyStr::new("completed=2 ≠ 요청 1"))),
+                == Ok(RequestsCheck::Rejected("completed=2 ≠ 요청 1".to_owned())),
     );
     let log = decode_log_text(
         b"Available KV cache memory: 20.5 GiB\nGPU KV cache size: 154,192 tokens\nModel weights take 12.5 GiB\nnon-torch memory: 1.25 GiB\n",
@@ -224,9 +224,9 @@ fn core_checks(rec: &mut Recorder) {
     );
     rec.check(
         "build refuses a missing topology or role instead of defaulting",
-        build(&document("{}")).is_err_and(|failure| failure.class == "SystemExit")
+        build(&document("{}")).is_err_and(|failure| failure.class() == "SystemExit")
             && build(&document(r#"{"topology": "single", "nodes": [{}]}"#))
-                .is_err_and(|failure| failure.class == "SystemExit"),
+                .is_err_and(|failure| failure.class() == "SystemExit"),
     );
 }
 

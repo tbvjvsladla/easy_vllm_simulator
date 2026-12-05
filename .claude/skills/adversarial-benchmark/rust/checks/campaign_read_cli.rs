@@ -399,7 +399,7 @@ fn p08_import_traceback_matches_the_frozen_original_raw_bytes() {
     let root = Path::new("/private/fixture/P08/root");
     let owner = root.join(OWNER_REL);
     let text = import_traceback(owner.as_os_str().as_encoded_bytes(), &crash);
-    let got = text.to_surrogateescape_bytes().expect("encodable");
+    let got = text.to_os_bytes().expect("encodable");
     assert_eq!(
         String::from_utf8_lossy(&got),
         String::from_utf8_lossy(&with_root(&v.stderr, root))

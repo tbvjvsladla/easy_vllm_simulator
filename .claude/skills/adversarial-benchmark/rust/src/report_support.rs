@@ -5,12 +5,13 @@
 //! Report values use ordered JSON records. A wrong-typed argument fails with the exception
 //! CPython raises, and text read from files keeps universal-newline translation and the decoder's error handling.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use crate::pyfs;
-use agent_runtime_support::text::{is_digit_point as is_python_digit, is_space_point as is_python_space, lit, CodePointString as PyStr};
+use agent_runtime_support::text::{is_digit_point as is_python_digit, is_space_point as is_python_space};
 use agent_runtime_support::json::wire::{EncodeError, Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
@@ -20,12 +21,12 @@ use self::float_format::{float_remainder, percent_float};
 
 pub type Res<T> = Result<T, Failure>;
 
-pub fn py(text: &str) -> PyStr {
-    PyStr::new(text)
+pub fn py(text: &str) -> WireText {
+    wire_text(text)
 }
 
 /// Text used by the existing reports for S1 JSON values. Only nested strings are quoted.
-pub(crate) fn display_json(value: &Value) -> PyStr {
+pub(crate) fn display_json(value: &Value) -> String {
     json_text(value, JsonText::Display)
 }
 
@@ -40,12 +41,12 @@ pub(crate) enum JsonText {
 }
 
 /// Preserve the established JSON spelling while walking native ordered values.
-pub(crate) fn json_text(value: &Value, style: JsonText) -> PyStr {
+pub(crate) fn json_text(value: &Value, style: JsonText) -> String {
     format_json_text(value, style, None).expect("unbounded JSON layout")
 }
 
 /// The CLI pretty encoder has the same generator and float-call limits as the wire encoder.
-pub(crate) fn cli_pretty_json(value: &Value) -> Result<PyStr, EncodeError> {
+pub(crate) fn cli_pretty_json(value: &Value) -> Result<String, EncodeError> {
     format_json_text(
         value,
         JsonText::Pretty,
@@ -57,13 +58,14 @@ fn format_json_text(
     value: &Value,
     style: JsonText,
     max_depth: Option<usize>,
-) -> Result<PyStr, EncodeError> {
-    fn write_string(value: &str, text: &mut PyStr, style: JsonText) {
+) -> Result<String, EncodeError> {
+    fn write_string(value: &str, text: &mut String, style: JsonText) {
         if style == JsonText::Display {
             text.push_str(&exact::repr_str(value));
         } else {
-            py(value).write_json(
+            agent_runtime_support::json::wire::push_json_str(
                 text,
+                value,
                 matches!(
                     style,
                     JsonText::AsciiWire | JsonText::AsciiTight | JsonText::AsciiSorted
@@ -72,14 +74,14 @@ fn format_json_text(
         }
     }
 
-    fn newline(text: &mut PyStr, depth: usize) {
-        text.push_str("\n");
+    fn newline(text: &mut String, depth: usize) {
+        text.push('\n');
         for _ in 0..depth {
             text.push_str("  ");
         }
     }
 
-    fn separator(text: &mut PyStr, position: usize, depth: usize, style: JsonText) {
+    fn separator(text: &mut String, position: usize, depth: usize, style: JsonText) {
         if position != 0 {
             text.push_str(
                 if matches!(style, JsonText::Pretty | JsonText::AsciiTight) {
@@ -96,7 +98,7 @@ fn format_json_text(
 
     fn write(
         value: &Value,
-        text: &mut PyStr,
+        text: &mut String,
         depth: usize,
         style: JsonText,
         max_depth: Option<usize>,
@@ -139,7 +141,7 @@ fn format_json_text(
             }
             Value::String(value) => text.push_str(value),
             Value::Array(items) => {
-                text.push_str("[");
+                text.push('[');
                 for (position, item) in items.iter().enumerate() {
                     separator(text, position, depth + 1, style);
                     write(item, text, depth + 1, style, max_depth)?;
@@ -147,10 +149,10 @@ fn format_json_text(
                 if style == JsonText::Pretty && !items.is_empty() {
                     newline(text, depth);
                 }
-                text.push_str("]");
+                text.push(']');
             }
             Value::Object(fields) => {
-                text.push_str("{");
+                text.push('{');
                 let mut write_member = |position, key: &str, value| {
                     separator(text, position, depth + 1, style);
                     write_string(key, text, style);
@@ -175,12 +177,12 @@ fn format_json_text(
                 if style == JsonText::Pretty && !fields.is_empty() {
                     newline(text, depth);
                 }
-                text.push_str("}");
+                text.push('}');
             }
         }
         Ok(())
     }
-    let mut text = PyStr::default();
+    let mut text = String::default();
     write(value, &mut text, 0, style, max_depth)?;
     Ok(text)
 }
@@ -194,31 +196,31 @@ pub fn system_exit(code: i32) -> Failure {
 /// everything written before it failed.
 #[derive(Default, Clone)]
 pub struct Diagnostics {
-    text: PyStr,
+    text: WireText,
 }
 
 impl Diagnostics {
-    pub fn write(&mut self, text: &PyStr) {
-        self.text.push_py(text);
+    pub fn write(&mut self, text: &WireText) {
+        self.text.push_text(text);
     }
 
     pub fn write_str(&mut self, text: &str) {
         self.text.push_str(text);
     }
 
-    pub fn text(&self) -> &PyStr {
+    pub fn text(&self) -> &WireText {
         &self.text
     }
 
-    pub fn into_text(self) -> PyStr {
+    pub fn into_text(self) -> WireText {
         self.text
     }
 }
 
 /// `text.strip().upper()` is one of the given upper-case ASCII spellings (no non-ASCII character upper-cases to an
 /// ASCII letter or `/`, so comparing the ASCII-folded form is exact). Nothing is allocated.
-fn stripped_upper_is(text: &PyStr, spellings: &[&str]) -> bool {
-    let points = text.code_points();
+fn stripped_upper_is(text: &WireText, spellings: &[&str]) -> bool {
+    let points = text.code_points().collect::<Vec<_>>();
     let start = points
         .iter()
         .position(|&p| !is_python_space(p))
@@ -245,36 +247,46 @@ fn fold_ascii_upper(code_point: u32) -> u32 {
     }
 }
 
-pub(crate) fn na_field(value: CampaignField<'_>) -> PyStr {
+pub(crate) fn na_field(value: CampaignField<'_>) -> WireText {
     if value.is_null()
         || value
             .text_points()
             .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
     {
-        lit!("N/A")
+        WireText::from("N/A")
     } else {
         value.display_text()
     }
 }
 
-pub(crate) fn na_json(value: &Value) -> PyStr {
+pub(crate) fn na_json(value: &Value) -> WireText {
     let missing = value.is_null()
         || value.as_str().is_some_and(|text| {
             let text = text.trim_matches(|ch: char| is_python_space(u32::from(ch)));
             text.is_empty() || text.eq_ignore_ascii_case("NA") || text.eq_ignore_ascii_case("N/A")
         });
     if missing {
-        lit!("N/A")
+        WireText::from("N/A")
     } else {
-        display_json(value)
+        display_json(value).into()
     }
 }
 
-fn collapse_cell(shown: PyStr) -> PyStr {
-    let mut out: Vec<u32> = Vec::with_capacity(shown.len());
+fn collapse_cell(shown: WireText) -> WireText {
+    if let Some(text) = shown.as_str() {
+        let mut out = String::with_capacity(text.len());
+        for word in text.split(agent_runtime_support::text::is_space).filter(|word| !word.is_empty()) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&word.replace('|', "\\|"));
+        }
+        return out.into();
+    }
+    let mut out: Vec<u32> = Vec::with_capacity(shown.code_point_len());
     let mut first = true;
     for word in shown
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .split(|&p| is_python_space(p))
         .filter(|word| !word.is_empty())
     {
@@ -289,7 +301,7 @@ fn collapse_cell(shown: PyStr) -> PyStr {
             out.push(p);
         }
     }
-    PyStr::from_code_points(out)
+    WireText::from_code_points(out)
 }
 
 pub(crate) fn format_numeric(
@@ -297,7 +309,7 @@ pub(crate) fn format_numeric(
     fmt: CampaignField<'_>,
     suffix: CampaignField<'_>,
 ) -> Res<CampaignRecord> {
-    let not_available = || Ok(CampaignRecord::from_text(lit!("N/A")));
+    let not_available = || Ok(CampaignRecord::from_text(WireText::from("N/A")));
     let number = match value.coerce_float() {
         Ok(number) => number,
         Err(error) if error.is_type_or_value_error() => return not_available(),
@@ -312,7 +324,7 @@ pub(crate) fn format_numeric(
         let Some(tail) = suffix.text_points() else {
             return not_available();
         };
-        head.push_py(&tail);
+        head.push_text(&tail);
         Ok(CampaignRecord::from_text(head))
     } else if let Some(left) = fmt.number() {
         let head = float_remainder(&left, number)?;
@@ -326,44 +338,42 @@ pub(crate) fn format_numeric(
 }
 
 fn is_type_or_value(failure: &Failure) -> bool {
-    matches!(failure.class, "TypeError" | "ValueError")
+    matches!(failure.class(), "TypeError" | "ValueError")
 }
 
-fn format_report_number(value: CampaignField<'_>) -> Res<PyStr> {
+fn format_report_number(value: CampaignField<'_>) -> Res<WireText> {
     match value.coerce_float() {
         Ok(number) => Ok(py(&format_fixed_decimal(number, 2))),
-        Err(error) if error.is_type_or_value_error() => Ok(lit!("N/A")),
+        Err(error) if error.is_type_or_value_error() => Ok(WireText::from("N/A")),
         Err(error) => Err(error.into()),
     }
 }
 
-fn yaml_scalar_text(text: PyStr) -> PyStr {
+fn yaml_scalar_text(text: WireText) -> WireText {
     if stripped_upper_is(&text, &["", "NA"]) {
-        return lit!("N/A");
+        return WireText::from("N/A");
     }
     let needs_quote = text
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .iter()
         .any(|&p| matches!(char::from_u32(p), Some(':' | '#' | ' ' | '\'' | '"')));
     if needs_quote {
         let digits_only: Vec<u32> = text
             .code_points()
-            .iter()
-            .copied()
             .filter(|&p| p != u32::from('.') && p != u32::from('-'))
             .collect();
         let is_plain_number =
             !digits_only.is_empty() && digits_only.iter().copied().all(is_python_digit);
         if !is_plain_number {
             let mut out = vec![u32::from('"')];
-            for &p in text.code_points() {
+            for p in text.code_points() {
                 if p == u32::from('"') {
                     out.push(u32::from('\\'));
                 }
                 out.push(p);
             }
             out.push(u32::from('"'));
-            return PyStr::from_code_points(out);
+            return WireText::from_code_points(out);
         }
     }
     text
@@ -386,19 +396,19 @@ pub(crate) fn stat_path_argument(kind: &str) -> Res<()> {
     }
 }
 
-fn current_directory() -> PyStr {
+fn current_directory() -> WireText {
     use std::os::unix::ffi::OsStrExt;
     std::env::current_dir()
-        .map(|dir| PyStr::from_surrogateescape(dir.as_os_str().as_bytes()))
+        .map(|dir| os_text(dir.as_os_str().as_bytes()))
         .unwrap_or_default()
 }
 
 /// `repo_root(start)`: the nearest ancestor of `abspath(start)` holding a `.git` directory, else the working
 /// directory. (The original loops forever on a path whose parent is itself, such as `//x`; this stops and returns
 /// the working directory.)
-pub(crate) fn repo_root(start: &impl ReportValue) -> Res<PyStr> {
+pub(crate) fn repo_root(start: &impl ReportValue) -> Res<WireText> {
     let mut directory = ospath::abspath(&ospath::fspath_field(start.as_record_field())?)?;
-    while !directory.equals("/") {
+    while !directory.matches_text("/") {
         if ospath::isdir(&ospath::join_all(&directory, &[".git"])) {
             return Ok(directory);
         }
@@ -414,7 +424,7 @@ pub(crate) fn repo_root(start: &impl ReportValue) -> Res<PyStr> {
 // ── reading text ──────────────────────────────────────────────────────────────
 
 /// Universal newlines: `\r\n` and a lone `\r` read as `\n`.
-fn universal_newlines(points: Vec<u32>) -> PyStr {
+fn universal_newlines(points: Vec<u32>) -> WireText {
     let mut out = Vec::with_capacity(points.len());
     let mut index = 0;
     while index < points.len() {
@@ -428,11 +438,11 @@ fn universal_newlines(points: Vec<u32>) -> PyStr {
         }
         index += 1;
     }
-    PyStr::from_code_points(out)
+    WireText::from_code_points(out)
 }
 
 /// `open(path, encoding="utf-8", errors="ignore").read()`: undecodable bytes are dropped.
-pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> PyStr {
+pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> WireText {
     let mut points = Vec::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {
@@ -460,36 +470,36 @@ pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> PyStr {
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`: each undecodable run becomes `U+FFFD`.
-pub fn lossy_text_replacing_errors(bytes: &[u8]) -> PyStr {
+pub fn lossy_text_replacing_errors(bytes: &[u8]) -> WireText {
     let text = String::from_utf8_lossy(bytes);
     universal_newlines(text.chars().map(u32::from).collect())
 }
 
 /// `_read_text(path)`: the file's text (undecodable bytes replaced), or `""` for anything that is an `OSError` or a
 /// `TypeError` (a missing file, a directory, a path that is not text).
-pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<PyStr> {
+pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<WireText> {
     let Ok(path) = ospath::fspath_field(path.as_record_field()) else {
-        return Ok(PyStr::default());
+        return Ok(WireText::default());
     };
     match pyfs::read_bytes(&path) {
         Ok(bytes) => Ok(lossy_text_replacing_errors(&bytes)),
-        Err(failure) if failure.class == "ValueError" => Err(failure),
-        Err(_) => Ok(PyStr::default()),
+        Err(failure) if failure.class() == "ValueError" => Err(failure),
+        Err(_) => Ok(WireText::default()),
     }
 }
 
 /// `open(path, encoding="utf-8").read()` with strict decoding: `Ok(None)` for an `OSError`, the decoder's failure
 /// otherwise.
-pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<PyStr>> {
+pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<WireText>> {
     let path = ospath::fspath_field(path.as_record_field())?;
     match pyfs::read_bytes(&path) {
         Ok(bytes) => crate::captured_process::captured_text(&bytes).map(Some),
-        Err(failure) if failure.class == "ValueError" => Err(failure),
+        Err(failure) if failure.class() == "ValueError" => Err(failure),
         Err(_) => Ok(None),
     }
 }
 
-fn read_report_bytes(path: &PyStr) -> Res<Vec<u8>> {
+fn read_report_bytes(path: &WireText) -> Res<Vec<u8>> {
     match path.to_utf8() {
         Some(path) => pyfs::read_bytes_utf8(&path),
         None => pyfs::read_bytes(path),
@@ -501,12 +511,12 @@ fn parse_report_record(bytes: &[u8]) -> Res<CampaignRecord> {
         .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
 }
 
-pub(crate) fn read_report_record(path: &PyStr) -> Res<CampaignRecord> {
+pub(crate) fn read_report_record(path: &WireText) -> Res<CampaignRecord> {
     parse_report_record(&read_report_bytes(path)?)
 }
 
 pub(crate) fn load_report_record_or_exit(
-    path: &PyStr,
+    path: &WireText,
     tag: &str,
     label: &str,
     diagnostics: &mut Diagnostics,
@@ -533,15 +543,15 @@ pub(crate) fn load_json_or_exit(
     report_load_outcome(result, tag, || label.display(), diagnostics)
 }
 
-fn load_report_file<T>(path: &PyStr, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
-    let bytes = read_report_bytes(path).map_err(|mut failure| {
-        if failure.class != "ValueError" {
+fn load_report_file<T>(path: &WireText, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
+    let bytes = read_report_bytes(path).map_err(|failure| {
+        if failure.class() != "ValueError" {
             // Keep the historical second read for the str(OSError) diagnostic.
             if let Some(error) = pyfs::os_string(path)
                 .ok()
                 .and_then(|os| std::fs::read(os).err())
             {
-                failure.message = py(&os_error_text(&error, path));
+                return Failure::new(failure.class(), &os_error_text(&error, path));
             }
         }
         failure
@@ -552,7 +562,7 @@ fn load_report_file<T>(path: &PyStr, decode: impl FnOnce(&[u8]) -> Res<T>) -> Re
 fn report_load_outcome<T>(
     result: Res<T>,
     tag: &str,
-    label: impl FnOnce() -> PyStr,
+    label: impl FnOnce() -> WireText,
     diagnostics: &mut Diagnostics,
 ) -> Res<T> {
     let failure = match result {
@@ -561,9 +571,9 @@ fn report_load_outcome<T>(
     };
     let mut line = py(tag);
     line.push_str(" ERROR ");
-    line.push_py(&label());
+    line.push_text(&label());
     line.push_str(": ");
-    line.push_py(&failure.message);
+    line.push_text(&failure.message());
     line.push_str("\n");
     diagnostics.write(&line);
     Err(system_exit(2))
@@ -593,10 +603,11 @@ fn strip_quote_chars(text: &[u32], quote: u32) -> &[u32] {
 
 /// The value text with the surrounding blanks and one pass each of `"` and `'` stripped, as
 /// `.strip().strip('"').strip("'")` leaves it.
-fn unquoted(points: &[u32]) -> PyStr {
-    let stripped = PyStr::from_code_points(points.to_vec()).strip();
-    let inner = strip_quote_chars(stripped.code_points(), u32::from('"'));
-    PyStr::from_code_points(strip_quote_chars(inner, u32::from('\'')).to_vec())
+fn unquoted(points: &[u32]) -> WireText {
+    let stripped = WireText::from_code_points(points.to_vec()).strip();
+    let points = stripped.code_points().collect::<Vec<_>>();
+    let inner = strip_quote_chars(&points, u32::from('"'));
+    WireText::from_code_points(strip_quote_chars(inner, u32::from('\'')).to_vec())
 }
 
 /// Where `^\s*KEY\s*SEP\s*` ends for the first line start that has it, with the whitespace-run limits needed to
@@ -622,11 +633,11 @@ fn after_key_and_separator(
 /// `_grep_yaml(text, key)`: the first `KEY: value` (value = what is left of `#` on the line, at least one
 /// character) as stripped text, or `None`. Whitespace between the colon and the value may include line breaks, as
 /// the original's `\s*` does.
-pub fn grep_yaml(text: &PyStr, key: &PyStr) -> Option<PyStr> {
-    let text = text.code_points();
-    for start in (0..=text.len()).filter(|&p| at_line_start(text, p)) {
+pub fn grep_yaml(text: &WireText, key: &WireText) -> Option<WireText> {
+    let text = text.code_points().collect::<Vec<_>>();
+    for start in (0..=text.len()).filter(|&p| at_line_start(&text, p)) {
         let Some((value_max, value_min)) =
-            after_key_and_separator(text, start, key.code_points(), ':')
+            after_key_and_separator(&text, start, &key.code_points().collect::<Vec<_>>(), ':')
         else {
             continue;
         };
@@ -649,10 +660,10 @@ pub fn grep_yaml(text: &PyStr, key: &PyStr) -> Option<PyStr> {
 
 /// `_grep_env(text, key)`: the first `KEY=value` (value possibly empty) as stripped text, `None` when absent or
 /// empty after stripping.
-pub fn grep_env(text: &PyStr, key: &PyStr) -> Option<PyStr> {
-    let text = text.code_points();
-    for start in (0..=text.len()).filter(|&p| at_line_start(text, p)) {
-        let Some((value_start, _)) = after_key_and_separator(text, start, key.code_points(), '=')
+pub fn grep_env(text: &WireText, key: &WireText) -> Option<WireText> {
+    let text = text.code_points().collect::<Vec<_>>();
+    for start in (0..=text.len()).filter(|&p| at_line_start(&text, p)) {
+        let Some((value_start, _)) = after_key_and_separator(&text, start, &key.code_points().collect::<Vec<_>>(), '=')
         else {
             continue;
         };
@@ -669,34 +680,34 @@ pub fn grep_env(text: &PyStr, key: &PyStr) -> Option<PyStr> {
 /// `manifest_path_labels(manifest_path)`: for each top-level `<name>_path: /absolute/value` of a manifest, the
 /// pair `(value without trailing slashes, "<manifest.<name>>")`, longest value first. A manifest that cannot be
 /// opened gives no labels; one that is not UTF-8 is the decoder's failure.
-pub(crate) fn manifest_path_labels(manifest_path: &impl ReportValue) -> Res<Vec<(PyStr, PyStr)>> {
+pub(crate) fn manifest_path_labels(manifest_path: &impl ReportValue) -> Res<Vec<(WireText, WireText)>> {
     let Some(text) = read_text_strict_or_none(manifest_path)? else {
         return Ok(Vec::new());
     };
-    let text = text.code_points();
-    let mut found: Vec<(PyStr, PyStr)> = Vec::new();
+    let text = text.code_points().collect::<Vec<_>>();
+    let mut found: Vec<(WireText, WireText)> = Vec::new();
     let mut position = 0;
     while position <= text.len() {
-        if !at_line_start(text, position) {
+        if !at_line_start(&text, position) {
             position += 1;
             continue;
         }
-        match label_match_at(text, position) {
+        match label_match_at(&text, position) {
             Some((name, value, end)) => {
                 let mut prefix = value.to_vec();
                 while prefix.last() == Some(&u32::from('/')) {
                     prefix.pop();
                 }
-                let mut label = lit!("<manifest.");
-                label.push_py(&PyStr::from_code_points(name.to_vec()));
+                let mut label = WireText::from("<manifest.");
+                label.push_text(&WireText::from_code_points(name.to_vec()));
                 label.push_str(">");
-                found.push((PyStr::from_code_points(prefix), label));
+                found.push((WireText::from_code_points(prefix), label));
                 position = end;
             }
             None => position += 1,
         }
     }
-    found.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.len()));
+    found.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.code_point_len()));
     Ok(found)
 }
 
@@ -743,28 +754,28 @@ pub(crate) trait ReportValue: Clone + 'static {
     fn empty_object() -> &'static Self;
     fn empty_array() -> &'static Self;
     fn string(text: &str) -> Self;
-    fn from_text(text: PyStr) -> Self;
+    fn from_text(text: WireText) -> Self;
     fn int(number: i64) -> Self;
     fn flag(value: bool) -> Self;
     fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self;
     fn array(values: Vec<Self>) -> Self;
 
     fn field(&self, key: &str) -> Option<&Self>;
-    fn entries(&self) -> Vec<(PyStr, &Self)>;
+    fn entries(&self) -> Vec<(WireText, &Self)>;
     fn visit_fields(&self, visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()>;
     fn is_object(&self) -> bool;
     fn as_array(&self) -> Option<&[Self]>;
-    fn as_text(&self) -> Option<PyStr>;
+    fn as_text(&self) -> Option<WireText>;
     fn is_null(&self) -> bool;
     fn truthy(&self) -> bool;
     fn type_name(&self) -> &'static str;
     fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>>;
     fn length(&self) -> Option<usize>;
-    fn display(&self) -> PyStr;
-    fn na(&self) -> PyStr;
-    fn format_number(&self) -> Res<PyStr>;
-    fn decimal(&self) -> Res<PyStr>;
-    fn dumps(&self) -> Res<PyStr>;
+    fn display(&self) -> WireText;
+    fn na(&self) -> WireText;
+    fn format_number(&self) -> Res<WireText>;
+    fn decimal(&self) -> Res<WireText>;
+    fn dumps(&self) -> Res<WireText>;
     fn same_value(&self, other: &Self) -> bool;
     fn bench_mode_kind(&self) -> &'static str;
     fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_>;
@@ -803,16 +814,16 @@ pub(crate) trait ReportValue: Clone + 'static {
     }
 
     fn text_is(&self, expected: &str) -> bool {
-        self.as_text().is_some_and(|text| text.equals(expected))
+        self.as_text().is_some_and(|text| text.matches_text(expected))
     }
 
-    fn table_cell(&self) -> PyStr {
+    fn table_cell(&self) -> WireText {
         collapse_cell(self.na())
     }
 
-    fn na_with_suffix(&self, suffix: &str) -> PyStr {
+    fn na_with_suffix(&self, suffix: &str) -> WireText {
         if self.is_missing() {
-            return lit!("N/A");
+            return WireText::from("N/A");
         }
         let mut text = self.display();
         text.push_str(suffix);
@@ -826,11 +837,11 @@ pub(crate) trait ReportValue: Clone + 'static {
                 .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
     }
 
-    fn yaml_scalar(&self) -> PyStr {
+    fn yaml_scalar(&self) -> WireText {
         match self.type_name() {
-            "NoneType" => lit!("N/A"),
-            "bool" if self.truthy() => lit!("true"),
-            "bool" => lit!("false"),
+            "NoneType" => WireText::from("N/A"),
+            "bool" if self.truthy() => WireText::from("true"),
+            "bool" => WireText::from("false"),
             _ => yaml_scalar_text(self.display()),
         }
     }
@@ -856,7 +867,7 @@ impl ReportValue for Value {
         Value::String(text.to_owned())
     }
 
-    fn from_text(text: PyStr) -> Self {
+    fn from_text(text: WireText) -> Self {
         Value::String(text.to_utf8().expect("report text came from Unicode input"))
     }
 
@@ -885,8 +896,8 @@ impl ReportValue for Value {
         self.as_object()?.get(key)
     }
 
-    fn entries(&self) -> Vec<(PyStr, &Self)> {
-        self.as_object().into_iter().flatten().map(|(key, value)| (PyStr::new(key), value)).collect()
+    fn entries(&self) -> Vec<(WireText, &Self)> {
+        self.as_object().into_iter().flatten().map(|(key, value)| (wire_text(key), value)).collect()
     }
 
     fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
@@ -904,7 +915,7 @@ impl ReportValue for Value {
         Value::as_array(self).map(Vec::as_slice)
     }
 
-    fn as_text(&self) -> Option<PyStr> {
+    fn as_text(&self) -> Option<WireText> {
         self.as_str().map(py)
     }
 
@@ -952,29 +963,29 @@ impl ReportValue for Value {
         }
     }
 
-    fn display(&self) -> PyStr {
-        display_json(self)
+    fn display(&self) -> WireText {
+        display_json(self).into()
     }
 
-    fn na(&self) -> PyStr {
+    fn na(&self) -> WireText {
         na_json(self)
     }
 
-    fn format_number(&self) -> Res<PyStr> {
+    fn format_number(&self) -> Res<WireText> {
         let number = match self {
             Value::Number(number) => number.as_f64().expect("finite JSON number"),
             Value::Bool(flag) => f64::from(u8::from(*flag)),
-            Value::String(text) => match agent_runtime_support::decimal::float_from_points(py(text).code_points()) {
+            Value::String(text) => match agent_runtime_support::decimal::float_from_text(text) {
                 Ok(number) => number,
-                Err(error) if error.is_type_or_value_error() => return Ok(lit!("N/A")),
+                Err(error) if error.is_type_or_value_error() => return Ok(WireText::from("N/A")),
                 Err(error) => return Err(error.into()),
             },
-            _ => return Ok(lit!("N/A")),
+            _ => return Ok(WireText::from("N/A")),
         };
         Ok(py(&format_fixed_decimal(number, 2)))
     }
 
-    fn decimal(&self) -> Res<PyStr> {
+    fn decimal(&self) -> Res<WireText> {
         match self {
             Value::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
             Value::Number(number) if number.is_f64() => {
@@ -985,9 +996,9 @@ impl ReportValue for Value {
         }
     }
 
-    fn dumps(&self) -> Res<PyStr> {
+    fn dumps(&self) -> Res<WireText> {
         // Markdown embeds the original JSON spelling, including Python float exponents.
-        Ok(json_text(self, JsonText::Wire))
+        Ok(json_text(self, JsonText::Wire).into())
     }
 
     fn same_value(&self, other: &Self) -> bool {
@@ -1047,8 +1058,8 @@ impl ReportValue for Record {
         Self::String(text.to_owned().into())
     }
 
-    fn from_text(text: PyStr) -> Self {
-        Self::String(Text::from_code_points(text.code_points().to_vec()))
+    fn from_text(text: WireText) -> Self {
+        Self::String(Text::from_code_points(text.code_points().collect()))
     }
 
     fn int(number: i64) -> Self {
@@ -1076,8 +1087,8 @@ impl ReportValue for Record {
         self.get(key)
     }
 
-    fn entries(&self) -> Vec<(PyStr, &Self)> {
-        self.members().iter().map(|(key, value)| (PyStr::from_code_points(key.code_points().collect()), value)).collect()
+    fn entries(&self) -> Vec<(WireText, &Self)> {
+        self.members().iter().map(|(key, value)| (WireText::from_code_points(key.code_points().collect()), value)).collect()
     }
 
     fn visit_fields(&self, mut visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()> {
@@ -1094,7 +1105,7 @@ impl ReportValue for Record {
         Record::items(self)
     }
 
-    fn as_text(&self) -> Option<PyStr> {
+    fn as_text(&self) -> Option<WireText> {
         CampaignField::Open(self).text_points()
     }
 
@@ -1136,23 +1147,23 @@ impl ReportValue for Record {
         CampaignField::Open(self).length()
     }
 
-    fn display(&self) -> PyStr {
+    fn display(&self) -> WireText {
         CampaignField::Open(self).display_text()
     }
 
-    fn na(&self) -> PyStr {
+    fn na(&self) -> WireText {
         if self.is_missing() {
-            lit!("N/A")
+            WireText::from("N/A")
         } else {
             self.display()
         }
     }
 
-    fn format_number(&self) -> Res<PyStr> {
+    fn format_number(&self) -> Res<WireText> {
         format_report_number(CampaignField::Open(self))
     }
 
-    fn decimal(&self) -> Res<PyStr> {
+    fn decimal(&self) -> Res<WireText> {
         match self {
             Self::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
             Self::Integer(number) => Ok(py(number)),
@@ -1161,7 +1172,7 @@ impl ReportValue for Record {
         }
     }
 
-    fn dumps(&self) -> Res<PyStr> {
+    fn dumps(&self) -> Res<WireText> {
         crate::campaign_record::dump_open(self, None, false, false).map_err(crate::campaign_record::record_encode_failure)
     }
 
@@ -1185,7 +1196,7 @@ fn decimal_type_error(kind: &str) -> Failure {
     )
 }
 
-fn decimal_float(number: f64) -> Res<PyStr> {
+fn decimal_float(number: f64) -> Res<WireText> {
     if number.is_nan() {
         return Err(Failure::new(
             "ValueError",
@@ -1202,18 +1213,18 @@ fn decimal_float(number: f64) -> Res<PyStr> {
     Ok(py(&integer.to_string()))
 }
 
-pub(crate) fn join_text(separator: &str, lines: impl IntoIterator<Item = PyStr>) -> PyStr {
-    let mut text = PyStr::default();
+pub(crate) fn join_text(separator: &str, lines: impl IntoIterator<Item = WireText>) -> WireText {
+    let mut text = WireText::default();
     for (index, line) in lines.into_iter().enumerate() {
         if index != 0 {
             text.push_str(separator);
         }
-        text.push_py(&line);
+        text.push_text(&line);
     }
     text
 }
 
-pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> Res<PyStr> {
+pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> Res<WireText> {
     let items = value
         .items()
         .map_err(|_| Failure::new("TypeError", "can only join an iterable"))?;

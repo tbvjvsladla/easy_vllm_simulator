@@ -6,12 +6,13 @@
 //! 2 usage, 3 not terraformed, 5 unresolved. An uncaught exception ends with a traceback marker and `Class: message`
 //! on standard error and status 1.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, resolve_topology_args as arg, Outcome, RESOLVE_TOPOLOGY};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::resolve_topology::{
     resolve_repository, ResolveContext, EXIT_OK, EXIT_UNTERRAFORMED, EXIT_USAGE, TAG,
 };
@@ -36,19 +37,19 @@ impl Runtime {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     run_with(args, &Runtime::from_environment(), io)
 }
 
 /// [`run`] with an explicit runtime.
-pub fn run_with(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+pub fn run_with(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, runtime, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class == "SystemExit" => exit_status(&failure),
+        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
+            let mut text = wire_text(TRACEBACK_HEADER);
+            text.push_text(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(console.io, &text);
             1
@@ -58,18 +59,18 @@ pub fn run_with(args: &[PyStr], runtime: &Runtime, io: &mut Streams<'_>) -> i32 
 }
 
 /// `Class: message` as the interpreter prints the last traceback line.
-fn traceback_line(failure: &Failure) -> PyStr {
-    let mut text = PyStr::new(failure.class);
-    if !failure.message.is_empty() {
+fn traceback_line(failure: &Failure) -> WireText {
+    let mut text = wire_text(failure.class());
+    if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_py(&failure.message);
+        text.push_text(&failure.message());
     }
     text
 }
 
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
 pub fn main_with(
-    args: &[PyStr],
+    args: &[Text<'_>],
     runtime: &Runtime,
     console: &mut dyn Console,
 ) -> Result<i32, Failure> {
@@ -80,10 +81,10 @@ pub fn main_with(
             return Err(Failure::new("SystemExit", "0"));
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(RESOLVE_TOPOLOGY.usage(terminal::columns()));
+            let mut text = wire_text(RESOLVE_TOPOLOGY.usage(terminal::columns()));
             text.push_str(RESOLVE_TOPOLOGY.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
             return Err(Failure::new("SystemExit", "2"));
@@ -95,17 +96,17 @@ pub fn main_with(
     let repo = match matches.value(arg::REPO) {
         Some(repo) if !repo.is_empty() => repo.clone(),
         _ => {
-            console.error(&PyStr::new(&format!("{TAG} ERROR --repo 가 필요하다\n")));
+            console.error(&wire_text(&format!("{TAG} ERROR --repo 가 필요하다\n")));
             return Ok(EXIT_USAGE);
         }
     };
     let outcome = resolve_repository(&runtime.resolve, || Ok(repo))?;
     if outcome.code == EXIT_OK {
         let topology = outcome.topology.value().display_text();
-        let mut origin = PyStr::new(&format!("{TAG} topology="));
-        origin.push_py(&topology);
+        let mut origin = wire_text(&format!("{TAG} topology="));
+        origin.push_text(&topology);
         origin.push_str(" ← ");
-        origin.push_py(&outcome.why);
+        origin.push_text(&outcome.why);
         origin.push_str("\n");
         console.error(&origin);
         console.print(&topology)?;
@@ -115,8 +116,8 @@ pub fn main_with(
         } else {
             "해소 불가"
         };
-        let mut refusal = PyStr::new(&format!("{TAG} {label} — "));
-        refusal.push_py(&outcome.why);
+        let mut refusal = wire_text(&format!("{TAG} {label} — "));
+        refusal.push_text(&outcome.why);
         refusal.push_str("\n");
         console.error(&refusal);
     }

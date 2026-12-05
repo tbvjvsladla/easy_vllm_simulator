@@ -15,12 +15,13 @@
 //!   authorities; printed when it is, exit 2 with the original's message when it is not).
 //! * `native-help`.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, verdict_args as arg, Outcome, VERDICT_RULE};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::cli::{on_large_stack, print_failed, raise, read_path, write_stderr, Streams};
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::decimal::NumberError;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::report_support::ReportValue;
 use crate::repeat_api_cli::ascii_record;
 use crate::roofline::{
@@ -38,18 +39,18 @@ use agent_runtime_support::serde_json::Value;
 const NATIVE_HELP: &str = "verdict_rule Rust-only commands (the legacy options are unchanged; see -h):\n  verdict_rule evaluate-jsonl      JSON lines on stdin: {id, operation, ...} (API differential transport)\n  verdict_rule spec-row --index PATH --measured PATH --human-value TEXT --level-rel TEXT\n                                   the SPEC_ROW of judge_bench.sh (Unit Separator joined fields)\n  verdict_rule authority-check --state PATH\n                                   the rubric_authority check of broad_search.sh\n  verdict_rule native-help         this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(PyStr::to_utf8);
-    match (first.as_deref(), args.len()) {
+fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(Text::as_str);
+    match (first, args.len()) {
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
         (Some("spec-row"), _) => run_spec_row(&args[1..], io),
         (Some("authority-check"), _) => run_authority_check(&args[1..], io),
-        (Some("native-help"), 1) => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -65,12 +66,12 @@ fn load_error_text(error: &wire::Error) -> String {
 }
 
 /// `_load(path, label)`: open + `json.load`, every failure becomes the message printed with exit 2.
-fn load(path: &PyStr) -> Result<JsonRecord, String> {
+fn load(path: &WireText) -> Result<JsonRecord, String> {
     let bytes = read_path(path)?;
     JsonRecord::parse_file(&bytes).map_err(|error| load_error_text(&error))
 }
 
-fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&VERDICT_RULE, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -78,12 +79,12 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = wire_text(&format!(
                 "{}{}: error: ",
                 VERDICT_RULE.usage(terminal::columns()),
                 VERDICT_RULE.prog
             ));
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -92,11 +93,11 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     if matches.flag(arg::SELF_TEST) {
         let report = run_self_test();
         if !report.stdout.is_empty() {
-            if let Err(failure) = io.write_plain(&PyStr::new(&report.stdout)) {
+            if let Err(failure) = io.write_plain(&wire_text(&report.stdout)) {
                 return print_failed(io, &failure, "");
             }
         }
-        write_stderr(io, &PyStr::new(&report.stderr));
+        write_stderr(io, &wire_text(&report.stderr));
         return report.exit_code;
     }
     let measured_path = matches.value(arg::MEASURED).filter(|p| !p.is_empty());
@@ -104,7 +105,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     let (Some(measured_path), Some(roofline_path)) = (measured_path, roofline_path) else {
         write_stderr(
             io,
-            &PyStr::new("[verdict] ERROR --measured 와 --roofline 은 필수다(--self-test 제외)\n"),
+            &wire_text("[verdict] ERROR --measured 와 --roofline 은 필수다(--self-test 제외)\n"),
         );
         return 2;
     };
@@ -114,7 +115,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             matches
                 .value(action)
                 .cloned()
-                .unwrap_or_else(|| PyStr::new(default)),
+                .unwrap_or_else(|| wire_text(default)),
         )
     };
     let optional = |action: usize| matches.float(action).map_or(Record::Null, Record::Float);
@@ -135,10 +136,10 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         Err(error) => return raise(io, "", &error),
     };
     if !errors.is_empty() {
-        let mut text = PyStr::default();
+        let mut text = WireText::default();
         for message in &errors {
             text.push_str("[verdict] ERROR ");
-            text.push_py(message);
+            text.push_text(message);
             text.push_str("\n");
         }
         write_stderr(io, &text);
@@ -158,7 +159,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
     let (measured_path, roofline_path) = (measured_path.clone(), roofline_path.clone());
     let finished = on_large_stack(
-        move || -> Result<Result<PyStr, NumberError>, (&'static str, String)> {
+        move || -> Result<Result<WireText, NumberError>, (&'static str, String)> {
             let measured = load(&measured_path).map_err(|message| ("measured", message))?;
             let roofline = load(&roofline_path).map_err(|message| ("roofline", message))?;
             Ok(
@@ -184,7 +185,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         Err((label, message)) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[verdict] ERROR {label}: {message}\n")),
+                &wire_text(&format!("[verdict] ERROR {label}: {message}\n")),
             );
             2
         }
@@ -268,7 +269,7 @@ fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> Record {
             ));
         }
         row.get(key)
-            .ok_or_else(|| NumberError::new("KeyError", PyStr::new(key).repr()))
+            .ok_or_else(|| NumberError::new("KeyError", wire_text(key).repr()))
     };
     let outcome = (|| -> Result<Record, NumberError> {
         let operation = require("operation")?;
@@ -300,7 +301,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[verdict] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[verdict] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -309,7 +310,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[verdict] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[verdict] ERROR stdin: {error}\n")),
             );
             return 2;
         }
@@ -338,7 +339,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         }
         out
     });
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure, ""),
     }
@@ -348,8 +349,8 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
 
 const SPEC_ROW_USAGE: &str = "usage: verdict_rule spec-row --index PATH --measured PATH --human-value TEXT --level-rel TEXT\n";
 
-fn run_spec_row(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let mut values: [Option<PyStr>; 4] = [None, None, None, None];
+fn run_spec_row(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+    let mut values: [Option<WireText>; 4] = [None, None, None, None];
     let names = ["--index", "--measured", "--human-value", "--level-rel"];
     let mut at = 0;
     while at < args.len() {
@@ -358,17 +359,17 @@ fn run_spec_row(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             .and_then(|name| names.iter().position(|n| *n == name));
         match (slot, args.get(at + 1)) {
             (Some(slot), Some(value)) if values[slot].is_none() => {
-                values[slot] = Some(value.clone());
+                values[slot] = Some(value.clone().into_owned());
                 at += 2;
             }
             _ => {
-                write_stderr(io, &PyStr::new(SPEC_ROW_USAGE));
+                write_stderr(io, &wire_text(SPEC_ROW_USAGE));
                 return 2;
             }
         }
     }
     let [Some(index), Some(measured), Some(human), Some(level_rel)] = values else {
-        write_stderr(io, &PyStr::new(SPEC_ROW_USAGE));
+        write_stderr(io, &wire_text(SPEC_ROW_USAGE));
         return 2;
     };
     match on_large_stack(move || spec_row(&index, &measured, &human, &level_rel)) {
@@ -382,11 +383,11 @@ fn run_spec_row(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
 /// The `SPEC_ROW` of `judge_bench.sh`: `(declared, accept_len value, source, evidence)` joined by `\x1f`.
 fn spec_row(
-    index: &PyStr,
-    measured: &PyStr,
-    human: &PyStr,
-    level_rel: &PyStr,
-) -> Result<PyStr, NumberError> {
+    index: &WireText,
+    measured: &WireText,
+    human: &WireText,
+    level_rel: &WireText,
+) -> Result<WireText, NumberError> {
     let document = json_record(index)?;
     let meta = json_field(document.value(), "meta")?;
     let empty = JsonRecord::object();
@@ -409,24 +410,24 @@ fn spec_row(
     } else {
         JsonField::Native(&Value::Null)
     };
-    let join = |parts: &[&PyStr]| {
-        let mut out = PyStr::default();
+    let join = |parts: &[&WireText]| {
+        let mut out = WireText::default();
         for part in parts {
-            out.push_py(part);
+            out.push_text(part);
         }
         out
     };
-    let t = PyStr::new;
+    let t = wire_text;
     let axis_note = if axis_source.truthy() {
         join(&[
             &t(" · measured.spec_axis_source="),
             &axis_source.display_text(),
         ])
     } else {
-        PyStr::default()
+        WireText::default()
     };
     let float_text = |value| t(&agent_runtime_support::repr_text::exact::float_repr(value));
-    let (value_text, source, evidence): (PyStr, &str, PyStr) = if !human.is_empty() {
+    let (value_text, source, evidence): (WireText, &str, WireText) = if !human.is_empty() {
         let mut evidence = t("argv(--accept-len)");
         if let AcceptanceLength::Valid(valid) = state {
             evidence = join(&[
@@ -472,16 +473,16 @@ fn spec_row(
         (t("-"), ACCEPT_LEN_ABSENT, evidence)
     };
     let unit_separator = u32::from('\u{1f}');
-    let mut out = PyStr::default();
+    let mut out = WireText::default();
     for (position, field) in [t(declared), value_text, t(source), evidence]
         .iter()
         .enumerate()
     {
         if position > 0 {
-            out.push_code_point(unit_separator);
+            out.push_wire_point(unit_separator);
         }
-        for &point in field.code_points() {
-            out.push_code_point(if point == unit_separator {
+        for point in field.code_points() {
+            out.push_wire_point(if point == unit_separator {
                 u32::from(' ')
             } else {
                 point
@@ -494,23 +495,23 @@ fn spec_row(
 // ── authority-check ─────────────────────────────────────────────────────────────
 
 /// The snippet of `broad_search.sh`: `(json.load(state) or {}).get("rubric_authority")` must be an authority.
-fn run_authority_check(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_authority_check(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let [flag, path] = args else {
         write_stderr(
             io,
-            &PyStr::new("usage: verdict_rule authority-check --state PATH\n"),
+            &wire_text("usage: verdict_rule authority-check --state PATH\n"),
         );
         return 2;
     };
-    if !flag.equals("--state") {
+    if !flag.matches_text("--state") {
         write_stderr(
             io,
-            &PyStr::new("usage: verdict_rule authority-check --state PATH\n"),
+            &wire_text("usage: verdict_rule authority-check --state PATH\n"),
         );
         return 2;
     }
-    let path = path.clone();
-    let checked = on_large_stack(move || -> Result<Result<Authority, PyStr>, NumberError> {
+    let path = path.clone().into_owned();
+    let checked = on_large_stack(move || -> Result<Result<Authority, WireText>, NumberError> {
         let document = json_record(&path)?;
         let empty = JsonRecord::object();
         let document = if document.value().truthy() {
@@ -522,7 +523,7 @@ fn run_authority_check(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
         if let Some(selected) = Authority::read(|name| authority.text_is(name)) {
             return Ok(Ok(selected));
         }
-        let mut message = PyStr::new("[broad_search] ERROR 상태 파일의 rubric_authority=");
+        let mut message = wire_text("[broad_search] ERROR 상태 파일의 rubric_authority=");
         message.push_str(&authority.repr());
         message.push_str(" 가 없거나 값역 ");
         message.push_str(&AUTHORITIES.join("|"));
@@ -535,7 +536,7 @@ fn run_authority_check(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             write_stderr(io, &message);
             2
         }
-        Ok(Ok(authority)) => match io.print(&PyStr::new(authority.as_str())) {
+        Ok(Ok(authority)) => match io.print(&wire_text(authority.as_str())) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },

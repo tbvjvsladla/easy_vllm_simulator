@@ -1,7 +1,7 @@
 //! Reads a live Native attachment from the upstream serving owner.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::{Console, Context, Done, Stop};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::{json, serde_json::Value};
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -13,7 +13,7 @@ pub(super) fn read(context: &Context<'_>, console: &mut Console) -> Done {
     let args = context
         .args
         .iter()
-        .map(PyStr::to_utf8)
+        .map(WireText::to_utf8)
         .collect::<Option<Vec<_>>>();
     let result = match args.as_deref() {
         Some([repo, topology, cell, run_id, campaign]) => {
@@ -35,7 +35,7 @@ pub(super) fn read(context: &Context<'_>, console: &mut Console) -> Done {
     };
     match result {
         Ok(value) => {
-            console.print(PyStr::new(&value));
+            console.print(wire_text(&value));
             Ok(())
         }
         Err(reason) => {

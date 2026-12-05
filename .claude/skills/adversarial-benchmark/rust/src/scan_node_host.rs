@@ -10,8 +10,9 @@
 //! proxy of the environment is honoured but `no_proxy` is matched only by the exact host, `getaddrinfo` returns one entry per
 //! address (CPython lists every socket type), and the text encoding of the locale is taken to be UTF-8.
 
+use crate::wire_text::{WireText, os_text};
 use crate::guidellm_release_http::{load_trust_roots, select_trust_sources, HttpEnvironment};
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::text::LegacyContractText;
 use role_contract::scan_node_probe::{Capture, Host};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -57,8 +58,8 @@ const DEFPATH: &[u8] = b"/bin:/usr/bin";
 /// either written at once (`direct`, the command line) or collected for the bridge to hand to the importer (`collected`).
 pub struct StdHost {
     direct_stderr: bool,
-    lines: Mutex<Vec<PyStr>>,
-    errors: Mutex<Vec<(String, PyStr)>>,
+    lines: Mutex<Vec<WireText>>,
+    errors: Mutex<Vec<(String, WireText)>>,
 }
 
 impl StdHost {
@@ -81,7 +82,7 @@ impl StdHost {
     }
 
     /// The collected `print(..., file=sys.stderr)` texts, in order.
-    pub fn take_stderr_lines(&self) -> Vec<PyStr> {
+    pub fn take_stderr_lines(&self) -> Vec<WireText> {
         std::mem::take(
             &mut *self
                 .lines
@@ -91,7 +92,7 @@ impl StdHost {
     }
 
     /// The collected `PEER_SSH_LAST_ERROR` assignments, in order.
-    pub fn take_peer_errors(&self) -> Vec<(String, PyStr)> {
+    pub fn take_peer_errors(&self) -> Vec<(String, WireText)> {
         std::mem::take(
             &mut *self
                 .errors
@@ -147,7 +148,7 @@ fn spawn_failure(error: &std::io::Error, program: &[u8]) -> Capture {
         .next()
         .unwrap_or(&shown)
         .to_string();
-    let subject = PyStr::from_surrogateescape(program).repr();
+    let subject = os_text(program).repr();
     Capture::Failed {
         class: errno_class(code).to_string(),
         message: format!("[Errno {code}] {message}: {subject}"),
@@ -335,7 +336,7 @@ impl Host for StdHost {
             .into_owned()
     }
 
-    fn stderr_line(&self, text: &PyStr) {
+    fn stderr_line(&self, text: &LegacyContractText) {
         if self.direct_stderr {
             let mut bytes = text.to_backslashreplace_bytes();
             bytes.push(b'\n');
@@ -344,14 +345,14 @@ impl Host for StdHost {
             self.lines
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(text.clone());
+                .push(text.into());
         }
     }
 
-    fn peer_error(&self, what: &str, cause: &PyStr) {
+    fn peer_error(&self, what: &str, cause: &LegacyContractText) {
         self.errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((what.to_string(), cause.clone()));
+            .push((what.to_owned(), cause.into()));
     }
 }

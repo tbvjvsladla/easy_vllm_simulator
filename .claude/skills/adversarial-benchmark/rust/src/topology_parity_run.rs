@@ -17,8 +17,8 @@
 //! the traceback and status 1 of CPython, a failure when the buffered rest is flushed is its status 120. Status 2 outside argparse
 //! usage errors is this helper's private domain (unsupported text profile, a retired flag, a sidecar that cannot be created).
 
+use crate::wire_text::{wire_text, os_text};
 use crate::cli::{write_stderr, Streams};
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::repeat_api_cli::print_failed;
 use role_contract::pyprofile::TextProfile;
 use role_contract::topology_cli::{run as run_native, Environment};
@@ -75,7 +75,7 @@ fn write_sidecar(path: &[u8], fields: &[(&str, String)]) -> Result<(), String> {
 }
 
 fn private_error(io: &mut Streams<'_>, text: &str) -> i32 {
-    write_stderr(io, &PyStr::new(&format!("topology_parity: {text}\n")));
+    write_stderr(io, &wire_text(&format!("topology_parity: {text}\n")));
     io.finish(2)
 }
 
@@ -86,7 +86,7 @@ fn deliver(io: &mut Streams<'_>, stdout: &[u8], stderr: &[u8], status: i32) -> i
         return 120;
     }
     if !stdout.is_empty() {
-        if let Err(failure) = io.write_plain(&PyStr::from_surrogateescape(stdout)) {
+        if let Err(failure) = io.write_plain(&os_text(stdout)) {
             let status = print_failed(io, &failure);
             return io.finish(status);
         }

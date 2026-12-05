@@ -2,14 +2,14 @@
 //! (`broad-cell`), and recording the cell a standalone `sweep_bench.sh --campaign-cell` measured
 //! (`campaign-cell-record` · plan_26111708 B L12) with the same record builder.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use super::document::{load_record, load_failure, write_pretty_record};
 use super::{Console, Context, Done, Stop};
 use crate::assemble_sweep_meta::is_digit_text;
 use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
 use crate::guidellm::Failure;
 use crate::ospath;
-use agent_runtime_support::decimal::int_from_points;
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::decimal::int_from_code_points;
 use crate::repeat_text::cat;
 use crate::dataset_prep::dump_failure;
 use crate::report_support::ReportValue;
@@ -38,7 +38,7 @@ fn get_or_empty_object<'a>(value: Field<'a>, key: &str) -> Result<Field<'a>, Fai
 fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<Record, Stop> {
     let raw = context.required(name)?;
     let number = if is_digit_text(&raw) {
-        let number = int_from_points(raw.code_points()).map_err(Failure::from)?;
+        let number = int_from_code_points(raw.code_points()).map_err(Failure::from)?;
         (number > BigInt::from(0)).then_some(number)
     } else {
         None
@@ -58,7 +58,7 @@ fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<
 /// `broad-init STATE`: the declared budget and the cells to run, written as a fresh state file.
 pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
     let listed = context.required("CELLS")?;
-    let cells: Vec<PyStr> = split_commas(&listed)
+    let cells: Vec<WireText> = split_commas(&listed)
         .into_iter()
         .map(|cell| cell.strip())
         .filter(|cell| !cell.is_empty())
@@ -117,17 +117,17 @@ pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
 }
 
 /// `CELLS.split(",")`.
-fn split_commas(value: &PyStr) -> Vec<PyStr> {
+fn split_commas(value: &WireText) -> Vec<WireText> {
     let comma = u32::from(',');
     value
-        .code_points()
+        .code_points().collect::<Vec<_>>()
         .split(|&point| point == comma)
-        .map(|part| PyStr::from_code_points(part.to_vec()))
+        .map(|part| WireText::from_code_points(part.to_vec()))
         .collect()
 }
 
 /// `_load(name)`: a JSON document of the sweep directory, or nothing for an unreadable or damaged one.
-fn load_sweep_file(sweep_dir: &PyStr, name: &[&str]) -> Result<Option<Record>, Failure> {
+fn load_sweep_file(sweep_dir: &WireText, name: &[&str]) -> Result<Option<Record>, Failure> {
     let mut path = sweep_dir.clone();
     for part in name {
         path = ospath::join_all(&path, &[*part]);
@@ -148,10 +148,10 @@ const BENCH_MODE_KEYS: [&str; 5] = [
 fn bench_mode_fields(
     context: &Context<'_>,
     outcome: Field<'_>,
-    sweep_dir: &PyStr,
+    sweep_dir: &WireText,
     index: Field<'_>,
 ) -> Result<Record, Failure> {
-    let empty = |source: PyStr| {
+    let empty = |source: WireText| {
         let mut fields = Record::object();
         for key in BENCH_MODE_KEYS {
             fields.set(key, Value::Null);
@@ -207,7 +207,7 @@ fn verdict_narrative(verdict: Field<'_>) -> Result<Record, Failure> {
     let suffix = if code.truthy() {
         cat!(" · reason_code=", code.display_text())
     } else {
-        PyStr::default()
+        WireText::default()
     };
     Ok(Record::from_text(cat!(
         headline.display_text(),
@@ -296,7 +296,7 @@ pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Don
     let shown = ospath::relpath(state_path, &context.required("REPO")?)?;
     console.print(cat!(
         "[sweep_bench] 캠페인 sweep 기록(",
-        PyStr::new(&campaign),
+        wire_text(&campaign),
         "): ",
         shown.clone(),
         " · cell ",
@@ -318,7 +318,7 @@ pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Don
 
 /// The campaign a sweep state belongs to, from its place: `campaigns/<id>/sweeps/<name>.json` → `Some(id)`, the reserved
 /// `_bootstrap` instance → `None` (no campaign); any other place is refused (it was not derived from the declaration).
-fn campaign_of_state(path: &PyStr) -> Result<Option<String>, String> {
+fn campaign_of_state(path: &WireText) -> Result<Option<String>, String> {
     let shown = path.to_utf8().unwrap_or_default();
     let parts: Vec<&str> = shown
         .split('/')
@@ -347,7 +347,7 @@ fn campaign_of_state(path: &PyStr) -> Result<Option<String>, String> {
 }
 
 /// The state a standalone campaign-cell sweep opens: no declared budget (said so), no planned cells, the record list.
-fn standalone_state(context: &Context<'_>, state_path: &PyStr) -> Result<Record, Failure> {
+fn standalone_state(context: &Context<'_>, state_path: &WireText) -> Result<Record, Failure> {
     let name = ospath::split(state_path).1.to_utf8().unwrap_or_default();
     let sweep_id = name.strip_suffix(".json").unwrap_or(&name).to_string();
     let mut state = Record::object();
@@ -531,7 +531,7 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
             context
                 .env
                 .get("ACK_UNCAL")
-                .is_some_and(|own| own.equals("1")),
+                .is_some_and(|own| own.matches_text("1")),
         ),
     );
     cell.set_record("cell_provenance", provenance(context)?);
@@ -541,7 +541,7 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
         let earlier = if note.truthy() {
             note.display_text()
         } else {
-            PyStr::default()
+            WireText::default()
         };
         cell.set_record("note", Record::from_text(cat!(earlier, " / ", reason)));
     }
@@ -567,7 +567,7 @@ fn uncalibrated(context: &Context<'_>) -> Record {
 fn provenance(context: &Context<'_>) -> Result<Record, Failure> {
     let raw = context
         .non_empty("CELL_PROV")
-        .unwrap_or_else(|| PyStr::new("null"));
+        .unwrap_or_else(|| wire_text("null"));
     match Record::parse_text(&raw) {
         Ok(parsed) => Ok(parsed),
         Err(error) if error.is_value_error() => {

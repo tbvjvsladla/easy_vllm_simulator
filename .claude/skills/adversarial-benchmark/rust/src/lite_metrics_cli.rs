@@ -13,6 +13,8 @@
 //!   line, the verdict line and one line per reason; the status stays 0 whatever the verdict (the caller derives
 //!   the exit code from the stored verdict).
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, lite_args, Outcome, LITE_METRICS};
 use crate::campaign_record::CampaignRecord;
 use crate::cli::{
@@ -21,7 +23,7 @@ use crate::cli::{
 use crate::guidellm::Failure;
 use crate::lite_metrics::{build_reading, judge_measurement};
 use crate::pyfs::{os_error_class, os_string};
-use agent_runtime_support::text::{EncodeFailure, CodePointString as PyStr};
+use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use crate::json_stream::render_indented;
 use agent_runtime_support::json::wire::Record;
 use crate::terminal;
@@ -31,13 +33,13 @@ use std::path::Path;
 /// What the heavy part of a run hands back to the thread that owns the streams: the lines `print` is called with,
 /// in order, then the stderr text and the status.
 struct Finished {
-    prints: Vec<PyStr>,
-    stderr: PyStr,
+    prints: Vec<WireText>,
+    stderr: WireText,
     exit_code: i32,
 }
 
 impl Finished {
-    fn fail(exit_code: i32, stderr: PyStr) -> Finished {
+    fn fail(exit_code: i32, stderr: WireText) -> Finished {
         Finished {
             prints: Vec::new(),
             stderr,
@@ -47,25 +49,25 @@ impl Finished {
 
     /// The program ends on an uncaught exception, `SystemExit(message)` apart.
     fn raised(failure: &Failure) -> Finished {
-        if failure.class == "SystemExit" {
-            let mut text = failure.message.clone();
+        if failure.class() == "SystemExit" {
+            let mut text = failure.message().clone();
             text.push_str("\n");
             return Finished::fail(1, text);
         }
-        let mut text = PyStr::new(TRACEBACK_HEADER);
-        text.push_py(&failure.line());
+        let mut text = wire_text(TRACEBACK_HEADER);
+        text.push_text(&failure.line());
         text.push_str("\n");
         Finished::fail(1, text)
     }
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let status = run_legacy(args, io);
     io.finish(status)
 }
 
-fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&LITE_METRICS, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -73,12 +75,12 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = wire_text(&format!(
                 "{}{}: error: ",
                 LITE_METRICS.usage(terminal::columns()),
                 LITE_METRICS.prog
             ));
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -101,12 +103,12 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     finished.exit_code
 }
 
-fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
+fn process(raw_path: &WireText, as_json: bool, judge: bool) -> Finished {
     let raw = match CampaignRecord::load_optional(raw_path) {
         Ok(Some(raw)) => raw,
         Ok(None) => {
-            let mut text = PyStr::new("[lite_metrics] raw JSON 로드 실패: ");
-            text.push_py(raw_path);
+            let mut text = wire_text("[lite_metrics] raw JSON 로드 실패: ");
+            text.push_text(raw_path);
             text.push_str("\n");
             return Finished::fail(2, text);
         }
@@ -116,9 +118,9 @@ fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
         Ok(metrics) => metrics,
         Err(failure) => return Finished::raised(&failure),
     };
-    let ok = |prints: Vec<PyStr>| Finished {
+    let ok = |prints: Vec<WireText>| Finished {
         prints,
-        stderr: PyStr::default(),
+        stderr: WireText::default(),
         exit_code: 0,
     };
     if judge {
@@ -139,15 +141,15 @@ fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
         if let Err(failure) = rewrite_raw_reading(raw_path, &raw) {
             return Finished::raised(&failure);
         }
-        let mut prints = vec![metrics.table.clone(), PyStr::default()];
-        prints.push(PyStr::new(&format!(
+        let mut prints = vec![metrics.table.clone(), WireText::default()];
+        prints.push(wire_text(&format!(
             "lite_verdict: {} (exit {})",
             judgement.verdict.label(),
             judgement.verdict.exit_code()
         )));
         for reason in &judgement.reasons {
-            let mut line = PyStr::new("  - ");
-            line.push_py(reason);
+            let mut line = wire_text("  - ");
+            line.push_text(reason);
             prints.push(line);
         }
         return ok(prints);
@@ -162,10 +164,10 @@ fn process(raw_path: &PyStr, as_json: bool, judge: bool) -> Finished {
 }
 
 fn with_class_in_message(failure: Failure) -> Failure {
-    Failure::with_message(failure.class, failure.line())
+    Failure::with_message(failure.class(), failure.line())
 }
 
-fn os_failure(error: &std::io::Error, path: &PyStr) -> Failure {
+fn os_failure(error: &std::io::Error, path: &WireText) -> Failure {
     Failure::new(os_error_class(error), &os_error_text(error, path))
 }
 
@@ -217,7 +219,7 @@ pub(crate) fn unencodable_chunk(points: &[u32]) -> Option<(usize, EncodeFailure)
 /// The file is opened (created or truncated, following a symlink) before anything is encoded; the document is
 /// written chunk by chunk, so a string that cannot be encoded leaves the text before it in the temporary file and
 /// no replacement happens. `os.replace` moves the temporary name itself (a symlink moves as a symlink).
-fn rewrite_raw_reading(raw_path: &PyStr, raw: &Record) -> Result<(), Failure> {
+fn rewrite_raw_reading(raw_path: &WireText, raw: &Record) -> Result<(), Failure> {
     let mut temporary = raw_path.clone();
     temporary.push_str(".tmp");
     let to_failure = |error: crate::pyfs::FsFailure| error.into_failure();
@@ -229,19 +231,19 @@ fn rewrite_raw_reading(raw_path: &PyStr, raw: &Record) -> Result<(), Failure> {
         .open(Path::new(&temporary_os))
         .map_err(|error| os_failure(&error, &temporary))?;
     let text = render_indented(raw, 1).map_err(with_class_in_message)?;
-    let points = text.code_points();
-    let (writable, encoding_failure) = match unencodable_chunk(points) {
+    let points = text.code_points().collect::<Vec<_>>();
+    let (writable, encoding_failure) = match unencodable_chunk(&points) {
         Some((chunk_start, failure)) => (&points[..chunk_start], Some(failure)),
-        None => (points, None),
+        None => (points.as_slice(), None),
     };
-    let bytes = PyStr::from_code_points(writable.to_vec())
+    let bytes = WireText::from_code_points(writable.to_vec())
         .to_utf8()
         .expect("text before the first surrogate is UTF-8");
     let written = file.write_all(bytes.as_bytes());
     drop(file);
     written.map_err(|error| os_failure(&error, &temporary))?;
     if let Some(failure) = encoding_failure {
-        return Err(Failure::new("UnicodeEncodeError", &failure.message()));
+        return Err(Failure::new("UnicodeEncodeError", &failure.to_string()));
     }
     let raw_os = os_string(raw_path).map_err(to_failure)?;
     std::fs::rename(Path::new(&temporary_os), Path::new(&raw_os)).map_err(|error| {

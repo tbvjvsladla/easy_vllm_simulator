@@ -11,6 +11,7 @@
 //! Copies are made with [`crate::verify_fixture::IsolatedCheckout::copy_from`], which writes each file as a new inode
 //! (`copy2` refuses a destination that is the source file); nothing is hard-linked or written through an alias.
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::record_int;
 use crate::conformance::{splitlines, Raised};
 use crate::verify_fixture::{
@@ -18,7 +19,6 @@ use crate::verify_fixture::{
     unlink_if_present, write_bytes, write_str, IsolatedCheckout, TextRun,
 };
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -356,7 +356,7 @@ impl Sandbox {
         if !is_file(&path)? {
             return Ok(Vec::new());
         }
-        Ok(splitlines(&PyStr::new(&read_text(&path)?))
+        Ok(splitlines(&wire_text(&read_text(&path)?))
             .iter()
             .map(|line| line.to_utf8().unwrap_or_default())
             .collect())

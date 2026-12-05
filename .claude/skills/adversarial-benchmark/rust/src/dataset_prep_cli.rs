@@ -6,6 +6,8 @@
 //! straight to the shared descriptor comes first), flushed after every `print` when it is a terminal. An uncaught
 //! exception ends with a traceback marker and `Class: message` on standard error and status 1.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{
     self, dataset_prepare_args as prepare, dataset_slice_args as slice,
     dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_PREPARE_NATIVE,
@@ -18,7 +20,6 @@ use crate::dataset_commands::{
 use crate::dataset_prep::Console;
 use crate::dataset_prep_selftest::self_test;
 use crate::guidellm::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
 use crate::stdout::OutputFailure;
@@ -35,7 +36,7 @@ pub(crate) struct StreamsConsole<'a, 'b> {
 fn print_failure(failure: &crate::cli::PrintFailure) -> Failure {
     match failure {
         crate::cli::PrintFailure::Encode(encode) => {
-            Failure::new("UnicodeEncodeError", &encode.message())
+            Failure::new("UnicodeEncodeError", &encode.to_string())
         }
         crate::cli::PrintFailure::Write(OutputFailure { class, message }) => {
             Failure::new(class, message)
@@ -44,7 +45,7 @@ fn print_failure(failure: &crate::cli::PrintFailure) -> Failure {
 }
 
 impl Console for StreamsConsole<'_, '_> {
-    fn print(&mut self, line: &PyStr) -> Result<(), Failure> {
+    fn print(&mut self, line: &WireText) -> Result<(), Failure> {
         self.io
             .print(line)
             .map_err(|failure| print_failure(&failure))?;
@@ -54,12 +55,12 @@ impl Console for StreamsConsole<'_, '_> {
     }
 
     /// `sys.stdout.write(text)`: on a terminal the stream is line-buffered, so text with a line break goes out at once.
-    fn write(&mut self, text: &PyStr) -> Result<(), Failure> {
+    fn write(&mut self, text: &WireText) -> Result<(), Failure> {
         self.io
             .write_plain(text)
             .map_err(|failure| print_failure(&failure))?;
         let breaks_line = text
-            .code_points()
+            .code_points().collect::<Vec<_>>()
             .iter()
             .any(|&point| point == u32::from('\n') || point == u32::from('\r'));
         if breaks_line {
@@ -80,21 +81,21 @@ impl Console for StreamsConsole<'_, '_> {
         self.io.print_help(text);
     }
 
-    fn error(&mut self, text: &PyStr) {
+    fn error(&mut self, text: &WireText) {
         write_stderr(self.io, text);
     }
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name. Deeply nested JSON needs the
 /// large stack of [`crate::cli::on_large_stack`]; the binary runs this inside it.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class == "SystemExit" => exit_status(&failure),
+        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
+            let mut text = wire_text(TRACEBACK_HEADER);
+            text.push_text(&traceback_line(&failure));
             text.push_str("\n");
             console.error(&text);
             1
@@ -106,22 +107,22 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 /// `SystemExit(n)` as a process status: an integer is the status, anything else prints and exits 1.
 pub(crate) fn exit_status(failure: &Failure) -> i32 {
     failure
-        .message
+        .message()
         .to_utf8()
         .and_then(|text| text.parse::<i64>().ok())
         .map_or(1, |code| (code & 0xff) as i32)
 }
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-fn traceback_line(failure: &Failure) -> PyStr {
-    let class = match failure.class {
+fn traceback_line(failure: &Failure) -> WireText {
+    let class = match failure.class() {
         "JSONDecodeError" => "json.decoder.JSONDecodeError",
         other => other,
     };
-    let mut text = PyStr::new(class);
-    if !failure.message.is_empty() {
+    let mut text = wire_text(class);
+    if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_py(&failure.message);
+        text.push_text(&failure.message());
     }
     text
 }
@@ -130,11 +131,11 @@ fn traceback_line(failure: &Failure) -> PyStr {
 enum Dispatch {
     Run(&'static str, Record),
     Help(&'static Spec),
-    Error(&'static Spec, PyStr),
+    Error(&'static Spec, WireText),
 }
 
-fn text_value(text: Option<&PyStr>, default: &str) -> Record {
-    Record::from_text(text.cloned().unwrap_or_else(|| PyStr::new(default)))
+fn text_value(text: Option<&WireText>, default: &str) -> Record {
+    Record::from_text(text.cloned().unwrap_or_else(|| wire_text(default)))
 }
 
 fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
@@ -185,8 +186,8 @@ fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
 
 /// `ap.parse_args(argv)`: the top-level parser takes its own options up to the first word, and that word (the
 /// subcommand) hands the rest of the line to its parser. Leftovers of either are refused by the top-level parser.
-fn dispatch(args: &[PyStr]) -> Dispatch {
-    let dashes = PyStr::new("--");
+fn dispatch(args: &[Text<'_>]) -> Dispatch {
+    let dashes = wire_text("--");
     let mut command_at = None;
     for (index, argument) in args.iter().enumerate() {
         if *argument == dashes {
@@ -211,7 +212,7 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
     let required = || {
         Dispatch::Error(
             &DATASET_TOP,
-            PyStr::new("the following arguments are required: cmd"),
+            wire_text("the following arguments are required: cmd"),
         )
     };
     let Some(at) = command_at else {
@@ -220,17 +221,17 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
     if args[at] == dashes && at + 1 == args.len() {
         return required();
     }
-    let command = if args[at].equals("prepare-native") {
+    let command = if args[at].matches_text("prepare-native") {
         Some("prepare-native")
     } else {
-        COMMANDS.iter().copied().find(|name| args[at].equals(name))
+        COMMANDS.iter().copied().find(|name| args[at].matches_text(name))
     };
     let Some(command) = command else {
         let choices: Vec<String> = COMMANDS
             .iter()
-            .map(|name| PyStr::new(name).repr())
+            .map(|name| wire_text(name).repr())
             .collect();
-        let mut message = PyStr::new("argument cmd: invalid choice: ");
+        let mut message = wire_text("argument cmd: invalid choice: ");
         message.push_str(&args[at].repr());
         message.push_str(&format!(" (choose from {})", choices.join(", ")));
         return Dispatch::Error(&DATASET_TOP, message);
@@ -256,8 +257,8 @@ fn dispatch(args: &[PyStr]) -> Dispatch {
 }
 
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
-pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failure> {
-    if args.len() == 1 && args[0].equals("--self-test") {
+pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Failure> {
+    if args.len() == 1 && args[0].matches_text("--self-test") {
         return self_test(console);
     }
     match dispatch(args) {
@@ -266,10 +267,10 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
             Err(Failure::new("SystemExit", "0"))
         }
         Dispatch::Error(spec, message) => {
-            let mut text = PyStr::new(spec.usage(terminal::columns()));
+            let mut text = wire_text(spec.usage(terminal::columns()));
             text.push_str(spec.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
             Err(Failure::new("SystemExit", "2"))

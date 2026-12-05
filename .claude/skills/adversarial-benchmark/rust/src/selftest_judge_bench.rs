@@ -18,6 +18,7 @@
 //! publication (`--out-dir`, `--no-publish`) · J7 publication reached without suppression · J12 an unfinished sweep is
 //! not judged · J8 `--dry-run` · J10 the roofline combination contract · J11/J11b declaration off against measurement.
 
+use crate::wire_text::wire_text;
 use crate::bench_verify_support::{
     and_then_value, chain, dict_of, eq, float, get_eq, get_eq_text, get_or_empty,
     greater_than_zero, int, is_none, st, starts_with, tuple_text, BracketChecks, DetailStyle,
@@ -848,7 +849,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
     let document = |run: &TextRun| -> Result<Record, Raised> {
         if run.status == 0 {
             let loaded = crate::conformance::read_record(
-                &agent_runtime_support::text::CodePointString::new(&run.stdout),
+                &wire_text(&run.stdout),
             )?;
             Ok(loaded)
         } else {

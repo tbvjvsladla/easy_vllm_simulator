@@ -11,7 +11,7 @@
 //!   with NaN levels, fed to `evaluate-jsonl` and compared as whole ordered records.
 
 use agent_runtime_support::json::wire::{self, Format, Record};
-use agent_runtime_support::sort_schedule::sort_with;
+use agent_runtime_support::sort_schedule::sort_indices;
 use sweep_stop::repeat_axis::level_key_less;
 use std::cell::RefCell;
 use std::io::Write;
@@ -33,9 +33,9 @@ fn ascii(value: &Record) -> String {
     value.encode(Format::Ascii).unwrap().to_utf8().unwrap()
 }
 
-fn comparison_schedule(keys: &[Record]) -> (Vec<(usize, usize)>, Result<Vec<usize>, agent_runtime_support::text::Failure>) {
+fn comparison_schedule(keys: &[Record]) -> (Vec<(usize, usize)>, Result<Vec<usize>, sweep_stop::error::Failure>) {
     let pairs = RefCell::new(Vec::new());
-    let outcome = sort_with(keys.len(), &|a, b| {
+    let outcome = sort_indices(keys.len(), &|a, b| {
         pairs.borrow_mut().push((a, b));
         level_key_less(&keys[a], &keys[b])
     });
@@ -86,9 +86,9 @@ fn comparison_schedule_equals_the_interpreters() {
         match (row.get("order"), row.get("exception"), outcome) {
             (Some(order), None, Ok(own)) => assert_eq!(own, indices(order), "{id}: order"),
             (None, Some(exception), Err(failure)) => {
-                assert_eq!(failure.class, text(exception.get("type")), "{id}");
+                assert_eq!(failure.class(), text(exception.get("type")), "{id}");
                 assert_eq!(
-                    failure.message.to_utf8().unwrap(),
+                    failure.message().into_utf8().unwrap(),
                     text(exception.get("message")),
                     "{id}"
                 );

@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use sweep_stop::wire_text::{WireText};
 use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
 use rustix::termios::{tcsetwinsize, Winsize};
 use std::fs::{File, OpenOptions};
@@ -64,9 +65,9 @@ pub fn wire_string(value: Option<&Record>) -> String {
     wire_text(value).to_owned()
 }
 
-pub fn wire_points(value: Option<&Record>) -> agent_runtime_support::text::CodePointString {
+pub fn wire_points(value: Option<&Record>) -> WireText {
     let text = value.and_then(Record::text).expect("reference field is text");
-    agent_runtime_support::text::CodePointString::from_code_points(text.code_points().collect())
+    WireText::from_code_points(text.code_points().collect())
 }
 
 pub fn wire_integer(value: &Record) -> Option<&str> {

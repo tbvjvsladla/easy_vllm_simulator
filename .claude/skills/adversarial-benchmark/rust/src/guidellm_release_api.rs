@@ -18,6 +18,7 @@
 //! * `constants` - the module constants as one JSON object, read from this crate.
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::repeat_api_cli::owner_signature;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::dataset_prep::Recorder;
@@ -30,7 +31,6 @@ use crate::guidellm_release::{
 };
 use crate::guidellm_release_cli::main_with;
 use crate::guidellm_release_selftest::self_test;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
 use crate::repeat_api_cli::{
@@ -43,18 +43,18 @@ use std::io::{Cursor, Read};
 const NATIVE_HELP: &str = "resolve_guidellm_api Rust-only commands:\n  resolve_guidellm_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments[, fetch_fixture]} (API differential transport)\n  resolve_guidellm_api constants        the module constants as one JSON object\n  resolve_guidellm_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
         Some("constants") if args.len() == 1 => {
             crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -137,7 +137,7 @@ fn fixture_error(message: &str) -> Failure {
     Failure::new("TypeError", &format!("fetch_fixture: {message}"))
 }
 
-fn hex_bytes(text: &PyStr) -> Result<Vec<u8>, Failure> {
+fn hex_bytes(text: &WireText) -> Result<Vec<u8>, Failure> {
     let text = text
         .to_utf8()
         .filter(|text| text.len() % 2 == 0 && text.is_ascii())
@@ -187,7 +187,7 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
 }
 
 /// `main(argv)`'s argument list (absent: the process's own arguments, which a transport has none of).
-fn argv_of(value: &Record) -> Result<Vec<PyStr>, Failure> {
+fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
     match value {
         Record::Null => Ok(Vec::new()),
         Record::Array(items) => items.iter().map(|item| {
@@ -276,7 +276,7 @@ fn dispatch(
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
@@ -340,7 +340,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[resolve_guidellm_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[resolve_guidellm_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -350,13 +350,13 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[resolve_guidellm_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[resolve_guidellm_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

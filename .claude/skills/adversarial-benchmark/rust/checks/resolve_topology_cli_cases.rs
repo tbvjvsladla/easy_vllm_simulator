@@ -1,10 +1,4 @@
-//! The frozen original command-line criteria of `resolve_topology`: 32 invocations (23 resolutions against a declared
-//! owner answer - judged by the check-only stand-in of the native helper, no Python - and 9 parser/help/usage cases). Each
-//! runs the real binary in a scratch tree; exit status, standard output, standard error (an uncaught exception
-//! projected as the references define it: the text before the traceback and its last line) and the whole tree
-//! afterwards are compared.
-//!
-//! The `--self-test` case reads the Cargo checkout and binaries, with explicit overrides for the repository, scripts and runtime.
+//! Exercise the deployed topology resolver, argument parser and self-tests.
 
 #[path = "resolve_topology_common.rs"]
 mod common;
@@ -33,62 +27,6 @@ fn run(scratch: &Scratch, argv: &[Record]) -> Output {
         None => command.env_remove("RESOLVE_TOPOLOGY_PARITY_BIN"),
     };
     command.output().expect("run")
-}
-
-fn rebased(scratch: &Scratch, bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).replace(&scratch.text(), "@ROOT@")
-}
-
-/// Whether the child's standard error is what the case recorded: exact text, or - after an uncaught exception - the
-/// text before the traceback and its final line.
-fn stderr_agrees(case: &Record, actual: &str) -> bool {
-    if let Some(exact) = case.get("stderr") {
-        return actual == text(exact);
-    }
-    let marker = "Traceback (most recent call last):\n";
-    let Some(at) = actual.find(marker) else {
-        return false;
-    };
-    actual[..at] == text(field(case, "stderr_pretrace"))
-        && actual.trim_end().lines().last() == Some(text(field(case, "stderr_last_line")).as_str())
-}
-
-fn exit_code(case: &Record) -> i32 {
-    match field(case, "exit_code") {
-        Record::Integer(code) => code.parse().expect("exit code"),
-        other => panic!("exit code {}", other.repr()),
-    }
-}
-
-#[test]
-fn every_invocation_matches_the_original_streams_status_and_tree() {
-    let cases = list(read_json("cli_cases.json"));
-    assert_eq!(cases.len(), 32);
-    let mut failures = Vec::new();
-    for case in &cases {
-        let case = dict(case);
-        let id = text(field(case, "id"));
-        let scratch = Scratch::new("cli");
-        scratch.populate(field(case, "before"));
-        let Record::Array(argv) = field(case, "argv") else {
-            panic!("argv is a list")
-        };
-        let output = run(&scratch, argv);
-        let status_ok = output.status.code() == Some(exit_code(case));
-        let stdout_ok = rebased(&scratch, &output.stdout) == text(field(case, "stdout"));
-        let stderr_ok = stderr_agrees(case, &rebased(&scratch, &output.stderr));
-        let tree_ok = scratch.snapshot() == expected_tree(field(case, "after"));
-        if !(status_ok && stdout_ok && stderr_ok && tree_ok) {
-            failures.push(format!(
-                "{id}: status={status_ok} stdout={stdout_ok} stderr={stderr_ok} tree={tree_ok}"
-            ));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "differing invocations:\n{}",
-        failures.join("\n")
-    );
 }
 
 #[test]

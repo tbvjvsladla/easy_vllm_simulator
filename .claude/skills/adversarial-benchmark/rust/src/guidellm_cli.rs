@@ -23,6 +23,8 @@
 //! traceback, of which only the text before it and the final `Class: message` line are reproduced; warnings
 //! already written stay. Engine-log read problems are warnings.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::argv::{self, guidellm_args as arg, Outcome, PARSE_GUIDELLM};
 use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord, RecordNumber};
 use crate::cli::{
@@ -36,8 +38,7 @@ use crate::guidellm::{
 use crate::guidellm_selftest::run_self_test;
 use crate::repeat_api_cli::wire_load_failure;
 use agent_runtime_support::text::decode_file_utf8;
-use agent_runtime_support::decimal::{float_from_points, round_to_two_places};
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::decimal::{float_from_text, round_to_two_places};
 use crate::repeat_api_cli::{record_exception, record_operation_lines, record_result, PreparedArguments, RequestRow};
 use crate::terminal;
 use agent_runtime_support::json::wire::Record;
@@ -50,34 +51,34 @@ const NATIVE_HELP: &str = "parse_guidellm Rust-only commands (the legacy options
 const SPEC_SOURCE_USAGE: &str = "usage: parse_guidellm spec-source --lite-raw PATH\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(PyStr::to_utf8);
-    match (first.as_deref(), args.len()) {
+fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(Text::as_str);
+    match (first, args.len()) {
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
         (Some("spec-source"), _) => run_spec_source(&args[1..], io),
         (Some("bench-tool"), 1) => print_text(io, BENCH_TOOL),
-        (Some("native-help"), 1) => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
-            Err(failure) => print_failed(io, &failure, &PyStr::default()),
+            Err(failure) => print_failed(io, &failure, &WireText::default()),
         },
         _ => run_legacy(args, io),
     }
 }
 
 fn print_text(io: &mut Streams<'_>, text: &str) -> i32 {
-    match io.print(&PyStr::new(text)) {
+    match io.print(&wire_text(text)) {
         Ok(()) => 0,
-        Err(failure) => print_failed(io, &failure, &PyStr::default()),
+        Err(failure) => print_failed(io, &failure, &WireText::default()),
     }
 }
 
 /// The program dies on a failed `print`: the warnings already written, the traceback, status 1.
-fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &PyStr) -> i32 {
+fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &WireText) -> i32 {
     let mut text = stderr_so_far.clone();
     text.push_str(TRACEBACK_HEADER);
     text.push_str(&failure.line());
@@ -91,7 +92,7 @@ fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &Py
 /// Why the program stops before it prints its result.
 pub(crate) enum Termination {
     /// A diagnosed problem: the line to write to stderr, status 2.
-    Handled(PyStr),
+    Handled(WireText),
     /// An exception no handler of the original catches: traceback, status 1.
     Uncaught(Failure),
 }
@@ -102,9 +103,9 @@ impl From<Failure> for Termination {
     }
 }
 
-fn error_line(label: &str, detail: &PyStr) -> PyStr {
-    let mut text = PyStr::new(&format!("[parse_guidellm] ERROR {label}: "));
-    text.push_py(detail);
+fn error_line(label: &str, detail: &WireText) -> WireText {
+    let mut text = wire_text(&format!("[parse_guidellm] ERROR {label}: "));
+    text.push_text(detail);
     text.push_str("\n");
     text
 }
@@ -112,8 +113,8 @@ fn error_line(label: &str, detail: &PyStr) -> PyStr {
 /// `ValueError`s of the library become diagnosed errors (status 2); everything else escapes.
 fn diagnosed(failure: Failure) -> Termination {
     if failure.is_value_error() {
-        let mut text = PyStr::new("[parse_guidellm] ERROR ");
-        text.push_py(&failure.message);
+        let mut text = wire_text("[parse_guidellm] ERROR ");
+        text.push_text(&failure.message());
         text.push_str("\n");
         Termination::Handled(text)
     } else {
@@ -143,22 +144,22 @@ fn os_error_class(error: &std::io::Error) -> &'static str {
 }
 
 /// `open(path, ...).read()`: the bytes, or the `OSError` class and `str(exception)`.
-fn read_file(path: &PyStr) -> Result<Vec<u8>, (&'static str, String)> {
+fn read_file(path: &WireText) -> Result<Vec<u8>, (&'static str, String)> {
     let bytes = path
-        .to_surrogateescape_bytes()
-        .map_err(|failure| ("UnicodeEncodeError", failure.message()))?;
+        .os_bytes()
+        .map_err(|failure| ("UnicodeEncodeError", failure.to_string()))?;
     std::fs::read(std::ffi::OsString::from_vec(bytes))
         .map_err(|error| (os_error_class(&error), os_error_text(&error, path)))
 }
 
 /// `_load`: the JSON document of a file, or the reason the original stops (status 2 with the label).
-fn load_json(path: &PyStr, label: &str) -> Result<JsonRecord, Termination> {
+fn load_json(path: &WireText, label: &str) -> Result<JsonRecord, Termination> {
     let bytes = read_file(path)
-        .map_err(|(_, message)| Termination::Handled(error_line(label, &PyStr::new(&message))))?;
+        .map_err(|(_, message)| Termination::Handled(error_line(label, &wire_text(&message))))?;
     let parsed = JsonRecord::parse_file(&bytes);
     parsed.map_err(|error| {
         if error.is_value_error() {
-            Termination::Handled(error_line(label, &PyStr::new(&error.to_string())))
+            Termination::Handled(error_line(label, &wire_text(&error.to_string())))
         } else {
             Termination::Uncaught(wire_load_failure(&error))
         }
@@ -171,7 +172,7 @@ fn load_json(path: &PyStr, label: &str) -> Result<JsonRecord, Termination> {
 ///
 /// Only `OSError` is handled (a warning); a figure that is not a number (the pattern also matches a lone comma)
 /// ends the program, unlike `parse_bench`.
-fn engine_max(path: &PyStr, stderr: &mut PyStr) -> Result<Option<f64>, Termination> {
+fn engine_max(path: &WireText, stderr: &mut WireText) -> Result<Option<f64>, Termination> {
     let bytes = match read_file(path) {
         Ok(bytes) => bytes,
         Err((_, message)) => {
@@ -182,7 +183,7 @@ fn engine_max(path: &PyStr, stderr: &mut PyStr) -> Result<Option<f64>, Terminati
     let text = decode_replacing(&bytes);
     let mut best: Option<f64> = None;
     for found in generation_throughputs(&text) {
-        let number = float_from_points(PyStr::new(&found.replace(',', "")).code_points())
+        let number = float_from_text(&found.replace(',', ""))
             .map_err(|error| Termination::Uncaught(error.into()))?;
         if best.is_none_or(|current| number > current) {
             best = Some(number);
@@ -193,20 +194,20 @@ fn engine_max(path: &PyStr, stderr: &mut PyStr) -> Result<Option<f64>, Terminati
 
 /// `prefix_cache_run`: the observation of the run's prefix-cache counters, carried into the output.
 pub(crate) fn prefix_cache_run(
-    path: Option<&PyStr>,
-    stderr: &mut PyStr,
+    path: Option<&WireText>,
+    stderr: &mut WireText,
 ) -> Result<Record, Termination> {
     load_prefix_cache(path, stderr).map(JsonRecord::into_open)
 }
 
-fn load_prefix_cache(path: Option<&PyStr>, stderr: &mut PyStr) -> Result<JsonRecord, Termination> {
+fn load_prefix_cache(path: Option<&WireText>, stderr: &mut WireText) -> Result<JsonRecord, Termination> {
     let Some(path) = path.filter(|path| !path.is_empty()) else {
         return Ok(JsonRecord::Native(Value::Null));
     };
     let observation = load_json(path, "--prefix-cache-json")?;
     let (record, warning) = prefix_cache_record(observation.value())?;
     if let Some(warning) = warning {
-        stderr.push_py(&warning);
+        stderr.push_str(&warning);
     }
     Ok(record)
 }
@@ -215,25 +216,25 @@ fn load_prefix_cache(path: Option<&PyStr>, stderr: &mut PyStr) -> Result<JsonRec
 
 /// The parsed, truthiness-normalised options (an empty path counts as not given).
 struct Options {
-    benchmarks_json: PyStr,
-    engine_log: Option<PyStr>,
+    benchmarks_json: WireText,
+    engine_log: Option<WireText>,
     benchmark_index: BigInt,
-    accept_len_src: Option<PyStr>,
-    post_health_json: Option<PyStr>,
-    prefix_cache_json: Option<PyStr>,
+    accept_len_src: Option<WireText>,
+    post_health_json: Option<WireText>,
+    prefix_cache_json: Option<WireText>,
     max_error_rate: f64,
 }
 
 /// What the heavy part of a run hands back to the thread that owns the streams.
 struct Finished {
     exit_code: i32,
-    stdout: Option<PyStr>,
-    stderr: PyStr,
+    stdout: Option<WireText>,
+    stderr: WireText,
 }
 
 const SPEC_AXIS_REQUIRED: &str = "[parse_guidellm] ERROR spec 축을 정하라 — --accept-len-src(lite 레그 승계) 또는 --spec-axis-absent(부재 명시) 중 **정확히 하나**.\n  GuideLLM 은 수용길이를 보고하지 않는데 verdict_rule 은 spec_on 으로 물리 상한을\n  R_token/R_fp 중에서 고른다. 조용히 False 를 적으면 spec 이 켜진 모델의 상한이 낮게\n  잡혀 거짓 판정이 된다 — 부재와 결측을 가른다.\n";
 
-fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&PARSE_GUIDELLM, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -241,12 +242,12 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(&format!(
+            let mut text = wire_text(&format!(
                 "{}{}: error: ",
                 PARSE_GUIDELLM.usage(terminal::columns()),
                 PARSE_GUIDELLM.prog
             ));
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -254,10 +255,10 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     };
     if matches.flag(arg::SELF_TEST) {
         let report = run_self_test();
-        if let Err(failure) = io.print_lines(&PyStr::new(&report.stdout)) {
-            return print_failed(io, &failure, &PyStr::default());
+        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
+            return print_failed(io, &failure, &WireText::default());
         }
-        write_stderr(io, &PyStr::new(&report.stderr));
+        write_stderr(io, &wire_text(&report.stderr));
         return report.exit_code;
     }
     let given = |action: usize| {
@@ -269,13 +270,13 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
     let Some(benchmarks_json) = given(arg::BENCHMARKS_JSON) else {
         write_stderr(
             io,
-            &PyStr::new("[parse_guidellm] ERROR --benchmarks-json 은 필수다\n"),
+            &wire_text("[parse_guidellm] ERROR --benchmarks-json 은 필수다\n"),
         );
         return 2;
     };
     let accept_len_src = given(arg::ACCEPT_LEN_SRC);
     if accept_len_src.is_some() == matches.flag(arg::SPEC_AXIS_ABSENT) {
-        write_stderr(io, &PyStr::new(SPEC_AXIS_REQUIRED));
+        write_stderr(io, &wire_text(SPEC_AXIS_REQUIRED));
         return 2;
     }
     let options = Options {
@@ -302,7 +303,7 @@ fn run_legacy(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 
 /// Everything of the original's `main` after the argument checks.
 fn execute(options: &Options) -> Finished {
-    let mut stderr = PyStr::default();
+    let mut stderr = WireText::default();
     match produce(options, &mut stderr) {
         Ok(output) => Finished {
             exit_code: 0,
@@ -310,7 +311,7 @@ fn execute(options: &Options) -> Finished {
             stderr,
         },
         Err(Termination::Handled(line)) => {
-            stderr.push_py(&line);
+            stderr.push_text(&line);
             Finished {
                 exit_code: 2,
                 stdout: None,
@@ -319,7 +320,7 @@ fn execute(options: &Options) -> Finished {
         }
         Err(Termination::Uncaught(failure)) => {
             stderr.push_str(TRACEBACK_HEADER);
-            stderr.push_py(&failure.line());
+            stderr.push_text(&failure.line());
             stderr.push_str("\n");
             Finished {
                 exit_code: 1,
@@ -330,7 +331,7 @@ fn execute(options: &Options) -> Finished {
     }
 }
 
-fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> {
+fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termination> {
     let mut spec = SpecAxis::declared_absent();
     if let Some(path) = &options.accept_len_src {
         let source = load_json(path, "--accept-len-src")?;
@@ -349,7 +350,7 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
         server_alive_at_bench_end = value.and_then(|value| value.boolean());
         if server_alive_at_bench_end.is_none() {
             let shown = value.map_or_else(|| "None".to_string(), CampaignField::repr);
-            return Err(Termination::Handled(PyStr::new(&format!(
+            return Err(Termination::Handled(wire_text(&format!(
                     "[parse_guidellm] ERROR --post-health-json 에 server_alive_at_bench_end(boolean) 가 없다: {shown}\n"
             ))));
         }
@@ -372,7 +373,7 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
     measurement.set_record("prefix_cache_run", prefix);
     let mut json = measurement
         .dumps_pretty()
-        .map_err(|error| Failure::new(crate::campaign_record::record_encode_failure(error).class, &crate::campaign_record::encode_error_text(error)))?;
+        .map_err(|error| Failure::new(crate::campaign_record::record_encode_failure(error).class(), &crate::campaign_record::encode_error_text(error)))?;
     json.push_str("\n");
     Ok(json)
 }
@@ -380,7 +381,7 @@ fn produce(options: &Options, stderr: &mut PyStr) -> Result<PyStr, Termination> 
 // ── evaluate-jsonl ──────────────────────────────────────────────────────────────
 
 fn key_error(name: &str) -> Failure {
-    Failure::with_message("KeyError", PyStr::new(&PyStr::new(name).repr()))
+    Failure::with_message("KeyError", wire_text(&wire_text(name).repr()))
 }
 
 fn evaluate_operation(
@@ -428,7 +429,7 @@ fn evaluate_operation(
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
@@ -454,7 +455,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -464,15 +465,15 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
-        Err(failure) => print_failed(io, &failure, &PyStr::default()),
+        Err(failure) => print_failed(io, &failure, &WireText::default()),
     }
 }
 
@@ -481,7 +482,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
 /// What a lite raw document's `bench_warm_json` names to `os.stat` and `open`: a path, or - for a JSON integer
 /// or boolean - an open file descriptor of this process (`os.stat(3)` and `open(3)` take the number as one).
 enum WarmTarget {
-    Path(PyStr),
+    Path(WireText),
     Descriptor(i32),
 }
 
@@ -514,7 +515,7 @@ impl WarmTarget {
     fn status(&self) -> Option<std::fs::Metadata> {
         match self {
             WarmTarget::Path(path) => {
-                let bytes = path.to_surrogateescape_bytes().ok()?;
+                let bytes = path.os_bytes().ok()?;
                 std::fs::metadata(std::ffi::OsString::from_vec(bytes)).ok()
             }
             WarmTarget::Descriptor(number) if *number >= 0 => {
@@ -573,7 +574,7 @@ fn read_descriptor(number: i32) -> Result<Vec<u8>, (&'static str, String)> {
 
 /// The inline body of `_spec_axis_args`: `Ok(warm)` is what it prints, `Err` is `sys.exit(f"{Class}: {msg}")`
 /// (status 1) or an exception the body does not handle.
-fn spec_source(raw: &PyStr) -> Result<PyStr, SpecSourceStop> {
+fn spec_source(raw: &WireText) -> Result<WireText, SpecSourceStop> {
     let document = read_json_file(raw)?;
     let warm = document
         .value()
@@ -587,8 +588,8 @@ fn spec_source(raw: &PyStr) -> Result<PyStr, SpecSourceStop> {
     }
     let target = WarmTarget::of(warm).map_err(SpecSourceStop::Crash)?;
     if !target.is_usable() {
-        let mut message = PyStr::new("bench_warm_json 부재/빈 파일: ");
-        message.push_py(&warm.display_text());
+        let mut message = wire_text("bench_warm_json 부재/빈 파일: ");
+        message.push_text(&warm.display_text());
         return Err(SpecSourceStop::Exit(Failure::with_message(
             "ValueError",
             message,
@@ -613,7 +614,7 @@ enum SpecSourceStop {
 }
 
 /// `json.load(open(path, encoding="utf-8"))` with the handler of the helper around it.
-fn read_json_file(path: &PyStr) -> Result<JsonRecord, SpecSourceStop> {
+fn read_json_file(path: &WireText) -> Result<JsonRecord, SpecSourceStop> {
     read_json_bytes(read_file(path))
 }
 
@@ -632,20 +633,20 @@ fn read_json_bytes(
     })
 }
 
-fn run_spec_source(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+fn run_spec_source(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let [flag, path] = args else {
-        write_stderr(io, &PyStr::new(SPEC_SOURCE_USAGE));
+        write_stderr(io, &wire_text(SPEC_SOURCE_USAGE));
         return 2;
     };
-    if !flag.equals("--lite-raw") {
-        write_stderr(io, &PyStr::new(SPEC_SOURCE_USAGE));
+    if !flag.matches_text("--lite-raw") {
+        write_stderr(io, &wire_text(SPEC_SOURCE_USAGE));
         return 2;
     }
-    let path = path.clone();
+    let path = path.clone().into_owned();
     match on_large_stack(move || spec_source(&path)) {
         Ok(warm) => match io.print(&warm) {
             Ok(()) => 0,
-            Err(failure) => print_failed(io, &failure, &PyStr::default()),
+            Err(failure) => print_failed(io, &failure, &WireText::default()),
         },
         Err(SpecSourceStop::Exit(failure)) => {
             let mut text = failure.line();
@@ -654,8 +655,8 @@ fn run_spec_source(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
             1
         }
         Err(SpecSourceStop::Crash(failure)) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&failure.line());
+            let mut text = wire_text(TRACEBACK_HEADER);
+            text.push_text(&failure.line());
             text.push_str("\n");
             write_stderr(io, &text);
             1

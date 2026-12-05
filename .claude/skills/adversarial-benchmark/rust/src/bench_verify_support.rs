@@ -4,12 +4,13 @@
 //! The programs print one line per check, `  [PASS] name` or `  [FAIL] name <detail>`, and keep the failed names for
 //! the closing summary. They differ in how a failure's detail is shown ([`DetailStyle`]).
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_text};
 use crate::conformance::{record_eq, record_index, Raised};
 use crate::dataset_prep::Console;
 use crate::verify_fixture::{get, or_default, tail};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
+use agent_runtime_support::text::is_space_point as is_python_space;
 
 /// How the detail of a failed check follows its name.
 #[derive(Clone, Copy)]
@@ -73,14 +74,14 @@ impl<'a> BracketChecks<'a> {
 
     pub fn print(&mut self, line: &str) -> Result<(), Raised> {
         self.console
-            .print(&agent_runtime_support::text::CodePointString::new(line))
+            .print(&wire_text(line))
             .map_err(Raised::from_failure)
     }
 
     /// `sys.stderr.write(text)` / `print(text, file=sys.stderr)`: `text` carries its own newline.
     pub fn write_error(&mut self, text: &str) {
         self.console
-            .error(&agent_runtime_support::text::CodePointString::new(text));
+            .error(&wire_text(text));
     }
 
     /// `"[...] FAIL %d 건: %s" % (len(failures), failures)`: the list as Python shows it.
@@ -224,7 +225,7 @@ pub fn and_then_value(
 
 /// `text.strip()` with Python's white space set (not Rust's `trim`).
 pub fn py_strip(text: &str) -> String {
-    PyStr::new(text).strip().to_utf8().unwrap_or_default()
+    wire_text(text).strip().to_utf8().unwrap_or_default()
 }
 
 /// `text.lstrip()` with Python's white space set.
@@ -285,7 +286,7 @@ mod tests {
                 Err(Raised::new("KeyError", "'rubric'"))
             })
             .expect_err("an exception of the detail is the program's exception");
-        assert_eq!(raised.failure().class, "KeyError");
+        assert_eq!(raised.failure().class(), "KeyError");
         drop(checks);
         assert_eq!(console.stdout.to_utf8().expect("text"), "  [PASS] passes\n");
     }
@@ -320,8 +321,8 @@ mod tests {
     #[test]
     fn a_console_write_adds_no_newline() {
         let mut console = Recorder::default();
-        console.write(&PyStr::new("partial")).expect("written");
-        console.write(&PyStr::new("-tail")).expect("written");
+        console.write(&wire_text("partial")).expect("written");
+        console.write(&wire_text("-tail")).expect("written");
         assert_eq!(console.stdout.to_utf8().expect("text"), "partial-tail");
     }
 }

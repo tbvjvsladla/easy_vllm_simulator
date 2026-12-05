@@ -1,5 +1,5 @@
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::cli::{print_failed, write_stderr, Streams};
-use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::build_method::{self, BuildMethod, Error, ManifestPolicy};
 use role_contract::scan_node_files::Files;
 use std::os::unix::ffi::OsStrExt;
@@ -41,7 +41,7 @@ pub(crate) fn initialize_at(
 const USAGE: &str = "usage: scan_node --resolve-build-method --topology single|multi [--repo ROOT] [--build-method docker|native] [--docker-capable true|false]\n\
 Terraforming emission and sub assembly accept --build-method and --docker-capable as installation inputs.\n";
 
-fn resolve(arguments: &[PyStr]) -> Result<BuildMethod, String> {
+fn resolve(arguments: &[WireText]) -> Result<BuildMethod, String> {
     let mut topology = None;
     let mut repo = None;
     let mut requested = None;
@@ -75,9 +75,9 @@ fn resolve(arguments: &[PyStr]) -> Result<BuildMethod, String> {
         .map_err(|err| err.to_string())
 }
 
-pub(crate) fn run_resolver(arguments: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub(crate) fn run_resolver(arguments: &[WireText], io: &mut Streams<'_>) -> i32 {
     if let [help] = arguments {
-        if help.equals("--help") || help.equals("-h") {
+        if help.matches_text("--help") || help.matches_text("-h") {
             io.print_help(USAGE);
             return io.finish(0);
         }
@@ -87,12 +87,12 @@ pub(crate) fn run_resolver(arguments: &[PyStr], io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[scan_node] {RESOLVE_FLAG}: {error}\n")),
+                &wire_text(&format!("[scan_node] {RESOLVE_FLAG}: {error}\n")),
             );
             return io.finish(role_contract::EXIT_USAGE);
         }
     };
-    if let Err(failure) = io.write_plain(&PyStr::new(&format!("{}\n", method.as_str()))) {
+    if let Err(failure) = io.write_plain(&wire_text(&format!("{}\n", method.as_str()))) {
         return print_failed(io, &failure, "");
     }
     io.finish(0)

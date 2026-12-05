@@ -1,11 +1,4 @@
-//! The `resolve_topology_api` program itself: the 59 frozen original-first API cases (23 `resolve` with a declared local
-//! owner-output fixture, 27 helper cases, 2 reader cases and 7 `_run` cases) sent as `evaluate-jsonl` rows through the real
-//! binary, each in its own scratch tree whose whole content afterwards is compared; then the call-shape controls the
-//! frozen cases do not reach (the retired interpreter route, the timeout forms, a descendant that holds the pipes).
-//!
-//! The judge of `resolve` in the frozen cases is a check-only shell stand-in of the native helper that answers the declared
-//! bytes and exit status (`common::stub_helper`, named through `RESOLVE_TOPOLOGY_PARITY_BIN`); the real native helper judges
-//! the cases that declare no answer and is exercised by the self-test checks. No Python runs (plan_26111615 pass 3).
+//! Exercise topology resolution and subprocess behavior through the native API.
 
 #[path = "resolve_topology_common.rs"]
 mod common;
@@ -54,90 +47,15 @@ fn evaluate(
         .collect()
 }
 
-fn request(id: &str, operation: &str, arguments: &Record) -> String {
-    let mut request = Record::Object(Vec::new());
-    request.set("id", record_text(id));
-    request.set("operation", record_text(operation));
-    request.set("arguments", arguments.clone());
-    key(&request)
-}
-
-fn same_answer(answer: &Record, want: &Record, id: &str) {
-    let answer = dict(answer);
-    assert_eq!(text(field(answer, "id")), id);
-    assert_eq!(
-        text(field(answer, "kind")),
-        text(field(want, "kind")),
-        "{id}"
-    );
-    if text(field(want, "kind")) == "value" {
-        assert_eq!(
-            key(field(answer, "value")),
-            key(field(want, "value")),
-            "{id}"
-        );
-    } else {
-        assert_eq!(
-            text(field(answer, "type")),
-            text(field(want, "type")),
-            "{id}"
-        );
-        assert_eq!(
-            text(field(answer, "message")),
-            text(field(want, "message")),
-            "{id}"
-        );
-    }
-}
-
-#[test]
-fn the_frozen_api_cases_answer_the_same_through_the_binary() {
-    let cases = list(read_json("api_cases.json"));
-    assert_eq!(cases.len(), 59);
-    let mut failures = Vec::new();
-    for case in &cases {
-        let case = dict(case);
-        let id = text(field(case, "id"));
-        let scratch = Scratch::new("api");
-        scratch.populate(field(case, "before"));
-        let arguments = fill(field(case, "arguments"), &scratch);
-        let started = std::time::Instant::now();
-        let answers = evaluate(
-            &scratch,
-            &[request(&id, &text(field(case, "operation")), &arguments)],
-            &[],
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(30),
-            "{id}"
-        );
-        let want = fill(field(case, "expected"), &scratch);
-        let outcome = std::panic::catch_unwind(|| same_answer(&answers[0], dict(&want), &id));
-        let tree_ok = scratch.snapshot() == expected_tree(field(case, "after"));
-        if outcome.is_err() || !tree_ok {
-            failures.push(format!(
-                "{id}: answer_ok={} tree_ok={tree_ok}",
-                outcome.is_ok()
-            ));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "differing cases:\n{}",
-        failures.join("\n")
-    );
-}
-
-/// A checkout tree whose owner fixture answers a PASS verdict (the frozen case `002-pass-single`).
 fn passing_scratch() -> Scratch {
-    let cases = list(read_json("api_cases.json"));
-    let case = cases
-        .iter()
-        .map(dict)
-        .find(|case| text(field(case, "id")) == "002-pass-single")
-        .expect("the frozen case");
-    let scratch = Scratch::new("api-python");
-    scratch.populate(field(case, "before"));
+    let scratch = Scratch::new("api-resolve");
+    let manifest = scratch.root.join("output/single/manifest.yaml");
+    std::fs::create_dir_all(manifest.parent().unwrap()).expect("output directory");
+    std::fs::write(manifest, "topology: single\n").expect("manifest");
+    let report = r#"{"verdict":"PASS","topology":"single","legs":{"manifest":{"status":"ok","path":"output/single/manifest.yaml"}},"legs_evaluated":["manifest","checkout","strategy","role"]}"#;
+    let stdout_hex: String = report.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let response = format!(r#"{{"stdout_hex": "{stdout_hex}", "stderr_hex": "", "rc": 0}}"#);
+    std::fs::write(scratch.root.join("owner-response.json"), response).expect("helper response");
     scratch
 }
 

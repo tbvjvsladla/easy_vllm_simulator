@@ -31,8 +31,8 @@ fn readers_and_digests_match_the_original_with_whole_trees() {
                 key(&value) == key(&rebase(field(want, "value"), "@ROOT@", &scratch.text()))
             }
             (Err(failure), "exception") => {
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8()
+                failure.class() == text(field(want, "type"))
+                    && failure.message().into_utf8()
                         == Some(text(&rebase(
                             field(want, "message"),
                             "@ROOT@",
@@ -41,7 +41,7 @@ fn readers_and_digests_match_the_original_with_whole_trees() {
             }
             _ => false,
         };
-        let stderr_ok = streams.stderr.to_utf8().unwrap_or_default() == want_stderr;
+        let stderr_ok = streams.stderr.into_utf8().unwrap_or_default() == want_stderr;
         if !(agrees && stderr_ok) || scratch.snapshot() != after_tree(case) {
             failures.push(id);
         }

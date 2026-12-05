@@ -18,12 +18,12 @@
 //! ([`Owners::with_stand_in_resolver_for_checks`]) or a helper path ([`Owners::with_identity_helper`]); production code
 //! never does.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::cli::os_error_text;
 use crate::guidellm::Failure;
 use crate::ospath;
 use agent_runtime_support::text::decode_file_utf8;
 use crate::typed_wire::Argument;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -52,7 +52,7 @@ const SCRIPTS_REL: [&str; 3] = [".claude/skills/adversarial-benchmark", "scripts
 /// Where the owners are looked up. Cheap to build; nothing is read until an operation needs an owner.
 #[derive(Clone, Debug)]
 pub struct Owners {
-    scripts_dir: Option<PyStr>,
+    scripts_dir: Option<WireText>,
     timeout_seconds: u64,
     role_source: Option<Arc<dyn RoleSource>>,
     resolver: ResolverRun,
@@ -70,7 +70,7 @@ enum ResolverRun {
 
 impl Owners {
     /// An explicit configuration (checks build several).
-    pub fn new(scripts_dir: Option<PyStr>) -> Self {
+    pub fn new(scripts_dir: Option<WireText>) -> Self {
         Owners {
             scripts_dir,
             timeout_seconds: RESOLVER_TIMEOUT_SECONDS,
@@ -82,10 +82,10 @@ impl Owners {
     /// The configuration of this process: [`SCRIPTS_DIR_ENV`] (else the installed layout around the executable, else
     /// [`SOURCE_ROOT_ENV`]).
     pub fn from_environment() -> Self {
-        let text = |name: &str| -> Option<PyStr> {
+        let text = |name: &str| -> Option<WireText> {
             std::env::var_os(name)
                 .filter(|value| !value.is_empty())
-                .map(|value| PyStr::from_surrogateescape(value.as_bytes()))
+                .map(|value| os_text(value.as_bytes()))
         };
         let scripts_dir = text(SCRIPTS_DIR_ENV)
             .or_else(installed_scripts_dir)
@@ -124,7 +124,7 @@ impl Owners {
     }
 
     /// `os.path.dirname(os.path.abspath(__file__))` of the original.
-    pub fn scripts_dir(&self) -> Result<PyStr, Failure> {
+    pub fn scripts_dir(&self) -> Result<WireText, Failure> {
         let Some(directory) = &self.scripts_dir else {
             return Err(Failure::new(
                 CONFIGURATION_ERROR,
@@ -137,7 +137,7 @@ impl Owners {
     }
 
     /// `_node_identity_resolver()`: the first existing of the owner copy and the delivered runtime copy.
-    pub fn node_identity_resolver(&self) -> Result<Option<PyStr>, Failure> {
+    pub fn node_identity_resolver(&self) -> Result<Option<WireText>, Failure> {
         let here = self.scripts_dir()?;
         let candidates = [
             ospath::join_all(
@@ -171,7 +171,7 @@ impl Owners {
 
     /// The contract program of the original's `_node_role_contract()` (not yet checked for existence): its launcher
     /// `node_role_contract.sh` (the retired `node_role_contract.py` beside it may be absent; the role is native either way).
-    pub fn role_contract_path(&self) -> Result<PyStr, Failure> {
+    pub fn role_contract_path(&self) -> Result<WireText, Failure> {
         let here = self.scripts_dir()?;
         Ok(ospath::join_all(
             &here,
@@ -190,14 +190,14 @@ impl Owners {
     pub fn resolve_self_node(
         &self,
         repo: &agent_runtime_support::json::wire::Record,
-    ) -> Result<(Option<PyStr>, PyStr), Failure> {
+    ) -> Result<(Option<WireText>, WireText), Failure> {
         if !repo.is_truthy() {
-            return Ok((None, PyStr::new("repo 미지정")));
+            return Ok((None, wire_text("repo 미지정")));
         }
         let Some(resolver) = self.node_identity_resolver()? else {
             return Ok((
                 None,
-                PyStr::new(
+                wire_text(
                     "node_identity.sh 부재(terraforming_node/scripts/node_blackbox · .claude/runtime/node_blackbox)",
                 ),
             ));
@@ -214,13 +214,13 @@ impl Owners {
             })?;
         // The logical command of the original: the text of a timeout names it.
         let command = [
-            PyStr::new("bash"),
+            wire_text("bash"),
             resolver.clone(),
-            PyStr::new("--resolve"),
-            PyStr::new("--repo"),
+            wire_text("--resolve"),
+            wire_text("--repo"),
             repo.clone(),
         ];
-        let actual: Vec<PyStr> = match &self.resolver {
+        let actual: Vec<WireText> = match &self.resolver {
             ResolverRun::StandIn => command.to_vec(),
             ResolverRun::Helper(explicit) => {
                 let helper = explicit
@@ -236,10 +236,10 @@ impl Owners {
                     ));
                 };
                 vec![
-                    PyStr::from_surrogateescape(helper.as_os_str().as_bytes()),
-                    PyStr::new("--repo"),
+                    os_text(helper.as_os_str().as_bytes()),
+                    wire_text("--repo"),
                     repo.clone(),
-                    PyStr::new("--source-owner"),
+                    wire_text("--source-owner"),
                     resolver.clone(),
                 ]
             }
@@ -247,22 +247,22 @@ impl Owners {
         let ran = match run_captured(&actual, Duration::from_secs(self.timeout_seconds))? {
             Ran::Finished(ran) => ran,
             Ran::SpawnFailed(error) if matches!(self.resolver, ResolverRun::Helper(_)) => {
-                let mut why = PyStr::new(&format!(
+                let mut why = wire_text(&format!(
                     "the native node-identity helper `{HELPER_NAME}` could not be started: "
                 ));
-                why.push_py(&error);
+                why.push_text(&error);
                 return Err(Failure::new(
                     CONFIGURATION_ERROR,
                     &why.to_utf8().unwrap_or_default(),
                 ));
             }
             Ran::SpawnFailed(error) => {
-                let mut why = PyStr::new("node_identity.sh 실행 실패: ");
-                why.push_py(&error);
+                let mut why = wire_text("node_identity.sh 실행 실패: ");
+                why.push_text(&error);
                 return Ok((None, why));
             }
             Ran::TimedOut => {
-                let mut why = PyStr::new("node_identity.sh 실행 실패: Command '");
+                let mut why = wire_text("node_identity.sh 실행 실패: Command '");
                 why.push_str(&list_repr(&command));
                 why.push_str(&format!(
                     "' timed out after {} seconds",
@@ -275,27 +275,27 @@ impl Owners {
         let acceptable = ran.code == 0 && crate::classify_cell::segment_text(&node);
         if !acceptable {
             // `" / ".join(line.strip() for line in stderr.splitlines()[:2] if line.strip())`
-            let why: Vec<PyStr> = splitlines(&ran.stderr)
+            let why: Vec<WireText> = splitlines(&ran.stderr)
                 .into_iter()
                 .take(2)
                 .map(|line| line.strip())
                 .filter(|line| !line.is_empty())
                 .collect();
-            let mut text = PyStr::new(&format!("node_identity.sh --resolve rc={}", ran.code));
+            let mut text = wire_text(&format!("node_identity.sh --resolve rc={}", ran.code));
             if !why.is_empty() {
                 text.push_str(" — ");
                 for (index, line) in why.iter().enumerate() {
                     if index > 0 {
                         text.push_str(" / ");
                     }
-                    text.push_py(line);
+                    text.push_text(line);
                 }
             }
             return Ok((None, text));
         }
         Ok((
             Some(node),
-            PyStr::new("node_identity.sh --resolve(self_role → 유일한 role: main)"),
+            wire_text("node_identity.sh --resolve(self_role → 유일한 role: main)"),
         ))
     }
 
@@ -335,13 +335,13 @@ fn installed_helper() -> Option<PathBuf> {
 
 /// The installed layout of a native build: `.../adversarial-benchmark/rust/target/<profile>/<program>` finds
 /// `.../adversarial-benchmark/scripts`.
-fn installed_scripts_dir() -> Option<PyStr> {
+fn installed_scripts_dir() -> Option<WireText> {
     let exe = std::env::current_exe().ok()?;
     for ancestor in exe.ancestors() {
         if ancestor.file_name().is_some_and(|name| name == "rust") {
             let scripts = ancestor.parent()?.join("scripts");
             if scripts.is_dir() {
-                return Some(PyStr::from_surrogateescape(scripts.as_os_str().as_bytes()));
+                return Some(os_text(scripts.as_os_str().as_bytes()));
             }
         }
     }
@@ -349,8 +349,8 @@ fn installed_scripts_dir() -> Option<PyStr> {
 }
 
 /// `repr(list_of_str)`.
-fn list_repr(items: &[PyStr]) -> String {
-    let inner: Vec<String> = items.iter().map(PyStr::repr).collect();
+fn list_repr(items: &[WireText]) -> String {
+    let inner: Vec<String> = items.iter().map(WireText::repr).collect();
     format!("[{}]", inner.join(", "))
 }
 
@@ -358,20 +358,20 @@ fn list_repr(items: &[PyStr]) -> String {
 
 struct Captured {
     code: i64,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: WireText,
+    stderr: WireText,
 }
 
 enum Ran {
     Finished(Captured),
     /// `OSError` from starting the program; carries `str(exception)`.
-    SpawnFailed(PyStr),
+    SpawnFailed(WireText),
     TimedOut,
 }
 
 /// `str.splitlines()`: lines end at `\n`, `\r`, `\r\n`, `\v`, `\f`, `\x1c`-`\x1e`, `\x85`, `\u2028` and `\u2029`.
-fn splitlines(text: &PyStr) -> Vec<PyStr> {
-    let points = text.code_points();
+fn splitlines(text: &WireText) -> Vec<WireText> {
+    let points = text.code_points().collect::<Vec<_>>();
     let is_break = |point: u32| {
         matches!(
             point,
@@ -383,7 +383,7 @@ fn splitlines(text: &PyStr) -> Vec<PyStr> {
     let mut index = 0;
     while index < points.len() {
         if is_break(points[index]) {
-            lines.push(PyStr::from_code_points(points[start..index].to_vec()));
+            lines.push(WireText::from_code_points(points[start..index].to_vec()));
             if points[index] == 0x0D && points.get(index + 1) == Some(&0x0A) {
                 index += 1;
             }
@@ -392,18 +392,18 @@ fn splitlines(text: &PyStr) -> Vec<PyStr> {
         index += 1;
     }
     if start < points.len() {
-        lines.push(PyStr::from_code_points(points[start..].to_vec()));
+        lines.push(WireText::from_code_points(points[start..].to_vec()));
     }
     lines
 }
 
 /// `subprocess.run(command, capture_output=True, text=True, timeout=..., check=False)`.
-fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
+fn run_captured(command: &[WireText], timeout: Duration) -> Result<Ran, Failure> {
     let mut arguments: Vec<OsString> = Vec::new();
     for argument in command {
         let bytes = argument
-            .to_surrogateescape_bytes()
-            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.message()))?;
+            .os_bytes()
+            .map_err(|failure| Failure::new("UnicodeEncodeError", &failure.to_string()))?;
         if bytes.contains(&0) {
             return Err(Failure::new("ValueError", "embedded null byte"));
         }
@@ -418,7 +418,7 @@ fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
     {
         Ok(child) => child,
         Err(error) => {
-            return Ok(Ran::SpawnFailed(PyStr::new(&os_error_text(
+            return Ok(Ran::SpawnFailed(wire_text(&os_error_text(
                 &error,
                 &command[0],
             ))))
@@ -452,9 +452,9 @@ fn run_captured(command: &[PyStr], timeout: Duration) -> Result<Ran, Failure> {
     };
     let out_bytes = out_reader.join().unwrap_or_default();
     let err_bytes = err_reader.join().unwrap_or_default();
-    let decode = |bytes: &[u8]| -> Result<PyStr, Failure> {
+    let decode = |bytes: &[u8]| -> Result<WireText, Failure> {
         decode_file_utf8(bytes)
-            .map(|text| PyStr::new(&text))
+            .map(|text| wire_text(&text))
             .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
     };
     let code = status
@@ -526,7 +526,7 @@ mod tests {
 
     #[test]
     fn captured_text_has_universal_newlines() {
-        let text = PyStr::new(&decode_file_utf8(b"a\r\nb\rc\n").unwrap());
+        let text = wire_text(&decode_file_utf8(b"a\r\nb\rc\n").unwrap());
         assert_eq!(text.to_utf8().unwrap(), "a\nb\nc\n");
     }
 }

@@ -39,14 +39,14 @@ fn readers_identity_and_scan_match_the_original_with_whole_trees() {
                 let expected_stderr = want
                     .get("stderr")
                     .map(|t| text(&rebase(t, "@ROOT@", &scratch.text())));
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8()
+                failure.class() == text(field(want, "type"))
+                    && failure.message().into_utf8()
                         == Some(text(&rebase(
                             field(want, "message"),
                             "@ROOT@",
                             &scratch.text(),
                         )))
-                    && diagnostics.text().to_utf8().unwrap_or_default()
+                    && diagnostics.text().as_str().unwrap_or_default()
                         == expected_stderr.unwrap_or_default()
             }
             _ => false,

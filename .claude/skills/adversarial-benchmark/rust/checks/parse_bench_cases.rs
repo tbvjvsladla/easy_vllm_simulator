@@ -9,6 +9,7 @@
 //! Two worker-extra cases exercise the Rust-only words (`self-test`, `native-help`) the original rejects; their
 //! expected values are the original's, so they are listed as accepted divergences and asserted separately.
 
+use sweep_stop::wire_text::{WireText, WireTextExt as _, os_text};
 #[path = "common.rs"]
 mod common;
 
@@ -16,7 +17,6 @@ use common::{wire_integer, wire_points, command, hex_decode, wire_lines, wire_st
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");
@@ -29,14 +29,14 @@ struct Case {
     files: BTreeMap<String, Vec<u8>>,
     argv: Vec<String>,
     exit_code: i32,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: WireText,
+    stderr: WireText,
 }
 
 /// Replaces every `{DIR}` placeholder by the scratch directory.
-fn expand(text: &PyStr, dir: &str) -> PyStr {
+fn expand(text: &WireText, dir: &str) -> WireText {
     let placeholder: Vec<u32> = "{DIR}".chars().map(u32::from).collect();
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let mut out = Vec::with_capacity(points.len());
     let mut at = 0;
     while at < points.len() {
@@ -48,7 +48,7 @@ fn expand(text: &PyStr, dir: &str) -> PyStr {
             at += 1;
         }
     }
-    PyStr::from_code_points(out)
+    WireText::from_code_points(out)
 }
 
 fn cases() -> Vec<Case> {
@@ -109,8 +109,8 @@ fn split_traceback(stderr: &str) -> (String, Option<String>) {
 
 struct Observed {
     exit_code: Option<i32>,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: WireText,
+    stderr: WireText,
     scratch: String,
 }
 
@@ -132,8 +132,8 @@ fn run_case(case: &Case) -> Observed {
     let _ = std::fs::remove_dir_all(&dir);
     Observed {
         exit_code: output.status.code(),
-        stdout: PyStr::from_surrogateescape(&output.stdout),
-        stderr: PyStr::from_surrogateescape(&output.stderr),
+        stdout: os_text(&output.stdout),
+        stderr: os_text(&output.stderr),
         scratch: dir_text,
     }
 }
@@ -149,7 +149,7 @@ fn differences(case: &Case, seen: &Observed) -> Vec<&'static str> {
     let (want, got) = (expand(&case.stderr, &seen.scratch), &seen.stderr);
     // Tracebacks carry source-language frames; everything else must be identical.
     let comparable =
-        |text: &PyStr| split_traceback(&String::from_utf8_lossy(&text.to_backslashreplace_bytes()));
+        |text: &WireText| split_traceback(&String::from_utf8_lossy(&text.to_backslashreplace_bytes()));
     if comparable(&want) != comparable(got) {
         problems.push("stderr");
     }

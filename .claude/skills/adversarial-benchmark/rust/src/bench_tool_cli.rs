@@ -7,6 +7,8 @@
 //! output is the interpreter's (block-buffered into a pipe); an uncaught exception ends with a traceback marker and
 //! `Class: message` on standard error and status 1.
 
+use agent_runtime_support::json::wire::Text;
+use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, bench_tool_args as arg, Outcome, BENCH_TOOL};
 use crate::bench_tool_pin::{
     default_pin_path, is_pin_error, load_installed_pin, resolve_installed_pin, DEFAULT_TOOL,
@@ -20,17 +22,16 @@ use crate::dataset_prep_cli::{exit_status, StreamsConsole};
 use crate::guidellm::Failure;
 use crate::repeat_text::cat;
 use crate::terminal;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console) {
         Ok(status) => status,
-        Err(failure) if failure.class == "SystemExit" => exit_status(&failure),
+        Err(failure) if failure.class() == "SystemExit" => exit_status(&failure),
         Err(failure) => {
-            let mut text = PyStr::new(TRACEBACK_HEADER);
-            text.push_py(&traceback_line(&failure));
+            let mut text = wire_text(TRACEBACK_HEADER);
+            text.push_text(&traceback_line(&failure));
             text.push_str("\n");
             write_stderr(console.io, &text);
             1
@@ -40,26 +41,26 @@ pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-fn traceback_line(failure: &Failure) -> PyStr {
-    let class = match failure.class {
+fn traceback_line(failure: &Failure) -> WireText {
+    let class = match failure.class() {
         "JSONDecodeError" => "json.decoder.JSONDecodeError",
         "TimeoutExpired" => "subprocess.TimeoutExpired",
         other => other,
     };
-    let mut text = PyStr::new(class);
-    if !failure.message.is_empty() {
+    let mut text = wire_text(class);
+    if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_py(&failure.message);
+        text.push_text(&failure.message());
     }
     text
 }
 
-fn text_or<'a>(value: Option<&'a PyStr>, default: &'a PyStr) -> &'a PyStr {
+fn text_or<'a>(value: Option<&'a WireText>, default: &'a WireText) -> &'a WireText {
     value.unwrap_or(default)
 }
 
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
-pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failure> {
+pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Failure> {
     let matches = match argv::parse_with(&BENCH_TOOL, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -67,10 +68,10 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
             return Err(Failure::new("SystemExit", "0"));
         }
         Outcome::Error(message) => {
-            let mut text = PyStr::new(BENCH_TOOL.usage(terminal::columns()));
+            let mut text = wire_text(BENCH_TOOL.usage(terminal::columns()));
             text.push_str(BENCH_TOOL.prog);
             text.push_str(": error: ");
-            text.push_py(&message);
+            text.push_text(&message);
             text.push_str("\n");
             console.error(&text);
             return Err(Failure::new("SystemExit", "2"));
@@ -79,7 +80,7 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
     if matches.flag(arg::SELF_TEST) {
         return self_test(console);
     }
-    let default_tool = PyStr::new(DEFAULT_TOOL);
+    let default_tool = wire_text(DEFAULT_TOOL);
     let tool = text_or(matches.value(arg::TOOL), &default_tool);
     let version = matches.value(arg::TOOL_VERSION);
     let pin = matches
@@ -90,8 +91,8 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
     let pin = match load_installed_pin(&pin, tool, version) {
         Ok(pin) => pin,
         Err(failure) if is_pin_error(&failure) => {
-            let mut text = PyStr::new("[resolve_bench_tool] ERROR ");
-            text.push_py(&failure.message);
+            let mut text = wire_text("[resolve_bench_tool] ERROR ");
+            text.push_text(&failure.message());
             text.push_str("\n");
             console.error(&text);
             return Ok(RC_ARGS);
@@ -103,7 +104,7 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
     let recorded = pin.index_digest.as_ref();
     if matches.flag(arg::JSON) {
         let mut result = CampaignRecord::object();
-        let text = |value: Option<&PyStr>| {
+        let text = |value: Option<&WireText>| {
             value
                 .cloned()
                 .map_or(CampaignRecord::NULL, CampaignRecord::from_text)
@@ -133,7 +134,7 @@ pub fn main_with(args: &[PyStr], console: &mut dyn Console) -> Result<i32, Failu
             );
         console.error(&message);
     } else if classification.matches_record == Some(false) {
-        let none = PyStr::new("None");
+        let none = wire_text("None");
         let message = cat!(
                 "[resolve_bench_tool] NOTE ",
                 &pin.image_ref,

@@ -8,6 +8,7 @@
 //!   original program's text, run through the library with a private cell.
 //! * The program itself: it asks the environment only for the variables it owns, runs with no `PATH` at all, ends with
 //!   the original's status and diagnostics, and its launcher and start-up check behave as installed.
+use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text};
 use std::path::{Path, PathBuf};
 use sweep_stop::assemble_sweep_meta::{assemble, Ending, EnvSource, MapEnv, Produced};
 #[path = "common.rs"]
@@ -15,7 +16,6 @@ mod common;
 use common::{wire_integer, wire_record};
 use agent_runtime_support::json::wire::{Format, Record};
 use sweep_stop::campaign_record::record_text;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 pub const PRODUCER: &str = env!("CARGO_BIN_EXE_assemble_sweep_meta");
 pub const SKILL: &str = ".claude/skills/adversarial-benchmark";
@@ -180,15 +180,15 @@ pub fn done_line(produced: &Produced) -> String {
 pub fn uncaught(produced: &Produced) -> (String, String) {
     match &produced.ending {
         Ending::Uncaught(failure) => (
-            failure.class.to_string(),
-            failure.message.to_utf8().expect("UTF-8"),
+            failure.class().to_string(),
+            failure.message().to_utf8().expect("UTF-8"),
         ),
         other => panic!("the run did not end with an uncaught exception: {other:?}"),
     }
 }
 
-pub fn pystr(text: &str) -> PyStr {
-    PyStr::new(text)
+pub fn pystr(text: &str) -> WireText {
+    wire_text(text)
 }
 
 /// The D1 connection-refused lite fixture of the installation, with its result files made absolute and a stored
@@ -474,7 +474,7 @@ struct Recording<'a> {
 }
 
 impl EnvSource for Recording<'_> {
-    fn get(&self, name: &str) -> Option<PyStr> {
+    fn get(&self, name: &str) -> Option<WireText> {
         self.asked.borrow_mut().insert(name.to_string());
         self.inner.get(name)
     }
@@ -1716,7 +1716,7 @@ fn a_second_read_of_the_first_readable_measurement_sees_what_replaced_it_after_t
 }
 
 #[test]
-fn model_and_measured_values_are_lowered_with_cpythons_str_lower() {
+fn checkpoint_and_measured_labels_keep_their_published_spelling() {
     let cell = Cell::new("lower");
     // model basename: final sigma in context, and a scalar Unicode 15 does not know stays as it is
     cell.scratch.write("cfg.yaml", "model: /m/\u{39f}\u{394}\u{3a5}\u{3a3}\u{3a3}\u{395}\u{3a5}\u{3a3}-\u{1c89}\nquantization: \u{130}X\n");
@@ -1737,7 +1737,7 @@ fn model_and_measured_values_are_lowered_with_cpythons_str_lower() {
 }
 
 #[test]
-fn the_off_sentinel_of_a_speculative_declaration_is_lowered_with_cpythons_str_lower() {
+fn speculative_off_sentinel_uses_the_whole_token() {
     use sweep_stop::sweep_meta_scan::spec_declaration;
     let chars = |text: &str| text.chars().collect::<Vec<_>>();
     // `NONE` in capitals is the sentinel; a capital I with dot above lowers to two scalars and so is not one

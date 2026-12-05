@@ -1,16 +1,16 @@
+use sweep_stop::wire_text::{WireText, os_text};
 use std::io::{stderr, stdin, stdout};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::bench_shell::run;
 use sweep_stop::cli::{on_large_stack, Streams};
-use agent_runtime_support::text::CodePointString as PyStr;
 use sweep_stop::stdout::StdoutProfile;
 
 fn main() -> ExitCode {
     // Python decodes argv with `surrogateescape`; so do we, so odd bytes in arguments stay representable.
-    let args: Vec<PyStr> = std::env::args_os()
+    let args: Vec<WireText> = std::env::args_os()
         .skip(1)
-        .map(|arg| PyStr::from_surrogateescape(arg.as_bytes()))
+        .map(|arg| os_text(arg.as_bytes()))
         .collect();
     // The sidecars are JSON documents of any nesting; the whole run is on a large stack, as for the other programs.
     let status = on_large_stack(move || {

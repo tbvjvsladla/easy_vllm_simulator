@@ -4,9 +4,9 @@
 
 #![allow(dead_code)]
 
+use sweep_stop::wire_text::os_text;
 pub use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::{self, Format};
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -123,7 +123,7 @@ impl Tree {
     }
 
     pub fn context(&self) -> Context {
-        Context::from_path(&PyStr::from_surrogateescape(
+        Context::from_path(&os_text(
             self.root.as_os_str().as_bytes(),
         ))
         .expect("context")

@@ -5,11 +5,11 @@
 //! supplies a default budget. Validation order matters because only the first problem is reported, so the
 //! sequence of checks follows the original.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::error::SweepError;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::Failure;
+use crate::error::Failure;
 use crate::utc::{parse_utc_field, UtcInstant};
 use crate::FULL_REPEATS_MIN;
 use num_bigint::BigInt;
@@ -70,7 +70,7 @@ impl StopReason {
 /// A cell whose recorded repetition request differs from the declared repeat count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepeatMismatch {
-    pub cell_key: PyStr,
+    pub cell_key: WireText,
     pub(crate) requested: CampaignRecord,
     pub(crate) requested_source: CampaignRecord,
     pub declared_budget_repeats: BigInt,
@@ -90,17 +90,17 @@ pub struct Evaluation {
     pub stopped_by: Vec<StopReason>,
     pub cells_planned: BigInt,
     pub cells_attempted: usize,
-    pub cells_remaining: Vec<PyStr>,
+    pub cells_remaining: Vec<WireText>,
     pub consecutive_failures: usize,
     pub elapsed_s: i64,
     pub declared_budget: DeclaredLimits,
-    pub budget_declared_by: PyStr,
-    pub budget_basis: PyStr,
+    pub budget_declared_by: WireText,
+    pub budget_basis: WireText,
     pub(crate) budget_repeats_source: CampaignRecord,
     pub runs_attempted: BigInt,
     /// `None` when no repeat count was declared, so there is nothing to compare against.
     pub repeats_mismatch: Option<Vec<RepeatMismatch>>,
-    pub repeats_unrecorded: Vec<PyStr>,
+    pub repeats_unrecorded: Vec<WireText>,
     pub evaluated_utc: String,
 }
 
@@ -129,10 +129,10 @@ impl Evaluation {
     }
 
     /// Pretty-print the evaluation with its original output layout.
-    pub fn render_pretty(&self) -> Result<PyStr, Failure> {
+    pub fn render_pretty(&self) -> Result<WireText, Failure> {
         self.to_record()
             .dumps_pretty()
-            .map_err(|error| Failure::new(crate::campaign_record::record_encode_failure(error).class, &crate::campaign_record::encode_error_text(error)))
+            .map_err(|error| Failure::new(crate::campaign_record::record_encode_failure(error).class(), &crate::campaign_record::encode_error_text(error)))
     }
 
     pub(crate) fn to_record(&self) -> CampaignRecord {
@@ -232,7 +232,7 @@ impl Evaluation {
     }
 }
 
-fn string_list(items: &[PyStr]) -> CampaignRecord {
+fn string_list(items: &[WireText]) -> CampaignRecord {
     CampaignRecord::array(
         items
             .iter()
@@ -265,7 +265,7 @@ fn positive_int(
 /// Reads the three limits, the optional repeat count with its recorded source, and the approval provenance.
 fn read_budget(
     state: CampaignField<'_>,
-) -> Result<(DeclaredLimits, CampaignRecord, PyStr, PyStr), SweepError> {
+) -> Result<(DeclaredLimits, CampaignRecord, WireText, WireText), SweepError> {
     let Some(budget) = state
         .get("declared_budget")
         .filter(|value| value.is_object())
@@ -319,7 +319,7 @@ struct CellTally {
     consecutive_failures: usize,
     runs_attempted: BigInt,
     repeats_mismatch: Vec<RepeatMismatch>,
-    repeats_unrecorded: Vec<PyStr>,
+    repeats_unrecorded: Vec<WireText>,
 }
 
 fn tally_cells(
@@ -392,7 +392,7 @@ fn tally_cells(
 
 /// The keys still to run. Python takes `state.get("cells_remaining") or []`, iterates it, drops non-strings and
 /// only afterwards checks that the field is a list; duplicates and blanks are kept.
-fn remaining_cells(state: CampaignField<'_>) -> Result<Vec<PyStr>, SweepError> {
+fn remaining_cells(state: CampaignField<'_>) -> Result<Vec<WireText>, SweepError> {
     let not_a_list = || SweepError::stop_eval("cells_remaining 은 리스트여야 한다");
     match state.get("cells_remaining") {
         None => Ok(Vec::new()),
@@ -443,7 +443,7 @@ pub(crate) fn evaluate_record(
         other => {
             return Err(SweepError::stop_eval(format!(
                 "cells 는 리스트여야 한다(받은 값: {})",
-                PyStr::new(other.unwrap_or(CampaignField::NULL).type_name()).repr()
+                wire_text(other.unwrap_or(CampaignField::NULL).type_name()).repr()
             )))
         }
     };

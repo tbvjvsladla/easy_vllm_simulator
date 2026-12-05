@@ -33,8 +33,8 @@ fn every_recorded_pure_call_returns_or_raises_what_the_original_did() {
             }
             (Err(failure), "exception") => {
                 exceptions += 1;
-                failure.class == text(field(want, "type"))
-                    && failure.message.to_utf8() == Some(text(field(want, "message")))
+                failure.class() == text(field(want, "type"))
+                    && failure.message().into_utf8() == Some(text(field(want, "message")))
             }
             _ => false,
         };

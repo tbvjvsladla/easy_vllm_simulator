@@ -13,6 +13,7 @@
 //! other native programs, and this program's own binaries); a source that is not configured is an error that ends
 //! the run, never a shorter run. Printed check names are the original's. Nothing replays a transcript.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
 use crate::captured_process::ChildSettings;
 use crate::dataset_prep::Console;
@@ -23,7 +24,6 @@ use crate::resolve_topology::{
     EXIT_UNTERRAFORMED, TAG,
 };
 use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 /// The Rust launcher of the parity predicate, relative to a checkout.
 const PARITY_LAUNCHER_REL: &str = ".claude/policies/runtime/topology_parity.sh";
@@ -193,8 +193,8 @@ impl SelfTestSources {
 
 // ── plumbing ────────────────────────────────────────────────────────────────────
 
-fn path_text(path: &Path) -> PyStr {
-    PyStr::from_surrogateescape(path.as_os_str().as_bytes())
+fn path_text(path: &Path) -> WireText {
+    os_text(path.as_os_str().as_bytes())
 }
 
 /// `text` as one single-quoted shell word (a `'` inside is closed, escaped and reopened).
@@ -292,10 +292,10 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), Failure> {
 }
 
 /// `open(path, encoding="utf-8").read()` of a text the checks inspect or copy: universal newlines, strict UTF-8.
-fn read_text(path: &Path) -> Result<PyStr, Failure> {
+fn read_text(path: &Path) -> Result<WireText, Failure> {
     let bytes = std::fs::read(path).map_err(|error| os_failure(&error, path))?;
     agent_runtime_support::text::decode_file_utf8(&bytes)
-        .map(|text| PyStr::new(&text))
+        .map(|text| wire_text(&text))
         .map_err(|error| Failure::new("UnicodeDecodeError", &error.to_string()))
 }
 
@@ -311,7 +311,7 @@ fn which(name: &str) -> Option<PathBuf> {
         })
 }
 
-fn contains(text: &PyStr, needle: &str) -> bool {
+fn contains(text: &WireText, needle: &str) -> bool {
     text.to_utf8().unwrap_or_default().contains(needle)
 }
 
@@ -345,15 +345,15 @@ impl Report<'_> {
         detail: impl FnOnce() -> Record,
     ) -> Result<(), Failure> {
         if condition {
-            return self.console.print(&PyStr::new(&format!("  [PASS] {name}")));
+            return self.console.print(&wire_text(&format!("  [PASS] {name}")));
         }
         self.failures.push(name.to_string());
         let shown = CampaignField::Open(&detail()).display_text();
-        let points = shown.code_points();
+        let points = shown.code_points().collect::<Vec<_>>();
         let tail =
-            PyStr::from_code_points(points[points.len().saturating_sub(DETAIL_TAIL)..].to_vec());
-        let mut line = PyStr::new(&format!("  [FAIL] {name}  → "));
-        line.push_py(&tail);
+            WireText::from_code_points(points[points.len().saturating_sub(DETAIL_TAIL)..].to_vec());
+        let mut line = wire_text(&format!("  [FAIL] {name}  → "));
+        line.push_text(&tail);
         self.console.print(&line)
     }
 }
@@ -416,16 +416,16 @@ pub fn self_test(
                 .map(|name| record_text(name))
                 .collect(),
         );
-        let mut text = PyStr::new(&format!(
+        let mut text = wire_text(&format!(
             "{TAG} --self-test FAIL {} 건: ",
             report.failures.len()
         ));
-        text.push_py(&CampaignField::Open(&names).display_text());
+        text.push_text(&CampaignField::Open(&names).display_text());
         text.push_str("\n");
         report.console.error(&text);
         return Ok(1);
     }
-    report.console.print(&PyStr::new(&format!(
+    report.console.print(&wire_text(&format!(
         "{TAG} --self-test OK — R1~R7 · P1~P5 · S0·S0b~S11 전부 통과"
     )))?;
     Ok(0)
@@ -612,7 +612,7 @@ fn caller_source_checks(report: &mut Report<'_>, scripts_dir: &Path) -> Result<(
 /// What a caller printed: its exit status and its two streams, standard output first.
 struct CallerRun {
     code: Option<i64>,
-    output: PyStr,
+    output: WireText,
 }
 
 /// The fresh checkout the S scenarios run in, with the environment its callers get.
@@ -634,7 +634,7 @@ impl CallerCheckout {
             &self.settings,
         )?;
         let mut output = ran.stdout.clone();
-        output.push_py(&ran.stderr);
+        output.push_text(&ran.stderr);
         Ok(CallerRun {
             code: ran.code,
             output,
@@ -666,7 +666,7 @@ impl CallerCheckout {
             return Ok(Record::Null);
         }
         let text = read_text(&self.state)?;
-        let document = wire::from_code_points(text.code_points().iter().copied(), false)
+        let document = wire::from_code_points(text.code_points(), false)
             .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?;
         match document {
             value @ Record::Object(_) => Ok(value.get("topology").cloned().unwrap_or(Record::Null)),

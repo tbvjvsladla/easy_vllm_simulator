@@ -17,12 +17,12 @@
 //!
 //! Every call is a real call: results are never cached or shared between callers.
 
+use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;
 use hintlib::value::J;
@@ -81,10 +81,7 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
         .strip_prefix("py:")
         .unwrap_or(&error.code)
         .to_string();
-    let failure = Failure {
-        class: exception_class(&class),
-        message: PyStr::new(&error.message),
-    };
+    let failure = Failure::new(exception_class(&class), &error.message);
     let raised = Raised::from_failure(failure);
     if class == "BenchSectionFailure" {
         raised.with_qualified_class(format!("{module}.{class}"))
@@ -96,7 +93,7 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
 /// A reader value in the verifiers' value model (through its JSON text: both models are JSON-shaped).
 fn value_of(value: &J) -> Result<Record, Raised> {
     let text = hintlib::value::dumps_unicode(value);
-    crate::conformance::read_record(&PyStr::new(&text))
+    crate::conformance::read_record(&wire_text(&text))
         .map_err(|error| bridge_error(&format!("a reader value cannot be carried over: {error:?}")))
 }
 
@@ -235,7 +232,7 @@ impl OwnerBridge {
                 "ValueError",
                 &format!(
                     "not an owner constant of the reader: {}",
-                    PyStr::new(other).repr()
+                    wire_text(other).repr()
                 ),
             )),
         }
@@ -315,10 +312,10 @@ mod tests {
     #[test]
     fn a_reader_failure_keeps_its_class_and_the_module_qualified_name() {
         let raised = raised_of(&HintError::py("BenchSectionFailure", "boom"), SWEEP_MODULE);
-        assert_eq!(raised.failure().class, "BenchSectionFailure");
+        assert_eq!(raised.failure().class(), "BenchSectionFailure");
         assert!(raised.is_exception());
         let builtin = raised_of(&HintError::py("ValueError", "v"), LITE_MODULE);
-        assert_eq!(builtin.failure().class, "ValueError");
+        assert_eq!(builtin.failure().class(), "ValueError");
     }
 
     #[test]

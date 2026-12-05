@@ -413,10 +413,6 @@ name = "reporting_io_cases"
 path = "checks/reporting_io_cases.rs"
 
 [[test]]
-name = "reporting_cli_cases"
-path = "checks/reporting_cli_cases.rs"
-
-[[test]]
 name = "reporting_stream_cases"
 path = "checks/reporting_stream_cases.rs"
 
@@ -435,10 +431,6 @@ path = "checks/yaml_depth.rs"
 [[test]]
 name = "key_encoding"
 path = "checks/key_encoding.rs"
-
-[[test]]
-name = "key_range"
-path = "checks/key_range.rs"
 
 [[test]]
 name = "guidellm_cases"

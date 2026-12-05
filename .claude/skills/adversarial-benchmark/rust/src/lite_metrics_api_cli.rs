@@ -14,6 +14,7 @@
 //! * `self-test` - native checks of the core operations and of the owner's D1 fixture (`LITE_METRICS_FIXTURE`).
 //! * `native-help` - this list.
 
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::repeat_api_cli::owner_signature;
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
@@ -25,7 +26,6 @@ use crate::lite_metrics::{
     VERDICT_SOURCE, WEIGHTS_PATTERN,
 };
 use crate::lite_metrics_selftest::run_self_test;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::campaign_record::CampaignField;
 use crate::report_support::ReportValue;
 use agent_runtime_support::json::wire::Record;
@@ -37,28 +37,28 @@ use crate::repeat_api_cli::{
 const NATIVE_HELP: &str = "lite_metrics_api Rust-only commands:\n  lite_metrics_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  lite_metrics_api constants        the module constants as one JSON object\n  lite_metrics_api self-test        native checks of the core operations and the owner's D1 fixture (LITE_METRICS_FIXTURE)\n  lite_metrics_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[PyStr], io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(PyStr::to_utf8).as_deref() {
+pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
         Some("self-test") if args.len() == 1 => {
             let report = run_self_test(std::env::var_os("LITE_METRICS_FIXTURE"));
-            match io.print_lines(&PyStr::new(&report.stdout)) {
+            match io.print_lines(&wire_text(&report.stdout)) {
                 Ok(()) => {
-                    write_stderr(io, &PyStr::new(&report.stderr));
+                    write_stderr(io, &wire_text(&report.stderr));
                     report.exit_code
                 }
                 Err(failure) => print_failed(io, &failure),
             }
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&PyStr::new(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &PyStr::new(NATIVE_HELP));
+            write_stderr(io, &wire_text(NATIVE_HELP));
             2
         }
     };
@@ -208,7 +208,7 @@ fn dispatch(operation: &str, arguments: RecordArguments<'_>) -> Result<Record, F
         }
         other => Err(Failure::new(
             "ValueError",
-            &format!("unknown operation {}", PyStr::new(other).repr()),
+            &format!("unknown operation {}", wire_text(other).repr()),
         )),
     }
 }
@@ -234,7 +234,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &PyStr::new(&format!("[lite_metrics_api] ERROR stdin: {error}\n")),
+            &wire_text(&format!("[lite_metrics_api] ERROR stdin: {error}\n")),
         );
         return 2;
     }
@@ -244,13 +244,13 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &PyStr::new(&format!("[lite_metrics_api] ERROR stdin: {error}\n")),
+                &wire_text(&format!("[lite_metrics_api] ERROR stdin: {error}\n")),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
-    match io.print_lines(&PyStr::new(&output)) {
+    match io.print_lines(&wire_text(&output)) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

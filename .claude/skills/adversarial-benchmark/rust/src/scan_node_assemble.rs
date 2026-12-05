@@ -10,7 +10,7 @@
 //!
 //! Both are decided before the argparse interface of the original (like `--narrow-env-mode`), so the original usage and help stay as they were.
 
-use agent_runtime_support::text::CodePointString as BStr;
+use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::scan_node_build_method::{
     initialize_at, parse_capability, CAPABILITY_FLAG, METHOD_FLAG,
 };
@@ -36,7 +36,7 @@ const EXIT_REFUSED: i32 = 3;
 const EXIT_NOT_VALID: i32 = 5;
 
 /// True when the first argument selects one of the two sub-side modes.
-pub fn selects(arguments: &[BStr]) -> bool {
+pub fn selects(arguments: &[WireText]) -> bool {
     arguments
         .first()
         .and_then(|first| first.to_utf8())
@@ -52,7 +52,7 @@ struct Options {
     docker_capable: Option<bool>,
 }
 
-fn parse(arguments: &[BStr]) -> Result<Options, String> {
+fn parse(arguments: &[WireText]) -> Result<Options, String> {
     let words: Vec<String> = arguments
         .iter()
         .map(|argument| argument.to_utf8().ok_or_else(|| "인자가 UTF-8 이 아니다".to_string()))
@@ -99,7 +99,7 @@ fn parse(arguments: &[BStr]) -> Result<Options, String> {
 }
 
 fn fail(io: &mut crate::cli::Streams<'_>, code: i32, message: &str) -> i32 {
-    crate::cli::write_stderr(io, &BStr::new(&format!("[scan_node] {message}\n")));
+    crate::cli::write_stderr(io, &wire_text(&format!("[scan_node] {message}\n")));
     io.finish(code)
 }
 
@@ -116,7 +116,7 @@ fn load(path: &str) -> Result<Value, String> {
 }
 
 /// Runs one of the two modes; the caller has checked [`selects`].
-pub fn run(arguments: &[BStr], io: &mut crate::cli::Streams<'_>, world: &World<'_>) -> i32 {
+pub fn run(arguments: &[WireText], io: &mut crate::cli::Streams<'_>, world: &World<'_>) -> i32 {
     let options = match parse(arguments) {
         Ok(options) => options,
         Err(message) => return fail(io, EXIT_USAGE, &format!("usage: scan_node {ASSEMBLE_FLAG} <main-values.yaml> [--topology T] [--out P] [--build-method docker|native] [--docker-capable true|false] | {CONFIRM_FLAG} <record.json> [--topology T] [--manifest P] — {message}")),
@@ -179,7 +179,8 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         Ok(hw) => hw,
         Err(error) => return fail(io, EXIT_NOT_VALID, &format!("manifest 를 YAML 로 쓸 수 없다: {error}")),
     };
-    let mut manifest = match assemble_sub_manifest(&values, &hw, world.clock) {
+    let clock = crate::scan_node_boundary::ContractClock(world.clock);
+    let mut manifest = match assemble_sub_manifest(&values, &hw, &clock) {
         Ok(manifest) => manifest,
         Err(_) => return fail(io, EXIT_NOT_VALID, "서브 manifest 조립 실패 — 값 파일 형식을 확인하라"),
     };
@@ -254,7 +255,7 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
 fn emit(io: &mut crate::cli::Streams<'_>, report: &Value) -> i32 {
     let mut rendered = json::pretty(report);
     rendered.push('\n');
-    if let Err(failure) = io.write_plain(&BStr::new(&rendered)) {
+    if let Err(failure) = io.write_plain(&wire_text(&rendered)) {
         return crate::cli::print_failed(io, &failure, "");
     }
     io.finish(EXIT_OK)
