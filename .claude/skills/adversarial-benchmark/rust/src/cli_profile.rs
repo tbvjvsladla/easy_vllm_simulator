@@ -1,7 +1,9 @@
 //! Stream encodings for the campaign and budget launchers.
 
 use agent_runtime_support::encoding::surrogateescaped;
-use role_contract::pyprofile::{encode_error_message, EncodeFailure, Encoding, Errors, TextProfile};
+use role_contract::pyprofile::{
+    encode_error_message, EncodeFailure, Encoding, Errors, TextProfile,
+};
 use role_contract::topology::Frame;
 use std::fmt::Write;
 use std::path::Path;
@@ -14,7 +16,11 @@ pub(crate) fn encode_text(
     if encoding == Encoding::Utf8 || text.is_ascii() {
         return Ok(text.as_bytes().to_vec());
     }
-    encode_points(&text.chars().map(u32::from).collect::<Vec<_>>(), encoding, errors)
+    encode_points(
+        &text.chars().map(u32::from).collect::<Vec<_>>(),
+        encoding,
+        errors,
+    )
 }
 
 pub(crate) fn encode_path(path: &Path, profile: &TextProfile) -> Result<Vec<u8>, EncodeFailure> {
@@ -65,9 +71,14 @@ fn encode_points(
         } else if errors == Errors::SurrogateEscape && raw_byte(point) {
             output.push((point - 0xdc00) as u8);
         } else {
-            let end = index + points[index..].iter().take_while(|&&point| {
-                unencodable(point) && !(errors == Errors::SurrogateEscape && raw_byte(point))
-            }).count();
+            let end = index
+                + points[index..]
+                    .iter()
+                    .take_while(|&&point| {
+                        unencodable(point)
+                            && !(errors == Errors::SurrogateEscape && raw_byte(point))
+                    })
+                    .count();
             let reason = match encoding {
                 Encoding::Ascii => "ordinal not in range(128)",
                 Encoding::Utf8 => "surrogates not allowed",
