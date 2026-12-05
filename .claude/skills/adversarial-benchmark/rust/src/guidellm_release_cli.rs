@@ -32,7 +32,7 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console, &HttpsTransport::from_process()) {
         Ok(status) => status,
-        Err(Failure::Exit(status)) => status & 0xff,
+        Err(Failure::Exit(status)) => status,
         Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();

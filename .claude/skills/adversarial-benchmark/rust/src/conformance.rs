@@ -152,9 +152,7 @@ pub struct Raised {
 /// status, anything else is printed (its `str`) with a newline to standard error and the status is 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SystemExitOutcome {
-    /// The status the process exits with, as the operating system sees it (0..=255): `None` is 0, `True` 1, an
-    /// integer its low eight bits as C's `exit` takes them, and an integer that does not fit a C `long` is 255
-    /// (CPython 3.12: `PyLong_AsLong` fails and answers -1).
+    /// The status recorded by the owner or the native exit status (0..=255).
     Status(u8),
     /// The reason text printed with a newline to standard error; the status is 1. An empty reason is still a reason.
     Message(String),
@@ -294,7 +292,9 @@ impl Raised {
             .as_deref()
             .cloned()
             .unwrap_or_else(|| match &self.failure {
-                Failure::Exit(status) => SystemExitOutcome::Status(*status as u8),
+                Failure::Exit(status) => {
+                    SystemExitOutcome::Status(u8::try_from(*status).unwrap_or(1))
+                }
                 _ => SystemExitOutcome::Message(self.failure.message()),
             })
     }
@@ -631,6 +631,17 @@ mod tests {
 
     fn rows(text: &str) -> Record {
         read_record(text).expect("literal JSON")
+    }
+
+    #[test]
+    fn native_exit_status_folds_out_of_range_values_to_failure() {
+        for (status, expected) in [(-1, 1), (0, 0), (2, 2), (255, 255), (256, 1)] {
+            let raised = Raised::from_failure(Failure::Exit(status));
+            assert_eq!(
+                raised.system_exit_outcome(),
+                SystemExitOutcome::Status(expected)
+            );
+        }
     }
 
     #[test]

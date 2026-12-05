@@ -92,10 +92,10 @@ pub fn cmd_synthetic_sidecar(
 pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Failure> {
     let spec = load_spec(JsonField::Open(a.attr("spec")?), console)?;
     let cache = a.path("cache")?;
-    let meta = read_json(&cache.join(PREP_META))?;
+    let meta = read_json(&pyfs::join(&cache, PREP_META))?;
     // Only the target length's rows are used, and that length is the distribution's mode: a tokenizer that counts a
     // special token makes the strategy's rows one longer than requested.
-    let prepared = text_lines(&cache.join(PREP_NAME))?;
+    let prepared = text_lines(&pyfs::join(&cache, PREP_NAME))?;
     let mut counts = Vec::new();
     let mut lines = Vec::new();
     for mut line in prepared.lines {
@@ -510,8 +510,8 @@ fn prepare(
         let client = crate::campaign_record::record_path(runner.client());
         key.set_record("guidellm_executable", JsonRecord::Open(client));
     }
-    let meta_path = cache.join(PREP_META);
-    let out_path = cache.join(PREP_NAME);
+    let meta_path = pyfs::join(&cache, PREP_META);
+    let out_path = pyfs::join(&cache, PREP_NAME);
     if pyfs::is_file(&meta_path)? && pyfs::is_file(&out_path)? {
         match read_json(&meta_path) {
             Ok(meta) => {

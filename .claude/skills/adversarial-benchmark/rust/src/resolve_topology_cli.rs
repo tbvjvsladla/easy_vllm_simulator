@@ -45,7 +45,7 @@ pub fn run_with(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i
     let mut console = StreamsConsole { io };
     let status = match main_with(args, runtime, &mut console) {
         Ok(status) => status,
-        Err(Failure::Exit(status)) => status & 0xff,
+        Err(Failure::Exit(status)) => status,
         Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
