@@ -139,7 +139,7 @@ fn check(values: &BTreeMap<&'static str, Value>) -> Result<Arguments, String> {
             let action = action
                 .to_str()
                 .ok_or("argument action: expected UTF-8 text")?;
-            let shown = agent_runtime_support::repr_text::repr_str(action);
+            let shown = agent_runtime_support::repr_text::exact::repr_str(action);
             return Err(format!(
                 "argument action: invalid choice: {shown} (choose from 'stamp', 'verify')"
             ));

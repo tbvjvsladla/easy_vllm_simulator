@@ -181,7 +181,7 @@ fn file_error(errno: i32, path: &str) -> Option<PyException> {
     };
     let message = format!(
         "[Errno {errno}] {strerror}: {}",
-        agent_runtime_support::repr_text::repr_str(path)
+        agent_runtime_support::repr_text::exact::repr_str(path)
     );
     Some(PyException {
         kind,

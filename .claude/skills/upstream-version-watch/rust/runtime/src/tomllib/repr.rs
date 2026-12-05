@@ -10,7 +10,7 @@ pub fn text_repr(points: &[u32]) -> String {
 
 /// `repr(text)` for a string literal of the parser (an expected delimiter).
 pub fn string_repr(text: &str) -> String {
-    agent_runtime_support::repr_text::repr_str(text)
+    agent_runtime_support::repr_text::exact::repr_str(text)
 }
 
 /// `repr(character)` for one code point.

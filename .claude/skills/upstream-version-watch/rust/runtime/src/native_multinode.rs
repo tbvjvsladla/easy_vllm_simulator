@@ -121,7 +121,7 @@ fn py_list_repr(v: &[String]) -> String {
     format!(
         "[{}]",
         v.iter()
-            .map(|s| agent_runtime_support::repr_text::repr_str(s))
+            .map(|s| agent_runtime_support::repr_text::exact::repr_str(s))
             .collect::<Vec<_>>()
             .join(", ")
     )

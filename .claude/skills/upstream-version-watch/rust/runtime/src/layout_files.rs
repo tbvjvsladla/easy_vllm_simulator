@@ -175,7 +175,7 @@ fn os_repr(class: &str, error: &std::io::Error) -> Option<String> {
     error.raw_os_error().map(|errno| {
         format!(
             "{class}({errno}, {})",
-            agent_runtime_support::repr_text::repr_str(strerror)
+            agent_runtime_support::repr_text::exact::repr_str(strerror)
         )
     })
 }

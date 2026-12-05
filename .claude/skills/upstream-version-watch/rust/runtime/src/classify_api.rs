@@ -179,7 +179,7 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
             id,
             &format!(
                 "unknown operation {}",
-                agent_runtime_support::repr_text::repr_str(operation)
+                agent_runtime_support::repr_text::exact::repr_str(operation)
             ),
         ));
     };

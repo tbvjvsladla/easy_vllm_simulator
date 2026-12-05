@@ -422,7 +422,7 @@ runtime-support의 네이티브 YAML 층 하나가 아래 순서로 판정한다
 | argparse 사본 | policy-audit `src/argparse.rs` 555 · policy-gate `src/argp.rs` 247 · policy-selftest `src/argp.rs` 178 · hint-publisher `src/cli/argparse.rs` 892 · terraforming `src/argp.rs` 609 | — | clap | c50·c32·c51·c33·c40 |
 | argv 파서 | adversarial-benchmark `src/argv.rs` 1794 · upstream `src/runtime_patch_args.rs` 353 | — | clap | c44·c43 |
 | fnmatch/glob | recipe `src/model_files.rs` 865 · policy-distribution `src/fsglob.rs` 79 · adversarial-benchmark `src/ospath.rs` 587 · policy-selftest `src/tripwires.rs:513` · adversarial-benchmark `src/campaign_write.rs:3532` | — | globset(+ walkdir 또는 표준 `read_dir` 재귀) | c34·c42·c44·c51 |
-| Python `re` 엔진 | recipe `src/vllm_log.rs` 688 · upstream `src/py_regex_engine.rs`+`py_regex_parse.rs` 2526 · upstream `src/requirement/pyre.rs` 673 · terraforming `src/pyre.rs` 406 · hint-publisher `src/pyre.rs` 207 | — | regex(lookaround가 꼭 필요한 패턴만 fancy-regex 유지) | c34·c43·c40·c33 |
+| Python `re` 엔진 | recipe `src/vllm_log.rs` 688 · upstream `src/requirement/pyre.rs` 673 · terraforming `src/pyre.rs` 406 · hint-publisher `src/pyre.rs` 207 | — | regex(lookaround가 꼭 필요한 패턴만 fancy-regex 유지) | c34·c43·c40·c33 |
 
 - clap·globset·regex·walkdir·indexmap은 기준 허용 목록에 넣지 않았다. 이 노드의 오프라인 캐시(M·W 모두)에 없어 정확한 판을 정할 수 없기 때문이다.
   쓰는 cell이 cell별 추가안으로 판을 올리고 사람 승인(D9)을 받는다. regex 퍼사드는 이미 고정된 `regex-automata 0.4.18`·`regex-syntax 0.8.11`과 맞는 판을 고른다.

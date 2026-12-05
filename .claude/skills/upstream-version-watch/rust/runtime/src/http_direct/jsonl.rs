@@ -222,7 +222,7 @@ pub(crate) fn answer_request(
         return refuse(&format!(
             "operation must be '{}', not {}",
             service.operation,
-            agent_runtime_support::repr_text::repr_str(&request.operation)
+            agent_runtime_support::repr_text::exact::repr_str(&request.operation)
         ));
     }
     let bound = match FetchRequest::bind(&request, service.function) {

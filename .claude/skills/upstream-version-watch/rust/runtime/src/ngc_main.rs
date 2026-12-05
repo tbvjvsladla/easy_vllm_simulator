@@ -323,7 +323,9 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
     });
     let Some((architecture, architecture_name)) = architecture else {
         let mut message = ("[ngc] FAIL: --arch 를 정할 수 없다(호스트 ").to_owned();
-        message.push_str(&agent_runtime_support::repr_text::repr_str(&world.machine));
+        message.push_str(&agent_runtime_support::repr_text::exact::repr_str(
+            &world.machine,
+        ));
         message.push_str(") — arm64 | amd64 를 명시하라");
         print_error(world, &message)?;
         return Err(Stop::Exit(1));
