@@ -47,7 +47,8 @@ fn vd(items: Vec<(&str, V)>) -> V {
 
 /// `build_context(manifest, resolved)` -> the ordered placeholder map (a failure is the clause's failure).
 fn build_context(manifest: &V, resolved: &V) -> R<Vec<(&'static str, String)>> {
-    rt::build_context(manifest, resolved, false).map_err(|e| Fail::new(e.class, e.message))
+    rt::build_context(manifest, resolved, false)
+        .map_err(|error| Fail::new(error.kind.class(), error.message))
 }
 
 fn ctx_get(ctx: &[(&'static str, String)], key: &str) -> R<String> {
