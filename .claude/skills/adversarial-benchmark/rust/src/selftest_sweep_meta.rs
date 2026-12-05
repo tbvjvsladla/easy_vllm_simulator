@@ -152,9 +152,8 @@ impl SweepMeta {
         root: &Path,
     ) -> Result<Record, Raised> {
         let sweep_dir = root.join("sweep_x");
-        std::fs::create_dir_all(sweep_dir.join("level_01")).map_err(|error| {
-            Raised::os_error(&error, &crate::verify_fixture::path_text(&sweep_dir))
-        })?;
+        std::fs::create_dir_all(sweep_dir.join("level_01"))
+            .map_err(|error| Raised::os_error(&error, &sweep_dir))?;
 
         let mut cfg_lines: Vec<String> = vec![
             "model: /models/acme/Acme-7B".into(),
@@ -811,9 +810,9 @@ fn run_spec_axis(
             ),
         ));
     }
-    let arguments = splitlines(&wire_text(&read_text(&arguments_file)?))
-        .iter()
-        .map(|line| line.to_utf8().unwrap_or_default())
+    let arguments = splitlines(&read_text(&arguments_file)?)
+        .into_iter()
+        .map(str::to_owned)
         .collect();
     Ok(AxisRun {
         arguments,

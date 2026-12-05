@@ -2,7 +2,7 @@
 //! (`data/conformance/helper_cases.json`, `transport_cases.json`), the decoding and newline rules of the readers
 //! against the interpreter's behaviour, and the early exit of `main` when a source is missing.
 
-use sweep_stop::wire_text::wire_text;
+use std::path::Path;
 #[path = "conformance_common.rs"]
 mod common;
 
@@ -65,7 +65,7 @@ fn reader_cases_match_the_frozen_original() {
         let tree = Tree::new("read");
         tree.materialize(dict(field(case, "before")));
         let name = text(field(dict(field(case, "arguments")), "name"));
-        let result = read(&tree.context(), &wire_text(&name))
+        let result = read(&tree.context(), Path::new(&name))
             .map(|found| found.map_or(Record::Null, |text| record_text(&text)));
         expected_matches(&outcome_record(result, None), dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
@@ -87,7 +87,7 @@ fn transport_cases_match_the_frozen_original() {
             field(arguments, "operation"),
             field(arguments, "arguments"),
         )
-        .map(record_points);
+        .map(|text| record_text(&text));
         expected_matches(&outcome_record(result, None), dict(field(case, "expected")))
             .unwrap_or_else(|why| panic!("{}: {why}", text(field(case, "id"))));
         seen += 1;
@@ -115,7 +115,7 @@ fn reader_replacement_decoding_follows_the_interpreter() {
     for (bytes, expected) in cases {
         let tree = Tree::new("decode");
         tree.write("data.txt", bytes);
-        let found = read(&tree.context(), &wire_text("data.txt")).expect("read");
+        let found = read(&tree.context(), Path::new("data.txt")).expect("read");
         assert_eq!(found.as_deref(), Some(expected), "{bytes:?}");
     }
 }
@@ -125,8 +125,8 @@ fn reading_a_name_that_is_absolute_ignores_the_scripts_directory() {
     let tree = Tree::new("absolute");
     let other = Tree::new("absolute-target");
     other.write("x.txt", b"elsewhere");
-    let path = other.path("x.txt").to_string_lossy().into_owned();
-    let found = read(&tree.context(), &wire_text(&path)).expect("read");
+    let path = other.path("x.txt");
+    let found = read(&tree.context(), &path).expect("read");
     assert_eq!(found.as_deref(), Some("elsewhere"));
 }
 
@@ -143,7 +143,7 @@ fn an_unreadable_file_is_an_os_error_not_none() {
     if std::fs::read(tree.path("data.txt")).is_ok() {
         return; // running with privileges that ignore file modes: the case cannot arise
     }
-    let error = read(&tree.context(), &wire_text("data.txt")).unwrap_err();
+    let error = read(&tree.context(), Path::new("data.txt")).unwrap_err();
     assert_eq!(error.failure().class(), "PermissionError");
     assert!(
         error
@@ -161,7 +161,7 @@ fn optional_strict_reads_return_empty_for_os_errors_and_raise_for_bad_utf8() {
     tree.write("bom.txt", b"\xef\xbb\xbfx");
     tree.write("bad.txt", b"ok\xffno");
     std::fs::create_dir_all(tree.path("dir")).expect("directory");
-    let path = |name: &str| wire_text(&tree.path(name).to_string_lossy());
+    let path = |name: &str| tree.path(name);
     assert_eq!(read_optional_strict(&path("good.txt")).unwrap(), "한\n글");
     assert_eq!(read_optional_strict(&path("bom.txt")).unwrap(), "\u{feff}x");
     assert_eq!(read_optional_strict(&path("missing.txt")).unwrap(), "");
@@ -296,7 +296,7 @@ fn strict_read_errors_report_whole_file_positions_for_large_files() {
     truncated.extend_from_slice(b"\xe2\x82");
     tree.write("truncated.txt", &truncated);
     let message = |name: &str| {
-        read_optional_strict(&wire_text(&tree.path(name).to_string_lossy()))
+        read_optional_strict(&tree.path(name))
             .unwrap_err()
             .failure()
             .message()

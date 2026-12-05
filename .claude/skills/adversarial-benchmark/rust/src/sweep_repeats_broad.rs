@@ -502,7 +502,7 @@ impl Program<'_, '_> {
         }
         let link = fresh.with_file_name("sweep_link");
         std::os::unix::fs::symlink(old_dir, &link)
-            .map_err(|error| Raised::os_error(&error, &crate::verify_fixture::path_text(&link)))?;
+            .map_err(|error| Raised::os_error(&error, &link))?;
         let run = self.bash(
             "sweep_bench.sh",
             with_path(
@@ -721,7 +721,7 @@ impl Program<'_, '_> {
             ),
             None,
         )?;
-        let parsed = crate::conformance::read_record(&wire_text(&status_run.stdout)).ok();
+        let parsed = crate::conformance::read_record(&status_run.stdout).ok();
         let out_md = self.sb.temporary().join("legacy_map.md");
         let mut map_words = with_path(
             arguments(&["map", "--state"]),

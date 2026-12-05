@@ -46,7 +46,6 @@ use crate::verify_fixture::{
     run_checked_inherited, run_text_within, tail, unlink_if_present, which, words, write_json_text,
     write_str, TemporaryDirectory, TextRun, BENCHMARK_SCRIPTS,
 };
-use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -149,7 +148,7 @@ fn path_str(path: &Path) -> String {
 }
 
 fn raised_io(error: &std::io::Error, path: &Path) -> Raised {
-    Raised::os_error(&error_clone(error), &crate::verify_fixture::path_text(path))
+    Raised::os_error(&error_clone(error), path)
 }
 
 fn error_clone(error: &std::io::Error) -> std::io::Error {
@@ -797,9 +796,9 @@ fn run_remaining_cases(
 ) -> Result<(), Raised> {
     // ── L7 a full sweep's lite leg does not publish ─────────────────────────────────────
     let sweep_text = read_text(&scripts_dir.join("sweep_bench.sh"))?;
-    let lite_calls: Vec<String> = splitlines(&wire_text(&sweep_text))
-        .iter()
-        .map(|line| line.to_utf8().unwrap_or_default())
+    let lite_calls: Vec<String> = splitlines(&sweep_text)
+        .into_iter()
+        .map(str::to_owned)
         .filter(|line| line.contains("lite_bench.sh") && py_lstrip(line).starts_with("bash "))
         .collect();
     let cond = lite_calls.len() == 1 && !lite_calls[0].contains("--publish-report");

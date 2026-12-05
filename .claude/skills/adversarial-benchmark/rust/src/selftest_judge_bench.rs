@@ -30,7 +30,6 @@ use crate::verify_fixture::{
     repo_root_unknown_message, run_checked_inherited, run_text_within, tail, words, write_bytes,
     write_json_text, write_str, IsolatedCheckout, TextRun, BENCHMARK_SCRIPTS,
 };
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -563,12 +562,10 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
     let run = sandbox.judge("j4", &borrowed(&with(&EXPLORE, &["--accept-len", "0.5"])))?;
     let after = files_equal_or_absent(&directory, &pair)?;
     let mut leftovers: Vec<String> = Vec::new();
-    let listing = std::fs::read_dir(&directory)
-        .map_err(|error| Raised::os_error(&error, &crate::verify_fixture::path_text(&directory)))?;
+    let listing =
+        std::fs::read_dir(&directory).map_err(|error| Raised::os_error(&error, &directory))?;
     for entry in listing {
-        let entry = entry.map_err(|error| {
-            Raised::os_error(&error, &crate::verify_fixture::path_text(&directory))
-        })?;
+        let entry = entry.map_err(|error| Raised::os_error(&error, &directory))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.contains(".partial.") {
             leftovers.push(name);
@@ -857,7 +854,7 @@ fn run_cases(checks: &mut BracketChecks<'_>, sandbox: &Sandbox, repo: &Path) -> 
     }
     let document = |run: &TextRun| -> Result<Record, Raised> {
         if run.status == 0 {
-            let loaded = crate::conformance::read_record(&wire_text(&run.stdout))?;
+            let loaded = crate::conformance::read_record(&run.stdout)?;
             Ok(loaded)
         } else {
             Ok(dict_of(vec![]))

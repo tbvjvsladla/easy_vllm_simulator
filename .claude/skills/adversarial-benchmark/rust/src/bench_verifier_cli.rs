@@ -79,13 +79,13 @@ fn run_verifier(
             SystemExitOutcome::Message(reason) => {
                 let mut text = reason;
                 text.push_str("\n");
-                crate::cli::write_stderr_wire(console.io, &text);
+                write_stderr(console.io, &text);
                 1
             }
         },
         Err(raised) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&raised).to_string().as_str());
+            text.push_str(&traceback_line(&raised).as_str());
             text.push_str("\n");
             write_stderr(console.io, &text);
             1

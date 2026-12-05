@@ -67,7 +67,7 @@ fn raised_of(error: &HintError, module: &str) -> Raised {
 /// A reader value in the verifiers' value model (through its JSON text: both models are JSON-shaped).
 fn value_of(value: &J) -> Result<Record, Raised> {
     let text = hintlib::value::dumps_unicode(value);
-    crate::conformance::read_record(&wire_text(&text))
+    crate::conformance::read_record(&text)
         .map_err(|error| bridge_error(&format!("a reader value cannot be carried over: {error:?}")))
 }
 

@@ -17,7 +17,7 @@
 //! needs it fails with a `RuntimeError` when it is not set. The checks launch the real launchers found there.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
+use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::conformance::{
     emit, read, Context, CERT_LITE_FIELDS, LITE_METRIC_KEYS, SCRIPTS_DIR_ENV,
@@ -29,7 +29,6 @@ use crate::conformance_native::{
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::owner_signature;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{Record, Text};
 
 use crate::repeat_api_cli::{
@@ -144,7 +143,7 @@ fn dispatch(
                 CampaignField::Open(&call.get("operation")),
                 CampaignField::Open(&call.get("arguments")),
             )
-            .map(record_points)
+            .map(|text| record_text(&text))
             .map_err(|raised| raised.into_failure())
         })()),
         "native_lite_certificate_gates" => silent((|| {
@@ -168,7 +167,10 @@ fn dispatch(
         }
         other => silent(Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::exact::repr_str(other)
+            ),
         ))),
     }
 }

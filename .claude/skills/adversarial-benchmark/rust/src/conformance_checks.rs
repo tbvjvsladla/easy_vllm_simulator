@@ -11,7 +11,7 @@
 //! Everything that can raise in the original raises here with the same class and message.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_int, record_points, record_text};
+use crate::campaign_record::{record_int, record_text};
 use crate::conformance::{
     emit, find_position, read, read_file_bytes, read_optional_strict, read_record, record_eq,
     record_get, record_index, record_int_is, record_join, record_text_is, Context, Raised,
@@ -22,7 +22,6 @@ use crate::dataset_prep::Console;
 use crate::repeat_api_cli::ascii_record;
 use crate::sweep_meta_deployed::{caller_binding, DeployedProducer, ProducerRun};
 use crate::verify_fixture::TemporaryDirectory;
-use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::json;
@@ -75,7 +74,7 @@ struct Rendered {
 }
 
 fn source(context: &Context, name: &str) -> Result<Option<String>, Raised> {
-    read(context, &wire_text(name))
+    read(context, std::path::Path::new(name))
 }
 
 /// `main()`: runs every check and prints the report; the status is 0 when all passed, 1 otherwise. An exception
@@ -161,9 +160,10 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         "",
     );
     // The classifier rule and its command line now live in the installed Rust owner.
-    let owner_sources = crate::ospath::join_all(&context.skill_dir(), &["rust", "src"]);
+    let owner_sources = crate::ospath::native::join_all(&context.skill_dir(), &["rust", "src"]);
     for name in ["classify_cell.rs", "classify_cell_cli.rs", "argv.rs"] {
-        let owner = read_optional_strict(&crate::ospath::join_all(&owner_sources, &[name]))?;
+        let owner =
+            read_optional_strict(&crate::ospath::native::join_all(&owner_sources, &[name]))?;
         report.check(
             &format!("E② native 분류기 소유 소스 존재: {name}"),
             !owner.is_empty(),
@@ -173,8 +173,9 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         classifier.push_str(&owner);
     }
     let skills = context.skills_dir();
-    let skill_source =
-        |relative: &str| read_optional_strict(&crate::ospath::join_all(&skills, &[relative]));
+    let skill_source = |relative: &str| {
+        read_optional_strict(&crate::ospath::native::join_all(&skills, &[relative]))
+    };
     // The campaign writer is native (`campaign_write`, adversarial-benchmark/rust), not the retired campaign_init.py.
     let campaign_init = skill_source("adversarial-benchmark/rust/src/campaign_write.rs")?;
     // The explorer's cap rule lives in its Rust owner (`recipe simulate`), not in the retired `recipe.py`.
@@ -193,7 +194,7 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
     );
     // The cell record is written by the native `bench_shell broad-cell`; the carried `lite_verdict` field is bound in
     // that owner's source (the caller only has to reach it through the launcher).
-    let cell_writer = read_optional_strict(&crate::ospath::join_all(
+    let cell_writer = read_optional_strict(&crate::ospath::native::join_all(
         &owner_sources,
         &["bench_shell", "broad.rs"],
     ))?;
@@ -242,7 +243,7 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
 
     // A. sweep_bench hands the index assembly to the native producer, and the lite metric keys travel into the lite
     //    block that producer writes: the caller and the installed owner are read, and one real run is looked at.
-    let producer_source = read_optional_strict(&crate::ospath::join_all(
+    let producer_source = read_optional_strict(&crate::ospath::native::join_all(
         &owner_sources,
         &["assemble_sweep_meta.rs"],
     ))?;
@@ -328,21 +329,15 @@ fn native_output_checks(
     let verdict = json!({"verdict": "PASS"});
     let mut call = json!({"index": sample, "verdict": verdict, "roofline": null});
     let build_report = "render_report.build_md";
-    rendered.lite = native_fixture_value(context, build_report, &call)?
-        .to_utf8()
-        .unwrap_or_default();
+    rendered.lite = native_fixture_value(context, build_report, &call)?;
     call["index"] = json!({"meta": {}, "levels": []});
-    rendered.missing = native_fixture_value(context, build_report, &call)?
-        .to_utf8()
-        .unwrap_or_default();
+    rendered.missing = native_fixture_value(context, build_report, &call)?;
     let certificate_call = json!({"index": sample, "verdict": verdict});
     rendered.certificate = native_fixture_value(
         context,
         "publish_benchmark_record.build_yaml",
         &certificate_call,
-    )?
-    .to_utf8()
-    .unwrap_or_default();
+    )?;
     report.check(
         "E 인증서 발행기가 실제 beta/gamma lite gate를 지킨다(양성 포함)",
         gates_hold,
@@ -382,24 +377,20 @@ fn runtime_error(message: &str) -> Raised {
 /// One real run of the deployed producer on a private cell whose lite raw record is the D1 fixture (with its result
 /// files made absolute and a stored verdict); `lite` is the block it wrote into the index.
 fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raised> {
-    let scripts = crate::pyfs::os_string(context.scripts_dir())
-        .map_err(|failure| Raised::from_failure(failure.into_failure()))?;
-    let producer = DeployedProducer::bind_installed(
-        std::path::Path::new(&scripts),
-        "conformance_full_superset_lite",
-    )
-    .map_err(|raised| runtime_error(&raised.failure().message()))?;
-    let fixture = crate::ospath::join_all(
+    let producer =
+        DeployedProducer::bind_installed(context.scripts_dir(), "conformance_full_superset_lite")
+            .map_err(|raised| runtime_error(&raised.failure().message()))?;
+    let fixture = crate::ospath::native::join_all(
         &context.skill_dir(),
         &["fixtures", "lite_raw_d1_connection_refused.json"],
     );
     let bytes = read_file_bytes(&fixture)?;
     let text = decode_file_utf8(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
-    let mut raw = read_record(&wire_text(&text))?;
-    let fixture_dir = crate::ospath::dirname(&fixture);
+    let mut raw = read_record(&text)?;
+    let fixture_dir = crate::ospath::native::dirname(&fixture);
     for key in ["bench_cold_json", "bench_warm_json"] {
         let joined = record_join(&fixture_dir, &record_index(&raw, key)?)?;
-        raw.set(key, record_points(joined));
+        raw.set(key, crate::campaign_record::record_path(&joined));
     }
     raw.set("lite_verdict", record_text(PRODUCED_VERDICT));
     let directory = TemporaryDirectory::create("conformance-producer-")?;
@@ -423,9 +414,9 @@ fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raise
                 crate::verify_fixture::tail(shown.trim(), 300)
             )));
         }
-        let index = read_record(&wire_text(&crate::verify_fixture::read_text(
+        let index = read_record(&crate::verify_fixture::read_text(
             &root.join("sweep_x").join("sweep_index.json"),
-        )?))?;
+        )?)?;
         record_index(&index, "lite")
     })();
     directory.close()?;
@@ -477,19 +468,19 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
         "",
     );
 
-    let fixture = crate::ospath::join_all(
+    let fixture = crate::ospath::native::join_all(
         &context.skill_dir(),
         &["fixtures", "lite_raw_d1_connection_refused.json"],
     );
     let bytes = read_file_bytes(&fixture)?;
     let text = decode_file_utf8(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
-    let mut d1 = read_record(&wire_text(&text))?;
+    let mut d1 = read_record(&text)?;
     // The result files named by the fixture are relative to the fixture directory (an excerpt of a real run:
     // connection refused with exit status 0, `completed` 0, `failed` N).
-    let fixture_dir = crate::ospath::dirname(&fixture);
+    let fixture_dir = crate::ospath::native::dirname(&fixture);
     for key in ["bench_cold_json", "bench_warm_json"] {
         let joined = record_join(&fixture_dir, &record_index(&d1, key)?)?;
-        d1.set(key, record_points(joined));
+        d1.set(key, crate::campaign_record::record_path(&joined));
     }
     let looks_real = if record_zero(&record_get(&d1, "bench_cold_rc")?) {
         let loaded = lite.load_json(&record_index(&d1, "bench_cold_json")?)?;

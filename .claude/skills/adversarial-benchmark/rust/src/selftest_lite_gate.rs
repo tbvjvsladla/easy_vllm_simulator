@@ -407,9 +407,8 @@ fn run_cases(
             } else {
                 &beta_bytes
             };
-            let document = crate::conformance::read_record(&wire_text(&String::from_utf8_lossy(
-                document_bytes,
-            )))?;
+            let document =
+                crate::conformance::read_record(&String::from_utf8_lossy(document_bytes))?;
             named_publish
                 && record_eq(
                     &get(&document, "measured_utc")?,
@@ -540,7 +539,7 @@ fn run_cases(
     }
     let campaign = sandbox.root().join("campaigns").join("camp-k9");
     std::fs::create_dir_all(campaign.join("cells"))
-        .map_err(|error| Raised::os_error(&error, &crate::verify_fixture::path_text(&campaign)))?;
+        .map_err(|error| Raised::os_error(&error, &campaign))?;
     let declaration = dict_of(vec![
         ("schema_version", int(1)),
         ("id", st("camp-k9")),

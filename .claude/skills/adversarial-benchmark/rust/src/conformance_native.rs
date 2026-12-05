@@ -21,10 +21,10 @@ use crate::conformance::{
 };
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::ascii_record;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::python_default;
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::{json, Value};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -40,8 +40,8 @@ const REPORTING_REQUEST_ID: &str = "conformance";
 /// The stream decoding of `subprocess.run(..., text=True)`: strict UTF-8, universal newlines.
 struct TextRun {
     status: i64,
-    stdout: WireText,
-    stderr: WireText,
+    stdout: String,
+    stderr: String,
 }
 
 /// The exception of a failed `subprocess.run`: a timeout carries the command and the limit as its arguments; an
@@ -64,7 +64,7 @@ fn process_failure(failure: Failure, words: &[OsString], limit_text: &str) -> Ra
         });
     match parsed {
         Some((errno, text)) => {
-            let repr = format!("{}({errno}, {})", failure.class(), wire_text(&text).repr());
+            let repr = format!("{}({errno}, {})", failure.class(), repr_str(&text));
             Raised::with_repr(failure, repr)
         }
         None => Raised::from_failure(failure),
@@ -74,26 +74,19 @@ fn process_failure(failure: Failure, words: &[OsString], limit_text: &str) -> Ra
 /// `subprocess.run(command, input=..., capture_output=True, text=True, timeout=...)`; `limit` is the timeout and the
 /// text of its `str()`, or `None` for the calls the original makes without a timeout.
 fn run_text(
-    command: &[WireText],
+    words: &[OsString],
     input: Option<&str>,
     limit: Option<(Duration, &str)>,
 ) -> Result<TextRun, Raised> {
-    let words: Vec<OsString> = command
-        .iter()
-        .map(|word| {
-            crate::pyfs::os_string(word)
-                .map_err(|failure| Raised::from_failure(failure.into_failure()))
-        })
-        .collect::<Result<_, _>>()?;
     let settings = ChildSettings {
         input: input.map(|text| text.as_bytes().to_vec()),
         ..ChildSettings::default()
     };
     let captured = match limit {
-        Some((duration, text)) => run_captured_in(&words, duration, text, &settings)
-            .map_err(|failure| process_failure(failure, &words, text)),
-        None => run_captured_unbounded(&words, &settings)
-            .map_err(|failure| process_failure(failure, &words, "")),
+        Some((duration, text)) => run_captured_in(words, duration, text, &settings)
+            .map_err(|failure| process_failure(failure, words, text)),
+        None => run_captured_unbounded(words, &settings)
+            .map_err(|failure| process_failure(failure, words, "")),
     }?;
     // `communicate` decodes the output stream first, then the error stream.
     let stdout = decode_file_utf8(&captured.stdout)
@@ -102,14 +95,17 @@ fn run_text(
         .map_err(|error| Raised::decoding(&captured.stderr, &error))?;
     Ok(TextRun {
         status: captured.status,
-        stdout: wire_text(&stdout),
-        stderr: wire_text(&stderr),
+        stdout: stdout.into_owned(),
+        stderr: stderr.into_owned(),
     })
 }
 
-fn bash_command(context: &Context, launcher: &str, arguments: &[&WireText]) -> Vec<WireText> {
-    let mut command = vec![wire_text("bash"), context.join(&wire_text(launcher))];
-    command.extend(arguments.iter().map(|argument| (*argument).clone()));
+fn bash_command(context: &Context, launcher: &str, arguments: &[OsString]) -> Vec<OsString> {
+    let mut command = vec![
+        OsString::from("bash"),
+        context.join(Path::new(launcher)).into_os_string(),
+    ];
+    command.extend_from_slice(arguments);
     command
 }
 
@@ -120,10 +116,11 @@ fn child_limit() -> (Duration, String) {
     )
 }
 
-fn runtime_error(message: &WireText, prefix: &str) -> Raised {
-    let mut text = wire_text(prefix);
-    text.push_text(message);
-    Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text.to_string()))
+fn runtime_error(message: &str, prefix: &str) -> Raised {
+    Raised::from_failure(Failure::Builtin(
+        ErrorKind::RuntimeError,
+        format!("{prefix}{message}"),
+    ))
 }
 
 // ── native_value ────────────────────────────────────────────────────────────────
@@ -138,7 +135,7 @@ pub fn native_value(
     context: &Context,
     operation: &Record,
     arguments: &Record,
-) -> Result<WireText, Raised> {
+) -> Result<String, Raised> {
     native_record_value(
         context,
         CampaignField::Open(operation),
@@ -150,7 +147,7 @@ pub(crate) fn native_record_value(
     context: &Context,
     operation: CampaignField<'_>,
     arguments: CampaignField<'_>,
-) -> Result<WireText, Raised> {
+) -> Result<String, Raised> {
     let mut row = CampaignRecord::object();
     row.set("id", REPORTING_REQUEST_ID.into());
     row.set_record("operation", operation.to_record());
@@ -164,7 +161,7 @@ pub(crate) fn native_fixture_value(
     context: &Context,
     operation: &str,
     arguments: &Value,
-) -> Result<WireText, Raised> {
+) -> Result<String, Raised> {
     let request = json!({
         "id": REPORTING_REQUEST_ID,
         "operation": operation,
@@ -173,11 +170,11 @@ pub(crate) fn native_fixture_value(
     reporting_value(context, &python_default(&request))
 }
 
-fn reporting_value(context: &Context, request: &str) -> Result<WireText, Raised> {
+fn reporting_value(context: &Context, request: &str) -> Result<String, Raised> {
     let command = bash_command(
         context,
         "bench_reporting_api.sh",
-        &[&wire_text("evaluate-jsonl")],
+        &["evaluate-jsonl".into()],
     );
     let (limit, limit_text) = child_limit();
     let run = run_text(
@@ -187,11 +184,11 @@ fn reporting_value(context: &Context, request: &str) -> Result<WireText, Raised>
     )?;
     if run.status != 0 || !run.stderr.is_empty() {
         return Err(runtime_error(
-            &tail(&run.stderr, STDERR_TAIL_CHARACTERS),
+            tail(&run.stderr, STDERR_TAIL_CHARACTERS),
             "native reporting call failed: ",
         ));
     }
-    let result = CampaignRecord::parse_text(&run.stdout)
+    let result = CampaignRecord::parse(&run.stdout)
         .map_err(|error| Raised::from_failure(crate::repeat_api_cli::wire_load_failure(&error)))?;
     let result = result.value();
     let field = |key| result.get_or_null(key).map_err(Raised::from_failure);
@@ -199,12 +196,12 @@ fn reporting_value(context: &Context, request: &str) -> Result<WireText, Raised>
     let kind = field("kind")?;
     let value = field("value")?;
     if id.text_is(REPORTING_REQUEST_ID) && kind.text_is("value") {
-        if let Some(text) = value.text_points() {
-            return Ok(text);
+        if let Some(text) = value.text() {
+            return Ok(text.into_owned());
         }
     }
     Err(runtime_error(
-        &wire_text(&result.repr()),
+        &result.repr(),
         "native reporting returned no text: ",
     ))
 }
@@ -243,7 +240,7 @@ impl ScratchDirectory {
                 Ok(()) => return Ok(ScratchDirectory { path }),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(error) => {
-                    failure = Some(Raised::os_error(&error, &path_text(&path)));
+                    failure = Some(Raised::os_error(&error, &path));
                     break;
                 }
             }
@@ -267,14 +264,9 @@ impl Drop for ScratchDirectory {
     }
 }
 
-fn path_text(path: &Path) -> WireText {
-    use std::os::unix::ffi::OsStrExt;
-    os_text(path.as_os_str().as_bytes())
-}
-
 fn write_json(path: &Path, value: &Record) -> Result<(), Raised> {
     let text = ascii_record(value).map_err(Raised::from_failure)?;
-    std::fs::write(path, text).map_err(|error| Raised::os_error(&error, &path_text(path)))
+    std::fs::write(path, text).map_err(|error| Raised::os_error(&error, path))
 }
 
 fn object<const N: usize>(items: [(&str, Record); N]) -> Record {
@@ -299,14 +291,17 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
         &raw,
         &object([("lite_verdict", record_text("server_failed"))]),
     )?;
-    let run = |arguments: &[WireText]| -> Result<TextRun, Raised> {
-        let refs: Vec<&WireText> = arguments.iter().collect();
-        let command = bash_command(context, "publish_benchmark_record.sh", &refs);
+    let run = |arguments: &[OsString]| -> Result<TextRun, Raised> {
+        let command = bash_command(context, "publish_benchmark_record.sh", arguments);
         let (limit, limit_text) = child_limit();
         run_text(&command, None, Some((limit, &limit_text)))
     };
-    let text = |value: &str| wire_text(value);
-    let beta = run(&[text("--lite-raw-json"), path_text(&raw), text("--stdout")])?;
+    let text = OsString::from;
+    let beta = run(&[
+        text("--lite-raw-json"),
+        raw.as_os_str().to_os_string(),
+        text("--stdout"),
+    ])?;
     let mut index = object([
         ("meta", Record::Object(Vec::new())),
         ("generated_utc", record_text(STAMP)),
@@ -331,9 +326,9 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
     )?;
     let gamma_arguments = [
         text("--sweep-index"),
-        path_text(&sweep_index),
+        sweep_index.as_os_str().to_os_string(),
         text("--verdict-json"),
-        path_text(&verdict),
+        verdict.as_os_str().to_os_string(),
         text("--stdout"),
     ];
     write_json(&sweep_index, &index)?;
@@ -341,7 +336,7 @@ pub fn native_lite_certificate_gates(context: &Context) -> Result<bool, Raised> 
     index.set("lite", object([("lite_verdict", record_text("PASS"))]));
     write_json(&sweep_index, &index)?;
     let gamma_published = run(&gamma_arguments)?;
-    let printed = gamma_published.stdout.to_utf8().unwrap_or_default();
+    let printed = gamma_published.stdout;
     Ok(beta.status == 3
         && beta.stdout.is_empty()
         && gamma_refused.status == 0
@@ -463,39 +458,36 @@ pub struct LiteBindings {
 
 /// The transport to the lite metrics owner: the launcher the adapter would use.
 pub struct LiteMetrics {
-    launcher: WireText,
+    launcher: PathBuf,
 }
 
 impl LiteMetrics {
     /// The launcher `lite_metrics_api.sh` of the scripts directory, in its directory after symbolic links are followed
     /// (the former Python adapter's `Path(adapter).resolve().with_name(...)`; nothing depends on that adapter file).
     pub fn beside_adapter(context: &Context) -> LiteMetrics {
-        let adapter = context.join(&wire_text("lite_metrics_api.sh"));
-        let resolved = crate::pyfs::os_string(&adapter)
-            .ok()
-            .and_then(|os| std::fs::canonicalize(Path::new(&os)).ok())
-            .map(|path| path_text(&path))
-            .unwrap_or(adapter);
-        let directory = crate::ospath::dirname(&resolved);
+        let adapter = context.join(Path::new("lite_metrics_api.sh"));
+        let resolved = std::fs::canonicalize(&adapter).unwrap_or(adapter);
         LiteMetrics {
-            launcher: crate::ospath::join(&directory, &[&wire_text("lite_metrics_api.sh")]),
+            launcher: resolved.with_file_name("lite_metrics_api.sh"),
         }
     }
 
-    fn run(&self, arguments: &[&str], payload: Option<&str>) -> Result<WireText, Raised> {
-        let mut command = vec![wire_text("bash"), self.launcher.clone()];
-        command.extend(arguments.iter().map(|argument| wire_text(argument)));
+    fn run(&self, arguments: &[&str], payload: Option<&str>) -> Result<String, Raised> {
+        let mut command = vec![
+            OsString::from("bash"),
+            self.launcher.as_os_str().to_os_string(),
+        ];
+        command.extend(arguments.iter().map(OsString::from));
         // `subprocess.run` of the original adapter has no `timeout`: no limit is invented here either.
         let run = run_text(&command, payload, None)?;
         if run.status != 0 || !run.stderr.is_empty() {
-            let mut message = wire_text(&format!(
-                "lite metrics native transport failed ({}): ",
-                run.status
-            ));
-            message.push_text(&rstrip(&run.stderr));
             return Err(Raised::from_failure(Failure::Builtin(
                 ErrorKind::RuntimeError,
-                message.to_string(),
+                format!(
+                    "lite metrics native transport failed ({}): {}",
+                    run.status,
+                    rstrip(&run.stderr)
+                ),
             )));
         }
         Ok(run.stdout)
@@ -578,9 +570,7 @@ impl LiteMetrics {
         let kind = record_get(&record, "kind")?;
         if record_text_is(&kind, "value") {
             return match record_index(&record, "value_json")? {
-                Record::String(json) => {
-                    read_record(&WireText::from_code_points(json.code_points().collect()))
-                }
+                Record::String(json) => crate::conformance::read_open_record(&json),
                 other => Err(Raised::new(
                     ErrorKind::TypeError,
                     &format!(
@@ -627,30 +617,28 @@ fn reported_exception(record: &Record) -> Raised {
         (Ok(name), Ok(message)) => (name, message),
         (Err(error), _) | (_, Err(error)) => return error,
     };
-    let Some(class_name) = CampaignField::Open(&name).text_points() else {
+    let Some(class_name) = CampaignField::Open(&name).text() else {
         return Raised::new(
             ErrorKind::TypeError,
             &format!("attribute name must be string, not '{}'", name.type_name()),
         );
     };
-    let known = class_name
-        .to_utf8()
-        .and_then(|text| BUILTIN_EXCEPTIONS.iter().find(|known| **known == text));
+    let known = BUILTIN_EXCEPTIONS
+        .iter()
+        .find(|known| **known == class_name);
     let Some(class) = known else {
-        let mut text = wire_text("lite metrics native owner reported ");
-        text.push_text(&class_name);
-        text.push_str(": ");
-        text.push_text(&crate::wire_text::wire_text(
-            &CampaignField::Open(&message).display_text(),
+        let shown = CampaignField::Open(&message).display_text();
+        return Raised::from_failure(Failure::Builtin(
+            ErrorKind::RuntimeError,
+            format!("lite metrics native owner reported {class_name}: {shown}"),
         ));
-        return Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text.to_string()));
     };
     if *class == "KeyError" {
         let argument = match &message {
-            Record::String(text) => {
-                literal_value(&WireText::from_code_points(text.code_points().collect()))
-                    .unwrap_or_else(|| message.clone())
-            }
+            Record::String(text) => text
+                .as_str()
+                .and_then(literal_value)
+                .unwrap_or_else(|| message.clone()),
             other => other.clone(),
         };
         return Raised::with_repr(
@@ -670,9 +658,8 @@ fn reported_exception(record: &Record) -> Raised {
 /// `ast.literal_eval(text)` for the literals a `KeyError` message holds: a quoted string, an integer, `None`,
 /// `True`, `False`. Anything else is left to the caller (the original keeps the message itself when the text is not a
 /// literal; richer literals are outside this port's scope).
-fn literal_value(text: &WireText) -> Option<Record> {
-    let source = text.to_utf8()?;
-    let source = source.trim_start_matches([' ', '\t']);
+fn literal_value(text: &str) -> Option<Record> {
+    let source = text.trim_start_matches([' ', '\t']);
     match source {
         "None" => return Some(Record::Null),
         "True" => return Some(Record::Bool(true)),
@@ -703,9 +690,11 @@ fn literal_value(text: &WireText) -> Option<Record> {
 }
 
 /// The `TypeError` of passing a value that is not text where the original joins a path.
-pub fn path_argument(value: &Record) -> Result<WireText, Raised> {
+pub fn path_argument(value: &Record) -> Result<PathBuf, Raised> {
     match value {
-        Record::String(text) => Ok(WireText::from_code_points(text.code_points().collect())),
+        Record::String(_) => CampaignField::Open(value)
+            .path()
+            .map_err(Raised::from_failure),
         other => Err(record_join_error(other)),
     }
 }
@@ -715,7 +704,7 @@ mod tests {
     use super::*;
 
     fn record(text: &str) -> Record {
-        read_record(&wire_text(text)).expect("literal JSON")
+        read_record(text).expect("literal JSON")
     }
 
     #[test]
@@ -747,7 +736,7 @@ mod tests {
 
     #[test]
     fn literals_of_key_error_messages_are_read_like_python() {
-        let value = |text: &str| literal_value(&wire_text(text)).map(|v| v.repr());
+        let value = |text: &str| literal_value(text).map(|v| v.repr());
         assert_eq!(value("'a\\'b'").as_deref(), Some("\"a'b\""));
         assert_eq!(value("\"x\"").as_deref(), Some("'x'"));
         assert_eq!(value("5").as_deref(), Some("5"));

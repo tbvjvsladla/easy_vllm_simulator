@@ -18,11 +18,10 @@ use crate::dataset_commands::spawn_failure;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::io::{Read, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -93,10 +92,6 @@ pub fn repo_root_unknown_message(program: &str) -> String {
 }
 
 // ── paths and files ──────────────────────────────────────────────────────────────
-
-pub fn path_text(path: &Path) -> WireText {
-    os_text(path.as_os_str().as_bytes())
-}
 
 fn os_failure(error: &std::io::Error, path: &Path) -> Raised {
     Raised::from_failure(Failure::builtin(
@@ -185,7 +180,7 @@ pub fn write_bytes(path: &Path, data: &[u8]) -> Result<(), Raised> {
 /// `json.loads(path.read_text(encoding="utf-8"))`.
 pub fn load_json(path: &Path) -> Result<Record, Raised> {
     let text = read_text(path)?;
-    read_record(&wire_text(&text))
+    read_record(&text)
 }
 
 /// The fixtures' `_write`: parent folders first, then the text as UTF-8.

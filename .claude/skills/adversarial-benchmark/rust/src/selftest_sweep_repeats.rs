@@ -33,7 +33,6 @@ use crate::verify_fixture::{
     contains, detail_json_ascii, exists, get, is_file, or_default, read_text,
     repo_root_unknown_message, run_text_within, tail, words, write_str, TextRun,
 };
-use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -287,17 +286,17 @@ impl Program<'_, '_> {
         arguments.push(OsString::from("--events"));
         arguments.push(events_file.into_os_string());
         let run = self.bash("classify_cell.sh", arguments)?;
-        let decision = crate::conformance::read_record(&wire_text(&run.stdout))
-            .unwrap_or_else(|_| empty_object());
+        let decision =
+            crate::conformance::read_record(&run.stdout).unwrap_or_else(|_| empty_object());
         Ok((decision, run))
     }
 }
 
 /// `bench_mode_line(md)`: the first line with `bench_mode: `, else `""`.
 pub(crate) fn bench_mode_line(markdown: &str) -> String {
-    splitlines(&wire_text(markdown))
-        .iter()
-        .map(|line| line.to_utf8().unwrap_or_default())
+    splitlines(markdown)
+        .into_iter()
+        .map(str::to_owned)
         .find(|line| line.contains("bench_mode: "))
         .unwrap_or_default()
 }
@@ -619,7 +618,7 @@ impl Program<'_, '_> {
     fn damaged_decision_record(&mut self) -> Outcome {
         let record_path = self.n_dir.join("bench_mode.json");
         let good = read_text(&record_path)?;
-        let loaded = crate::conformance::read_record(&wire_text(&good))?;
+        let loaded = crate::conformance::read_record(&good)?;
         let stale = with_key(
             &loaded,
             "sweep_index_generated_utc",

@@ -17,7 +17,7 @@ use crate::verify_fixture::{
     chmod, dumps, is_file, list, load_json, object, read_text, run_text_within, text,
     unlink_if_present, write_bytes, write_str, IsolatedCheckout, TextRun,
 };
-use crate::wire_text::{wire_text, WireTextExt as _};
+use crate::wire_text::WireTextExt as _;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -356,9 +356,9 @@ impl Sandbox {
         if !is_file(&path)? {
             return Ok(Vec::new());
         }
-        Ok(splitlines(&wire_text(&read_text(&path)?))
-            .iter()
-            .map(|line| line.to_utf8().unwrap_or_default())
+        Ok(splitlines(&read_text(&path)?)
+            .into_iter()
+            .map(str::to_owned)
             .collect())
     }
 

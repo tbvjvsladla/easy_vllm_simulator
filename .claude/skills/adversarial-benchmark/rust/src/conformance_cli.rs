@@ -11,7 +11,6 @@ use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::conformance::{Context, Raised};
 use crate::conformance_checks::main;
 use crate::dataset_prep_cli::StreamsConsole;
-use crate::wire_text::{wire_text, WireText};
 use std::ffi::OsString;
 
 /// Runs the program and returns its exit status. `args` excludes the program name and is not read.
@@ -42,7 +41,7 @@ pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<
         }
         Err(raised) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&raised).to_string().as_str());
+            text.push_str(&traceback_line(&raised).as_str());
             text.push_str("\n");
             write_stderr(console.io, &text);
             1
@@ -52,7 +51,7 @@ pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<
 }
 
 /// `Class: message` as the interpreter prints the last traceback line (library classes carry their module).
-pub(crate) fn traceback_line(raised: &Raised) -> WireText {
+pub(crate) fn traceback_line(raised: &Raised) -> String {
     let failure = raised.failure();
     let name = raised.qualified_class().unwrap_or(failure.class());
     let class = match name {
@@ -61,10 +60,10 @@ pub(crate) fn traceback_line(raised: &Raised) -> WireText {
         "CalledProcessError" => "subprocess.CalledProcessError",
         other => other,
     };
-    let mut text = wire_text(class);
+    let mut text = class.to_owned();
     if !failure.message().is_empty() {
         text.push_str(": ");
-        text.push_text(&crate::wire_text::wire_text(&failure.message()));
+        text.push_str(&failure.message());
     }
     text
 }
