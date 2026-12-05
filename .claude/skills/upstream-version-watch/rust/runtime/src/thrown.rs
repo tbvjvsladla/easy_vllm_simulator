@@ -6,7 +6,8 @@ use agent_runtime_support::text::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
 use recipe_runtime::escalation::Raised;
-use recipe_runtime::operation_record::{integer, object, string, text};
+use recipe_runtime::operation_record::{integer, object, string};
+use crate::protocol_record::text;
 
 pub(crate) fn exit_with_code(code: i64) -> Raised {
     let row = object([
@@ -64,7 +65,7 @@ pub struct Thrown {
 pub type Done<T> = Result<T, Box<Thrown>>;
 
 pub(crate) fn from_failure(failure: Failure) -> Box<Thrown> {
-    Thrown::plain(Raised::from(failure))
+    Thrown::plain(crate::protocol_record::raised_from_failure(failure))
 }
 
 impl Thrown {
@@ -219,5 +220,5 @@ pub fn encode_thrown(
 
 /// The exception of a failed write to a real stream (`BrokenPipeError`, `OSError`, ...).
 pub fn write_thrown(error: &std::io::Error) -> Box<Thrown> {
-    from_failure(recipe_runtime::stdio::os_failure(error))
+    Thrown::plain(Raised::from(recipe_runtime::stdio::os_failure(error)))
 }

@@ -1036,7 +1036,10 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
 
 // ── fixture ──────────────────────────────────────────────────────────────────────────────────────────
 fn json_short(v: &Record) -> String {
-    let t = operation_record::render(v, false, Layout::Compact).ok().and_then(|t| t.to_utf8()).unwrap_or_default();
+    let t = operation_record::render(v, false, Layout::Compact)
+        .ok()
+        .and_then(|t| t.into_utf8())
+        .unwrap_or_default();
     t.chars().take(120).collect()
 }
 
@@ -1183,7 +1186,9 @@ fn load_json(path: &Path) -> Result<Record, Fail> {
 
 fn pretty(value: &Record) -> String {
     operation_record::render(value, false, Layout::Pretty(2))
-        .ok().and_then(|text| text.to_utf8()).unwrap_or_default()
+        .ok()
+        .and_then(|text| text.into_utf8())
+        .unwrap_or_default()
 }
 
 fn print_json(value: &Record) {
@@ -1322,7 +1327,7 @@ fn run_inner(script: Option<&PyStr>, values: &Values) -> Result<i32, Fail> {
         nd.set("upstream_delta", out.report.clone());
         let text = operation_record::render(&Record::Object(nd), false, Layout::Pretty(2))
             .map_err(|error| Fail(1, if error.is_value_error() { "IntegerTooLong" } else { "TooDeep" }.into()))?;
-        let mut bytes = text.to_utf8().unwrap_or_default().into_bytes();
+        let mut bytes = text.into_utf8().unwrap_or_default().into_bytes();
         bytes.push(b'\n');
         std::fs::write(&path, bytes).map_err(|e| Fail(1, format!("OSError: {e}: '{path}'")))?;
         gate_cli::write_err(&format!("[judge] resolved.json 갱신: {path}#upstream_delta\n"));

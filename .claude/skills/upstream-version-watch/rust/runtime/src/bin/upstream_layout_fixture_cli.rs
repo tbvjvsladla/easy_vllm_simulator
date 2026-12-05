@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
     let (status, record) = run_cli_case(&case, &root, Some(&columns));
     let written = recipe_runtime::operation_record::render_line(&record)
-        .map_err(|error| error.message.to_utf8().unwrap_or_default())
+        .map_err(|error| error.message().into_owned())
         .and_then(|text| {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

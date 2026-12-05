@@ -3,6 +3,7 @@
 //! types and order (integers stay arbitrary-precision, floats are IEEE doubles, `int()` truncates), and every function
 //! accepts the dynamic values the original accepted and fails with the exception it raised.
 
+use crate::error::{Error, ErrorKind};
 use crate::model_files::ModelValue;
 use crate::operation_record::{
     div_by_4096, float_div, float_le, float_of, get, integer, int_of, is_null, item, multiply,
@@ -12,7 +13,6 @@ use crate::pyexpr::{big, exception, float_of_int, int_div_power_of_two, Res};
 use crate::quant_table::{
     is_offline_only_quant, quant_bpw_or_warn, vllm_quant_bpw, FRAMEWORK_OVERHEAD_BYTES,
 };
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::decimal::int_from_float;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
@@ -120,7 +120,9 @@ impl<'a> EstimateModel<'a> {
             Self::Parsed(model) => model.full_attention_layers().cloned(),
             Self::Report(report) => match optional_int(report.get("num_full_attention_layers")?) {
                 Ok(full) => full,
-                Err(failure) if matches!(failure.class, "TypeError" | "ValueError") => None,
+                Err(failure) if matches!(failure.kind(), ErrorKind::Type | ErrorKind::Value) => {
+                    None
+                }
                 Err(failure) => return Err(failure),
             },
         };
@@ -289,7 +291,10 @@ impl EstimateBudget<'_> {
 
 fn divide_by(numerator: f64, denominator: f64) -> Res<f64> {
     if denominator == 0.0 {
-        Err(Failure::new("ZeroDivisionError", "float division by zero"))
+        Err(Error::new(
+            ErrorKind::DivisionByZero,
+            "float division by zero",
+        ))
     } else {
         Ok(numerator / denominator)
     }
@@ -566,17 +571,20 @@ pub fn weights_bytes_for(parsed: &Record, quantization: &Record) -> Res<f64> {
     if truthy(get(parsed, "prequantized")?) {
         let native = get(parsed, "native_weight_bytes")?;
         if is_null(&native) {
-            return Err(Failure::new("ValueError", "native_weight_bytes_unknown"));
+            return Err(Error::new(ErrorKind::Value, "native_weight_bytes_unknown"));
         }
         return float_of(native);
     }
     let num_params = get(parsed, "num_params")?;
     if is_null(&num_params) {
-        return Err(Failure::new("ValueError", "num_params_unknown"));
+        return Err(Error::new(ErrorKind::Value, "num_params_unknown"));
     }
     if crate::quant_table::is_mixed_precision_quant(quantization)? {
         // plan_26111708 B L9: the same named reason as `estimate` (no single bytes-per-weight · pre-quantized only).
-        return Err(Failure::new("ValueError", "mixed_precision_requires_prequantized_checkpoint"));
+        return Err(Error::new(
+            ErrorKind::Value,
+            "mixed_precision_requires_prequantized_checkpoint",
+        ));
     }
     let serve_bpw = get(parsed, "serve_bpw")?;
     let bpw = vllm_quant_bpw(quantization, serve_bpw)?;

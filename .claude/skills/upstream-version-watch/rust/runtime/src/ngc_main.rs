@@ -25,8 +25,9 @@ use crate::torch_traceback::Site;
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::{json, serde_json};
 use num_bigint::BigInt;
+use crate::gate_cli::parse;
 use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
+    format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
 
 pub const PROGRAM: &str = "resolve_ngc_tag.sh";
@@ -125,7 +126,7 @@ struct Arguments {
 
 fn text_of(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> Option<PyStr> {
     match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     }
 }
@@ -222,6 +223,8 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
+            let stdout = PyStr::new(&stdout);
+            let stderr = PyStr::from(stderr);
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             let unrecognized = unrecognized_in(&rest);
             let remaining: Vec<PyStr> = world.argv[1..]
@@ -260,7 +263,7 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Uncaught(failure.raised.report()));
+        return Err(Stop::Uncaught(PyStr::from(failure.raised.report())));
     }
     Err(Stop::Exit(status))
 }
@@ -319,7 +322,7 @@ fn print(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
         .and_then(|()| world.host.out(&PyStr::new("\n")));
     written.map_err(|failure| {
         world.frames = print_match();
-        Stop::Uncaught(failure.raised.report())
+        Stop::Uncaught(PyStr::from(failure.raised.report()))
     })
 }
 
@@ -337,7 +340,7 @@ fn print_error(world: &mut NgcWorld<'_>, text: &PyStr) -> Flow<()> {
         .host
         .err(text)
         .and_then(|()| world.host.err(&PyStr::new("\n")))
-        .map_err(|failure| Stop::Uncaught(failure.raised.report()))
+        .map_err(|failure| Stop::Uncaught(PyStr::from(failure.raised.report())))
 }
 
 fn tuple_is_prefix(a: Option<&[BigInt]>, b: Option<&[BigInt]>) -> bool {

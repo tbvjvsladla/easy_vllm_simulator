@@ -3,6 +3,8 @@
 //! `fetch_hf_safetensors_total` and `parse` with `unittest.mock`; here the same behaviour is a dependency the check hands to the
 //! function under test (a stand-in fetch, a stand-in parse), so no global state is changed.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::cli::Run;
 use crate::estimate_vram;
 use crate::model_card::{self, Fetch};
@@ -10,10 +12,8 @@ use crate::model_cli::{crosscheck_main, parse_main, Dependencies, Streams};
 use crate::model_config::{self, resolve_kv_layers, SAFETENSORS_MAX_HEADER};
 use crate::model_files::PrivateDirectory;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
 use crate::operation_record::{self, equal, integer, string, Members, ObjectFields};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 use std::path::{Path, PathBuf};
 
@@ -35,7 +35,7 @@ impl Checks {
     }
 }
 
-fn record_text(value: PyStr) -> Record {
+fn record_text(value: Text<'static>) -> Record {
     Record::String(operation_record::text(&value))
 }
 
@@ -59,7 +59,7 @@ fn dict_of(value: Res<Members>) -> Record {
         Ok(dict) => Record::Object(dict),
         Err(failure) => string(&format!(
             "<{}>",
-            failure.line().to_utf8().unwrap_or_default()
+            failure.line().into_utf8().unwrap_or_default()
         )),
     }
 }
@@ -165,9 +165,12 @@ impl Scratch {
     }
 
     fn path(&self) -> Record {
-        record_text(PyStr::from_surrogateescape(
-            std::os::unix::ffi::OsStrExt::as_bytes(self.root.as_os_str()),
-        ))
+        record_text(
+            Text::from_os_bytes(std::os::unix::ffi::OsStrExt::as_bytes(
+                self.root.as_os_str(),
+            ))
+            .into_owned(),
+        )
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -226,7 +229,7 @@ fn parse_directory(path: &Record) -> Res<Members> {
 }
 
 fn never_fetch(_: &Record) -> Res<Record> {
-    Err(Failure::new("AssertionError", "must not estimate"))
+    Err(Error::new(ErrorKind::Assertion, "must not estimate"))
 }
 
 /// A stand-in for `fetch_hf_safetensors_total` that answers the given dict.
@@ -276,10 +279,13 @@ fn hybrid_checks(checks: &mut Checks) {
         resolve_kv_layers(types, &int(layers), &interval.map_or(Record::Null, int))
             .expect("resolves")
     };
-    let has = |warnings: &[PyStr], needle: &str| {
-        warnings
-            .iter()
-            .any(|warning| warning.to_utf8().is_some_and(|text| text.contains(needle)))
+    let has = |warnings: &[Text<'static>], needle: &str| {
+        warnings.iter().any(|warning| {
+            warning
+                .as_str()
+                .map(str::to_owned)
+                .is_some_and(|text| text.contains(needle))
+        })
     };
     let no_warnings = Record::Array(Vec::new());
     let value_of = |layers: &model_config::KvLayers| {
@@ -392,7 +398,7 @@ fn hybrid_checks(checks: &mut Checks) {
         Ok(bytes) => integer(bytes),
         Err(failure) => string(&format!(
             "<{}>",
-            failure.line().to_utf8().unwrap_or_default()
+            failure.line().into_utf8().unwrap_or_default()
         )),
     };
     checks.check(
@@ -418,14 +424,13 @@ fn reject(
     scratch.write(headers, &config_value(Some("mxfp4")), None);
     alter(scratch);
     match parse_directory(&scratch.path()) {
-        Err(failure) if crate::model_dyn::is_value_error(failure.class) => {
+        Err(failure) if crate::model_dyn::is_value_error(failure.class()) => {
             let refused = failure
-                .message
-                .to_utf8()
-                .is_some_and(|message| message.contains("MXFP4_HEADER_LAYOUT_UNSUPPORTED"));
+                .message()
+                .contains("MXFP4_HEADER_LAYOUT_UNSUPPORTED");
             checks.check(name, &Record::Bool(refused), &Record::Bool(true));
         }
-        Err(failure) => panic!("{name}: {}", failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => panic!("{name}: {}", failure.line().into_utf8().unwrap_or_default()),
         Ok(_) => checks.check(name, &text("accepted"), &text("rejected")),
     }
 }
@@ -670,7 +675,7 @@ fn mxfp4_checks(checks: &mut Checks) {
 
     // M21: a failed local parse is kept, and no estimate is made in its place.
     let failing_parse = |_: &Record| -> Res<Members> {
-        Err(Failure::new("ValueError", "local observation failed"))
+        Err(Error::new(ErrorKind::Value, "local observation failed"))
     };
     let dependencies = Dependencies {
         parse: &failing_parse,
@@ -678,11 +683,15 @@ fn mxfp4_checks(checks: &mut Checks) {
     };
     let arguments = [
         operation_record::display(&root),
-        PyStr::new("--hf-repo-id"),
-        PyStr::new("fixture/model"),
-        PyStr::new("--json"),
+        Text::from("--hf-repo-id"),
+        Text::from("fixture/model"),
+        Text::from("--json"),
     ];
-    let run = crosscheck_main(&arguments, Some("80"), &dependencies);
+    let run = crosscheck_main(
+        &crate::cliparse::wire_arguments(&arguments).expect("fixture arguments"),
+        Some("80"),
+        &dependencies,
+    );
     checks.check(
         "M21.managed_parse_failure_exit",
         &int(i64::from(run.status)),
@@ -710,7 +719,11 @@ fn mxfp4_checks(checks: &mut Checks) {
         ),
         &text("MISMATCH"),
     );
-    let run: Run = parse_main(&[operation_record::display(&root), PyStr::new("--json")], Some("80"));
+    let run: Run = parse_main(
+        &crate::cliparse::wire_arguments(&[operation_record::display(&root), Text::from("--json")])
+            .expect("fixture arguments"),
+        Some("80"),
+    );
     checks.check(
         "M22.parse_cli_failure",
         &int(i64::from(run.status)),
@@ -799,8 +812,8 @@ fn mxfp4_checks(checks: &mut Checks) {
                 .expect("sparse extend");
         },
     );
-    let legacy = model_config::read_safetensors_header(&record_text(PyStr::new(
-        scratch.file("a.safetensors").to_str().expect("a text path"),
+    let legacy = model_config::read_safetensors_header(&record_text(Text::from(
+        (scratch.file("a.safetensors").to_str().expect("a text path")).to_string(),
     )));
     checks.check(
         "M26.legacy_reader_bound",
@@ -867,9 +880,7 @@ pub fn parse_self_test() -> Run {
     mxfp4_checks(&mut checks);
     let mut streams = Streams::default();
     if checks.failures.is_empty() {
-        streams.write(&PyStr::new(
-            "[parse_model_config --self-test] OK — A1~A8 + M1~M29 통과 (하이브리드 KV · MXFP4 헤더/관리형 교차검증)\n",
-        ));
+        streams.write(&Text::from("[parse_model_config --self-test] OK — A1~A8 + M1~M29 통과 (하이브리드 KV · MXFP4 헤더/관리형 교차검증)\n"));
         return streams.finish(0);
     }
     let mut report = format!(

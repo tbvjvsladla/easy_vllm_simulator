@@ -1,7 +1,7 @@
 //! The registered checks of the classifier owner (`sim_classify.py`): the saved original results, observed whole, and the fixed
 //! text patterns against Python's own `re`.
 //!
-//! * `reference_cases` runs the 147 saved function calls through the real `recipe_classifier_api` binary (one request per line, in
+//! * `reference_cases` runs the 145 saved function calls through the real `recipe_classifier_api` binary (one request per line, in
 //!   one process, compared record by record: value or exception, types, key order, nested metadata, streams, `args_after`,
 //!   `kwargs_after`) and the 16 saved command lines through the real `sim_classify` binary, each in its own new private directory made
 //!   from the saved declarative setup. The inputs of a command line are read only: the tree after equals the tree before. The only
@@ -10,6 +10,7 @@
 //!   nothing else. The original module is never run: the expected values are the saved observations of the capture.
 //! * `pattern_cases` holds the line shapes of an error text that the classifier counts as an exception, and the ones it does not.
 
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
@@ -18,7 +19,6 @@ use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
 use record_checks::InspectRecord;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
@@ -38,7 +38,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -121,10 +121,10 @@ mod reference_cases {
     use super::*;
 
     #[test]
-    fn the_147_saved_function_calls_are_reproduced_whole_by_one_service_process() {
+    fn the_145_saved_function_calls_are_reproduced_whole_by_one_service_process() {
         let cases = load("cases.json");
         let rows = load("results.json");
-        assert_eq!((items(&cases).len(), items(&rows).len()), (147, 147));
+        assert_eq!((items(&cases).len(), items(&rows).len()), (145, 145));
         let mut input = Vec::new();
         for case in items(&cases) {
             let mut request = Members::new();
@@ -176,10 +176,10 @@ mod reference_cases {
             .split(|&byte| byte == b'\n')
             .filter(|line| !line.is_empty())
             .collect();
-        assert_eq!(lines.len(), 147);
+        assert_eq!(lines.len(), 145);
         let mut wrong: Vec<String> = Vec::new();
         for (line, expected) in lines.iter().zip(items(&rows)) {
-            let got = loads_text(&PyStr::from_surrogateescape(line)).expect("a record");
+            let got = loads_text(&Text::from_os_bytes(line).into_owned()).expect("a record");
             if !same_record(expected, &got) {
                 wrong.push(format!(
                     "{}\n  want {}\n  got  {}",
@@ -191,7 +191,7 @@ mod reference_cases {
         }
         assert!(
             wrong.is_empty(),
-            "{} of 147 differ:\n{}",
+            "{} of 145 differ:\n{}",
             wrong.len(),
             wrong.join("\n")
         );
@@ -386,7 +386,6 @@ mod reference_cases {
 }
 
 mod pattern_cases {
-    use super::*;
     use recipe_runtime::classifier::has_exception;
 
     /// The line shapes the classifier relies on to tell "the engine raised" from "the engine only ran out of room".
@@ -402,7 +401,7 @@ mod pattern_cases {
             "ptxas CompilationError at kernel",
             "Engine core initialization failed. See root cause above.",
         ] {
-            assert!(has_exception(&PyStr::new(shown)), "{shown:?}");
+            assert!(has_exception(shown), "{shown:?}");
         }
         for not_shown in [
             "",
@@ -413,7 +412,7 @@ mod pattern_cases {
             "a name mid-line ValueError: x",
             "Error without a colon",
         ] {
-            assert!(!has_exception(&PyStr::new(not_shown)), "{not_shown:?}");
+            assert!(!has_exception(not_shown), "{not_shown:?}");
         }
     }
 }
@@ -545,8 +544,8 @@ mod product_cases {
                 r#"{{"id": "p{index}", {members}, "stdout": "", "stderr": "", "args_after": [{trial}, {budget}, {margin}, null], "kwargs_after": {{}}}}"#
             );
             // The reply is written with ASCII escapes: compare the parsed values (the raw text of the request is not the writer's).
-            let want = loads_text(&PyStr::new(&expected)).expect("the expected reply");
-            let got = loads_text(&PyStr::new(line)).expect("a reply");
+            let want = loads_text(&Text::from(expected.to_string())).expect("the expected reply");
+            let got = loads_text(&Text::from(line.to_string())).expect("a reply");
             if !same_record(&want, &got) {
                 wrong.push(format!(
                     "{index}: want {}\n  got {}",

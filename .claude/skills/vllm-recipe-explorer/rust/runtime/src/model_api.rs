@@ -7,17 +7,16 @@
 //! place, so its additions are there even when the call then failed. `context.hf_api_base` points that one call's HTTP lookups at
 //! another base (never a global setting). Arguments are bound before any body runs, with CPython's order and messages.
 
+use crate::error::{Error, ErrorKind};
 use crate::model_card::{self, Origin, HF_API_BASE};
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
 use crate::model_dyn::Warnings;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
-use crate::api::{bind_failure, read_request, request_bytes, WireRequest};
+use crate::api::{bind_failure, read_request, WireRequest};
 use crate::operation_record::{integer, object, string, text, Members, ObjectFields};
 use agent_runtime_support::json::call::{optional, required, Param, Signature, Source};
-use agent_runtime_support::json::wire::{Kind, Record};
+use agent_runtime_support::json::wire::{Kind, Record, Text};
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 use std::ops::Index;
 
@@ -103,11 +102,11 @@ fn dict(value: Res<Members>) -> Res<Record> {
     value.map(Record::Object)
 }
 
-fn point_text(value: PyStr) -> Record {
+fn point_text(value: Text<'static>) -> Record {
     Record::String(text(&value))
 }
 
-fn texts(items: Vec<agent_runtime_support::text::CodePointString>) -> Record {
+fn texts(items: Vec<Text<'static>>) -> Record {
     Record::Array(items.into_iter().map(point_text).collect())
 }
 
@@ -341,21 +340,21 @@ const _: () = {
 pub const MODULES: [&str; 2] = ["parse_model_config", "crosscheck_model_card"];
 
 /// Resolves `module.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static ModelFunction, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static ModelFunction, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if !MODULES.contains(&module) {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.module == module && function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
 }
@@ -367,7 +366,7 @@ impl ModelFunction {
         args: &'a mut [Record],
         kwargs: &'a mut Members,
         api_base: &'a str,
-    ) -> Result<Call<'a>, Failure> {
+    ) -> Result<Call<'a>, Error> {
         let signature = Signature { name: self.name, params: self.params, rest: false };
         let sources = signature.sources(args.len(), kwargs.iter().map(|(key, _)| key)).map_err(bind_failure)?;
         let first_default = self.params.partition_point(|p| p.default.is_none());
@@ -395,7 +394,7 @@ impl ModelFunction {
         args: &mut [Record],
         kwargs: &mut Members,
         api_base: &str,
-    ) -> Result<Record, Failure> {
+    ) -> Result<Record, Error> {
         let mut call = self.bind(args, kwargs, api_base)?;
         (self.body)(&mut call)
     }
@@ -460,7 +459,7 @@ pub fn constants() -> Record {
 
 fn record(
     id: Record,
-    outcome: Result<Record, Failure>,
+    outcome: Result<Record, Error>,
     args_after: Record,
     kwargs_after: Record,
 ) -> Record {
@@ -473,8 +472,8 @@ fn record(
         }
         Err(failure) => {
             row.set("kind", string("exception"));
-            row.set("type", string(failure.class));
-            row.set("message", point_text(failure.message));
+            row.set("type", string(failure.class()));
+            row.set("message", Record::String(failure.wire_message()));
         }
     }
     row.set("stdout", string(""));
@@ -484,8 +483,8 @@ fn record(
     Record::Object(row)
 }
 
-fn request_error(message: &str) -> Failure {
-    Failure::new("RequestError", message)
+fn request_error(message: &str) -> Error {
+    Error::new(ErrorKind::Request, message)
 }
 
 fn request_record(id: Record, message: &str) -> Record {
@@ -498,12 +497,8 @@ fn request_record(id: Record, message: &str) -> Record {
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
-    let bytes = match request_bytes(line) {
-        Ok(bytes) => bytes,
-        Err(error) => return request_record(Record::Null, &error),
-    };
-    let document = match read_request(&bytes) {
+pub fn answer(line: &[u8]) -> Record {
+    let document = match read_request(line) {
         Ok(document) => document,
         Err(error) => return request_record(Record::Null, &error),
     };

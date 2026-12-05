@@ -31,7 +31,7 @@ use agent_runtime_support::serde_json::Value;
 use crate::protocol_record::read_points;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{self, string};
+use recipe_runtime::operation_record::{string};
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{SpecialValue, ArgumentMap, Argument, SpecialKind};
 use std::cell::RefCell;
@@ -432,7 +432,7 @@ pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
 
 /// [`evaluate_jsonl`] on an explicit environment (the checks' owned one).
 pub fn evaluate_with(input: &[u8], environment: &ApiEnvironment<'_>) -> Result<Vec<u8>, Failure> {
-    operation_record::evaluate_jsonl(input, |line| answer_with(line, environment))
+    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, environment))
 }
 
 #[cfg(test)]
@@ -466,7 +466,7 @@ mod tests {
     }
 
     fn line(id: &str, operation: &str, args: &str) -> String {
-        let globals = operation_record::render_line(&canonical_globals()).unwrap();
+        let globals = recipe_runtime::operation_record::render_line(&canonical_globals()).unwrap();
         format!(
             r#"{{"schema":"{SCHEMA}","id":"{id}","operation":"regen_requirements.{operation}","args_dto":{args},"kwargs_dto":["dict",[]],"globals":{globals}}}"#
         )

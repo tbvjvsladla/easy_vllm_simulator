@@ -18,8 +18,9 @@
 
 use crate::main_cmd::{basename, intern, split_usage};
 use agent_runtime_support::text::CodePointString as PyStr;
+use crate::gate_cli::parse;
 use recipe_runtime::cliparse::{
-    format_help, format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
+    format_help, format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
 use std::collections::BTreeMap;
 
@@ -133,7 +134,7 @@ fn without_extra_blank_line(help: &PyStr) -> PyStr {
 
 fn text_of(values: &BTreeMap<&'static str, Value>, key: &str) -> Option<PyStr> {
     match values.get(key) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     }
 }
@@ -207,7 +208,7 @@ pub fn parse_arguments(argv: &[PyStr], columns: Option<&str>) -> Result<Argument
         Outcome::Exit {
             status: 2, stderr, ..
         } => {
-            let (_, rest) = split_usage(&relaxed_usage, &stderr);
+            let (_, rest) = split_usage(&relaxed_usage, &stderr.into());
             // argparse reports a missing argument and an invalid choice before `unrecognized arguments`
             let unrecognized = unrecognized_in(&rest);
             let remaining: Vec<PyStr> = arguments
@@ -241,7 +242,9 @@ pub fn parse_arguments(argv: &[PyStr], columns: Option<&str>) -> Result<Argument
         Outcome::Exit { status, .. } => Err(Exit {
             status,
             // the relaxed pass printed its own help; the program's help is the required spec's
-            help: without_extra_blank_line(&without_brackets(&format_help(&required, width))),
+            help: without_extra_blank_line(&without_brackets(&PyStr::new(&format_help(
+                &required, width,
+            )))),
             usage: PyStr::default(),
             error: PyStr::default(),
         }),

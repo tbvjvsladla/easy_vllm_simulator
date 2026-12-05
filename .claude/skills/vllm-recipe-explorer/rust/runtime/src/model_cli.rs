@@ -2,6 +2,8 @@
 //! stream text. Program names in usage and help are the original `.py` names. An exception nothing handles ends the run with the
 //! whole `Class: message` block of Python's report on standard error (the interpreter's frames are not reproduced), status 1.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::Error;
 use crate::cli::Run;
 use crate::cliparse::{
     exit_with, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Positional, Spec,
@@ -16,44 +18,48 @@ use agent_runtime_support::json::wire::Record;
 use crate::model_dyn::{is_os_error, is_value_error, Message};
 use crate::model_selftest;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::collections::BTreeMap;
 
-fn dumps(value: &Record) -> Res<PyStr> {
+fn dumps(value: &Record) -> Res<Text<'static>> {
     operation_record::render(value, false, Layout::Pretty(2)).map_err(|error| {
-        let message = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
-        let prefix = format!("{}: ", error.class);
-        Failure::new(error.class, message.strip_prefix(&prefix).unwrap_or(&message))
+        let message = error
+            .wire_message()
+            .into_utf8()
+            .expect("JSON encoder diagnostics are UTF-8");
+        let prefix = format!("{}: ", error.class());
+        Error::new(
+            error.kind(),
+            message.strip_prefix(&prefix).unwrap_or(&message),
+        )
     })
 }
 
 /// What the program printed and ended with, built the way `print` and `sys.stderr.write` produce it.
 #[derive(Default)]
 pub struct Streams {
-    pub stdout: PyStr,
-    pub writes: Vec<PyStr>,
-    pub stderr: PyStr,
+    pub stdout: Text<'static>,
+    pub writes: Vec<Text<'static>>,
+    pub stderr: Text<'static>,
 }
 
 impl Streams {
     /// `print(text)`: the text and then its newline, as two writes.
-    pub fn print(&mut self, text: &PyStr) {
-        self.stdout.push_py(text);
+    pub fn print(&mut self, text: &Text<'static>) {
+        self.stdout.push_text(text);
         self.stdout.push_str("\n");
         self.writes.push(text.clone());
-        self.writes.push(PyStr::new("\n"));
+        self.writes.push(Text::from("\n"));
     }
 
     /// `sys.stdout.write(text)`.
-    pub fn write(&mut self, text: &PyStr) {
-        self.stdout.push_py(text);
+    pub fn write(&mut self, text: &Text<'static>) {
+        self.stdout.push_text(text);
         self.writes.push(text.clone());
     }
 
     /// `print(text, file=sys.stderr)`.
-    pub fn eprint(&mut self, text: &PyStr) {
-        self.stderr.push_py(text);
+    pub fn eprint(&mut self, text: &Text<'static>) {
+        self.stderr.push_text(text);
         self.stderr.push_str("\n");
     }
 
@@ -81,11 +87,11 @@ fn qualified(class: &str) -> &str {
 /// The end of a run that raised an exception nothing handles: the complete final `Class: message` block of Python's report,
 /// whatever the message holds (several lines included), qualified as the interpreter qualifies it. The interpreter's own
 /// frames are not reproduced and no stand-in line is written for them; the rest of the report is the standard error as it is.
-pub fn uncaught(mut streams: Streams, failure: &Failure) -> Run {
-    streams.stderr.push_str(qualified(failure.class));
-    if !failure.message.is_empty() {
+pub fn uncaught(mut streams: Streams, failure: &Error) -> Run {
+    streams.stderr.push_str(qualified(failure.class()));
+    if !failure.message().is_empty() {
         streams.stderr.push_str(": ");
-        streams.stderr.push_py(&failure.message);
+        streams.stderr.push_text(&failure.wire_message());
     }
     streams.stderr.push_str("\n");
     streams.finish(1)
@@ -118,11 +124,11 @@ fn exited(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
             let writes = if stdout.is_empty() {
                 Vec::new()
             } else {
-                vec![stdout.clone()]
+                vec![Text::from(stdout.clone())]
             };
             Err(Run {
                 status,
-                stdout,
+                stdout: stdout.into(),
                 stderr,
                 writes,
             })
@@ -130,9 +136,9 @@ fn exited(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
     }
 }
 
-fn text_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<PyStr> {
+fn text_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<Text<'static>> {
     match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::cliparse::argument_text(text)),
         _ => None,
     }
 }
@@ -174,7 +180,7 @@ fn parse_spec() -> Spec {
 }
 
 /// `parse_model_config.py ...`: `_main(argv)`.
-pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
+pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     let spec = parse_spec();
     let values = match exited(parse_arguments(&spec, args, columns)) {
         Ok(values) => values,
@@ -194,24 +200,24 @@ pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
     };
     let mut streams = Streams::default();
     let nas_root =
-        text_value(&values, "nas_root").unwrap_or_else(|| PyStr::new(DEFAULT_NAS_HOST_ROOT));
-    let result = model_config::parse_at(&path, &nas_root, &PyStr::new("/app/models"));
+        text_value(&values, "nas_root").unwrap_or_else(|| Text::from(DEFAULT_NAS_HOST_ROOT));
+    let result = model_config::parse_at(&path, &nas_root, &Text::from("/app/models"));
     let result = match result {
         Ok(result) => result,
-        Err(failure) if failure.class == "FileNotFoundError" => {
+        Err(failure) if failure.class() == "FileNotFoundError" => {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단: ")
-                    .text(&failure.message)
+                    .text(&failure.wire_message())
                     .done(),
             );
             return streams.finish(2);
         }
-        Err(failure) if is_value_error(failure.class) => {
+        Err(failure) if is_value_error(failure.class()) => {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단(해소 실패): ")
-                    .text(&failure.message)
+                    .text(&failure.wire_message())
                     .done(),
             );
             return streams.finish(2);
@@ -230,16 +236,16 @@ pub fn parse_main(args: &[PyStr], columns: Option<&str>) -> Run {
                 continue;
             }
             let mut line = crate::model_files::wire_text(key);
-            while line.len() < 28 {
+            while line.code_points().count() < 28 {
                 line.push_str(" ");
             }
             line.push_str(" ");
-            line.push_py(&display(value));
+            line.push_text(&display(value));
             streams.print(&line);
         }
         if let Some(Record::Array(warnings)) = result.field("warnings") {
             if !warnings.is_empty() {
-                streams.print(&PyStr::new("--- warnings ---"));
+                streams.print(&Text::from("--- warnings ---"));
                 for warning in warnings {
                     streams.print(&Message::new().lit("  ! ").record(warning).done());
                 }
@@ -288,15 +294,15 @@ pub struct Dependencies<'a> {
 
 /// `crosscheck_model_card.py ...`: `main()`.
 pub fn crosscheck_main(
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
     dependencies: &Dependencies<'_>,
 ) -> Run {
-    let local_count = |path: &PyStr| {
+    let local_count = |path: &Text<'static>| {
         (dependencies.parse)(&Record::String(text(path)))
             .map(|report| report.field("num_params").cloned().unwrap_or(Record::Null))
     };
-    let compare = |repo: &PyStr, local: Option<&Record>| {
+    let compare = |repo: &Text<'static>, local: Option<&Record>| {
         model_card::external_report(
             local.unwrap_or(&Record::Null),
             &Record::String(text(repo)),
@@ -308,10 +314,10 @@ pub fn crosscheck_main(
 }
 
 fn crosscheck_with_count<C>(
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
-    local_count: impl FnOnce(&PyStr) -> Res<C>,
-    compare: impl FnOnce(&PyStr, Option<&C>) -> Res<ExternalReport>,
+    local_count: impl FnOnce(&Text<'static>) -> Res<C>,
+    compare: impl FnOnce(&Text<'static>, Option<&C>) -> Res<ExternalReport>,
 ) -> Run {
     let spec = crosscheck_spec();
     let values = match exited(parse_arguments(&spec, args, columns)) {
@@ -323,7 +329,7 @@ fn crosscheck_with_count<C>(
     let repo = text_value(&values, "hf_repo_id").filter(|repo| !repo.is_empty());
     if flag(&values, "ephemeral_estimate") {
         let Some(repo) = repo else {
-            streams.eprint(&PyStr::new(
+            streams.eprint(&Text::from(
                 "[crosscheck] STOP: --ephemeral-estimate 는 --hf-repo-id 필수",
             ));
             return streams.finish(3);
@@ -336,7 +342,7 @@ fn crosscheck_with_count<C>(
     }
 
     let Some(path) = text_value(&values, "path").filter(|path| !path.is_empty()) else {
-        streams.eprint(&PyStr::new(
+        streams.eprint(&Text::from(
             "[crosscheck] STOP: managed 모드는 모델 디렉토리 경로 필수(또는 --ephemeral-estimate)",
         ));
         return streams.finish(3);
@@ -346,7 +352,7 @@ fn crosscheck_with_count<C>(
         streams.eprint(
             &Message::new()
                 .lit("[crosscheck] STOP: num_params 재측정 실패(")
-                .text(&failure.message)
+                .text(&failure.wire_message())
                 .lit(") — managed 대조 불성립")
                 .done(),
         );
@@ -358,7 +364,7 @@ fn crosscheck_with_count<C>(
         match count {
             Err(failure) => Ok(ExternalCheck::LocalParseFailed {
                 repo: Record::String(text(&repo)),
-                note: Record::String(text(&failure.message)),
+                note: Record::String(failure.wire_message()),
             }),
             Ok(count) => Ok(ExternalCheck::Compared {
                 report: compare(&repo, count.as_ref())?,
@@ -367,11 +373,11 @@ fn crosscheck_with_count<C>(
         }
     }) {
         Ok(report) => report,
-        Err(failure) if failure.class == "FileNotFoundError" => {
+        Err(failure) if failure.class() == "FileNotFoundError" => {
             streams.eprint(
                 &Message::new()
                     .lit("[crosscheck] STOP: ")
-                    .text(&failure.message)
+                    .text(&failure.wire_message())
                     .done(),
             );
             return streams.finish(3);
@@ -393,7 +399,7 @@ fn crosscheck_with_count<C>(
 
 fn print_ephemeral(
     mut streams: Streams,
-    repo: PyStr,
+    repo: Text<'static>,
     report: &ExternalReport,
     as_json: bool,
 ) -> Run {
@@ -448,7 +454,7 @@ fn print_ephemeral(
 }
 
 /// The real dependencies: the parsed model's exact count and the HF lookup at the default base.
-pub fn crosscheck_main_real(args: &[PyStr], columns: Option<&str>) -> Run {
+pub fn crosscheck_main_real(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     crosscheck_with_hf(args, columns, |repo| {
         model_card::fetch_hf_total(
             repo,
@@ -461,19 +467,19 @@ pub fn crosscheck_main_real(args: &[PyStr], columns: Option<&str>) -> Run {
 }
 
 fn crosscheck_with_hf(
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
-    fetch: impl FnOnce(&PyStr) -> Res<model_card::HfLookup>,
+    fetch: impl FnOnce(&Text<'static>) -> Res<model_card::HfLookup>,
 ) -> Run {
-    let local_count = |path: &PyStr| {
+    let local_count = |path: &Text<'static>| {
         model_config::parse_at(
             path,
-            &PyStr::new(DEFAULT_NAS_HOST_ROOT),
-            &PyStr::new("/app/models"),
+            &Text::from(DEFAULT_NAS_HOST_ROOT),
+            &Text::from("/app/models"),
         )
         .map(|report| report.num_params)
     };
-    let compare = |repo: &PyStr, local: Option<&Option<_>>| {
+    let compare = |repo: &Text<'static>, local: Option<&Option<_>>| {
         model_card::compare_hf_total(fetch(repo)?, local.and_then(Option::as_ref))
     };
     crosscheck_with_count(args, columns, local_count, compare)
@@ -536,7 +542,7 @@ mod tests {
                 let args = [mode, "--hf-repo-id", "fixture/model", format]
                     .into_iter()
                     .filter(|arg| !arg.is_empty())
-                    .map(PyStr::new)
+                    .map(std::ffi::OsString::from)
                     .collect::<Vec<_>>();
                 let expected = crosscheck_main(&args, Some("80"), &dependencies);
                 let actual = crosscheck_with_hf(&args, Some("80"), |_| hf_lookup_from_bytes(body));
@@ -564,11 +570,14 @@ mod tests {
     }
 
     fn report(class: &'static str, message: &str) -> (i32, String, String) {
-        let run = uncaught(Streams::default(), &Failure::new(class, message));
+        let run = uncaught(
+            Streams::default(),
+            &Error::new(crate::error::ErrorKind::External(class), message),
+        );
         (
             run.status,
-            run.stdout.to_utf8().expect("text"),
-            run.stderr.to_utf8().expect("text"),
+            run.stdout.as_str().map(str::to_owned).expect("text"),
+            run.stderr.as_str().map(str::to_owned).expect("text"),
         )
     }
 

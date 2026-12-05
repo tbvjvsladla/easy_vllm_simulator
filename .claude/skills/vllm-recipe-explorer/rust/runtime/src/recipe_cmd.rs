@@ -1,25 +1,28 @@
 //! The recipe command owner for estimate, generation, and simulation.
 //! The terraforming flag is checked before config is read. The manifest supplies serving topology and hardware,
 //! and the branch selects the output channel.
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::cli::Run;
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
 use crate::estimate_vram::{Candidate, EstimateBudget, EstimateLimits, EstimateModel};
-use crate::feedback::{self, dirname, Clock};
+use crate::feedback::{self, Clock};
 use crate::recipe_set::{self, Environment, Image, ServingModel};
 use crate::model_cli::Streams;
 use crate::model_config;
 use crate::model_dyn::{json_mapping, json_text, json_truthy, Message};
-use crate::model_files::{is_dir, is_file, join, read_bytes, read_model_json, ModelValue};
+use crate::model_files::{is_dir, is_file, join, path_text, read_bytes, read_model_json, ModelValue};
 use crate::pyexpr::Res;
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{self, integer, text as record_text, Layout, Members, ObjectFields};
 use agent_runtime_support::serde_json::Value as JsonValue;
 use agent_runtime_support::yaml;
 use num_bigint::BigInt;
 use std::borrow::Cow;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEFAULT_NAS_HOST_ROOT: &str = "/mnt/models";
@@ -29,18 +32,21 @@ const DEFAULT_KV_BYTES: i64 = 2;
 /// `_die(msg, code)`; code -1 marks an uncaught exception line (status 1, no `[recipe] 중단:` prefix).
 pub struct Die {
     pub code: i32,
-    pub text: PyStr,
+    pub text: Text<'static>,
 }
 
 fn die(code: i32, text: &str) -> Die {
-    Die { code, text: PyStr::new(text) }
+    Die {
+        code,
+        text: Text::from(text.to_string()),
+    }
 }
 
-fn die_py(code: i32, text: PyStr) -> Die {
+fn die_py(code: i32, text: Text<'static>) -> Die {
     Die { code, text }
 }
 
-fn raised(failure: Failure) -> Die {
+fn raised(failure: Error) -> Die {
     Die { code: -1, text: failure.line() }
 }
 
@@ -51,35 +57,39 @@ fn stop(mut streams: Streams, d: Die) -> Run {
     streams.finish(d.code)
 }
 
-fn s(text: &str) -> PyStr {
-    PyStr::new(text)
+fn s(text: &str) -> Text<'static> {
+    Text::from(text.to_string())
 }
 
-fn git_out(root: &PyStr, args: &[&str]) -> Option<String> {
-    let root = root.to_utf8()?;
-    let out = Command::new("git").arg("-C").arg(root).args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+fn git_out(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .output()
+        .ok()?;
+    output.status.success().then_some(output.stdout)
 }
 
-/// `_repo_root(skill_root)`: the git toplevel of the skill, else three directories up.
-fn repo_root(skill_root: &PyStr) -> PyStr {
-    if let Some(top) = git_out(skill_root, &["rev-parse", "--show-toplevel"]) {
+/// Use the checkout discovered by Git, or the deployed skill's three-level layout.
+fn repo_root(skill_root: &Path) -> PathBuf {
+    if let Some(output) = git_out(skill_root, &["rev-parse", "--show-toplevel"]) {
+        let top = output.strip_suffix(b"\n").unwrap_or(&output);
         if !top.is_empty() {
-            return PyStr::new(&top);
+            return PathBuf::from(OsStr::from_bytes(top));
         }
     }
-    let mut root = skill_root.clone();
+    let mut root = skill_root;
     for _ in 0..3 {
-        root = dirname(&root);
+        root = root.parent().unwrap_or(root);
     }
-    root
+    root.to_path_buf()
 }
 
-fn topology_of(root: &PyStr) -> &'static str {
-    if git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default() == "multi-node" {
+fn topology_of(root: &Path) -> &'static str {
+    if git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"])
+        .is_some_and(|head| head.trim_ascii() == b"multi-node")
+    {
         "multi"
     } else {
         "single"
@@ -90,7 +100,7 @@ fn topology_of(root: &PyStr) -> &'static str {
 /// the generator used to write `single` unconditionally). The git branch only chooses the `output/<t>/` channel the manifest
 /// is read from ([`topology_of`]); it never decides the value. A `single…`/`multi…` text maps to `single`/`multi` (the prefix
 /// rule `resolve_tp` already applies); anything else is status 5 — there is no silent single.
-fn manifest_topology(root: &PyStr) -> Step<&'static str> {
+fn manifest_topology(root: &Path) -> Step<&'static str> {
     let (man, path) = read_manifest(root)?;
     let raw = &man["topology"];
     match raw.as_str() {
@@ -115,8 +125,18 @@ fn manifest_topology(root: &PyStr) -> Step<&'static str> {
 /// `distributed-executor-backend` (upstream-version-watch `assets/configs/serve_runner.sh` §멀티 전용 필수 노브 게이트: without
 /// it vLLM goes multiprocessing and dies on `World size > available GPUs`). A backend the candidate already names is kept (a
 /// person's choice); a different candidate TP is replaced and reported. TP < 2 under a multi manifest is status 5.
-fn apply_multi_knobs(recipe: &mut agent_runtime_support::serde_json::Map<String, JsonValue>, tp: i64) -> Step<Vec<PyStr>> {
-    let note = multi_tp_note(ModelValue::Native(recipe.get("tensor_parallel_size").unwrap_or(&JsonValue::Null)), tp)?;
+fn apply_multi_knobs(
+    recipe: &mut agent_runtime_support::serde_json::Map<String, JsonValue>,
+    tp: i64,
+) -> Step<Vec<Text<'static>>> {
+    let note = multi_tp_note(
+        ModelValue::Native(
+            recipe
+                .get("tensor_parallel_size")
+                .unwrap_or(&JsonValue::Null),
+        ),
+        tp,
+    )?;
     recipe.insert("tensor_parallel_size".into(), JsonValue::from(tp));
     if !recipe.get("distributed_executor_backend").is_some_and(json_truthy) {
         recipe.insert("distributed_executor_backend".into(), JsonValue::from("ray"));
@@ -124,7 +144,7 @@ fn apply_multi_knobs(recipe: &mut agent_runtime_support::serde_json::Map<String,
     Ok(note.into_iter().collect())
 }
 
-fn multi_tp_note(given: ModelValue<'_>, tp: i64) -> Step<Option<PyStr>> {
+fn multi_tp_note(given: ModelValue<'_>, tp: i64) -> Step<Option<Text<'static>>> {
     if tp < 2 {
         return Err(die(
             5,
@@ -143,8 +163,8 @@ fn multi_tp_note(given: ModelValue<'_>, tp: i64) -> Step<Option<PyStr>> {
     Ok(None)
 }
 
-fn yaml_failure(error: yaml::YamlError) -> Failure {
-    Failure::new("YAMLError", &error.to_string())
+fn yaml_failure(error: yaml::YamlError) -> Error {
+    Error::new(ErrorKind::Yaml, error.to_string())
 }
 
 fn load_yaml(bytes: &[u8]) -> Res<JsonValue> {
@@ -161,10 +181,12 @@ fn get<'a>(value: &'a JsonValue, key: &str) -> Res<ModelValue<'a>> {
 }
 
 /// `_read_manifest(repo_root)`: `(manifest, path)`; an absent file gives an empty mapping, an unparseable one status 5.
-fn read_manifest(root: &PyStr) -> Step<(JsonValue, PyStr)> {
-    let path = join(
-        &join(&join(root, &s("output")), &s(topology_of(root))),
-        &s("manifest.yaml"),
+fn read_manifest(root: &Path) -> Step<(JsonValue, Text<'static>)> {
+    let path = path_text(
+        &root
+            .join("output")
+            .join(topology_of(root))
+            .join("manifest.yaml"),
     );
     if !is_file(&path) {
         return Ok((empty_object(), path));
@@ -179,16 +201,16 @@ fn read_manifest(root: &PyStr) -> Step<(JsonValue, PyStr)> {
                 .lit("manifest 파싱 실패(")
                 .text(&path)
                 .lit("): ")
-                .lit(failure.class)
+                .lit(failure.class())
                 .lit(": ")
-                .text(&failure.message)
+                .text(&failure.wire_message())
                 .lit(" — 손상된 HW 사실은 부재가 아니다. 파일을 고치거나 terraforming_node 로 재생성하세요.")
                 .done(),
         )),
     }
 }
 
-fn manifest_gpus(man: &JsonValue, path: &PyStr) -> Step<i64> {
+fn manifest_gpus(man: &JsonValue, path: &Text<'static>) -> Step<i64> {
     let raw = &man["gpus_per_node"];
     let gpus = ModelValue::Native(raw).int().ok().and_then(|n| i64::try_from(n).ok());
     match gpus {
@@ -211,7 +233,7 @@ fn node_count(man: &JsonValue) -> i64 {
 }
 
 /// `_require_terraform_flag(repo_root)`.
-fn require_terraform_flag(root: &PyStr) -> Step<()> {
+fn require_terraform_flag(root: &Path) -> Step<()> {
     let (man, path) = read_manifest(root)?;
     if man.as_object().is_none_or(|fields| fields.is_empty()) {
         return Err(die_py(
@@ -276,7 +298,7 @@ fn require_terraform_flag(root: &PyStr) -> Step<()> {
 }
 
 /// `resolve_tp(cfg, repo_root)`.
-fn resolve_tp(cfg: &JsonValue, root: &PyStr) -> Step<i64> {
+fn resolve_tp(cfg: &JsonValue, root: &Path) -> Step<i64> {
     let explicit = &cfg["tensor_parallel_size"];
     if !explicit.is_null() {
         return ModelValue::Native(explicit).int()
@@ -295,7 +317,7 @@ fn resolve_tp(cfg: &JsonValue, root: &PyStr) -> Step<i64> {
 }
 
 /// `_guard_tp(tp, repo_root)`.
-fn guard_tp(tp: i64, root: &PyStr) -> Step<()> {
+fn guard_tp(tp: i64, root: &Path) -> Step<()> {
     let (man, path) = read_manifest(root)?;
     let gpus = manifest_gpus(&man, &path)?;
     let nodes = node_count(&man);
@@ -339,7 +361,7 @@ fn guard_kv_heads(kvh: ModelValue<'_>, tp: i64) -> Step<()> {
 }
 
 /// `load_config(config_path)`.
-fn load_config(path: &PyStr) -> Step<JsonValue> {
+fn load_config(path: &Text<'static>) -> Step<JsonValue> {
     if !is_file(path) {
         return Err(die_py(1, Message::new().lit("config 파일 없음: ").text(path).done()));
     }
@@ -419,16 +441,15 @@ fn parse_serving_model(
     model_path: &JsonValue,
     nas_root: &JsonValue,
     container_root: &JsonValue,
-) -> Step<(PyStr, model_config::ParsedModel)> {
+) -> Step<(Text<'static>, model_config::ParsedModel)> {
     match model_config::parse_for_serving(
         ModelValue::Native(model_path),
         ModelValue::Native(nas_root),
         ModelValue::Native(container_root),
     ) {
         Ok(parsed) => Ok(parsed),
-        Err(failure) if failure.class == "FileNotFoundError" => Err(die_py(1, failure.message)),
-        Err(failure) if failure.is_value_error() => {
-            Err(die_py(1, Message::new().lit("모델 config 해소 실패: ").text(&failure.message).done()))
+        Err(failure) if failure.class() == "FileNotFoundError" => {
+            Err(die_py(1, failure.wire_message()))
         }
         Err(failure) => Err(raised(failure)),
     }
@@ -442,7 +463,7 @@ fn config_integer(cfg: &JsonValue, key: &str, default: i64) -> Res<BigInt> {
     cfg.get(key).map_or_else(|| Ok(BigInt::from(default)), |value| ModelValue::Native(value).int())
 }
 
-fn validate_serving(serving: &JsonValue) -> Step<(PyStr, BigInt, PyStr)> {
+fn validate_serving(serving: &JsonValue) -> Step<(Text<'static>, BigInt, Text<'static>)> {
     let name = &serving["config_name"];
     let port = &serving["port"];
     let served = &serving["served_model_name"];
@@ -463,11 +484,15 @@ fn validate_serving(serving: &JsonValue) -> Step<(PyStr, BigInt, PyStr)> {
         return Err(die(1, "config.serving.served_model_name 누락"));
     }
     let port = ModelValue::Native(port).int().map_err(raised)?;
-    Ok((PyStr::new(name_text), port, ModelValue::Native(served).display_text()))
+    Ok((
+        Text::from(name_text.to_string()),
+        port,
+        ModelValue::Native(served).display_text(),
+    ))
 }
 
 /// `os.makedirs(dir, exist_ok=True)` then write `text` to `path` (UTF-8).
-fn write_text(dir: &PyStr, path: &PyStr, text: &PyStr) -> Res<()> {
+fn write_text(dir: &Text<'static>, path: &Text<'static>, text: &Text<'static>) -> Res<()> {
     use crate::model_files::{os_failure, path_bytes};
     use std::os::unix::ffi::OsStrExt;
     let dir_path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path_bytes(dir)?));
@@ -475,8 +500,9 @@ fn write_text(dir: &PyStr, path: &PyStr, text: &PyStr) -> Res<()> {
         std::fs::create_dir_all(&dir_path).map_err(|e| os_failure(&e, Some(dir)))?;
     }
     let bytes = text
-        .to_surrogateescape_bytes()
-        .map_err(|e| Failure::new("UnicodeEncodeError", &e.message()))?;
+        .to_os_bytes()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|e| Error::new(ErrorKind::TextEncode, e.to_string()))?;
     let file = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path_bytes(path)?));
     std::fs::write(file, bytes).map_err(|e| os_failure(&e, Some(path)))
 }
@@ -484,11 +510,11 @@ fn write_text(dir: &PyStr, path: &PyStr, text: &PyStr) -> Res<()> {
 /// `cmd_estimate(args)`, after the Flag gate.
 fn cmd_estimate(
     streams: &mut Streams,
-    config_path: &PyStr,
-    candidates_path: Option<&PyStr>,
+    config_path: &Text<'static>,
+    candidates_path: Option<&Text<'static>>,
     auto: bool,
-    root: &PyStr,
-    feedback_dir: &PyStr,
+    root: &Path,
+    feedback_dir: &Text<'static>,
 ) -> Step<()> {
     let cfg = load_config(config_path)?;
     if get(&cfg, "target_gpu").map_or(false, |v| v.is_truthy()) {
@@ -567,19 +593,17 @@ fn cmd_estimate(
     snapshot.set("kv_cache_dtype_bytes", integer(limits.kv_dtype_bytes));
     snapshot.set("result", Record::Object(result.to_record()));
     let text = operation_record::render(&Record::Object(snapshot), false, Layout::Pretty(2))
-        .map_err(|e| die(-1, &format!("{}: json dump 실패", e.class)))?;
+        .map_err(|e| die(-1, &format!("{}: json dump 실패", e.class())))?;
     let last_ranking = join(feedback_dir, &s(".last_ranking.json"));
     write_text(feedback_dir, &last_ranking, &text).map_err(raised)?;
-    let mut note = PyStr::new("\n[recipe] 랭킹 저장: ");
-    note.push_py(&last_ranking);
+    let mut note = Text::from("\n[recipe] 랭킹 저장: ");
+    note.push_text(&last_ranking);
     streams.eprint(&note);
-    let mut hint = PyStr::new(
-        "[recipe] generate 로 선택: bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh generate --config ",
-    );
-    hint.push_py(config_path);
+    let mut hint = Text::from("[recipe] generate 로 선택: bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh generate --config ");
+    hint.push_text(config_path);
     hint.push_str(" --recipe-id <rN>");
     streams.eprint(&hint);
-    streams.eprint(&PyStr::new("[recipe] ⚠ Phase-1(estimate→generate)은 max-num-seqs·절대 KV 클램프(kv-cache-memory-bytes)를 emit하지 않는다(공식 per-token이 sliding-window/GQA에서 부정확 — 결함#4). max-num-seqs 는 simulate(Phase-2)가 min(declared_axes.concurrency_requirement, KV_fit@typical_request_tokens) 로 엔진 보고 kv_cache_tokens 에서 산정한다(references/kv-clamp.md §3 · plan_26091407 §4.2)."));
+    streams.eprint(&Text::from("[recipe] ⚠ Phase-1(estimate→generate)은 max-num-seqs·절대 KV 클램프(kv-cache-memory-bytes)를 emit하지 않는다(공식 per-token이 sliding-window/GQA에서 부정확 — 결함#4). max-num-seqs 는 simulate(Phase-2)가 min(declared_axes.concurrency_requirement, KV_fit@typical_request_tokens) 로 엔진 보고 kv_cache_tokens 에서 산정한다(references/kv-clamp.md §3 · plan_26091407 §4.2)."));
     Ok(())
 }
 
@@ -641,18 +665,23 @@ fn stripped_field(man: &JsonValue, key: &str) -> String {
 
 /// `SystemExit(message)`: the message on stderr, status 1 (a `-1` Die prints its text bare).
 fn system_exit(text: &str) -> Die {
-    Die { code: -1, text: PyStr::new(text) }
+    Die {
+        code: -1,
+        text: Text::from(text.to_string()),
+    }
 }
 
 /// `_lookup_gpu_spec(gpu_model)`: per-card VRAM (GiB) and the unified-memory mark from the `### … <gpu_model> …` header of
 /// references.md §4 (`None, None` when the file or the section is absent).
-pub fn lookup_gpu_spec(gpu_model: &str, root: &PyStr) -> (Option<f64>, Option<bool>) {
+pub fn lookup_gpu_spec(gpu_model: &str, root: &Path) -> (Option<f64>, Option<bool>) {
     let key = gpu_model.trim().to_lowercase();
-    let path = join(root, &s(".claude/skills/wiki-desk/reference/references.md"));
-    if gpu_model.is_empty() || !is_file(&path) {
+    let path = root.join(".claude/skills/wiki-desk/reference/references.md");
+    if gpu_model.is_empty() {
         return (None, None);
     }
-    let Ok(bytes) = read_bytes(&path) else { return (None, None) };
+    let Ok(bytes) = std::fs::read(&path) else {
+        return (None, None);
+    };
     let text = String::from_utf8_lossy(&bytes).into_owned();
     let lines: Vec<&str> = text.split('\n').collect();
     let is_header = |l: &str| {
@@ -690,7 +719,7 @@ pub fn lookup_gpu_spec(gpu_model: &str, root: &PyStr) -> (Option<f64>, Option<bo
 }
 
 /// `_memory_model(man)`: `unified`/`discrete`/unknown from observed facts only, and the source sentence.
-fn memory_model(man: &JsonValue, root: &PyStr) -> (Option<&'static str>, String) {
+fn memory_model(man: &JsonValue, root: &Path) -> (Option<&'static str>, String) {
     let mm = stripped_field(man, "gpu_memory_model");
     if mm == "unified" {
         return (Some("unified"), "manifest.gpu_memory_model".to_string());
@@ -712,16 +741,16 @@ fn memory_model(man: &JsonValue, root: &PyStr) -> (Option<&'static str>, String)
 /// `resolve_target_gpu_budget`: `(per_card_vram_gib, deploy_gmu, gpu_model)`; the unified-memory hard clamp warns on stderr.
 pub fn resolve_target_gpu_budget(
     streams: &mut Streams,
-    gpu_model: &JsonValue,
-    target_gmu: &JsonValue,
-    per_card: &JsonValue,
-    root: &PyStr,
+    gpu_model: &str,
+    target_gmu: f64,
+    per_card: Option<f64>,
+    root: &Path,
 ) -> Step<(f64, f64, String)> {
     target_gpu_budget(
         streams,
-        ModelValue::Native(gpu_model),
-        ModelValue::Native(target_gmu),
-        ModelValue::Native(per_card),
+        ModelValue::Native(&JsonValue::from(gpu_model)),
+        ModelValue::Native(&JsonValue::from(target_gmu)),
+        ModelValue::Native(&per_card.map_or(JsonValue::Null, JsonValue::from)),
         root,
     )
 }
@@ -731,7 +760,7 @@ fn target_gpu_budget(
     gpu_model: ModelValue<'_>,
     target_gmu: ModelValue<'_>,
     per_card: ModelValue<'_>,
-    root: &PyStr,
+    root: &Path,
 ) -> Step<(f64, f64, String)> {
     if !gpu_model.is_truthy() {
         return Err(die(1, "config.target_gpu.gpu_model 누락(타겟 GPU 이식 경로엔 필수 — plan_26070809_47_07 §4.1)"));
@@ -743,7 +772,11 @@ fn target_gpu_budget(
         ));
     }
     let gmu = target_gmu.float().map_err(raised)?;
-    let name = gpu_model.text().and_then(|text| text.to_pystr().to_utf8()).unwrap_or_default();
+    let name = gpu_model
+        .text()
+        .and_then(|text| text.as_str())
+        .unwrap_or_default()
+        .to_owned();
     let (looked_up, unified) = lookup_gpu_spec(&name, root);
     let per_card_gib = if per_card.is_null() {
         looked_up.ok_or_else(|| die_py(
@@ -762,7 +795,7 @@ fn target_gpu_budget(
 
 fn clamp_target_gmu(streams: &mut Streams, name: &str, gmu: f64, unified: Option<bool>) -> f64 {
     if unified == Some(true) && gmu > 0.90 {
-        streams.eprint(&PyStr::new(&format!(
+        streams.eprint(&Text::from(format!(
             "[recipe] 경고: 통합메모리 타겟(gpu_model={})은 target_gmu ≤ 0.90 하드클램프 — {:.2} → 0.90 하향(HITL 재확인 요망).",
             name, gmu
         )));
@@ -773,7 +806,7 @@ fn clamp_target_gmu(streams: &mut Streams, name: &str, gmu: f64, unified: Option
 }
 
 /// `_target_tp`: `target_gpu.cards_per_node × node_count` (node_count 1 on a single topology).
-fn target_tp(cfg: &JsonValue, root: &PyStr) -> Step<i64> {
+fn target_tp(cfg: &JsonValue, root: &Path) -> Step<i64> {
     let target = &cfg["target_gpu"];
     let cards = if json_truthy(target) {
         json_mapping(target).map_err(raised)?;
@@ -790,7 +823,7 @@ fn target_tp(cfg: &JsonValue, root: &PyStr) -> Step<i64> {
 }
 
 /// `_resolve_device_total_gib(cfg)`: device memory total (GiB) and its source; never a hardware constant.
-fn resolve_device_total_gib(cfg: &JsonValue, root: &PyStr) -> Step<(f64, String)> {
+fn resolve_device_total_gib(cfg: &JsonValue, root: &Path) -> Step<(f64, String)> {
     let declared = &cfg["test_device_total_gib"];
     if json_truthy(declared) {
         return Ok((ModelValue::Native(declared).float().map_err(raised)?, "declared(config test_device_total_gib)".to_string()));
@@ -840,7 +873,7 @@ struct HostBlock {
     target_gmu_src: String,
 }
 
-fn host_target_gpu(cfg: &JsonValue, root: &PyStr) -> Step<HostBlock> {
+fn host_target_gpu(cfg: &JsonValue, root: &Path) -> Step<HostBlock> {
     let (man, mpath) = read_manifest(root)?;
     let gpu_model = stripped_field(&man, "gpu_model");
     if gpu_model.is_empty() {
@@ -907,7 +940,7 @@ struct Roles {
     gpu_model: String,
 }
 
-fn gpu_roles(streams: &mut Streams, cfg: &JsonValue, tp: i64, root: &PyStr) -> Step<Roles> {
+fn gpu_roles(streams: &mut Streams, cfg: &JsonValue, tp: i64, root: &Path) -> Step<Roles> {
     let margin = &cfg["safety_margin"];
     let declared = !margin.is_null();
     let gate_margin = if declared { ModelValue::Native(margin).float().map_err(raised)? } else { DEFAULT_SAFETY_MARGIN };
@@ -984,7 +1017,13 @@ fn gpu_roles(streams: &mut Streams, cfg: &JsonValue, tp: i64, root: &PyStr) -> S
                 ));
             }
             budget_source.push_str(" · config.vram_budget_gb=");
-            budget_source.push_str(&Message::new().field(ModelValue::Native(vb)).done().to_utf8().unwrap_or_default());
+            budget_source.push_str(
+                Message::new()
+                    .field(ModelValue::Native(vb))
+                    .done()
+                    .as_str()
+                    .unwrap_or_default(),
+            );
             budget_source.push_str(&format!(" 와 정합(차 {:.1}%)", 100.0 * gap));
         }
     }
@@ -1044,7 +1083,10 @@ fn simulate_spec() -> Spec {
 }
 
 /// `_find_recipe(snapshot, recipe_id)`: the candidate and its bucket (ranked → failed → all).
-fn find_recipe<'a>(snapshot: ModelValue<'a>, recipe_id: &PyStr) -> Res<Option<(ModelValue<'a>, &'static str)>> {
+fn find_recipe<'a>(
+    snapshot: ModelValue<'a>,
+    recipe_id: &Text<'static>,
+) -> Res<Option<(ModelValue<'a>, &'static str)>> {
     let result = snapshot.get("result")?;
     if !result.is_truthy() {
         return Ok(None);
@@ -1057,13 +1099,15 @@ fn find_recipe<'a>(snapshot: ModelValue<'a>, recipe_id: &PyStr) -> Res<Option<(M
         let Some(candidates) = list.array() else {
             // Nonempty JSON strings and objects iterate over strings, which have no get.
             return Err(match list.type_name() {
-                "str" | "dict" => Failure::new("AttributeError", "'str' object has no attribute 'get'"),
-                kind => Failure::new("TypeError", &format!("'{kind}' object is not iterable")),
+                "str" | "dict" => {
+                    Error::new(ErrorKind::Attribute, "'str' object has no attribute 'get'")
+                }
+                kind => Error::new(ErrorKind::Type, format!("'{kind}' object is not iterable")),
             });
         };
         for candidate in candidates {
             let matches = match candidate.get("id")?.text() {
-                Some(id) => id.to_pystr() == *recipe_id,
+                Some(id) => id.to_wire_text() == *recipe_id,
                 None => false,
             };
             if matches {
@@ -1077,12 +1121,12 @@ fn find_recipe<'a>(snapshot: ModelValue<'a>, recipe_id: &PyStr) -> Res<Option<(M
 /// `cmd_generate(args)`, after the Flag gate.
 fn cmd_generate(
     streams: &mut Streams,
-    config_path: &PyStr,
-    recipe_id: &PyStr,
+    config_path: &Text<'static>,
+    recipe_id: &Text<'static>,
     force: bool,
-    image: Option<&PyStr>,
-    root: &PyStr,
-    feedback_dir: &PyStr,
+    image: Option<&Text<'static>>,
+    root: &Path,
+    feedback_dir: &Text<'static>,
 ) -> Step<()> {
     let cfg = load_config(config_path)?;
     if get(&cfg, "target_gpu").map_or(false, |v| v.is_truthy()) {
@@ -1111,8 +1155,8 @@ fn cmd_generate(
         ));
     };
     if bucket != "ranked" {
-        let mut warn = PyStr::new("[recipe] 경고: ");
-        warn.push_py(recipe_id);
+        let mut warn = Text::from("[recipe] 경고: ");
+        warn.push_text(recipe_id);
         warn.push_str(&format!(" 는 '{}' 버킷(게이트 통과 아님).", bucket));
         streams.eprint(&warn);
     }
@@ -1148,16 +1192,20 @@ fn cmd_generate(
     let (container_path, parsed) = parse_serving_model(model_path, &nas_root, container_root)?;
 
     let recipe_warning = recipe.get("warning").map_err(raised)?;
-    if recipe_warning.text().is_some_and(|warning| warning.equals("offline_quant_on_non_prequantized_checkpoint")) {
-        let mut warn = PyStr::new("[recipe] 경고: ");
-        warn.push_py(recipe_id);
+    if recipe_warning.text().is_some_and(|warning| {
+        warning
+            .as_str()
+            .eq(&Some("offline_quant_on_non_prequantized_checkpoint"))
+    }) {
+        let mut warn = Text::from("[recipe] 경고: ");
+        warn.push_text(recipe_id);
         warn.push_str(" 는 비prequantized 체크포인트에 사전양자화 전용 quant(");
-        warn.push_py(&recipe.get("quantization").map_err(raised)?.display_text());
+        warn.push_text(&recipe.get("quantization").map_err(raised)?.display_text());
         warn.push_str(") — `vllm serve` 시 사전양자화 가중치 부재로 서빙 실패 가능(네트워크 무관). (fp8·bitsandbytes 는 온라인 양자화 가능.)");
         streams.eprint(&warn);
     }
 
-    let out_root = join(&join(root, &s("output")), &s(topology_of(root)));
+    let out_root = path_text(&root.join("output").join(topology_of(root)));
     // The manifest selects the triplet's serving topology. The branch selected the path above.
     let multi = manifest_topology(root)? == "multi";
     let multi_recipe;
@@ -1183,7 +1231,7 @@ fn cmd_generate(
         recipe
     };
     let image = image.and_then(Image::from_text);
-    let port = PyStr::new(&port.to_string());
+    let port = Text::from(port.to_string());
     let env = Environment {
         name: &name,
         host_port: &port,
@@ -1194,7 +1242,7 @@ fn cmd_generate(
         build_dockerfile: None,
         vllm_ref: None,
     };
-    let mut warnings = PyStr::default();
+    let mut warnings = Text::default();
     let outcome = recipe_set::generate_triplet(
         ServingModel::Parsed { container_path: &container_path, id: &parsed.model_id },
         recipe_set::Recipe::new(recipe),
@@ -1203,27 +1251,32 @@ fn cmd_generate(
         force,
         &mut warnings,
     );
-    streams.stderr.push_py(&warnings);
+    streams.stderr.push_text(&warnings);
     let paths = match outcome {
         Ok(paths) => paths,
-        Err(failure) if failure.class == "FileExistsError" => {
-            let mut text = failure.message.clone();
+        Err(failure) if failure.class() == "FileExistsError" => {
+            let mut text = failure.wire_message();
             text.push_str(" (덮어쓰려면 --force)");
             return Err(die_py(1, text));
         }
         Err(failure) => return Err(raised(failure)),
     };
-    streams.print(&PyStr::new("[recipe] 생성된 3종 세트:"));
+    streams.print(&Text::from("[recipe] 생성된 3종 세트:"));
     for path in &paths {
-        let mut line = PyStr::new("  - ");
-        line.push_py(path);
+        let mut line = Text::from("  - ");
+        line.push_text(path);
         streams.print(&line);
     }
 
     let feedback_number = |number| {
         // The feedback protocol rejects nonfinite config strings after the triplet has been written.
         agent_runtime_support::serde_json::Number::from_f64(number).map_or_else(
-            || Err(raised(Failure::new("ValueError", "$: a NaN or infinite float is not JSON"))),
+            || {
+                Err(raised(Error::new(
+                    ErrorKind::Value,
+                    "$: a NaN or infinite float is not JSON",
+                )))
+            },
             |number| Ok(JsonValue::Number(number)),
         )
     };
@@ -1285,8 +1338,8 @@ fn cmd_generate(
             feedback::append_input(record, &jsonl, &Clock::Local)
         }
     }.map_err(raised)?;
-    let mut note = PyStr::new("[recipe] 되먹임 로그 기록: ");
-    note.push_py(&jsonl);
+    let mut note = Text::from("[recipe] 되먹임 로그 기록: ");
+    note.push_text(&jsonl);
     streams.eprint(&note);
     Ok(())
 }
@@ -1294,9 +1347,22 @@ fn cmd_generate(
 fn exited(outcome: Outcome) -> Result<std::collections::BTreeMap<&'static str, Value>, Run> {
     match outcome {
         Outcome::Values(values) => Ok(values),
-        Outcome::Exit { status, stdout, stderr } => {
-            let writes = if stdout.is_empty() { Vec::new() } else { vec![stdout.clone()] };
-            Err(Run { status, stdout, stderr, writes })
+        Outcome::Exit {
+            status,
+            stdout,
+            stderr,
+        } => {
+            let writes = if stdout.is_empty() {
+                Vec::new()
+            } else {
+                vec![Text::from(stdout.clone())]
+            };
+            Err(Run {
+                status,
+                stdout: stdout.into(),
+                stderr,
+                writes,
+            })
         }
     }
 }
@@ -1328,7 +1394,8 @@ fn declared_axis_tp(cfg: &JsonValue) -> (Option<i64>, &'static str, String) {
                 .field(ModelValue::Native(val))
                 .lit(" 는 양의 정수 또는 null 이 아니다(기재 · 차단 ✗)")
                 .done()
-                .to_utf8()
+                .as_str()
+                .map(str::to_owned)
                 .unwrap_or_default(),
         ),
     }
@@ -1337,10 +1404,10 @@ fn declared_axis_tp(cfg: &JsonValue) -> (Option<i64>, &'static str, String) {
 const TOP_USAGE: &str = "usage: recipe.sh [-h] {estimate,generate,simulate} ...";
 
 /// `recipe.py ...`: `main(argv)`. `skill_root` is the deployed skill (the binary's anchor).
-pub fn recipe_main(args: &[PyStr], columns: Option<&str>, skill_root: &PyStr) -> Run {
+pub fn recipe_main(args: &[std::ffi::OsString], columns: Option<&str>, skill_root: &Path) -> Run {
     let mut streams = Streams::default();
-    let command = args.first().and_then(|a| a.to_utf8());
-    match command.as_deref() {
+    let command = args.first().and_then(|arg| arg.to_str());
+    match command {
         Some("estimate") | Some("generate") => {}
         Some("simulate") => {
             let values = match exited(parse_arguments(&simulate_spec(), &args[1..], columns)) {
@@ -1361,28 +1428,31 @@ pub fn recipe_main(args: &[PyStr], columns: Option<&str>, skill_root: &PyStr) ->
             return simulate_values(streams, &values, &root, skill_root, None);
         }
         Some("-h") | Some("--help") => {
-            streams.print(&PyStr::new(TOP_USAGE));
+            streams.print(&Text::from(TOP_USAGE));
             return streams.finish(0);
         }
         _ => {
-            streams.eprint(&PyStr::new(TOP_USAGE));
-            streams.eprint(&PyStr::new("recipe.sh: error: the following arguments are required: command"));
+            streams.eprint(&Text::from(TOP_USAGE));
+            streams.eprint(&Text::from(
+                "recipe.sh: error: the following arguments are required: command",
+            ));
             return streams.finish(2);
         }
     }
-    estimate_or_generate(streams, command.as_deref() == Some("generate"), args, columns, skill_root)
+    estimate_or_generate(streams, command == Some("generate"), args, columns, skill_root)
 }
 
 /// `simulate` without `--dry-run` and without `--mock-profile` starts a real trial, which needs `--image` (no default ·
 /// [`crate::run_trial::MISSING_IMAGE`] · status 2). plan_26111708 B L1.
 fn require_trial_image(values: &std::collections::BTreeMap<&'static str, Value>) -> Result<(), Die> {
-    let text = |d: &str| match values.get(d) {
-        Some(Value::Text(t)) => Some(t.clone()),
-        _ => None,
-    };
-    let real_trial = !matches!(values.get("dry_run"), Some(Value::Flag)) && text("mock_profile").is_none();
+    let real_trial = !matches!(values.get("dry_run"), Some(Value::Flag))
+        && !matches!(values.get("mock_profile"), Some(Value::Text(_)));
     if real_trial {
-        crate::run_trial::require_image(text("image").as_ref()).map_err(|why| die(2, why))?;
+        let image = match values.get("image") {
+            Some(Value::Text(image)) => Some(image.as_os_str()),
+            _ => None,
+        };
+        crate::run_trial::require_image(image).map_err(|why| die(2, why))?;
     }
     Ok(())
 }
@@ -1392,7 +1462,11 @@ pub use simulate_body::TrialEngine;
 /// CHECK-ONLY (test plane): `simulate <args>` run in process with the trial engine replaced by `engine`, entered the way the
 /// retired Python self-test entered it (`args.func(args)` — past the top-level Flag gate). Not reachable from the `recipe`
 /// command line. `args` excludes the `simulate` word.
-pub fn simulate_with_engine(args: &[PyStr], skill_root: &PyStr, engine: &mut dyn TrialEngine) -> Run {
+pub fn simulate_with_engine(
+    args: &[std::ffi::OsString],
+    skill_root: &Path,
+    engine: &mut dyn TrialEngine,
+) -> Run {
     let streams = Streams::default();
     let values = match exited(parse_arguments(&simulate_spec(), args, None)) {
         Ok(values) => values,
@@ -1405,14 +1479,14 @@ pub fn simulate_with_engine(args: &[PyStr], skill_root: &PyStr, engine: &mut dyn
 fn simulate_values(
     mut streams: Streams,
     values: &std::collections::BTreeMap<&'static str, Value>,
-    root: &PyStr,
-    skill_root: &PyStr,
+    root: &Path,
+    skill_root: &Path,
     engine: Option<&mut dyn TrialEngine>,
 ) -> Run {
     {
         {
             let text = |d: &str| match values.get(d) {
-                Some(Value::Text(t)) => Some(t.clone()),
+                Some(Value::Text(t)) => Some(crate::cliparse::argument_text(t)),
                 _ => None,
             };
             let int = |d: &str| match values.get(d) {
@@ -1427,7 +1501,10 @@ fn simulate_values(
                 run_id: text("run_id").filter(|t| !t.is_empty()),
                 topic: text("topic").filter(|t| !t.is_empty()),
                 cap: int("cap").unwrap_or(3),
-                image: text("image").filter(|t| !t.is_empty()),
+                image: match values.get("image") {
+                    Some(Value::Text(image)) if !image.is_empty() => Some(image.clone()),
+                    _ => None,
+                },
                 timeout: int("timeout").unwrap_or(900),
                 overhead_mib: int("overhead_mib"),
                 force: matches!(values.get("force"), Some(Value::Flag)),
@@ -1440,7 +1517,7 @@ fn simulate_values(
                     streams.finish(status)
                 }
                 Err(simulate_body::Stop::Die(d)) if d.code == -1 => {
-                    streams.stderr.push_py(&d.text);
+                    streams.stderr.push_text(&d.text);
                     streams.stderr.push_str("\n");
                     streams.finish(1)
                 }
@@ -1450,8 +1527,18 @@ fn simulate_values(
     }
 }
 
-fn estimate_or_generate(mut streams: Streams, is_generate: bool, args: &[PyStr], columns: Option<&str>, skill_root: &PyStr) -> Run {
-    let spec = if is_generate { generate_spec() } else { estimate_spec() };
+fn estimate_or_generate(
+    mut streams: Streams,
+    is_generate: bool,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+    skill_root: &Path,
+) -> Run {
+    let spec = if is_generate {
+        generate_spec()
+    } else {
+        estimate_spec()
+    };
     let values = match exited(parse_arguments(&spec, &args[1..], columns)) {
         Ok(values) => values,
         Err(run) => return run,
@@ -1462,7 +1549,7 @@ fn estimate_or_generate(mut streams: Streams, is_generate: bool, args: &[PyStr],
         return stop(streams, d);
     }
     let text = |dest: &str| match values.get(dest) {
-        Some(Value::Text(t)) => Some(t.clone()),
+        Some(Value::Text(t)) => Some(crate::cliparse::argument_text(t)),
         _ => None,
     };
     let config = text("config").expect("a required option is present");
@@ -1470,11 +1557,11 @@ fn estimate_or_generate(mut streams: Streams, is_generate: bool, args: &[PyStr],
         let recipe_id = text("recipe_id").expect("a required option is present");
         let force = matches!(values.get("force"), Some(Value::Flag));
         let image = text("image");
-        let feedback_dir = join(skill_root, &s("feedback"));
+        let feedback_dir = path_text(&skill_root.join("feedback"));
         return match cmd_generate(&mut streams, &config, &recipe_id, force, image.as_ref(), &root, &feedback_dir) {
             Ok(()) => streams.finish(0),
             Err(d) if d.code == -1 => {
-                streams.stderr.push_py(&d.text);
+                streams.stderr.push_text(&d.text);
                 streams.stderr.push_str("\n");
                 streams.finish(1)
             }
@@ -1483,11 +1570,11 @@ fn estimate_or_generate(mut streams: Streams, is_generate: bool, args: &[PyStr],
     }
     let candidates = text("candidates");
     let auto = matches!(values.get("auto"), Some(Value::Flag));
-    let feedback_dir = join(skill_root, &s("feedback"));
+    let feedback_dir = path_text(&skill_root.join("feedback"));
     match cmd_estimate(&mut streams, &config, candidates.as_ref(), auto, &root, &feedback_dir) {
         Ok(()) => streams.finish(0),
         Err(d) if d.code == -1 => {
-            streams.stderr.push_py(&d.text);
+            streams.stderr.push_text(&d.text);
             streams.stderr.push_str("\n");
             streams.finish(1)
         }

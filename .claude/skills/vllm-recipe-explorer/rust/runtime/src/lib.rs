@@ -23,6 +23,7 @@ pub mod escalation_bridge;
 pub mod escalation_cli;
 #[cfg(feature = "fixture")]
 pub mod escalation_fixture;
+pub mod error;
 pub mod estimate_vram;
 pub mod feedback;
 pub mod functional_api;

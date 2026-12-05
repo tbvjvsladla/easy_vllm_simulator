@@ -7,11 +7,10 @@
 //!   stdout, stderr, args_after, kwargs_after}`. `globals` is a member of its own (never a business keyword): its members may only be the
 //!   four module constants (any JSON value replaces one for the call). The HTTP exchange of `_post_chat`/`smoke` is real.
 
+use crate::error::Error;
 use crate::escalation::Raised;
 use crate::functional_smoke::{call, Constants, Function, Observe, Plain, MODULE};
 use crate::operation_record::{self, object, response};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 
 /// The module constants, keyed by owner.
@@ -37,7 +36,7 @@ pub fn resolve(operation: &str) -> Result<Function, Raised> {
 }
 
 /// Answers one request line (the HTTP it asks for is made).
-pub fn answer(line: &PyStr, observer: &mut dyn Observe) -> Record {
+pub fn answer(line: &[u8], observer: &mut dyn Observe) -> Record {
     let request = match operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -62,6 +61,6 @@ pub fn answer(line: &PyStr, observer: &mut dyn Observe) -> Record {
 pub use crate::operation_record::render_line as render;
 
 /// `evaluate-jsonl`: every non-blank line, in order.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Error> {
     operation_record::evaluate_jsonl(input, |line| answer(line, &mut Plain))
 }

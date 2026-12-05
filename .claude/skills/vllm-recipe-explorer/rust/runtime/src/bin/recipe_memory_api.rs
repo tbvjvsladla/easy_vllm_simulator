@@ -23,7 +23,7 @@ fn deliver(bytes: &[u8]) -> ExitCode {
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+            let line = os_failure(&error).line().into_utf8().unwrap_or_default();
             let _ = writeln!(
                 std::io::stderr(),
                 "recipe_memory_api: cannot write standard output: {line}"
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
     match command.as_str() {
         "constants" if rest.is_empty() => match render(&constants()) {
             Ok(text) => deliver(format!("{text}\n").as_bytes()),
-            Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
+            Err(failure) => failed(&failure.line().into_utf8().unwrap_or_default()),
         },
         "evaluate-jsonl" => {
             let descriptor = match input_fd_option(rest) {
@@ -72,12 +72,12 @@ fn main() -> ExitCode {
             };
             if let Err(error) = read {
                 // The bytes read before the failure are not used: a request stream that broke is not a shorter stream.
-                let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+                let line = os_failure(&error).line().into_utf8().unwrap_or_default();
                 return failed(&format!("cannot read the requests: {line}"));
             }
             match evaluate_system_jsonl(&bytes) {
                 Ok(out) => deliver(&out),
-                Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
+                Err(failure) => failed(&failure.line().into_utf8().unwrap_or_default()),
             }
         }
         "gate-session" => {
@@ -97,7 +97,7 @@ fn main() -> ExitCode {
             match serve_system(&mut input, &mut output) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+                    let line = os_failure(&error).line().into_utf8().unwrap_or_default();
                     failed(&format!("session failed: {line}"))
                 }
             }

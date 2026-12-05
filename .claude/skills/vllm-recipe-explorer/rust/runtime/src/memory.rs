@@ -14,15 +14,15 @@
 //! `parse_model_config`; nothing of that logic is copied. Values are never validated ahead of the point where the original
 //! first uses them, so a malformed argument fails at the same step, after the same effects, with the same exception.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::model_config;
 use crate::model_dyn::{int_floor_div, Warnings};
-use crate::model_files::{open_binary, os_failure};
+use crate::model_files::{os_failure, path_text};
 use crate::operation_record::{compare_integer, display, integer, int_of, truthy, Members, ObjectFields};
 use crate::pyexpr::{int_div_power_of_two, Res};
 use std::cmp::Ordering;
 use crate::rank_recipes::percent_d;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::One;
@@ -90,9 +90,9 @@ pub trait Provider {
         match self.mem_available_mib()? {
             Record::Null => Ok(None),
             Record::Integer(number) => Ok(Some(number.parse().expect("validated integer"))),
-            other => Err(Failure::new(
-                "TypeError",
-                &format!("expected integer MemAvailable, got '{}'", other.type_name()),
+            other => Err(Error::new(
+                ErrorKind::Type,
+                format!("expected integer MemAvailable, got '{}'", other.type_name()),
             )),
         }
     }
@@ -101,9 +101,9 @@ pub trait Provider {
 /// A [`Provider`] and the places `gate` writes to.
 pub trait Host: Provider {
     /// `sys.stderr.write(text)`: the complete text, newline included.
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()>;
+    fn write_stderr(&mut self, text: &str) -> Res<()>;
     /// The caller's own `log(message)` callable. Only reached when the caller supplied a real callable.
-    fn call_log(&mut self, message: &PyStr) -> Res<()>;
+    fn call_log(&mut self, message: &str) -> Res<()>;
 }
 
 // ── mem_available_mib ────────────────────────────────────────────────────────────────────────────
@@ -172,9 +172,9 @@ impl AsciiLines {
         }
         let chunk = &chunk[..count];
         if let Some(position) = chunk.iter().position(|&byte| byte >= 0x80) {
-            return Err(Failure::new(
-                "UnicodeDecodeError",
-                &format!(
+            return Err(Error::new(
+                ErrorKind::TextDecode,
+                format!(
                     "'ascii' codec can't decode byte 0x{:02x} in position {position}: ordinal not in range(128)",
                     chunk[position]
                 ),
@@ -220,9 +220,11 @@ pub(crate) fn read_available_mib(source: &mut dyn MeminfoSource) -> Res<Option<B
             .split(|&byte| is_ascii_separator(byte))
             .filter(|piece| !piece.is_empty())
             .nth(1)
-            .ok_or_else(|| Failure::new("IndexError", "list index out of range"))?;
+            .ok_or_else(|| Error::new(ErrorKind::Index, "list index out of range"))?;
         let text = String::from_utf8_lossy(token);
-        let kilobytes = agent_runtime_support::decimal::int_from_points(PyStr::new(&text).code_points())?;
+        let kilobytes = agent_runtime_support::decimal::int_from_points(
+            &text.chars().map(u32::from).collect::<Vec<_>>(),
+        )?;
         return int_floor_div(&kilobytes, &BigInt::from(1024)).map(Some);
     }
     Ok(None)
@@ -230,12 +232,16 @@ pub(crate) fn read_available_mib(source: &mut dyn MeminfoSource) -> Res<Option<B
 
 /// `open(path, "rb")` of a text file: a directory is the `IsADirectoryError` Python's `open` raises (the open itself succeeds;
 /// the file object's own check of the descriptor refuses it).
-pub fn open_text_file(path: &PyStr) -> Res<std::fs::File> {
-    let file = open_binary(path)?;
+pub fn open_text_file(path: &std::path::Path) -> Res<std::fs::File> {
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(Error::new(ErrorKind::Value, "embedded null byte"));
+    }
+    let file =
+        std::fs::File::open(path).map_err(|error| os_failure(&error, Some(&path_text(path))))?;
     match file.metadata() {
         Ok(metadata) if metadata.is_dir() => Err(os_failure(
             &std::io::Error::from_raw_os_error(21),
-            Some(path),
+            Some(&path_text(path)),
         )),
         _ => Ok(file),
     }
@@ -279,7 +285,10 @@ pub fn checkpoint_bytes_for(host_path: &Record, warnings: Option<&mut Record>) -
     })
 }
 
-pub(crate) fn checkpoint_at(host_path: &PyStr, warnings: &mut Vec<PyStr>) -> Res<Option<BigInt>> {
+pub(crate) fn checkpoint_at(
+    host_path: &Text<'static>,
+    warnings: &mut Vec<Text<'static>>,
+) -> Res<Option<BigInt>> {
     model_config::native_weight_bytes_at(host_path, |warning| {
         warnings.push(warning);
         Ok(())
@@ -335,18 +344,13 @@ pub struct GateArguments<'a> {
     pub log: LogChoice,
 }
 
-fn log(host: &mut dyn Host, choice: &LogChoice, message: &PyStr) -> Res<()> {
+fn log(host: &mut dyn Host, choice: &LogChoice, message: &str) -> Res<()> {
     match choice {
-        LogChoice::Default => {
-            let mut line = PyStr::new(LOG_PREFIX);
-            line.push_py(message);
-            line.push_str("\n");
-            host.write_stderr(&line)
-        }
+        LogChoice::Default => host.write_stderr(&format!("{LOG_PREFIX}{message}\n")),
         LogChoice::Callback => host.call_log(message),
-        LogChoice::NotCallable(type_name) => Err(Failure::new(
-            "TypeError",
-            &format!("'{type_name}' object is not callable"),
+        LogChoice::NotCallable(type_name) => Err(Error::new(
+            ErrorKind::Type,
+            format!("'{type_name}' object is not callable"),
         )),
     }
 }
@@ -356,9 +360,9 @@ fn gibibytes(checkpoint: &Record) -> Res<f64> {
         Record::Float(bytes) => Ok(bytes / 1_073_741_824.0),
         Record::Bool(flag) => int_div_power_of_two(&BigInt::from(u8::from(*flag)), 30),
         Record::Integer(bytes) => int_div_power_of_two(&bytes.parse().expect("validated integer"), 30),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
+        other => Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "unsupported operand type(s) for /: '{}' and 'int'",
                 other.type_name()
             ),
@@ -403,7 +407,7 @@ pub(crate) trait MemoryReading: Clone {
     fn unknown() -> Self;
     fn read(host: &mut dyn Host) -> Res<Self>;
     fn compare_required(&self, below: bool, required: &BigInt) -> Res<bool>;
-    fn display(&self) -> PyStr;
+    fn display(&self) -> String;
     fn percent_decimal(&self) -> Res<String>;
 }
 
@@ -420,14 +424,14 @@ impl MemoryReading for Option<BigInt> {
         Ok(self.as_ref().is_some_and(|available| (available < required) == below))
     }
 
-    fn display(&self) -> PyStr {
-        PyStr::new(&show_mib(self))
+    fn display(&self) -> String {
+        show_mib(self)
     }
 
     fn percent_decimal(&self) -> Res<String> {
         self.as_ref().map(BigInt::to_string).ok_or_else(|| {
-            Failure::new(
-                "TypeError",
+            Error::new(
+                ErrorKind::Type,
                 "%d format: a real number is required, not NoneType",
             )
         })
@@ -451,8 +455,8 @@ impl MemoryReading for Record {
         Ok(ordering.is_some_and(|order| (order == Ordering::Less) == below))
     }
 
-    fn display(&self) -> PyStr {
-        display(self)
+    fn display(&self) -> String {
+        display(self).to_string()
     }
 
     fn percent_decimal(&self) -> Res<String> {
@@ -461,20 +465,20 @@ impl MemoryReading for Record {
 }
 
 impl<Reading> GateReport<Reading> {
-    pub(crate) fn cli_line(&self) -> PyStr
+    pub(crate) fn cli_line(&self) -> String
     where
         Reading: MemoryReading,
     {
-        let mut line = PyStr::new(if self.ok {
+        let mut line = String::from(if self.ok {
             "[preload-gate] PASS required="
         } else {
             "[preload-gate] REFUSE required="
         });
         line.push_str(&show_mib(&self.required_mib));
         line.push_str("MiB avail=");
-        line.push_py(&self.avail_before_mib.display());
-        line.push_str("→");
-        line.push_py(&self.avail_after_mib.display());
+        line.push_str(&self.avail_before_mib.display());
+        line.push('→');
+        line.push_str(&self.avail_after_mib.display());
         line.push_str(if self.dropped {
             "MiB dropped=True\n"
         } else {
@@ -496,9 +500,7 @@ fn skipped_gate<Reading: MemoryReading>(
     log(
         host,
         choice,
-        &PyStr::new(
-            "⚠ 체크포인트 크기 미상(index total_size 부재) — 게이트 생략(음성정직·false-block 금지)",
-        ),
+        "⚠ 체크포인트 크기 미상(index total_size 부재) — 게이트 생략(음성정직·false-block 금지)",
     )?;
     Ok(GateReport {
         ok: true,
@@ -515,7 +517,7 @@ fn enforce_gate<Reading: MemoryReading>(
     choice: &LogChoice,
     required: BigInt,
     auto_drop: bool,
-    refusal: impl FnOnce(&Reading, &BigInt) -> Res<PyStr>,
+    refusal: impl FnOnce(&Reading, &BigInt) -> Res<String>,
 ) -> Res<GateReport<Reading>> {
     let before = Reading::read(host)?;
     let mut available = before.clone();
@@ -524,10 +526,10 @@ fn enforce_gate<Reading: MemoryReading>(
         log(
             host,
             choice,
-            &PyStr::new(&format!(
+            &format!(
                 "부족(MemAvailable={}MiB < required={required}MiB) → drop-caches 시도",
                 available.percent_decimal()?,
-            )),
+            ),
         )?;
         dropped = host.try_drop_caches()?;
         if dropped {
@@ -535,16 +537,16 @@ fn enforce_gate<Reading: MemoryReading>(
             log(
                 host,
                 choice,
-                &PyStr::new(&format!(
+                &format!(
                     "drop-caches 후 MemAvailable={}MiB",
                     available.percent_decimal()?,
-                )),
+                ),
             )?;
         } else {
             log(
                 host,
                 choice,
-                &PyStr::new("drop-caches 헬퍼 미가용(미설치/무권한) — install_host_safety.sh 참조"),
+                "drop-caches 헬퍼 미가용(미설치/무권한) — install_host_safety.sh 참조",
             )?;
         }
     }
@@ -563,18 +565,13 @@ fn enforce_gate<Reading: MemoryReading>(
 }
 
 fn refusal_message(
-    available: &PyStr,
+    available: &str,
     required: &BigInt,
     gibibytes: &str,
     tp: &BigInt,
     floor: &str,
-) -> PyStr {
-    let mut line = PyStr::new("거부: MemAvailable=");
-    line.push_py(available);
-    line.push_str(&format!(
-        "MiB < required={required}MiB (ckpt={gibibytes}GiB ÷ tp={tp} + floor={floor}MiB) — 잔존 컨테이너/페이지캐시 정리 후 재시도 (헌법 호스트 안전체계 따름정리)"
-    ));
-    line
+) -> String {
+    format!("거부: MemAvailable={available}MiB < required={required}MiB (ckpt={gibibytes}GiB ÷ tp={tp} + floor={floor}MiB) — 잔존 컨테이너/페이지캐시 정리 후 재시도 (헌법 호스트 안전체계 따름정리)")
 }
 
 /// Runs the gate for a checkpoint size derived from the model or parsed as an integer.

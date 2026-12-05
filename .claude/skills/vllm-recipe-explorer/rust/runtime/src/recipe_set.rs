@@ -12,13 +12,14 @@
 //! the earlier files complete, its own file empty and the later ones untouched. There is no atomic write, no rollback, no
 //! path check, no lock. Links are followed as `open` and `os.path.exists` follow them.
 
+use crate::operation_record::trim_wire;
+use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{contains, is_os_error, Message};
-use crate::model_files::{exists, is_dir, join, os_failure, path_bytes, ModelValue};
+use crate::model_files::{exists, is_dir, join, os_failure, ModelValue};
 use crate::pyexpr::{lower, Res};
 use crate::operation_record::{display, get, integer, truthy, Members, ObjectFields};
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::{CodePointString as PyStr, EncodeFailure};
+use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use std::io::Write;
@@ -229,8 +230,8 @@ pub const PROBE_NAMES: [&str; 7] = [
     "gpu_memory_utilization",
 ];
 
-fn stripped_lower_text(value: ModelValue<'_>) -> PyStr {
-    lower(&value.display_text().strip())
+fn stripped_lower_text(value: ModelValue<'_>) -> Text<'static> {
+    lower(&trim_wire(&value.display_text()))
 }
 
 /// `_is_native_or_none(quant)`.
@@ -241,16 +242,18 @@ pub fn is_native_or_none(quant: &Record) -> Res<bool> {
 fn native_quant(quant: ModelValue<'_>) -> bool {
     quant.is_null() || {
         let text = stripped_lower_text(quant);
-        NATIVE_QUANT_TEXTS.iter().any(|native| text.equals(native))
+        NATIVE_QUANT_TEXTS
+            .iter()
+            .any(|native| text.as_str().eq(&Some(native)))
     }
 }
 
 /// `_build_vram_breakdown_block(breakdown)`: the comment lines of the VRAM breakdown; empty for an absent or empty one.
-pub fn build_vram_breakdown_block(breakdown: &Record) -> Res<Vec<PyStr>> {
+pub fn build_vram_breakdown_block(breakdown: &Record) -> Res<Vec<Text<'static>>> {
     vram_breakdown_block(ModelValue::Wire(breakdown))
 }
 
-fn vram_breakdown_block(breakdown: ModelValue<'_>) -> Res<Vec<PyStr>> {
+fn vram_breakdown_block(breakdown: ModelValue<'_>) -> Res<Vec<Text<'static>>> {
     if !breakdown.is_truthy() {
         return Ok(Vec::new());
     }
@@ -262,12 +265,17 @@ pub(crate) const VRAM_BREAKDOWN_KEYS: [&str; 6] = [
     "weights_gib", "kv_gib", "overhead_gib", "total_gib", "budget_gib", "headroom_gib",
 ];
 
-fn vram_breakdown_lines<'a>(values: impl IntoIterator<Item = ModelValue<'a>>) -> Vec<PyStr> {
-    let mut lines = vec![PyStr::new(
+fn vram_breakdown_lines<'a>(
+    values: impl IntoIterator<Item = ModelValue<'a>>,
+) -> Vec<Text<'static>> {
+    let mut lines = vec![Text::from(
         "# ── VRAM 분해 (Phase 2 절대 KV 클램프 기준) ──",
     )];
-    for (label, value) in ["weights", "kv_cache", "overhead", "total", "budget", "headroom"]
-        .into_iter().zip(values)
+    for (label, value) in [
+        "weights", "kv_cache", "overhead", "total", "budget", "headroom",
+    ]
+    .into_iter()
+    .zip(values)
     {
         if !value.is_null() {
             lines.push(
@@ -285,25 +293,25 @@ fn vram_breakdown_lines<'a>(values: impl IntoIterator<Item = ModelValue<'a>>) ->
 }
 
 /// `"\n".join(lines) + "\n"`.
-fn joined(lines: &[PyStr]) -> PyStr {
-    let mut text = PyStr::default();
+fn joined(lines: &[Text<'static>]) -> Text<'static> {
+    let mut text = Text::default();
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
             text.push_str("\n");
         }
-        text.push_py(line);
+        text.push_text(line);
     }
     text.push_str("\n");
     text
 }
 
-fn line(text: &str) -> PyStr {
-    PyStr::new(text)
+fn line(text: &str) -> Text<'static> {
+    Text::from(text.to_string())
 }
 
 /// `_build_yaml(parsed, recipe, served_model_name, port=8000)`: the text of `configs/<name>.yaml` (the served model name is
 /// accepted and not used).
-pub fn build_yaml(parsed: &Record, recipe: &Record, port: &Record) -> Res<PyStr> {
+pub fn build_yaml(parsed: &Record, recipe: &Record, port: &Record) -> Res<Text<'static>> {
     render_yaml(
         ServingModel::Report(ModelValue::Wire(parsed)),
         Recipe::new(ModelValue::Wire(recipe)),
@@ -312,18 +320,30 @@ pub fn build_yaml(parsed: &Record, recipe: &Record, port: &Record) -> Res<PyStr>
 }
 
 /// Render the serving configuration for a parsed model and native recipe knobs.
-pub fn build_yaml_value(container_path: &str, model_id: &str, recipe: &Value, port: u16) -> Res<PyStr> {
+pub fn build_yaml_value(
+    container_path: &str,
+    model_id: &str,
+    recipe: &Value,
+    port: u16,
+) -> Res<String> {
     render_yaml(
-        ServingModel::Parsed { container_path: &PyStr::new(container_path), id: &PyStr::new(model_id) },
+        ServingModel::Parsed {
+            container_path: &Text::from(container_path.to_string()),
+            id: &Text::from(model_id.to_string()),
+        },
         Recipe::new(ModelValue::Native(recipe)),
-        &PyStr::new(&port.to_string()),
+        &Text::from(port.to_string()),
     )
+    .map(|text| text.into_utf8().expect("native YAML is UTF-8"))
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum ServingModel<'a> {
     Report(ModelValue<'a>),
-    Parsed { container_path: &'a PyStr, id: &'a PyStr },
+    Parsed {
+        container_path: &'a Text<'static>,
+        id: &'a Text<'static>,
+    },
 }
 
 pub(crate) struct Recipe<'a> {
@@ -337,12 +357,20 @@ impl<'a> Recipe<'a> {
     }
 }
 
-fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &PyStr) -> Res<PyStr> {
+fn render_yaml(
+    model: ServingModel<'_>,
+    recipe: Recipe<'_>,
+    port: &Text<'static>,
+) -> Res<Text<'static>> {
     let (container_path, model_id) = match model {
         ServingModel::Report(report) => {
             let fields = report.mapping("get")?;
-            let path = fields.get("model_path_container").unwrap_or(ModelValue::NULL);
-            let id = fields.get("model_id").map_or_else(PyStr::default, ModelValue::display_text);
+            let path = fields
+                .get("model_path_container")
+                .unwrap_or(ModelValue::NULL);
+            let id = fields
+                .get("model_id")
+                .map_or_else(Text::default, ModelValue::display_text);
             (path.display_text(), id)
         }
         ServingModel::Parsed { container_path, id } => (container_path.clone(), id.clone()),
@@ -356,7 +384,7 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &PyStr) -> Res
     let kv_bytes = recipe.get("kv_cache_memory_bytes")?;
     let kv_quant = recipe.get("kv_cache_quant")?;
 
-    let mut lines: Vec<PyStr> = Vec::new();
+    let mut lines: Vec<Text<'static>> = Vec::new();
     lines.push(
         Message::new()
             .lit("# ")
@@ -374,7 +402,7 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &PyStr) -> Res
             .field(gmu)
             .done(),
     );
-    let mut provenance: Vec<PyStr> = Vec::new();
+    let mut provenance: Vec<Text<'static>> = Vec::new();
     let batch_source = recipe.get("batch_source")?;
     if batch_source.is_truthy() {
         provenance.push(
@@ -394,12 +422,12 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &PyStr) -> Res
         );
     }
     if !provenance.is_empty() {
-        let mut text = PyStr::new("# 출처(explorer 각인): ");
+        let mut text = Text::from("# 출처(explorer 각인): ");
         for (index, bit) in provenance.iter().enumerate() {
             if index > 0 {
                 text.push_str(" · ");
             }
-            text.push_py(bit);
+            text.push_text(bit);
         }
         lines.push(text);
     }
@@ -501,7 +529,10 @@ fn render_yaml(model: ServingModel<'_>, recipe: Recipe<'_>, port: &PyStr) -> Res
             }
         } else if !value.is_null() {
             let text = stripped_lower_text(value);
-            if !["", "auto", "none"].iter().any(|plain| text.equals(plain)) {
+            if !["", "auto", "none"]
+                .iter()
+                .any(|plain| text.as_str().eq(&Some(plain)))
+            {
                 lines.push(Message::new().lit(flag).lit(": ").field(value).done());
             }
         }
@@ -537,28 +568,28 @@ pub(crate) fn project_candidate(candidate: &Map<String, Value>) -> Map<String, V
 
 /// `serve_env_pairs(value)`: the declared serve environment as `(name, value)` pairs of text. A dict is sorted by name; a
 /// list or tuple (or one scalar) is read as `NAME=VALUE` items; an empty or absent value is no pairs.
-pub fn serve_env_pairs(value: &Record) -> Res<Vec<(PyStr, PyStr)>> {
+pub fn serve_env_pairs(value: &Record) -> Res<Vec<(Text<'static>, Text<'static>)>> {
     Ok(serve_env_field_pairs(ModelValue::Wire(value)))
 }
 
-fn split_env_pair(text: PyStr) -> (PyStr, PyStr) {
-    let points = text.code_points();
+fn split_env_pair(text: Text<'static>) -> (Text<'static>, Text<'static>) {
+    let points = text.code_points().collect::<Vec<_>>();
     match points.iter().position(|&point| point == u32::from('=')) {
         Some(at) => (
-            PyStr::from_code_points(points[..at].to_vec()).strip(),
-            PyStr::from_code_points(points[at + 1..].to_vec()),
+            trim_wire(&Text::from_code_points(points[..at].to_vec())),
+            Text::from_code_points(points[at + 1..].to_vec()),
         ),
-        None => (text.strip(), PyStr::default()),
+        None => (trim_wire(&text), Text::default()),
     }
 }
 
-pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(PyStr, PyStr)> {
+pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(Text<'static>, Text<'static>)> {
     if !value.is_truthy() {
         return Vec::new();
     }
     if let Some(map) = value.object() {
         let mut pairs: Vec<_> = map.iter()
-            .map(|(key, value)| (key.to_pystr(), value.display_text()))
+            .map(|(key, value)| (key.to_wire_text(), value.display_text()))
             .collect();
         pairs.sort_by(|a, b| crate::model_dyn::compare_text(&a.0, &b.0));
         return pairs;
@@ -570,11 +601,11 @@ pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(PyStr, PyStr)
     vec![pair(value)]
 }
 /// `_build_sh(name, served_model_name, recipe=None)`: the text of `configs/<name>.sh`.
-pub fn build_sh(name: &Record, recipe: &Record) -> Res<PyStr> {
+pub fn build_sh(name: &Record, recipe: &Record) -> Res<Text<'static>> {
     render_sh(&display(name), ModelValue::Wire(recipe))
 }
 
-fn render_sh(name: &PyStr, recipe: ModelValue<'_>) -> Res<PyStr> {
+fn render_sh(name: &Text<'static>, recipe: ModelValue<'_>) -> Res<Text<'static>> {
     let field = |key| {
         if recipe.is_null() {
             Ok(ModelValue::NULL)
@@ -585,7 +616,7 @@ fn render_sh(name: &PyStr, recipe: ModelValue<'_>) -> Res<PyStr> {
     let attention = field("attention_backend")?;
     let tool_parser = field("tool_call_parser")?;
     let reasoning_parser = field("reasoning_parser")?;
-    let mut lines: Vec<PyStr> = vec![line("#!/bin/bash")];
+    let mut lines: Vec<Text<'static>> = vec![line("#!/bin/bash")];
     lines.push(
         Message::new()
             .lit("# ")
@@ -634,11 +665,11 @@ fn render_sh(name: &PyStr, recipe: ModelValue<'_>) -> Res<PyStr> {
         lines.push(line(""));
     }
     lines.push(line("# vllm serve 실행"));
-    let mut serve: Vec<PyStr> = vec![
+    let mut serve: Vec<Text<'static>> = vec![
         line("vllm serve --config \"/app/configs/${CONFIG_FILE}.yaml\" \\"),
         line("    --served-model-name \"$SERVING_MODEL_NAME\""),
     ];
-    let continued = |serve: &mut Vec<PyStr>| {
+    let continued = |serve: &mut Vec<Text<'static>>| {
         if let Some(last) = serve.last_mut() {
             last.push_str(" \\");
         }
@@ -666,94 +697,81 @@ fn render_sh(name: &PyStr, recipe: ModelValue<'_>) -> Res<PyStr> {
     Ok(joined(&lines))
 }
 
-/// Every `[a-z_]+` name that follows `prefix` and is followed by one of `after` in `points`, in order of appearance, repeats
-/// included; a match resumes the scan after the matched `after` text.
-fn names_between(points: &[u32], prefix: &str, after: &[&str]) -> Vec<String> {
-    let prefix: Vec<u32> = prefix.chars().map(u32::from).collect();
-    let after: Vec<Vec<u32>> = after
-        .iter()
-        .map(|text| text.chars().map(u32::from).collect())
-        .collect();
+/// Collect names that follow a prefix and end at one of the requested delimiters.
+fn names_between(source: &str, prefix: &str, after: &[&str]) -> Vec<String> {
     let mut found = Vec::new();
-    let mut at = 0;
-    while at < points.len() {
-        if points[at..].starts_with(&prefix) {
-            let start = at + prefix.len();
-            let mut end = start;
-            while end < points.len()
-                && (points[end] == u32::from('_')
-                    || (u32::from('a')..=u32::from('z')).contains(&points[end]))
-            {
-                end += 1;
-            }
-            if end > start {
-                if let Some(tail) = after.iter().find(|tail| points[end..].starts_with(tail)) {
-                    found.push(
-                        points[start..end]
-                            .iter()
-                            .map(|&point| char::from_u32(point).expect("ASCII"))
-                            .collect(),
-                    );
-                    at = end + tail.len();
-                    continue;
-                }
-            }
+    let mut start = 0;
+    while let Some(offset) = source[start..].find(prefix) {
+        let position = start + offset;
+        let body = position + prefix.len();
+        let len = source[body..]
+            .bytes()
+            .take_while(|byte| byte.is_ascii_lowercase() || *byte == b'_')
+            .count();
+        let end = body + len;
+        let delimiter = after
+            .iter()
+            .find(|suffix| len > 0 && source[end..].starts_with(**suffix));
+        if let Some(delimiter) = delimiter {
+            found.push(source[body..end].to_owned());
+            start = end + delimiter.len();
+        } else {
+            // The prefix starts with ASCII, so this advances one character.
+            start = position + 1;
         }
-        at += 1;
     }
     found
 }
 
 /// The `field` names `candidate.get("<field>")` of a text (`re.findall(r'candidate\.get\("([a-z_]+)"\)', text)`), in order of
 /// appearance, repeats included.
-pub fn consumed_fields(source: &PyStr) -> Vec<String> {
-    names_between(source.code_points(), "candidate.get(\"", &["\")"])
+pub fn consumed_fields(source: &str) -> Vec<String> {
+    names_between(source, "candidate.get(\"", &["\")"])
 }
 
 /// The candidate fields the Rust trial owner reads, in order of appearance, repeats included: the accessor calls
 /// `get(candidate, "<field>")` / `truthy(&candidate, "<field>")` (any call whose arguments start `candidate, "<field>"`) and the
 /// field-to-flag tables `("<field>", "--<flag>")` / `("<field>", "VLLM_<NAME>=")` the trial iterates over with `get(candidate, key)`,
 /// and the dictionary form `candidate.get("<field>")`.
-pub fn rust_trial_consumed_fields(source: &PyStr) -> Vec<String> {
-    let points = source.code_points();
-    let mut found = names_between(points, "candidate, \"", &["\""]);
-    found.extend(names_between(points, "(\"", &["\", \"--", "\", \"VLLM_"]));
-    found.extend(names_between(points, "candidate.get(\"", &["\")"]));
+pub fn rust_trial_consumed_fields(source: &str) -> Vec<String> {
+    let mut found = names_between(source, "candidate, \"", &["\""]);
+    found.extend(names_between(source, "(\"", &["\", \"--", "\", \"VLLM_"]));
+    found.extend(names_between(source, "candidate.get(\"", &["\")"]));
     found
 }
 
 /// The parity check over the Rust trial owner's sources (`gen_recipe_set --check-parity`): the gaps of
 /// [`rust_trial_consumed_fields`] of the joined text, sorted, never raised.
-pub fn rust_trial_serve_knob_gaps(source: &PyStr) -> Res<Vec<PyStr>> {
+pub fn rust_trial_serve_knob_gaps(source: &str) -> Res<Vec<Text<'static>>> {
     serve_knob_gaps(rust_trial_consumed_fields(source), false)
 }
 
 /// `assert_serve_knob_parity(run_trial_source, raise_on_gap=True)`: the fields the trial source reads from a candidate
 /// (`candidate.get("<field>")`) that do not appear in the generated files when a probe value is given to them, sorted. With a
 /// gap and `raise_on_gap` truthy, the `AssertionError` of the original; otherwise the gaps.
-pub fn assert_serve_knob_parity(source: &Record, raise_on_gap: &Record) -> Res<Vec<PyStr>> {
+pub fn assert_serve_knob_parity(source: &Record, raise_on_gap: &Record) -> Res<Vec<Text<'static>>> {
     let Record::String(source) = source else {
-        return Err(Failure::new(
-            "TypeError",
-            &format!(
+        return Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "expected string or bytes-like object, got '{}'",
                 source.type_name()
             ),
         ));
     };
-    serve_knob_gaps(consumed_fields(&crate::model_files::wire_text(source)), truthy(raise_on_gap))
+    serve_knob_gaps(consumed_fields(&source.to_string()), truthy(raise_on_gap))
 }
 
 /// The fields of `consumed` that do not reach the generated files when a probe value is given to them, sorted (exempt fields
 /// skipped). With a gap and `raise_on_gap` truthy, the original's `AssertionError`; otherwise the gaps.
-fn serve_knob_gaps(mut consumed: Vec<String>, raise_on_gap: bool) -> Res<Vec<PyStr>> {
+fn serve_knob_gaps(mut consumed: Vec<String>, raise_on_gap: bool) -> Res<Vec<Text<'static>>> {
     consumed.sort();
     consumed.dedup();
     let parsed = agent_runtime_support::serde_json::json!({"model_id": "probe/model"});
     let model = ServingModel::Report(ModelValue::Native(&parsed));
-    let port = PyStr::new(&SINGLE_COMPOSE_CONTAINER_PORT.to_string());
-    let name = PyStr::new("probe");
-    let mut gaps: Vec<PyStr> = Vec::new();
+    let port = Text::from(SINGLE_COMPOSE_CONTAINER_PORT.to_string());
+    let name = Text::from("probe");
+    let mut gaps: Vec<Text<'static>> = Vec::new();
     for field in consumed
         .iter()
         .filter(|field| !PARITY_EXEMPT.contains(&field.as_str()))
@@ -769,20 +787,23 @@ fn serve_knob_gaps(mut consumed: Vec<String>, raise_on_gap: bool) -> Res<Vec<PyS
         let recipe = Value::Object(recipe);
         let knobs = ModelValue::Native(&recipe);
         let mut blob = render_yaml(model, Recipe::new(knobs), &port)?;
-        blob.push_py(&render_sh(&name, knobs)?);
+        blob.push_text(&render_sh(&name, knobs)?);
         let needle = ModelValue::Native(&probe).display_text();
         let needle = lower(&needle);
         let haystack = lower(&blob);
-        let needle_text = needle.to_utf8().unwrap_or_default();
+        let needle_text = needle.as_str().map(str::to_owned).unwrap_or_default();
         if !contains(&haystack, &needle_text) {
-            gaps.push(PyStr::new(field));
+            gaps.push(Text::from(field.to_string()));
         }
     }
     if !gaps.is_empty() && raise_on_gap {
-        let names: Vec<String> = gaps.iter().filter_map(PyStr::to_utf8).collect();
-        return Err(Failure::new(
-            "AssertionError",
-            &format!(
+        let names: Vec<String> = gaps
+            .iter()
+            .filter_map(|text| text.as_str().map(str::to_owned))
+            .collect();
+        return Err(Error::new(
+            ErrorKind::Assertion,
+            format!(
                 "serve 노브 파리티 위반 — run_trial 이 쓰는데 3종 세트에 도달하지 않는 필드: {}. 검증된 레시피와 배포된 레시피가 갈린다. SERVE_KNOB_KEYS/_build_yaml 에 추가하거나 _PARITY_EXEMPT 에 근거와 함께 등록하라.",
                 names.join(", ")
             ),
@@ -854,35 +875,37 @@ pub struct EnvSettings<'a> {
 }
 
 pub(crate) struct Image {
-    display: PyStr,
+    display: Text<'static>,
     tag: Option<String>,
 }
 
 impl Image {
-    pub(crate) fn from_text(text: &PyStr) -> Option<Self> {
+    pub(crate) fn from_text(text: &Text<'static>) -> Option<Self> {
         (!text.is_empty()).then(|| Self {
             display: text.clone(),
-            tag: text.to_utf8(),
+            tag: text.as_str().map(str::to_owned),
         })
     }
 
     pub(crate) fn from_field(value: ModelValue<'_>) -> Option<Self> {
         value.is_truthy().then(|| Self {
             display: value.display_text(),
-            tag: value.text().and_then(|text| text.to_pystr().to_utf8()),
+            tag: value
+                .text()
+                .and_then(|text| text.to_wire_text().as_str().map(str::to_owned)),
         })
     }
 }
 
 pub(crate) struct Environment<'a> {
-    pub name: &'a PyStr,
-    pub served_model_name: &'a PyStr,
-    pub host_port: &'a PyStr,
+    pub name: &'a Text<'static>,
+    pub served_model_name: &'a Text<'static>,
+    pub host_port: &'a Text<'static>,
     pub multi: bool,
     pub image: Option<&'a Image>,
-    pub vllm_version: Option<&'a PyStr>,
-    pub build_dockerfile: Option<&'a PyStr>,
-    pub vllm_ref: Option<&'a PyStr>,
+    pub vllm_version: Option<&'a Text<'static>>,
+    pub build_dockerfile: Option<&'a Text<'static>>,
+    pub vllm_ref: Option<&'a Text<'static>>,
 }
 
 /// `_build_env(name, served_model_name, port, image=None, topology="single", vllm_version=None, build_dockerfile=None)`: the
@@ -894,7 +917,7 @@ pub(crate) struct Environment<'a> {
 /// `docker-compose.multi.template.yaml` `vllm-master-serve.environment`). The generated `.sh` still honours the variable when a
 /// person sets it. For multi, the build coordinates a stock `image` tag implies fill the keys that were not given explicitly
 /// ([`stock_build_coordinates`], marked by a provenance comment line).
-pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
+pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut Text<'static>) -> Res<Text<'static>> {
     let optional_text = |value: &Record| truthy(value).then(|| display(value));
     Ok(render_env(
         &Environment {
@@ -911,7 +934,7 @@ pub fn build_env(settings: &EnvSettings<'_>, stderr: &mut PyStr) -> Res<PyStr> {
     ))
 }
 
-fn render_env(settings: &Environment<'_>, stderr: &mut PyStr) -> PyStr {
+fn render_env(settings: &Environment<'_>, stderr: &mut Text<'static>) -> Text<'static> {
     let Environment {
         name,
         served_model_name,
@@ -922,7 +945,7 @@ fn render_env(settings: &Environment<'_>, stderr: &mut PyStr) -> PyStr {
         build_dockerfile,
         vllm_ref,
     } = *settings;
-    let mut lines: Vec<PyStr> = Vec::new();
+    let mut lines: Vec<Text<'static>> = Vec::new();
     let separator: String = format!("# {}", "═".repeat(69));
     lines.push(line(&separator));
     lines.push(
@@ -1058,19 +1081,14 @@ fn render_env(settings: &Environment<'_>, stderr: &mut PyStr) -> PyStr {
 // ── the file system, as Python's `os` and `open` see it ──────────────────────────────────────────
 
 /// The path as the operating system sees it (an embedded NUL is the `ValueError` of the system call wrappers).
-pub fn native_path(path: &PyStr) -> Res<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path_bytes(path)?;
-    if bytes.contains(&0) {
-        return Err(Failure::new("ValueError", "embedded null byte"));
-    }
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+pub fn native_path(path: &Text<'static>) -> Res<PathBuf> {
+    crate::model_files::os_path(path)
 }
 
 /// `posixpath.split(path)`.
-pub fn split_path(path: &PyStr) -> (PyStr, PyStr) {
+pub fn split_path(path: &Text<'static>) -> (Text<'static>, Text<'static>) {
     let slash = u32::from('/');
-    let points = path.code_points();
+    let points = path.code_points().collect::<Vec<_>>();
     let cut = points
         .iter()
         .rposition(|&point| point == slash)
@@ -1082,14 +1100,14 @@ pub fn split_path(path: &PyStr) -> (PyStr, PyStr) {
         }
     }
     (
-        PyStr::from_code_points(head),
-        PyStr::from_code_points(points[cut..].to_vec()),
+        Text::from_code_points(head),
+        Text::from_code_points(points[cut..].to_vec()),
     )
 }
 
 /// `os.makedirs(name, exist_ok=True)` with the default mode: the missing parents are created, a directory that is already
 /// there is fine, anything else is the `OSError` of the failing `mkdir` (the path in the message is the one that failed).
-pub fn makedirs(name: &PyStr) -> Res<()> {
+pub fn makedirs(name: &Text<'static>) -> Res<()> {
     let (mut head, mut tail) = split_path(name);
     if tail.is_empty() {
         (head, tail) = split_path(&head);
@@ -1097,10 +1115,10 @@ pub fn makedirs(name: &PyStr) -> Res<()> {
     if !head.is_empty() && !tail.is_empty() && !exists(&head) {
         match makedirs(&head) {
             Ok(()) => {}
-            Err(failure) if failure.class == "FileExistsError" => {}
+            Err(failure) if failure.class() == "FileExistsError" => {}
             Err(failure) => return Err(failure),
         }
-        if tail.equals(".") {
+        if tail.as_str().eq(&Some(".")) {
             return Ok(());
         }
     }
@@ -1119,8 +1137,8 @@ pub fn makedirs(name: &PyStr) -> Res<()> {
 
 /// `text.encode("utf-8")` as a text file's `write` does it: any lone surrogate is a `UnicodeEncodeError`, reported for the
 /// first run of them.
-pub fn strict_utf8(text: &PyStr) -> Res<Vec<u8>> {
-    let points = text.code_points();
+pub fn strict_utf8(text: &Text<'static>) -> Res<Vec<u8>> {
+    let points = text.code_points().collect::<Vec<_>>();
     let is_surrogate = |point: u32| (0xD800..=0xDFFF).contains(&point);
     if let Some(start) = points.iter().position(|&point| is_surrogate(point)) {
         let end = start
@@ -1128,20 +1146,24 @@ pub fn strict_utf8(text: &PyStr) -> Res<Vec<u8>> {
                 .iter()
                 .take_while(|&&point| is_surrogate(point))
                 .count();
-        let failure = EncodeFailure {
+        let failure = EncodeError {
             start,
             end,
             first: points[start],
         };
-        return Err(Failure::new("UnicodeEncodeError", &failure.message()));
+        return Err(Error::new(ErrorKind::TextEncode, failure.to_string()));
     }
-    Ok(text.to_utf8().expect("no surrogate").into_bytes())
+    Ok(text
+        .as_str()
+        .map(str::to_owned)
+        .expect("no surrogate")
+        .into_bytes())
 }
 
 /// `with open(path, mode, encoding="utf-8") as f: f.write(text)` for the modes `"w"` (create or truncate) and `"a"`
 /// (create or append): the file is opened (and so created or truncated) first, then the text is encoded; an encoding
 /// failure leaves the file as the open left it.
-pub fn write_text(path: &PyStr, text: &PyStr, append: bool) -> Res<()> {
+pub fn write_text(path: &Text<'static>, text: &Text<'static>, append: bool) -> Res<()> {
     let native = native_path(path)?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).mode(0o666);
@@ -1179,7 +1201,7 @@ pub struct Request<'a> {
     pub vllm_ref: &'a Record,
 }
 
-pub fn generate(request: &Request<'_>, stderr: &mut PyStr) -> Res<Vec<PyStr>> {
+pub fn generate(request: &Request<'_>, stderr: &mut Text<'static>) -> Res<Vec<Text<'static>>> {
     let root = crate::model_files::model_path(ModelValue::Wire(request.repo_root), true)?;
     let name = display(request.name);
     write_triplet(&root, &name, truthy(request.force), || {
@@ -1211,13 +1233,13 @@ pub(crate) fn generate_triplet(
     model: ServingModel<'_>,
     recipe: Recipe<'_>,
     env: &Environment<'_>,
-    root: &PyStr,
+    root: &Text<'static>,
     force: bool,
-    stderr: &mut PyStr,
-) -> Res<Vec<PyStr>> {
+    stderr: &mut Text<'static>,
+) -> Res<Vec<Text<'static>>> {
     write_triplet(root, env.name, force, || {
         // Single compose maps the host port to a fixed container port. Multi uses host networking.
-        let single_port = PyStr::new(&SINGLE_COMPOSE_CONTAINER_PORT.to_string());
+        let single_port = Text::from(SINGLE_COMPOSE_CONTAINER_PORT.to_string());
         let listen_port = if env.multi { env.host_port } else { &single_port };
         let knobs = recipe.knobs;
         Ok([
@@ -1229,11 +1251,11 @@ pub(crate) fn generate_triplet(
 }
 
 fn write_triplet(
-    root: &PyStr,
-    name: &PyStr,
+    root: &Text<'static>,
+    name: &Text<'static>,
     force: bool,
-    render: impl FnOnce() -> Res<[PyStr; 3]>,
-) -> Res<Vec<PyStr>> {
+    render: impl FnOnce() -> Res<[Text<'static>; 3]>,
+) -> Res<Vec<Text<'static>>> {
     let configs_dir = join(root, &line("configs"));
     let envs_dir = join(root, &line("envs"));
     makedirs(&configs_dir)?;
@@ -1242,23 +1264,23 @@ fn write_triplet(
     yaml_name.push_str(".yaml");
     let mut sh_name = name.clone();
     sh_name.push_str(".sh");
-    let mut env_name = PyStr::new(".env.");
-    env_name.push_py(name);
+    let mut env_name = Text::from(".env.");
+    env_name.push_text(name);
     let yaml_path = join(&configs_dir, &yaml_name);
     let sh_path = join(&configs_dir, &sh_name);
     let env_path = join(&envs_dir, &env_name);
     let targets = [yaml_path, sh_path, env_path];
     if !force {
-        let existing: Vec<&PyStr> = targets.iter().filter(|path| exists(path)).collect();
+        let existing: Vec<&Text<'static>> = targets.iter().filter(|path| exists(path)).collect();
         if !existing.is_empty() {
-            let mut message = PyStr::new("이미 존재하는 파일(덮어쓰려면 --force): ");
+            let mut message = Text::from("이미 존재하는 파일(덮어쓰려면 --force): ");
             for (index, path) in existing.iter().enumerate() {
                 if index > 0 {
                     message.push_str(", ");
                 }
-                message.push_py(path);
+                message.push_text(path);
             }
-            return Err(Failure::with_message("FileExistsError", message));
+            return Err(Error::from_wire(ErrorKind::FileExists, message));
         }
     }
     for (path, text) in targets.iter().zip(render()?) {
@@ -1279,8 +1301,8 @@ pub fn load_json(path: &Record) -> Res<Record> {
 }
 
 /// Whether the failure is an `OSError` of any class (what an `except OSError` catches).
-pub fn is_os_failure(failure: &Failure) -> bool {
-    is_os_error(failure.class)
+pub fn is_os_failure(failure: &Error) -> bool {
+    is_os_error(failure.class())
 }
 
 #[cfg(test)]
@@ -1294,7 +1316,7 @@ mod tests {
     }
 
     fn env_text(topology: &str, image: Record, version: Record, dockerfile: Record, vllm_ref: Record) -> (String, String) {
-        let mut stderr = PyStr::default();
+        let mut stderr = Text::default();
         let text = build_env(
             &EnvSettings {
                 name: &string("cell"),
@@ -1309,7 +1331,10 @@ mod tests {
             &mut stderr,
         )
         .expect("env");
-        (text.to_utf8().expect("utf8"), stderr.to_utf8().expect("utf8"))
+        (
+            text.as_str().map(str::to_owned).expect("utf8"),
+            stderr.as_str().map(str::to_owned).expect("utf8"),
+        )
     }
 
     /// plan_26111708 B L4: single listens on the compose container side, multi (host network) on the host port.

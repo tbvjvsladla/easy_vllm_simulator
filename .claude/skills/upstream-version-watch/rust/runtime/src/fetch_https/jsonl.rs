@@ -39,5 +39,5 @@ pub fn answer(line: &PyStr) -> Record {
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
     let environment = FetchEnvironment::from_process();
     let dialer = UreqDialer::new();
-    recipe_runtime::operation_record::evaluate_jsonl(input, |line| answer_with(line, &environment, &dialer))
+    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, &environment, &dialer))
 }

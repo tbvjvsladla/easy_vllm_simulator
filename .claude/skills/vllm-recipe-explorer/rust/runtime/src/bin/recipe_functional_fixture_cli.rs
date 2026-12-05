@@ -3,7 +3,7 @@
 //! spec's `args` (`@CASE@`/`@BASE@` rebased); standard output, standard error and the exit status are the program's own; the control
 //! record goes to the new file `--control`.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::functional_api::render;
 use recipe_runtime::functional_fixture::{run_cli_case, Case};
 use std::io::Write;
@@ -38,21 +38,21 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = PyStr::from_surrogateescape(root.as_bytes());
-    let base = PyStr::from_surrogateescape(base.as_bytes());
-    let case = match Case::parse(&PyStr::from_surrogateescape(&text)) {
+    let root = Text::from_os_bytes(root.as_bytes()).into_owned();
+    let base = Text::from_os_bytes(base.as_bytes()).into_owned();
+    let case = match Case::parse(&Text::from_os_bytes(&text).into_owned()) {
         Ok(case) => case,
-        Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
     };
     let args = match case.cli_arguments(&root, &base) {
         Ok(args) => args,
-        Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
     };
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
     let (status, record) = run_cli_case(&case, &args, Some(&columns));
     let written = render(&record)
-        .map_err(|error| error.line().to_utf8().unwrap_or_default())
+        .map_err(|error| error.line().into_utf8().unwrap_or_default())
         .and_then(|text| {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

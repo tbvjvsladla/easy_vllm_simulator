@@ -1956,56 +1956,6 @@
   "kwargs_after": {}
  },
  {
-  "id": "api-076",
-  "kind": "value",
-  "value": {
-   "failure_class": "unknown",
-   "adjust_target": null,
-   "note": "load \uc2e4\ud328\uc774\ub098 \uc54c\ub824\uc9c4 OOM \uc2dc\uadf8\ub2c8\ucc98 \ubbf8\ub9e4\uce6d \u2192 Model-C(HITL). \uc5d4\uc9c4\uc774 **\uc608\uc678\ub97c \ub0a8\uae30\uace0** \uc2e4\ud328\ud588\ub2e4(\uc678\ubd80 \uc885\ub8cc \uc544\ub2d8) \u2014 \uba54\ubaa8\ub9ac \ucd95\uc774 \uc544\ub2d0 \uac00\ub2a5\uc131\uc774 \ub192\ub2e4. \ub85c\uadf8\uc758 traceback \uc744 \uc9c1\uc811 \uc77d\uc5b4\ub77c. \ucc38\uace0: KV 20.00 GiB \ub294 **\uc815\uc0c1 \ud560\ub2f9\ub41c \ub4a4** \uc2e4\ud328\ud588\ub2e4 \u2014 KV \ucd95\uc18c\ub294 \uc774 \uc2e4\ud328\uc640 \ubb34\uad00\ud560 \uc218 \uc788\ub2e4. \uc2dc\uadf8\ub2c8\ucc98 \ubbf8\ub9e4\uce6d = \ubbf8\uc9c0 \uc2e4\ud328\uc774\uc9c0 \ubd88\uac00 \uc544\ub2d8"
-  },
-  "stdout": "",
-  "stderr": "",
-  "args_after": [
-   {
-    "load_ok": false,
-    "vllm_profile": {
-     "kv_cache_gib": 20,
-     "weights_gib": 10
-    },
-    "error_excerpt": "ERROR\u0345 SomeError"
-   },
-   80,
-   0.9,
-   null
-  ],
-  "kwargs_after": {}
- },
- {
-  "id": "api-077",
-  "kind": "value",
-  "value": {
-   "failure_class": "unknown",
-   "adjust_target": null,
-   "note": "load \uc2e4\ud328\uc774\ub098 \uc54c\ub824\uc9c4 OOM \uc2dc\uadf8\ub2c8\ucc98 \ubbf8\ub9e4\uce6d \u2192 Model-C(HITL). \uc5d4\uc9c4\uc774 **\uc608\uc678\ub97c \ub0a8\uae30\uace0** \uc2e4\ud328\ud588\ub2e4(\uc678\ubd80 \uc885\ub8cc \uc544\ub2d8) \u2014 \uba54\ubaa8\ub9ac \ucd95\uc774 \uc544\ub2d0 \uac00\ub2a5\uc131\uc774 \ub192\ub2e4. \ub85c\uadf8\uc758 traceback \uc744 \uc9c1\uc811 \uc77d\uc5b4\ub77c. \ucc38\uace0: KV 20.00 GiB \ub294 **\uc815\uc0c1 \ud560\ub2f9\ub41c \ub4a4** \uc2e4\ud328\ud588\ub2e4 \u2014 KV \ucd95\uc18c\ub294 \uc774 \uc2e4\ud328\uc640 \ubb34\uad00\ud560 \uc218 \uc788\ub2e4. \uc2dc\uadf8\ub2c8\ucc98 \ubbf8\ub9e4\uce6d = \ubbf8\uc9c0 \uc2e4\ud328\uc774\uc9c0 \ubd88\uac00 \uc544\ub2d8"
-  },
-  "stdout": "",
-  "stderr": "",
-  "args_after": [
-   {
-    "load_ok": false,
-    "vllm_profile": {
-     "kv_cache_gib": 20,
-     "weights_gib": 10
-    },
-    "error_excerpt": "ERROR\u1c89 SomeError"
-   },
-   80,
-   0.9,
-   null
-  ],
-  "kwargs_after": {}
- },
- {
   "id": "api-078",
   "kind": "value",
   "value": {

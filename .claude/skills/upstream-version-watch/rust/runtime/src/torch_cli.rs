@@ -102,7 +102,7 @@ fn report_uncaught(
     if thrown.raised.class == "SystemExit" {
         return exit_status(thrown);
     }
-    let plain = thrown.raised.report();
+    let plain = PyStr::from(thrown.raised.report());
     // a chained exception is not reachable through the known sites; it keeps the plain report
     let text = if frames.is_empty() || thrown.raised.cause.is_some() {
         plain

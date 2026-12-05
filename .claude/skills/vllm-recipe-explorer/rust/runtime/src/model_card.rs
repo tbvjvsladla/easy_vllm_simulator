@@ -4,6 +4,9 @@
 //! The regular expressions of the original are hand-written matchers over code points that reuse the common
 //! Python-compatible word/space tables and the Unicode 15 lower-casing of the support package.
 
+use crate::operation_record::trim_wire;
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::model_config::{
     count_mxfp4_at, fixed, indexed_shard_paths, is_expert_tensor, Mxfp4Count, INDEX_NAME,
 };
@@ -22,9 +25,8 @@ use crate::operation_record::{
 };
 use crate::pyexpr::Res;
 use crate::quant_table;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::decimal::round_to_places;
-use agent_runtime_support::text::{is_space_point as is_python_space, is_word_point as is_python_word, CodePointString as PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space, is_word_point as is_python_word};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -64,7 +66,7 @@ pub const INTPACK_DTYPES: [&str; 6] = ["I8", "U8", "UINT8", "INT8", "I4", "U4"];
 fn in_set(value: &ModelKey, set: &[&str]) -> bool {
     value
         .text()
-        .is_some_and(|text| set.iter().any(|name| text.equals(name)))
+        .is_some_and(|text| set.iter().any(|name| text.as_str().eq(&Some(name))))
 }
 
 // ── the original's regular expressions, as matchers ─────────────────────────────────────────────
@@ -79,10 +81,7 @@ fn fold(point: u32) -> u32 {
         return u32::from((point as u8).to_ascii_lowercase());
     }
     match char::from_u32(point) {
-        Some(c) => agent_runtime_support::text::lowercase(&c.to_string())
-            .chars()
-            .next()
-            .map_or(point, u32::from),
+        Some(c) => c.to_lowercase().next().map_or(point, u32::from),
         None => point,
     }
 }
@@ -157,20 +156,20 @@ fn precision_keyword_at(points: &[u32], at: usize) -> Option<usize> {
 }
 
 /// `_PREC_KEYWORDS.search(text)` as a yes/no.
-fn has_precision_keyword(text: &PyStr) -> bool {
-    let points = text.code_points();
-    (0..points.len()).any(|at| precision_keyword_at(points, at).is_some())
+fn has_precision_keyword(text: &Text<'static>) -> bool {
+    let points = text.code_points().collect::<Vec<_>>();
+    (0..points.len()).any(|at| precision_keyword_at(&points, at).is_some())
 }
 
 /// The texts `_PREC_KEYWORDS.finditer(text)` finds (non-overlapping, left to right).
-fn precision_keywords(text: &PyStr) -> Vec<PyStr> {
-    let points = text.code_points();
+fn precision_keywords(text: &Text<'_>) -> Vec<Text<'static>> {
+    let points = text.code_points().collect::<Vec<_>>();
     let mut found = Vec::new();
     let mut at = 0;
     while at < points.len() {
-        match precision_keyword_at(points, at) {
+        match precision_keyword_at(&points, at) {
             Some(end) => {
-                found.push(PyStr::from_code_points(points[at..end].to_vec()));
+                found.push(Text::from_code_points(points[at..end].to_vec()));
                 at = if end > at { end } else { at + 1 };
             }
             None => at += 1,
@@ -180,28 +179,26 @@ fn precision_keywords(text: &PyStr) -> Vec<PyStr> {
 }
 
 /// `re.sub(r"\W", "", text)`: only the word characters stay.
-fn remove_non_word(text: &PyStr) -> PyStr {
-    PyStr::from_code_points(
-        text.code_points()
-            .iter()
-            .copied()
-            .filter(|&c| is_python_word(c))
-            .collect(),
-    )
+fn remove_non_word(text: &Text<'_>) -> String {
+    // Surrogates are never word characters.
+    text.code_points()
+        .filter(|&c| is_python_word(c))
+        .filter_map(char::from_u32)
+        .collect()
 }
 
 /// `re.search(r"FP4\s*\+\s*FP8[^\n]*?(expert[^\n]*?FP4[^\n]*)", card, re.I)`: `group(0)` of the leftmost match.
-fn mixed_note_match(card: &PyStr) -> Option<PyStr> {
-    let points = card.code_points();
+fn mixed_note_match(card: &Text<'_>) -> Option<Text<'static>> {
+    let points = card.code_points().collect::<Vec<_>>();
     for start in 0..points.len() {
-        let Some(after_fp4) = ci_literal(points, start, "FP4") else {
+        let Some(after_fp4) = ci_literal(&points, start, "FP4") else {
             continue;
         };
-        let plus = skip_space(points, after_fp4);
+        let plus = skip_space(&points, after_fp4);
         if plus >= points.len() || points[plus] != code('+') {
             continue;
         }
-        let Some(after_fp8) = ci_literal(points, skip_space(points, plus + 1), "FP8") else {
+        let Some(after_fp8) = ci_literal(&points, skip_space(&points, plus + 1), "FP8") else {
             continue;
         };
         let line_end = points[after_fp8..]
@@ -210,30 +207,30 @@ fn mixed_note_match(card: &PyStr) -> Option<PyStr> {
             .map_or(points.len(), |offset| after_fp8 + offset);
         // The lazy runs stay on the line: the first `expert` decides, a later `FP4` must follow it.
         let Some(expert) = (after_fp8..=line_end)
-            .find(|&at| ci_literal(points, at, "expert").is_some_and(|end| end <= line_end))
+            .find(|&at| ci_literal(&points, at, "expert").is_some_and(|end| end <= line_end))
         else {
             continue;
         };
         let after_expert = expert + "expert".len();
         let has_fp4 = (after_expert..=line_end)
-            .any(|at| ci_literal(points, at, "FP4").is_some_and(|end| end <= line_end));
+            .any(|at| ci_literal(&points, at, "FP4").is_some_and(|end| end <= line_end));
         if has_fp4 {
-            return Some(PyStr::from_code_points(points[start..line_end].to_vec()));
+            return Some(Text::from_code_points(points[start..line_end].to_vec()));
         }
     }
     None
 }
 
 /// `re.search(r"\b1\s*M(illion)?\b|1,?048,?576|one million", text, re.I)` as a yes/no.
-fn mentions_one_million(text: &PyStr) -> bool {
-    let points = text.code_points();
+fn mentions_one_million(text: &Text<'static>) -> bool {
+    let points = text.code_points().collect::<Vec<_>>();
     (0..points.len()).any(|at| {
         // \b1\s*M(illion)?\b
-        let first = boundary(points, at) && points[at] == code('1') && {
-            let m = skip_space(points, at + 1);
-            ci_literal(points, m, "M").is_some_and(|after_m| {
-                ci_literal(points, after_m, "illion").is_some_and(|end| boundary(points, end))
-                    || boundary(points, after_m)
+        let first = boundary(&points, at) && points[at] == code('1') && {
+            let m = skip_space(&points, at + 1);
+            ci_literal(&points, m, "M").is_some_and(|after_m| {
+                ci_literal(&points, after_m, "illion").is_some_and(|end| boundary(&points, end))
+                    || boundary(&points, after_m)
             })
         };
         // 1,?048,?576
@@ -259,13 +256,13 @@ fn mentions_one_million(text: &PyStr) -> bool {
                 digits(index, "576").is_some()
             })
         };
-        first || second || ci_literal(points, at, "one million").is_some()
+        first || second || ci_literal(&points, at, "one million").is_some()
     })
 }
 
 /// `re.search(r"reasoning effort|thinking budget|<think>|reasoning mode", text, re.I)` as a yes/no.
-fn mentions_reasoning(text: &PyStr) -> bool {
-    let points = text.code_points();
+fn mentions_reasoning(text: &Text<'static>) -> bool {
+    let points = text.code_points().collect::<Vec<_>>();
     (0..points.len()).any(|at| {
         [
             "reasoning effort",
@@ -274,38 +271,42 @@ fn mentions_reasoning(text: &PyStr) -> bool {
             "reasoning mode",
         ]
         .iter()
-        .any(|literal| ci_literal(points, at, literal).is_some())
+        .any(|literal| ci_literal(&points, at, literal).is_some())
     })
 }
 
 /// `re.search(r"\b" + re.escape(keyword) + r"\b", text, re.I)` as a yes/no.
-fn mentions_word(text: &PyStr, keyword: &str) -> bool {
-    let points = text.code_points();
+fn mentions_word(text: &Text<'static>, keyword: &str) -> bool {
+    let points = text.code_points().collect::<Vec<_>>();
     (0..points.len()).any(|at| {
-        boundary(points, at)
-            && ci_literal(points, at, keyword).is_some_and(|end| boundary(points, end))
+        boundary(&points, at)
+            && ci_literal(&points, at, keyword).is_some_and(|end| boundary(&points, end))
     })
 }
 
-fn contains_text(haystack: &PyStr, needle: &PyStr) -> bool {
-    let needle = needle.code_points();
+fn contains_text(haystack: &Text<'_>, needle: &Text<'_>) -> bool {
+    if let (Some(haystack), Some(needle)) = (haystack.as_str(), needle.as_str()) {
+        return haystack.contains(needle);
+    }
+    let needle = needle.code_points().collect::<Vec<_>>();
     if needle.is_empty() {
         return true;
     }
     haystack
         .code_points()
+        .collect::<Vec<_>>()
         .windows(needle.len())
         .any(|window| window == needle)
 }
 
-fn attribute_error(value: &Record, name: &str) -> Failure {
-    Failure::new(
-        "AttributeError",
-        &format!("'{}' object has no attribute '{name}'", value.type_name()),
+fn attribute_error(value: &Record, name: &str) -> Error {
+    Error::new(
+        ErrorKind::Attribute,
+        format!("'{}' object has no attribute '{name}'", value.type_name()),
     )
 }
 
-fn text_arg(value: &Record, method: &str) -> Res<PyStr> {
+fn text_arg(value: &Record, method: &str) -> Res<Text<'static>> {
     match value {
         Record::String(text) => Ok(wire_text(text)),
         other => Err(attribute_error(other, method)),
@@ -313,12 +314,12 @@ fn text_arg(value: &Record, method: &str) -> Res<PyStr> {
 }
 
 /// `os.path.isdir(x)` / `isfile(x)` of a value: a non-path is the `TypeError` of `os.stat`.
-fn stat_path(value: &Record) -> Res<PyStr> {
+fn stat_path(value: &Record) -> Res<Text<'static>> {
     match value {
         Record::String(text) => Ok(wire_text(text)),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
+        other => Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "stat: path should be string, bytes, os.PathLike or integer, not {}",
                 other.type_name()
             ),
@@ -330,8 +331,8 @@ fn item_of(dict: &Record, key: &str) -> Res<Record> {
     item(dict, key).cloned()
 }
 
-fn caught_in_reader(failure: &Failure) -> bool {
-    is_os_error(failure.class) || is_value_error(failure.class)
+fn caught_in_reader(failure: &Error) -> bool {
+    is_os_error(failure.class()) || is_value_error(failure.class())
 }
 
 /// `_read_st_header(path)`: the header JSON of a safetensors file, read without any bound or handler.
@@ -339,17 +340,17 @@ pub fn read_st_header(path: &Record) -> Res<Record> {
     read_unbounded_header(&model_path(ModelValue::Wire(path), false)?).map(ModelJson::into_record)
 }
 
-fn sorted_texts(mut items: Vec<PyStr>) -> Vec<PyStr> {
+fn sorted_texts(mut items: Vec<Text<'static>>) -> Vec<Text<'static>> {
     items.sort_by(compare_text);
     items
 }
 
 /// `_canonical_shards(model_dir)`: the shards the loader reads (the index's, when all exist), else every `*.safetensors`.
-pub fn canonical_shards(model_dir: &Record) -> Res<Vec<PyStr>> {
+pub fn canonical_shards(model_dir: &Record) -> Res<Vec<Text<'static>>> {
     canonical_shards_at(&model_path(ModelValue::Wire(model_dir), true)?)
 }
 
-fn canonical_shards_at(dir: &PyStr) -> Res<Vec<PyStr>> {
+fn canonical_shards_at(dir: &Text<'static>) -> Res<Vec<Text<'static>>> {
     let index_path = join(dir, &s(INDEX_NAME));
     if is_file(&index_path) {
         match indexed_shard_paths(dir, &index_path) {
@@ -424,10 +425,10 @@ impl OffsetBytes {
             .or_else(|| value.floating().map(Self::Float))
     }
 
-    fn unsupported_subtraction(stop_type: &str, start_type: &str) -> Failure {
-        Failure::new(
-            "TypeError",
-            &format!("unsupported operand type(s) for -: '{stop_type}' and '{start_type}'"),
+    fn unsupported_subtraction(stop_type: &str, start_type: &str) -> Error {
+        Error::new(
+            ErrorKind::Type,
+            format!("unsupported operand type(s) for -: '{stop_type}' and '{start_type}'"),
         )
     }
 }
@@ -455,18 +456,17 @@ fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
     if let Some(fields) = offsets.object() {
         if fields.len() == 2 {
             // The stop lookup uses integer key 1. JSON object keys are strings.
-            return Err(Failure::new("KeyError", "1"));
+            return Err(Error::new(ErrorKind::MissingKey, "1"));
         }
         return Ok(OffsetBytes::zero());
     }
     let length = match offsets.text() {
         Some(ModelText::Native(text)) => text.chars().count(),
         Some(ModelText::Wire(text)) => text.code_points().count(),
-        Some(ModelText::Legacy(text)) => text.len(),
         None => {
-            return Err(Failure::new(
-                "TypeError",
-                &format!("object of type '{}' has no len()", offsets.type_name()),
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!("object of type '{}' has no len()", offsets.type_name()),
             ));
         }
     };
@@ -546,7 +546,10 @@ pub fn scan_dtypes(model_dir: &Record, mxfp4: &Record) -> Res<Members> {
     Ok(dtype_scan_value(scan, mxfp4.cloned()))
 }
 
-fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<DtypeScan>> {
+fn scan_dtypes_at(
+    dir: &Text<'static>,
+    mxfp4: Option<LayoutEvidence<'_>>,
+) -> Res<Option<DtypeScan>> {
     let shards = canonical_shards_at(dir)?;
     if shards.is_empty() {
         return Ok(None);
@@ -566,7 +569,7 @@ fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<
             let Some(meta) = meta.object() else {
                 continue;
             };
-            if key.equals("__metadata__") {
+            if key.as_str().eq(&Some("__metadata__")) {
                 continue;
             }
             let dtype = meta.get("dtype").unwrap_or(ModelValue::NULL);
@@ -637,26 +640,27 @@ fn scan_dtypes_at(dir: &PyStr, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<
 }
 
 /// `config_precision(cfg)`: the config's declared precision as text.
-pub fn config_precision(cfg: &Record) -> Res<PyStr> {
+pub fn config_precision(cfg: &Record) -> Res<Text<'static>> {
     declared_precision(ModelValue::Wire(cfg))
 }
 
 /// The config's declared precision for a native JSON configuration.
-pub fn config_precision_value(cfg: &Value) -> Res<PyStr> {
+pub fn config_precision_value(cfg: &Value) -> Res<String> {
     declared_precision(ModelValue::Native(cfg))
+        .map(|text| text.into_utf8().expect("native config precision is UTF-8"))
 }
 
-fn declared_precision(cfg: ModelValue<'_>) -> Res<PyStr> {
+fn declared_precision(cfg: ModelValue<'_>) -> Res<Text<'static>> {
     let map = cfg.mapping("get")?;
     let quant = map.get("quantization_config").and_then(ModelValue::object);
     config_precision_of(map, quant)
 }
 
-fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> Res<PyStr> {
+fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> Res<Text<'static>> {
     let display = |value: ModelValue<'_>| {
         value
             .text()
-            .map_or_else(|| value.display_text(), |text| text.to_pystr())
+            .map_or_else(|| value.display_text(), |text| text.to_wire_text())
     };
     let Some(quant) = quant else {
         return Ok(map.get("torch_dtype").map_or_else(|| s("?"), display));
@@ -667,16 +671,16 @@ fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> 
         .map_or_else(|| s("?"), display);
     if let Some(format) = pick("fmt").or_else(|| pick("weight_dtype")) {
         let Some(suffix) = format.text() else {
-            return Err(Failure::new(
-                "TypeError",
-                &format!(
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!(
                     "can only concatenate str (not \"{}\") to str",
                     format.type_name()
                 ),
             ));
         };
         text.push_str("/");
-        text.push_py(&suffix.to_pystr());
+        text.push_text(&suffix.to_wire_text());
     }
     Ok(text)
 }
@@ -698,42 +702,56 @@ pub fn card_precision(card: &Record, model_name: &Record) -> Res<Members> {
 
 #[derive(Default)]
 struct CardPrecision {
-    table_row: Option<PyStr>,
-    keywords: Vec<PyStr>,
-    mixed_note: Option<PyStr>,
+    table_row: Option<Text<'static>>,
+    keywords: Vec<Text<'static>>,
+    mixed_note: Option<Text<'static>>,
 }
 
 /// Whether the card supplies a precision table cell or a mixed precision definition.
 pub fn card_has_precision_evidence(card: &str, model_name: &str) -> bool {
-    let precision = card_precision_of(&PyStr::new(card), &PyStr::new(model_name));
+    let precision = card_precision_of(&Text::from(card), &Text::from(model_name));
     precision.table_row.is_some_and(|row| !row.is_empty())
         || precision.mixed_note.is_some_and(|note| !note.is_empty())
 }
 
-fn card_precision_of(card: &PyStr, name: &PyStr) -> CardPrecision {
-    let base = {
-        let slash = code('/');
-        let points = name.code_points();
-        let start = points
-            .iter()
-            .rposition(|&c| c == slash)
-            .map_or(0, |at| at + 1);
-        PyStr::from_code_points(points[start..].to_vec())
+fn lowercase_model_label(text: &str) -> String {
+    // Model-card row matching has historically distinguished letters that were
+    // unassigned in Unicode 15. Keep those letters as boundaries for sigma too.
+    let new_case_letter = |c: char| {
+        !agent_runtime_support::text::is_printable(u32::from(c))
+            && (c.is_uppercase() || c.is_lowercase())
     };
-    let nbase = lower(&remove_non_word(&base));
-    let base_lower = lower(&base);
-    let mut candidates: Vec<(u8, PyStr)> = Vec::new();
+    let mut output = String::with_capacity(text.len());
+    let mut start = 0;
+    for (index, letter) in text.match_indices(new_case_letter) {
+        output.push_str(&text[start..index].to_lowercase());
+        output.push_str(letter);
+        start = index + letter.len();
+    }
+    output.push_str(&text[start..].to_lowercase());
+    output
+}
+
+fn card_precision_of(card: &Text<'_>, name: &Text<'_>) -> CardPrecision {
+    let lower_label = |text: &Text<'_>| crate::pyexpr::lowercase_runs(text, lowercase_model_label);
+    let base = crate::model_files::basename(name);
+    let nbase = lowercase_model_label(&remove_non_word(&base));
+    let base_lower = lower_label(&base);
+    let mut candidates: Vec<(u8, Text<'static>)> = Vec::new();
     for line in crate::model_files::splitlines(card) {
-        if !contains_text(&line, &s("|")) || !contains_text(&lower(&line), &base_lower) {
+        if !contains_text(&line, &Text::from("|"))
+            || !contains_text(&lower_label(&line), &base_lower)
+        {
             continue;
         }
-        let trimmed = strip_bars(&line.strip());
-        let cells: Vec<PyStr> = trimmed
+        let trimmed = strip_bars(&trim_wire(&line));
+        let cells: Vec<Text<'static>> = trimmed
             .code_points()
+            .collect::<Vec<_>>()
             .split(|&c| c == code('|'))
-            .map(|piece| PyStr::from_code_points(piece.to_vec()).strip())
+            .map(|piece| trim_wire(&Text::from_code_points(piece.to_vec())))
             .collect();
-        let precs: Vec<&PyStr> = cells
+        let precs: Vec<&Text<'static>> = cells
             .iter()
             .filter(|cell| has_precision_keyword(cell))
             .collect();
@@ -742,22 +760,22 @@ fn card_precision_of(card: &PyStr, name: &PyStr) -> CardPrecision {
         };
         let exact = cells
             .iter()
-            .any(|cell| lower(&remove_non_word(cell)) == nbase);
+            .any(|cell| lowercase_model_label(&remove_non_word(cell)) == nbase);
         candidates.push((if exact { 0 } else { 1 }, (*first).clone()));
     }
     let table_row = candidates
         .into_iter()
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, row)| row);
-    let mut keywords: Vec<PyStr> = Vec::new();
+    let mut keywords: Vec<Text<'static>> = Vec::new();
     for keyword in precision_keywords(card) {
         if !keywords.contains(&keyword) {
             keywords.push(keyword);
         }
     }
     let mixed_note = mixed_note_match(card).map(|note| {
-        let points: Vec<u32> = note.code_points().iter().copied().take(200).collect();
-        PyStr::from_code_points(points)
+        let points: Vec<u32> = note.code_points().take(200).collect();
+        Text::from_code_points(points)
     });
     CardPrecision {
         table_row,
@@ -767,8 +785,11 @@ fn card_precision_of(card: &PyStr, name: &PyStr) -> CardPrecision {
 }
 
 /// `text.strip("|")`.
-fn strip_bars(text: &PyStr) -> PyStr {
-    let points = text.code_points();
+fn strip_bars(text: &Text<'static>) -> Text<'static> {
+    if let Some(text) = text.as_str() {
+        return text.trim_matches('|').to_owned().into();
+    }
+    let points = text.code_points().collect::<Vec<_>>();
     let bar = code('|');
     let start = points
         .iter()
@@ -778,7 +799,7 @@ fn strip_bars(text: &PyStr) -> PyStr {
         .iter()
         .rposition(|&c| c != bar)
         .map_or(start, |at| at + 1);
-    PyStr::from_code_points(points[start..end.max(start)].to_vec())
+    Text::from_code_points(points[start..end.max(start)].to_vec())
 }
 
 /// `read_inference_deps(model_dir)`: the non-comment lines of `inference/requirements.txt` and `requirements.txt` with the
@@ -787,8 +808,8 @@ const INFERENCE_REQUIREMENTS: &str = "inference/requirements.txt";
 
 struct InferenceDependency {
     source: &'static str,
-    spec: PyStr,
-    package: PyStr,
+    spec: String,
+    package: String,
 }
 
 pub fn read_inference_deps(model_dir: &Record) -> Res<Vec<Record>> {
@@ -798,14 +819,14 @@ pub fn read_inference_deps(model_dir: &Record) -> Res<Vec<Record>> {
         .map(|dep| {
             check(vec![
                 ("src", string(dep.source)),
-                ("spec", point_text(dep.spec)),
-                ("pkg", point_text(dep.package)),
+                ("spec", string(&dep.spec)),
+                ("pkg", string(&dep.package)),
             ])
         })
         .collect())
 }
 
-fn read_inference_deps_at(dir: &PyStr) -> Res<Vec<InferenceDependency>> {
+fn read_inference_deps_at(dir: &Text<'static>) -> Res<Vec<InferenceDependency>> {
     let mut deps = Vec::new();
     for source in [INFERENCE_REQUIREMENTS, "requirements.txt"] {
         let path = join(dir, &s(source));
@@ -813,33 +834,19 @@ fn read_inference_deps_at(dir: &PyStr) -> Res<Vec<InferenceDependency>> {
             continue;
         }
         let text = read_text_replacing(&path)?;
-        for line in text.code_points().split(|&c| c == 0x0A) {
-            let line = PyStr::from_code_points(line.to_vec()).strip();
-            if line.is_empty() || line.code_points()[0] == code('#') {
+        for line in text.split('\n') {
+            let line = line.trim_matches(agent_runtime_support::text::is_space);
+            if line.is_empty() || line.starts_with('#') {
                 continue;
             }
-            let delimiter = |c: u32| {
-                [
-                    code('<'),
-                    code('>'),
-                    code('='),
-                    code('!'),
-                    code('~'),
-                    code('['),
-                    code(' '),
-                ]
-                .contains(&c)
-            };
-            let end = line
-                .code_points()
-                .iter()
-                .position(|&c| delimiter(c))
-                .unwrap_or(line.len());
-            let package = lower(&PyStr::from_code_points(line.code_points()[..end].to_vec()));
+            let package = line
+                .split(['<', '>', '=', '!', '~', '[', ' '])
+                .next()
+                .unwrap_or_default();
             deps.push(InferenceDependency {
                 source,
-                spec: line,
-                package,
+                spec: line.to_owned(),
+                package: package.to_lowercase(),
             });
         }
     }
@@ -867,7 +874,7 @@ pub fn fetch_hf_safetensors_total(
 }
 
 pub(crate) enum HfLookup {
-    Unavailable(PyStr),
+    Unavailable(Text<'static>),
     Total {
         total: BigInt,
         parameters: Option<ModelJson>,
@@ -894,32 +901,32 @@ impl HfLookup {
 }
 
 pub(crate) fn fetch_hf_total(
-    repo_id: &PyStr,
+    repo_id: &Text<'static>,
     timeout: &Record,
     origin: &Origin<'_>,
 ) -> Res<HfLookup> {
-    let mut url = PyStr::new(origin.api_base);
+    let mut url = Text::from(origin.api_base.to_string());
     url.push_str("/");
-    url.push_py(repo_id);
+    url.push_text(repo_id);
     let body = match crate::hf_http::get_json_bytes(&url, timeout) {
         Ok(body) => body,
         Err(crate::hf_http::HttpFailure::Raised(failure)) => return Err(failure),
         Err(crate::hf_http::HttpFailure::Value(message)) => {
             let mut reason = s("응답 파싱 실패: ");
-            reason.push_py(&message);
+            reason.push_text(&message);
             return Ok(HfLookup::Unavailable(reason));
         }
         Err(crate::hf_http::HttpFailure::Status(code)) => {
             return Ok(HfLookup::Unavailable(s(&format!(
                 "HTTP {code}({})",
-                url.to_utf8().unwrap_or_default()
+                url.as_str().map(str::to_owned).unwrap_or_default()
             ))));
         }
         Err(crate::hf_http::HttpFailure::Network(message)) => {
             let mut reason = s("네트워크 오류: ");
-            reason.push_py(&message);
+            reason.push_text(&message);
             reason.push_str("(");
-            reason.push_py(&url);
+            reason.push_text(&url);
             reason.push_str(")");
             return Ok(HfLookup::Unavailable(reason));
         }
@@ -931,9 +938,9 @@ pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
     let parsed = model_json_from_utf8(body);
     let data = match parsed {
         Ok(data) => data,
-        Err(failure) if is_value_error(failure.class) => {
+        Err(failure) if is_value_error(failure.class()) => {
             let mut reason = s("응답 파싱 실패: ");
-            reason.push_py(&failure.message);
+            reason.push_text(&failure.wire_message());
             return Ok(HfLookup::Unavailable(reason));
         }
         Err(failure) => return Err(failure),
@@ -953,7 +960,7 @@ pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
 }
 
 /// `f"{value:,}"` for a number.
-pub fn with_commas(value: &Record) -> Res<PyStr> {
+pub fn with_commas(value: &Record) -> Res<Text<'static>> {
     let group = |digits: &str| -> String {
         let (sign, digits) = match digits.strip_prefix('-') {
             Some(rest) => ("-", rest),
@@ -969,21 +976,21 @@ pub fn with_commas(value: &Record) -> Res<PyStr> {
         format!("{sign}{out}")
     };
     Ok(match value {
-        Record::Integer(digits) => PyStr::new(&group(digits)),
-        Record::Bool(flag) => PyStr::new(if *flag { "1" } else { "0" }),
+        Record::Integer(digits) => Text::from(group(digits).to_string()),
+        Record::Bool(flag) => Text::from((if *flag { "1" } else { "0" }).to_owned()),
         Record::Float(number) => {
             let text = Record::Float(*number).repr();
             if text.contains('e') || text.contains("inf") || text.contains("nan") {
-                PyStr::new(&text)
+                Text::from(text.to_string())
             } else {
                 let (integer, fraction) = text.split_once('.').unwrap_or((text.as_str(), ""));
-                PyStr::new(&format!("{}.{fraction}", group(integer)))
+                Text::from(format!("{}.{fraction}", group(integer)))
             }
         }
         other => {
-            return Err(Failure::new(
-                "ValueError",
-                &format!(
+            return Err(Error::new(
+                ErrorKind::Value,
+                format!(
                     "Cannot specify ',' with '{}'.",
                     if matches!(other, Record::String(_)) {
                         "s"
@@ -1059,7 +1066,7 @@ pub(crate) enum ExternalReport {
         local: Record,
         total: Record,
         relative_diff: f64,
-        note: PyStr,
+        note: Text<'static>,
     },
 }
 
@@ -1176,7 +1183,11 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
     let estimated_bytes = if let Some(parameters) = parameters {
         let mut sum = 0.0;
         for (dtype, count) in parameters.value().mapping("items")?.iter() {
-            let (bpw, _) = quant_table::dtype_bpw_field(crate::model_files::ModelValue::Wire(&agent_runtime_support::json::wire::Record::String(crate::operation_record::text(&dtype.to_pystr()))))?;
+            let (bpw, _) = quant_table::dtype_bpw_field(crate::model_files::ModelValue::Wire(
+                &agent_runtime_support::json::wire::Record::String(crate::operation_record::text(
+                    &dtype.to_wire_text(),
+                )),
+            ))?;
             sum += crate::pyexpr::float_of_int(&count.int()?)? * bpw;
         }
         Some(sum)
@@ -1279,15 +1290,15 @@ fn check(entries: impl IntoIterator<Item = (&'static str, Record)>) -> Record {
     Record::Object(ordered_dict(entries))
 }
 
-fn point_text(value: PyStr) -> Record {
+fn point_text(value: Text<'static>) -> Record {
     Record::String(text(&value))
 }
 
-fn text_list(items: Vec<PyStr>) -> Record {
+fn text_list(items: Vec<Text<'static>>) -> Record {
     Record::Array(items.into_iter().map(point_text).collect())
 }
 
-fn optional_text(text: Option<PyStr>) -> Record {
+fn optional_text(text: Option<Text<'static>>) -> Record {
     text.map_or(Record::Null, point_text)
 }
 
@@ -1345,7 +1356,7 @@ impl ExternalCheck {
         }
     }
 
-    fn recommendation(&self) -> Option<PyStr> {
+    fn recommendation(&self) -> Option<Text<'static>> {
         match self {
             Self::LocalParseFailed { .. } => Some(s(
                 "로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).",
@@ -1403,10 +1414,10 @@ impl ExternalCheck {
 }
 
 struct PrecisionCheck {
-    config: PyStr,
+    config: Text<'static>,
     card: CardPrecision,
     verdict: Verdict,
-    note: PyStr,
+    note: Text<'static>,
 }
 
 impl PrecisionCheck {
@@ -1424,20 +1435,20 @@ struct FlaggedDependency {
 }
 
 pub(crate) struct CrosscheckReport {
-    model: PyStr,
+    model: Text<'static>,
     config: ModelJson,
     readme: bool,
     inference_requirements: bool,
     dtype_scan: Option<DtypeScan>,
     mxfp4: Option<Mxfp4Count>,
-    layout_error: Option<PyStr>,
+    layout_error: Option<Text<'static>>,
     precision: PrecisionCheck,
     flagged: Vec<FlaggedDependency>,
     million_context: bool,
-    arch_keywords: Vec<PyStr>,
+    arch_keywords: Vec<Text<'static>>,
     reasoning: bool,
     external: ExternalCheck,
-    recommendations: Vec<PyStr>,
+    recommendations: Vec<Text<'static>>,
 }
 
 impl CrosscheckReport {
@@ -1519,8 +1530,8 @@ impl CrosscheckReport {
                         .map(|flagged| {
                             let dep = &flagged.dependency;
                             check([
-                                ("pkg", point_text(dep.package.clone())),
-                                ("spec", point_text(dep.spec.clone())),
+                                ("pkg", string(&dep.package)),
+                                ("spec", string(&dep.spec)),
                                 ("src", string(dep.source)),
                                 ("why", string(flagged.why)),
                             ])
@@ -1571,7 +1582,7 @@ impl CrosscheckReport {
         ])
     }
 
-    pub(crate) fn human(&self) -> PyStr {
+    pub(crate) fn human(&self) -> Text<'static> {
         let mut lines = vec![
             human_heading(&self.model, &s(self.verdict().text())),
             s(&format!(
@@ -1615,8 +1626,8 @@ impl CrosscheckReport {
             lines.push(human_dependency(
                 &dep.package,
                 &dep.spec,
-                &s(dep.source),
-                &s(flagged.why),
+                dep.source,
+                flagged.why,
             ));
         }
         lines.push(
@@ -1656,12 +1667,12 @@ impl CrosscheckReport {
 }
 
 pub(crate) fn crosscheck_at(
-    dir: &PyStr,
+    dir: &Text<'static>,
     external_check: impl FnOnce() -> Res<ExternalCheck>,
 ) -> Res<CrosscheckReport> {
     if !is_dir(dir) {
-        return Err(Failure::with_message(
-            "FileNotFoundError",
+        return Err(Error::from_wire(
+            ErrorKind::FileNotFound,
             Message::new()
                 .lit("모델 디렉토리 부재(다운로드 금지): ")
                 .text(dir)
@@ -1670,8 +1681,8 @@ pub(crate) fn crosscheck_at(
     }
     let cfg_path = join(dir, &s("config.json"));
     if !is_file(&cfg_path) {
-        return Err(Failure::with_message(
-            "FileNotFoundError",
+        return Err(Error::from_wire(
+            ErrorKind::FileNotFound,
             Message::new()
                 .lit("config.json 부재(다운로드 금지): ")
                 .text(&cfg_path)
@@ -1684,8 +1695,8 @@ pub(crate) fn crosscheck_at(
         .map(|name| join(dir, &s(name)))
         .find(is_file);
     let card = match &card_path {
-        Some(path) => read_text_replacing(path)?,
-        None => PyStr::default(),
+        Some(path) => read_text_replacing(path)?.into(),
+        None => Text::default(),
     };
     let cfg_map = config.value().mapping("get")?;
     let quant = cfg_map
@@ -1697,11 +1708,13 @@ pub(crate) fn crosscheck_at(
     if quant
         .and_then(|quant| quant.get("quant_method"))
         .and_then(ModelValue::text)
-        .is_some_and(|method| method.equals("mxfp4"))
+        .is_some_and(|method| method.as_str().eq(&Some("mxfp4")))
     {
         match count_mxfp4_at(dir) {
             Ok(counts) => mxfp4 = Some(counts),
-            Err(failure) if is_value_error(failure.class) => layout_error = Some(failure.message),
+            Err(failure) if is_value_error(failure.class()) => {
+                layout_error = Some(failure.wire_message())
+            }
             Err(failure) => return Err(failure),
         }
     }
@@ -1783,7 +1796,7 @@ pub(crate) fn crosscheck_at(
 }
 
 fn check_precision(
-    config: PyStr,
+    config: Text<'static>,
     card: CardPrecision,
     scan: Option<&DtypeScan>,
     has_quant: bool,
@@ -1793,7 +1806,7 @@ fn check_precision(
         config,
         card,
         verdict: Verdict::Info,
-        note: PyStr::default(),
+        note: Text::default(),
     };
     let Some(scan) = scan else { return result };
     let row = result.card.table_row.as_ref();
@@ -1804,9 +1817,9 @@ fn check_precision(
         let lowered = lower(config);
         ["fp8", "fp16", "bf16"]
             .iter()
-            .any(|name| lowered.equals(name))
+            .any(|name| lowered.as_str().eq(&Some(name)))
     }) || (has_quant && !contains(config, "+"));
-    let classes = PyStr::new(&scan.classes_value().repr());
+    let classes = Text::from(scan.classes_value().repr().to_string());
     result.note = if scan.is_mixed() && coarse_single && !has_mxfp4 {
         result.verdict = Verdict::Mismatch;
         let mut message = Message::new()
@@ -1848,14 +1861,17 @@ fn check_precision(
     result
 }
 
-fn flag_dependencies(deps: Vec<InferenceDependency>, card: &PyStr) -> Vec<FlaggedDependency> {
+fn flag_dependencies(
+    deps: Vec<InferenceDependency>,
+    card: &Text<'static>,
+) -> Vec<FlaggedDependency> {
     let mentioned: Vec<_> = KNOWN_SPECIAL_DEPS
         .iter()
         .copied()
         .filter(|(keyword, _)| {
             !card.is_empty()
                 && mentions_word(card, keyword)
-                && !deps.iter().any(|dep| dep.package.equals(keyword))
+                && !deps.iter().any(|dep| dep.package == **keyword)
         })
         .collect();
     let mut flagged: Vec<_> = deps
@@ -1863,7 +1879,7 @@ fn flag_dependencies(deps: Vec<InferenceDependency>, card: &PyStr) -> Vec<Flagge
         .filter_map(|dependency| {
             let &(_, why) = KNOWN_SPECIAL_DEPS
                 .iter()
-                .find(|(name, _)| dependency.package.equals(name))?;
+                .find(|(name, _)| dependency.package == *name)?;
             Some(FlaggedDependency { dependency, why })
         })
         .collect();
@@ -1872,8 +1888,8 @@ fn flag_dependencies(deps: Vec<InferenceDependency>, card: &PyStr) -> Vec<Flagge
             .into_iter()
             .map(|(keyword, why)| FlaggedDependency {
                 dependency: InferenceDependency {
-                    package: s(keyword),
-                    spec: s("(README 언급)"),
+                    package: keyword.to_owned(),
+                    spec: "(README 언급)".to_owned(),
                     source: "README.md",
                 },
                 why,
@@ -1882,7 +1898,7 @@ fn flag_dependencies(deps: Vec<InferenceDependency>, card: &PyStr) -> Vec<Flagge
     flagged
 }
 
-fn human_heading(model: &PyStr, verdict: &PyStr) -> PyStr {
+fn human_heading(model: &Text<'static>, verdict: &Text<'static>) -> Text<'static> {
     Message::new()
         .lit("# 모델카드 교차검증: ")
         .text(model)
@@ -1895,19 +1911,22 @@ fn human_check(mark: &str, label: &str) -> Message {
     Message::new().lit("  ").lit(mark).lit(" ").lit(label)
 }
 
-fn human_dependency(package: &PyStr, spec: &PyStr, source: &PyStr, why: &PyStr) -> PyStr {
+fn human_dependency(package: &str, spec: &str, source: &str, why: &str) -> Text<'static> {
     human_check(Verdict::Warn.mark(), "special-dep: ")
-        .text(package)
+        .lit(package)
         .lit(" (")
-        .text(spec)
+        .lit(spec)
         .lit(", ")
-        .text(source)
+        .lit(source)
         .lit(") — ")
-        .text(why)
+        .lit(why)
         .done()
 }
 
-fn append_recommendations(lines: &mut Vec<PyStr>, recommendations: impl Iterator<Item = PyStr>) {
+fn append_recommendations(
+    lines: &mut Vec<Text<'static>>,
+    recommendations: impl Iterator<Item = Text<'static>>,
+) {
     let mut recommendations = recommendations.peekable();
     if recommendations.peek().is_some() {
         lines.push(s("  권고:"));
@@ -1915,19 +1934,19 @@ fn append_recommendations(lines: &mut Vec<PyStr>, recommendations: impl Iterator
     lines.extend(recommendations.map(|note| Message::new().lit("   → ").text(&note).done()));
 }
 
-fn join_human_lines(lines: Vec<PyStr>) -> PyStr {
-    let mut out = PyStr::default();
+fn join_human_lines(lines: Vec<Text<'static>>) -> Text<'static> {
+    let mut out = Text::default();
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
             out.push_str("\n");
         }
-        out.push_py(line);
+        out.push_text(line);
     }
     out
 }
 
 /// `_human(r)`: the report as text.
-pub fn human(report: &Record) -> Res<PyStr> {
+pub fn human(report: &Record) -> Res<Text<'static>> {
     let mut lines = vec![human_heading(
         &display(&item_of(report, "model")?),
         &display(&item_of(report, "verdict")?),
@@ -1936,18 +1955,18 @@ pub fn human(report: &Record) -> Res<PyStr> {
     let Record::Object(sources) = sources else {
         return Err(attribute_error(&sources, "items"));
     };
-    let mut read: Vec<PyStr> = Vec::new();
+    let mut read: Vec<Text<'static>> = Vec::new();
     for (key, value) in sources.iter() {
         if truthy(&value) {
             read.push(wire_text(key));
         }
     }
-    let mut joined = PyStr::default();
+    let mut joined = Text::default();
     for (index, key) in read.iter().enumerate() {
         if index > 0 {
             joined.push_str(", ");
         }
-        joined.push_py(key);
+        joined.push_text(key);
     }
     lines.push(Message::new().lit("  sources: ").text(&joined).done());
     let checks = item_of(report, "checks")?;
@@ -1991,12 +2010,17 @@ pub fn human(report: &Record) -> Res<PyStr> {
             let flagged = item_of(&entry, "flagged")?;
             if truthy(&flagged) {
                 for dep in items(&flagged)?.iter() {
-                    lines.push(human_dependency(
-                        &display(&item_of(&dep, "pkg")?),
-                        &display(&item_of(&dep, "spec")?),
-                        &display(&item_of(&dep, "src")?),
-                        &display(&item_of(&dep, "why")?),
-                    ));
+                    lines.push(
+                        human_check(Verdict::Warn.mark(), "special-dep: ")
+                            .record(&item_of(dep, "pkg")?)
+                            .lit(" (")
+                            .record(&item_of(dep, "spec")?)
+                            .lit(", ")
+                            .record(&item_of(dep, "src")?)
+                            .lit(") — ")
+                            .record(&item_of(dep, "why")?)
+                            .done(),
+                    );
                 }
             } else {
                 lines.push(s("  · special-deps: 없음"));
@@ -2066,12 +2090,12 @@ pub fn human(report: &Record) -> Res<PyStr> {
 }
 
 /// `str.endswith` convenience for callers outside this module.
-pub fn text_ends_with(text: &PyStr, suffix: &str) -> bool {
+pub fn text_ends_with(text: &Text<'static>, suffix: &str) -> bool {
     ends_with(text, suffix)
 }
 
 /// Whether a path exists (kept public for the command line).
-pub fn path_exists(path: &PyStr) -> bool {
+pub fn path_exists(path: &Text<'static>) -> bool {
     exists(path)
 }
 

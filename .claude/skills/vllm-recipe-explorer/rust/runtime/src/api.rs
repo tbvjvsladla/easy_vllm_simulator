@@ -7,13 +7,12 @@
 //! as the common reader and writer carry them). A request that is not a usable request object is answered by a record
 //! of kind `exception` with a `RequestError` class, never skipped and never mixed with a function's own exception.
 
+use crate::error::{Error, ErrorKind};
 use crate::operations::resolve;
-use crate::operation_record::{integer, string, text, ObjectFields};
+use crate::operation_record::{integer, string, ObjectFields};
 use crate::{estimate_vram, quant_table};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::json::call::{BindError, ErrorKind};
+use agent_runtime_support::json::call::{BindError, ErrorKind as BindErrorKind};
 use agent_runtime_support::json::wire::{self, Array, Document, Fields, Kind, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
 
 /// The constants object of the numeric operation service.
 pub fn constants() -> Record {
@@ -23,7 +22,7 @@ pub fn constants() -> Record {
     Record::Object(all)
 }
 
-fn record(id: Record, outcome: Result<Record, Failure>) -> Record {
+fn record(id: Record, outcome: Result<Record, Error>) -> Record {
     let mut fields = vec![("id".to_owned().into(), id)];
     match outcome {
         Ok(value) => {
@@ -32,8 +31,8 @@ fn record(id: Record, outcome: Result<Record, Failure>) -> Record {
         }
         Err(failure) => {
             fields.set("kind", string("exception"));
-            fields.set("type", string(failure.class));
-            fields.set("message", Record::String(text(&failure.message)));
+            fields.set("type", string(failure.class()));
+            fields.set("message", Record::String(failure.wire_message()));
         }
     }
     fields.set("stdout", string(""));
@@ -41,8 +40,8 @@ fn record(id: Record, outcome: Result<Record, Failure>) -> Record {
     Record::Object(fields)
 }
 
-fn request_error(message: &str) -> Failure {
-    Failure::new("RequestError", message)
+fn request_error(message: &str) -> Error {
+    Error::new(ErrorKind::Request, message)
 }
 
 /// Request fields shared by the numeric and model operation owners.
@@ -54,24 +53,20 @@ pub(crate) struct WireRequest<'a> {
     pub members: Fields<'a>,
 }
 
-pub(crate) fn request_bytes(line: &PyStr) -> Result<Vec<u8>, String> {
-    line.to_surrogateescape_bytes().map_err(|error| error.to_string())
-}
-
 pub(crate) fn read_request(bytes: &[u8]) -> Result<Document<'_>, String> {
     wire::from_stdin(bytes).map_err(|error| format!("not JSON: {error}"))
 }
 
-pub(crate) fn bind_failure(error: BindError<'_>) -> Failure {
+pub(crate) fn bind_failure(error: BindError<'_>) -> Error {
     let message = match &error.kind {
-        ErrorKind::UnexpectedKeyword(key) => format!(
+        BindErrorKind::UnexpectedKeyword(key) => format!(
             "{}() got an unexpected keyword argument {}",
             error.function,
             agent_runtime_support::repr_text::exact::repr_code_points(key.code_points(), 0),
         ),
         _ => error.to_string(),
     };
-    Failure::new("TypeError", &message)
+    Error::new(ErrorKind::Type, &message)
 }
 
 impl<'a> WireRequest<'a> {
@@ -114,12 +109,8 @@ impl<'a> WireRequest<'a> {
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
-    let bytes = match request_bytes(line) {
-        Ok(bytes) => bytes,
-        Err(error) => return record(Record::Null, Err(request_error(&error))),
-    };
-    let document = match read_request(&bytes) {
+pub fn answer(line: &[u8]) -> Record {
+    let document = match read_request(line) {
         Ok(document) => document,
         Err(error) => return record(Record::Null, Err(request_error(&error))),
     };

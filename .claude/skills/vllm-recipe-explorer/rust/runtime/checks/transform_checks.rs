@@ -1,5 +1,5 @@
-use agent_runtime_support::text::CodePointString as PyStr;
 
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
@@ -28,7 +28,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -288,7 +288,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
 }
 
 fn fixture_environment(command: &mut Command, case: &Case) {
@@ -605,14 +605,17 @@ mod reference_cases {
         );
         assert!(project_traceback(b"Traceback (most recent call last):\n  File \"/elsewhere/other.py\", line 1, in f\n    x\nE: m\n").is_err());
         assert!(project_traceback(b"Traceback (most recent call last):\nE: m\n").is_err());
-        let record = loads_text(&PyStr::new(r#"{"a": 1, "b": [true, null]}"#)).expect("json");
+        let record = loads_text(&Text::from(r#"{"a": 1, "b": [true, null]}"#)).expect("json");
         for changed in [
             r#"{"a": 1.0, "b": [true, null]}"#,
             r#"{"b": [true, null], "a": 1}"#,
             r#"{"a": 1, "b": [1, null]}"#,
         ] {
             assert!(
-                !same_record(&record, &loads_text(&PyStr::new(changed)).expect("json")),
+                !same_record(
+                    &record,
+                    &loads_text(&Text::from(changed.to_string())).expect("json")
+                ),
                 "{changed}"
             );
         }
@@ -659,7 +662,7 @@ mod production_cases {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
-            .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
             .collect()
     }
 
@@ -733,7 +736,7 @@ mod production_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
         assert!(
             same_record(member(member(&bundle, "constants"), "owners"), &got),
             "{}",
@@ -1191,7 +1194,7 @@ mod delta_cases {
         String::from_utf8(output.stdout)
             .expect("text")
             .lines()
-            .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
             .collect()
     }
 
@@ -1212,12 +1215,11 @@ mod delta_cases {
 
     #[test]
     fn a_literal_nan_in_the_globals_is_a_json_scalar_and_the_service_answers_as_the_original_did() {
-        let spec =
-            loads_text(&PyStr::from_surrogateescape(&saved("n1-case.json"))).expect("the case");
-        let original = loads_text(&PyStr::from_surrogateescape(&saved(
-            "n1-original-record.json",
-        )))
-        .expect("the record");
+        let spec = loads_text(&Text::from_os_bytes(&saved("n1-case.json")).into_owned())
+            .expect("the case");
+        let original =
+            loads_text(&Text::from_os_bytes(&saved("n1-original-record.json")).into_owned())
+                .expect("the record");
         let request = n1_request(&spec, member(&spec, "context"));
         let text = json_line(&request);
         assert!(text.contains("NaN"), "{text}");
@@ -1267,10 +1269,9 @@ mod delta_cases {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let original = loads_text(&PyStr::from_surrogateescape(&saved(
-            "n1-original-record.json",
-        )))
-        .expect("the record");
+        let original =
+            loads_text(&Text::from_os_bytes(&saved("n1-original-record.json")).into_owned())
+                .expect("the record");
         let got = read_control(&control);
         assert!(
             same_record(&original, &got),
@@ -1323,10 +1324,9 @@ mod delta_cases {
         let area = PrivateDirectory::create("transform-delta-stdin-").expect("a private directory");
         let output = run_with_closed_input(env!("CARGO_BIN_EXE_parse_vllm_log"), &[], area.path());
         // The reviewer's saved original run: status 1, nothing on standard output, the report ends with that exception.
-        let execution = loads_text(&PyStr::from_surrogateescape(&saved(
-            "n2-original-execution.json",
-        )))
-        .expect("the execution");
+        let execution =
+            loads_text(&Text::from_os_bytes(&saved("n2-original-execution.json")).into_owned())
+                .expect("the execution");
         assert!(
             matches!(member(&execution, "exit_code"), Record::Integer(number) if number == "1")
         );

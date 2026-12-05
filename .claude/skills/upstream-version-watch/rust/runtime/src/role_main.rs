@@ -18,9 +18,8 @@ use crate::torch_main::Refusal;
 use agent_runtime_support::json::{self, wire::{Record, Text}};
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{json, Value as JsonValue};
-use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
-};
+use crate::gate_cli::parse;
+use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use role_contract::load::{load_yaml_at, LoadFailure};
 use role_contract::{evaluate_manifest, manifest_path_for, EVALUATE_FIELDS, SUB_WORKSPACE_SHARED, TOPOLOGIES};
 use std::ffi::OsStr;
@@ -133,7 +132,7 @@ fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Re
     let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[2..], world.columns) {
         Outcome::Values(values) => {
             let text = |dest: &str| match values.get(dest) {
-                Some(Value::Text(text)) => Some(text.clone()),
+                Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
                 _ => None,
             };
             return Ok(Ok(Evaluate {
@@ -150,6 +149,8 @@ fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Re
             stdout,
             stderr,
         } => {
+            let stdout = PyStr::new(&stdout);
+            let stderr = PyStr::from(stderr);
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
         }

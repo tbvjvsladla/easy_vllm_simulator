@@ -3,16 +3,18 @@
 //! container-liveness check. The session part (a real docker run: memory watchdog, budget declaration, functional smoke, log
 //! capture) lives in `run_trial_session`.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{json_float, json_text};
 use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{json, Map, Value};
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::ffi::OsStringExt;
 use std::time::{Duration, Instant};
 
 pub const PROVENANCE_MEASURED: &str = "measured";
@@ -25,8 +27,8 @@ pub const PROVENANCE_DRY_RUN: &str = "dry-run";
 pub const MISSING_IMAGE: &str = "--image 미지정 — 실서빙 트라이얼(--dry-run·--mock-profile 아님)은 docker 이미지를 명시해야 한다: --image <IMAGE_TAG> (셀 env 의 IMAGE_TAG 또는 `docker image ls` 로 확인한 로컬 보유 이미지). 기본값은 없다 — 옛 기본값 vllm-src-022:clean 은 이 노드에 없어 pull 실패로 끝났다(plan_26111708 B L1).";
 
 /// The trial image, or the refusal text when it is absent or empty (see [`MISSING_IMAGE`]).
-pub fn require_image(image: Option<&PyStr>) -> Result<PyStr, &'static str> {
-    image.filter(|text| !text.is_empty()).cloned().ok_or(MISSING_IMAGE)
+pub fn require_image(image: Option<&OsStr>) -> Result<&OsStr, &'static str> {
+    image.filter(|text| !text.is_empty()).ok_or(MISSING_IMAGE)
 }
 
 pub const DEFAULT_TIMEOUT: f64 = 900.0;
@@ -42,8 +44,8 @@ pub const MIN_MEASURE_KV_MIB: i64 = 4096;
 /// Self-test fixture overhead only: production requires a declared overhead.
 const FIXTURE_OVERHEAD_MIB: i64 = 12288; // antipattern-ok: G-B1-overhead-default
 
-fn s(text: &str) -> PyStr {
-    PyStr::new(text)
+fn s(text: &str) -> Text<'static> {
+    Text::from(text.to_string())
 }
 
 fn field<'a>(candidate: ModelObject<'a>, key: &str) -> ModelValue<'a> {
@@ -65,31 +67,35 @@ fn capability(caps: Option<ModelValue<'_>>, key: &str) -> Res<bool> {
     Ok(caps.get(key)?.is_truthy())
 }
 
-fn int_text(value: ModelValue<'_>) -> Res<PyStr> {
+fn int_text(value: ModelValue<'_>) -> Res<Text<'static>> {
     Ok(s(&value.int()?.to_string()))
 }
 
-fn push(args: &mut Vec<PyStr>, flag: &str, value: PyStr) {
+fn push(args: &mut Vec<Text<'static>>, flag: &str, value: Text<'static>) {
     args.push(s(flag));
     args.push(value);
 }
 
 /// `_kv_dtype_flag(candidate)`: `str(kv_cache_quant)` or `None`.
-pub fn kv_dtype_flag(candidate: &Map<String, Value>) -> Option<PyStr> {
+pub fn kv_dtype_flag(candidate: &Map<String, Value>) -> Option<String> {
     kv_dtype_from_fields(ModelObject::Native(candidate))
+        .map(|text| text.into_utf8().expect("serde_json strings are UTF-8"))
 }
 
-fn kv_dtype_from_fields(candidate: ModelObject<'_>) -> Option<PyStr> {
+fn kv_dtype_from_fields(candidate: ModelObject<'_>) -> Option<Text<'static>> {
     let q = field(candidate, "kv_cache_quant");
     q.is_truthy().then(|| q.display_text())
 }
 
 /// `_build_serve_args(candidate)`.
-pub fn build_serve_args(candidate: &Map<String, Value>) -> Res<Vec<PyStr>> {
-    serve_args_for(ModelObject::Native(candidate))
+pub fn build_serve_args(candidate: &Map<String, Value>) -> Res<Vec<String>> {
+    Ok(serve_args_for(ModelObject::Native(candidate))?
+        .into_iter()
+        .map(|arg| arg.into_utf8().expect("serde_json strings are UTF-8"))
+        .collect())
 }
 
-fn serve_args_for(candidate: ModelObject<'_>) -> Res<Vec<PyStr>> {
+fn serve_args_for(candidate: ModelObject<'_>) -> Res<Vec<Text<'static>>> {
     let mut model_path = field(candidate, "model_path_container");
     if !model_path.is_truthy() {
         model_path = field(candidate, "model_path");
@@ -130,11 +136,19 @@ fn serve_args_for(candidate: ModelObject<'_>) -> Res<Vec<PyStr>> {
         args.push(s("--language-model-only"));
     }
     let quant = field(candidate, "quantization");
-    if quant.is_truthy() && !crate::pyexpr::lower(&quant.display_text()).equals("none") {
+    if quant.is_truthy()
+        && !crate::pyexpr::lower(&quant.display_text())
+            .as_str()
+            .eq(&Some("none"))
+    {
         push(&mut args, "--quantization", quant.display_text());
     }
     let moe = field(candidate, "moe_backend");
-    if moe.is_truthy() && !crate::pyexpr::lower(&moe.display_text()).equals("auto") {
+    if moe.is_truthy()
+        && !crate::pyexpr::lower(&moe.display_text())
+            .as_str()
+            .eq(&Some("auto"))
+    {
         push(&mut args, "--moe-backend", moe.display_text());
     }
     let kv_bytes = field(candidate, "kv_cache_memory_bytes");
@@ -171,20 +185,20 @@ fn tiktoken_for(candidate: ModelObject<'_>) -> Res<bool> {
 
 /// The arguments of `_build_docker_cmd` after the candidate.
 pub struct DockerOptions<'a> {
-    pub image: &'a PyStr,
-    pub container_name: &'a PyStr,
+    pub image: &'a OsStr,
+    pub container_name: &'a OsStr,
     pub port: i64,
-    pub nas_mount: &'a PyStr,
-    pub tiktoken_host_path: Option<&'a PyStr>,
-    pub jit_cache_root: Option<&'a PyStr>,
+    pub nas_mount: &'a OsStr,
+    pub tiktoken_host_path: Option<&'a OsStr>,
+    pub jit_cache_root: Option<&'a OsStr>,
     pub max_jobs: Option<i64>,
-    pub nas_container_root: Option<&'a PyStr>,
+    pub nas_container_root: Option<&'a OsStr>,
 }
 
-fn joined(parts: &[&PyStr]) -> PyStr {
-    let mut out = PyStr::default();
+fn joined(parts: &[&Text<'_>]) -> Text<'static> {
+    let mut out = Text::default();
     for part in parts {
-        out.push_py(part);
+        out.push_text(part);
     }
     out
 }
@@ -194,18 +208,31 @@ fn joined(parts: &[&PyStr]) -> PyStr {
 pub fn build_docker_cmd(
     candidate: &Map<String, Value>,
     options: &DockerOptions,
-    warnings: &mut Vec<PyStr>,
-) -> Res<Vec<PyStr>> {
-    docker_cmd_for(ModelObject::Native(candidate), options, warnings)
+    warnings: &mut Vec<String>,
+) -> Res<Vec<OsString>> {
+    let command = docker_cmd_for(ModelObject::Native(candidate), options, warnings)?;
+    Ok(os_command(&command))
 }
 
+pub(crate) fn os_command(command: &[Text<'_>]) -> Vec<OsString> {
+    command
+        .iter()
+        .map(|arg| OsString::from_vec(arg.to_os_bytes().unwrap_or_default().into_owned()))
+        .collect()
+}
+
+// Keep wire values intact until the emit audit, which also sees non-scalar JSON text.
 pub(crate) fn docker_cmd_for(
     candidate: ModelObject<'_>,
     options: &DockerOptions,
-    warnings: &mut Vec<PyStr>,
-) -> Res<Vec<PyStr>> {
-    let mut cmd: Vec<PyStr> = ["docker", "run", "-d", "--name"].iter().map(|t| s(t)).collect();
-    cmd.push(options.container_name.clone());
+    warnings: &mut Vec<String>,
+) -> Res<Vec<Text<'static>>> {
+    let wire = |arg: &OsStr| Text::from_os_bytes(arg.as_encoded_bytes()).into_owned();
+    let mut cmd: Vec<Text<'static>> = ["docker", "run", "-d", "--name"]
+        .iter()
+        .map(|t| s(t))
+        .collect();
+    cmd.push(wire(options.container_name));
     for t in [
         "--runtime",
         "nvidia",
@@ -224,14 +251,21 @@ pub(crate) fn docker_cmd_for(
     let root = options
         .nas_container_root
         .filter(|r| !r.is_empty())
-        .cloned()
-        .unwrap_or_else(|| s(CONTAINER_MODELS));
-    cmd.push(joined(&[options.nas_mount, &s(":"), &root, &s(":ro")]));
+        .unwrap_or_else(|| OsStr::new(CONTAINER_MODELS));
+    cmd.push(joined(&[
+        &wire(options.nas_mount),
+        &s(":"),
+        &wire(root),
+        &s(":ro"),
+    ]));
 
     match options.tiktoken_host_path.filter(|p| !p.is_empty()) {
         Some(path) => {
             cmd.push(s("-v"));
-            cmd.push(joined(&[path, &s(&format!(":{}:ro", CONTAINER_ENCODINGS))]));
+            cmd.push(joined(&[
+                &wire(path),
+                &s(&format!(":{}:ro", CONTAINER_ENCODINGS)),
+            ]));
             for env in [
                 format!("TIKTOKEN_ENCODINGS_BASE={}", CONTAINER_ENCODINGS),
                 format!("TIKTOKEN_RS_CACHE_DIR={}", CONTAINER_ENCODINGS),
@@ -243,20 +277,22 @@ pub(crate) fn docker_cmd_for(
         }
         None => {
             if tiktoken_for(candidate)? {
-                warnings.push(s("[run_trial] WARN: candidate가 tiktoken(harmony/o200k)을 요구하나 tiktoken_host_path 미설정 — 폐쇄망 스모크 실패 가능(config.tiktoken_host_path 설정 권장).\n"));
+                warnings.push("[run_trial] WARN: candidate가 tiktoken(harmony/o200k)을 요구하나 tiktoken_host_path 미설정 — 폐쇄망 스모크 실패 가능(config.tiktoken_host_path 설정 권장).\n".to_owned());
             }
         }
     }
 
     if let Some(root) = options.jit_cache_root.filter(|r| !r.is_empty()) {
         for sub in ["vllm", "flashinfer"] {
-            let host_dir = joined(&[root, &s("/"), &s(sub)]);
-            if let Ok(bytes) = host_dir.to_surrogateescape_bytes() {
-                use std::os::unix::ffi::OsStringExt;
-                let _ = std::fs::create_dir_all(std::ffi::OsString::from_vec(bytes));
-            }
+            let mut host_dir = root.to_os_string();
+            host_dir.push("/");
+            host_dir.push(sub);
+            let _ = std::fs::create_dir_all(&host_dir);
             cmd.push(s("-v"));
-            cmd.push(joined(&[&host_dir, &s(&format!(":/root/.cache/{}", sub))]));
+            cmd.push(joined(&[
+                &wire(&host_dir),
+                &s(&format!(":/root/.cache/{}", sub)),
+            ]));
         }
     }
     if let Some(jobs) = options.max_jobs.filter(|j| *j != 0) {
@@ -272,33 +308,41 @@ pub(crate) fn docker_cmd_for(
     if let Some(extra) = candidate.get("extra_env").filter(|extra| extra.is_truthy()) {
         for (key, value) in extra.mapping("items")?.iter() {
             cmd.push(s("-e"));
-            cmd.push(joined(&[&key.to_pystr(), &s("="), &value.display_text()]));
+            cmd.push(joined(&[
+                &key.to_wire_text(),
+                &s("="),
+                &value.display_text(),
+            ]));
         }
     }
     for (k, v) in crate::recipe_set::serve_env_field_pairs(field(candidate, "serve_env")) {
         cmd.push(s("-e"));
         cmd.push(joined(&[&k, &s("="), &v]));
     }
-    cmd.push(options.image.clone());
+    cmd.push(wire(options.image));
     cmd.extend(serve_args_for(candidate)?);
     Ok(cmd)
 }
 
 /// `_audit_emitted(candidate, docker_cmd)`: `Err` is the `RuntimeError` of a serve field missing from the command.
-pub fn audit_emitted(candidate: &Map<String, Value>, docker_cmd: &[PyStr]) -> Res<()> {
-    audit_fields(ModelObject::Native(candidate), docker_cmd)
+pub fn audit_emitted(candidate: &Map<String, Value>, docker_cmd: &[OsString]) -> Res<()> {
+    let command: Vec<_> = docker_cmd
+        .iter()
+        .map(|arg| Text::from_os_bytes(arg.as_encoded_bytes()))
+        .collect();
+    audit_fields(ModelObject::Native(candidate), &command)
 }
 
-pub(crate) fn audit_fields(candidate: ModelObject<'_>, docker_cmd: &[PyStr]) -> Res<()> {
-    let mut cmd_str = PyStr::default();
+pub(crate) fn audit_fields(candidate: ModelObject<'_>, docker_cmd: &[Text<'_>]) -> Res<()> {
+    let mut cmd_str = Text::default();
     for (i, part) in docker_cmd.iter().enumerate() {
         if i > 0 {
             cmd_str.push_str(" ");
         }
-        cmd_str.push_py(part);
+        cmd_str.push_text(part);
     }
     let caps = capabilities(candidate);
-    let mut flags: Vec<(&'static str, PyStr)> = [
+    let mut flags: Vec<(&'static str, Text<'static>)> = [
         ("gpu_memory_utilization", "--gpu-memory-utilization"),
         ("max_model_len", "--max-model-len"),
         ("batch", "--max-num-seqs"),
@@ -324,7 +368,11 @@ pub(crate) fn audit_fields(candidate: ModelObject<'_>, docker_cmd: &[PyStr]) -> 
         flags.push(("gdn_prefill_backend", s("--gdn-prefill-backend")));
     }
     let quant = field(candidate, "quantization");
-    if quant.is_truthy() && !crate::pyexpr::lower(&quant.display_text()).equals("none") {
+    if quant.is_truthy()
+        && !crate::pyexpr::lower(&quant.display_text())
+            .as_str()
+            .eq(&Some("none"))
+    {
         flags.push(("quantization", s("--quantization")));
     }
     if truthy(candidate, "tool_call_parser") && capability(caps, "tool_call")? {
@@ -336,23 +384,33 @@ pub(crate) fn audit_fields(candidate: ModelObject<'_>, docker_cmd: &[PyStr]) -> 
     let mut missing: Vec<String> = Vec::new();
     for (key, flag) in &flags {
         if candidate.get(key).is_some_and(|value| !value.is_null()) && !contains(&cmd_str, flag) {
-            missing.push(format!("{}(기대 {})", key, flag.to_utf8().unwrap_or_default()));
+            missing.push(format!(
+                "{}(기대 {})",
+                key,
+                flag.as_str().map(str::to_owned).unwrap_or_default()
+            ));
         }
     }
     if missing.is_empty() {
         return Ok(());
     }
-    Err(Failure::new(
-        "RuntimeError",
-        &format!(
+    Err(Error::new(
+        ErrorKind::Runtime,
+        format!(
             "emit-audit 실패 — candidate 의 비-null serve 필드가 cmd 에 누락됨: {} | 이 가드는 gmu 미emit 같은 회귀류 클래스를 차단한다(§9.3).",
             missing.join(", ")
         ),
     ))
 }
 
-fn contains(haystack: &PyStr, needle: &PyStr) -> bool {
-    let (h, n) = (haystack.code_points(), needle.code_points());
+fn contains(haystack: &Text<'static>, needle: &Text<'static>) -> bool {
+    if let (Some(haystack), Some(needle)) = (haystack.as_str(), needle.as_str()) {
+        return haystack.contains(needle);
+    }
+    let (h, n) = (
+        haystack.code_points().collect::<Vec<_>>(),
+        needle.code_points().collect::<Vec<_>>(),
+    );
     n.is_empty() || h.windows(n.len()).any(|w| w == n)
 }
 
@@ -680,7 +738,7 @@ pub fn mock_result(
     trial_number: i64,
     vllm_profile: Value,
     functional: Value,
-    log_path: &PyStr,
+    log_path: &Text<'static>,
     provenance: &str,
 ) -> Res<Map<String, Value>> {
     require_mock_provenance(provenance)?;
@@ -698,8 +756,8 @@ pub fn mock_result(
 
 fn require_mock_provenance(provenance: &str) -> Res<()> {
     if provenance == PROVENANCE_MEASURED {
-        return Err(Failure::new(
-            "ValueError",
+        return Err(Error::new(
+            ErrorKind::Value,
             "mock result must never claim measured provenance",
         ));
     }
@@ -732,11 +790,13 @@ pub(crate) fn mock_trial_record(
     candidate: ModelJson,
     trial_number: i64,
     mock: ModelJson,
-    log_path: &PyStr,
+    log_path: &Text<'static>,
     provenance: &str,
 ) -> Res<ModelJson> {
     match (candidate, mock) {
-        (ModelJson::Native(candidate), ModelJson::Native(mock)) if log_path.to_utf8().is_some() => {
+        (ModelJson::Native(candidate), ModelJson::Native(mock))
+            if log_path.as_str().map(str::to_owned).is_some() =>
+        {
             let (profile, functional) = split_mock_profile(mock);
             let fields = mock_result(candidate, trial_number, profile, functional, log_path, provenance)?;
             Ok(ModelJson::Native(Value::Object(fields)))
@@ -754,9 +814,10 @@ pub(crate) fn mock_trial_record(
                 None => (mock.into_record(), Record::Null),
             };
             let load_ok = !matches!(profile.0, Record::Null);
-            let log_path = Record::String(agent_runtime_support::json::wire::Text::from_code_points(
-                log_path.code_points().to_vec(),
-            ));
+            let log_path =
+                Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                    log_path.code_points().collect::<Vec<_>>(),
+                ));
             let fields = mock_fields(
                 Record::Integer(trial_number.to_string()),
                 candidate.into_record(),

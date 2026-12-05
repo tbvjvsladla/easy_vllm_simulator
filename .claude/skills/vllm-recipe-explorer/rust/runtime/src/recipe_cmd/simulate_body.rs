@@ -2,6 +2,8 @@
 //! sim_classify → adjust → repeat, two-phase convergence), the converged path (three-file set, lockset stamp, summary, feedback)
 //! and the Model-C HITL report. Numerics live in `simulate_math`; the rest wires the package's other ports.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use super::*;
 use crate::classifier::{self, Adjustment, Classification, FailureClass};
 use crate::estimate_vram::required_kv_bytes_for_model;
@@ -45,13 +47,15 @@ fn native_field<'a>(fields: &'a Map<String, Value>, key: &str) -> &'a Value {
 }
 
 fn candidate_value(value: &Record) -> Step<Value> {
-    operation_record::project(value).map_err(|error| raised(Failure::new("ValueError", &error.to_string())))
+    operation_record::project(value)
+        .map_err(|error| raised(Error::new(ErrorKind::Value, error.to_string())))
 }
 
 fn json_display(value: &Value) -> String {
     ModelValue::Native(value)
         .display_text()
-        .to_utf8()
+        .as_str()
+        .map(str::to_owned)
         .expect("a JSON value renders as UTF-8")
 }
 
@@ -97,8 +101,8 @@ fn quoted(text: &str) -> Vec<String> {
     out
 }
 
-fn lockset_vocab(root: &PyStr) -> Step<Vocab> {
-    let path = join(root, &s(VOCAB_REL));
+fn lockset_vocab(root: &Path) -> Step<Vocab> {
+    let path = path_text(&root.join(VOCAB_REL));
     if !is_file(&path) {
         return Err(die(5, &format!("lockset 출처 어휘의 소유자가 없다: {} — explorer 는 provenance·*_source 를 각인하므로 어휘 없이 진행하지 않는다(사본을 두지 않는다 · 메인이면 저장소 손상, explorer 가 tool_plane 으로 열린 서브면 재배달).", VOCAB_REL)));
     }
@@ -126,8 +130,10 @@ pub type LocksetVocabulary = (Vec<String>, BTreeMap<String, Vec<String>>);
 
 /// The owner's lockset vocabulary below `root`, read the way `simulate` reads it; the stop text when it cannot be read (for the
 /// self-test, which judges stamped locksets against the same owner).
-pub fn lockset_vocabulary(root: &PyStr) -> Result<LocksetVocabulary, String> {
-    lockset_vocab(root).map(|v| (v.provenance, v.knobs)).map_err(|d| d.text.to_utf8().unwrap_or_default())
+pub fn lockset_vocabulary(root: &Path) -> Result<LocksetVocabulary, String> {
+    lockset_vocab(root)
+        .map(|v| (v.provenance, v.knobs))
+        .map_err(|d| d.text.as_str().map(str::to_owned).unwrap_or_default())
 }
 
 impl Vocab {
@@ -152,7 +158,10 @@ impl Vocab {
         }
         let allowed = self.knob(key);
         if let Some(text) = value.text() {
-            if let Some(source) = allowed.iter().find(|source| text.equals(source)) {
+            if let Some(source) = allowed
+                .iter()
+                .find(|source| text.as_str().eq(&Some(source)))
+            {
                 return (Some(source.clone()), None);
             }
         }
@@ -165,18 +174,18 @@ impl Vocab {
 
 // ── candidate · declared axes · batch plan ──────────────────────────────────────────────────────────────────────────
 
-fn load_candidate(path: &PyStr) -> Step<ModelJson> {
+fn load_candidate(path: &Text<'static>) -> Step<ModelJson> {
     if !is_file(path) {
         return Err(die_py(1, Message::new().lit("--candidate 파일 없음: ").text(path).done()));
     }
     let mut candidate = load_lockset_json(path).map_err(|failure| {
-        let name = path.to_utf8().unwrap_or_default();
+        let name = path.as_str().map(str::to_owned).unwrap_or_default();
         let hint = if name.ends_with(".yaml") || name.ends_with(".yml") {
             " — YAML 로 보인다. --candidate 는 **JSON** 만 받는다(simlog 의 trial*_candidate.yaml 은 사람이 읽으라고 만든 *산출물*이지 입력 형식이 아니다)."
         } else {
             ""
         };
-        die_py(1, Message::new().lit("--candidate 파싱 실패: ").text(path).lit(" (").text(&failure.message).lit(")").lit(hint).done())
+        die_py(1, Message::new().lit("--candidate 파싱 실패: ").text(path).lit(" (").text(&failure.wire_message()).lit(")").lit(hint).done())
     })?;
     let Some(fields) = candidate.value().object() else {
         return Err(die(1, "--candidate JSON 은 lock-set dict 여야 함"));
@@ -427,7 +436,7 @@ fn enrich_trial_profile(trial: &mut ModelJson, device_total: f64, gmu_fallback: 
     }
 }
 
-fn is_unified_memory(man: &Value, root: &PyStr, device_total: f64) -> Option<bool> {
+fn is_unified_memory(man: &Value, root: &Path, device_total: f64) -> Option<bool> {
     let (mm, _) = memory_model(man, root);
     if let Some(m) = mm {
         return Some(m == "unified");
@@ -445,40 +454,66 @@ fn is_unified_memory(man: &Value, root: &PyStr, device_total: f64) -> Option<boo
     Some((device_total - total).abs() / total <= 0.05)
 }
 
-fn is_campaign_cell_lockset(root: &PyStr, path: &PyStr) -> bool {
-    let (Some(p), Some(r)) = (path.to_utf8(), root.to_utf8()) else { return false };
-    let real = |x: &str| std::fs::canonicalize(x).unwrap_or_else(|_| std::path::PathBuf::from(x));
-    let (rp, rr) = (real(&p), real(&r));
+fn is_campaign_cell_lockset(root: &Path, path: &Text<'static>) -> bool {
+    let Ok(path) = crate::model_files::os_path(path) else {
+        return false;
+    };
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let (rp, rr) = (real(&path), real(root));
     let Ok(rel) = rp.strip_prefix(&rr) else { return false };
     let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
     parts.len() == 5 && parts[0] == "campaigns" && parts[1] != "_template" && parts[2] == "cells" && parts[4] == "lockset.json"
 }
 
-fn lite_charges(root: &PyStr, cand_path: &PyStr) -> Step<(i64, Option<String>, Option<String>)> {
+fn lite_charges(
+    root: &Path,
+    cand_path: &Text<'static>,
+) -> Step<(i64, Option<String>, Option<String>)> {
     if !is_cell_lockset(root, cand_path) {
         return Ok((0, None, None));
     }
-    let dir = dirname(&PyStr::new(&std::fs::canonicalize(cand_path.to_utf8().unwrap_or_default()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()));
-    let st_path = join(&dir, &s("cell.status.json"));
-    let rel = st_path.to_utf8().unwrap_or_default();
-    let rel = rel.strip_prefix(&format!("{}/", root.to_utf8().unwrap_or_default())).unwrap_or(&rel).to_string();
+    let candidate = crate::model_files::os_path(cand_path).map_err(raised)?;
+    let real = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+    let state = real.with_file_name("cell.status.json");
+    let rel = state.strip_prefix(root).unwrap_or(&state).to_string_lossy();
+    let st_path = path_text(&state);
     if !is_file(&st_path) {
         return Ok((0, None, Some(format!("{} 부재(셀 상태 미기록 — 차감 0)", rel))));
     }
-    let status = read_model_json(&st_path).map_err(|f| die_py(5, Message::new().lit(&format!("셀 상태 {} 를 읽을 수 없다(", rel)).text(&f.message).lit(") — lite ② 차감을 모르면 cap 을 정할 수 없다(차감 0 으로 접지 않는다)").done()))?;
-    let charge_events = status.value().get("reconciliation").and_then(|value| value.get("charges")).ok();
-    let spent = charge_events.and_then(ModelValue::array)
-        .map_or(0, |items| items.filter(|item| item.object().is_some()).count() as i64);
-    let reentry = status.value().get("reentry").and_then(|value| value.get("status")).ok()
-        .and_then(ModelValue::text).and_then(|text| match text {
+    let status = read_model_json(&st_path).map_err(|f| {
+        die_py(
+            5,
+            Message::new()
+                .lit(&format!("셀 상태 {} 를 읽을 수 없다(", rel))
+                .text(&f.wire_message())
+                .lit(") — lite ② 차감을 모르면 cap 을 정할 수 없다(차감 0 으로 접지 않는다)")
+                .done(),
+        )
+    })?;
+    let charge_events = status
+        .value()
+        .get("reconciliation")
+        .and_then(|value| value.get("charges"))
+        .ok();
+    let spent = charge_events
+        .and_then(ModelValue::array)
+        .map_or(0, |items| {
+            items.filter(|item| item.object().is_some()).count() as i64
+        });
+    let reentry = status
+        .value()
+        .get("reentry")
+        .and_then(|value| value.get("status"))
+        .ok()
+        .and_then(ModelValue::text)
+        .and_then(|text| match text {
             ModelText::Native(text) => Some(text.to_owned()),
             ModelText::Wire(text) => text.as_str().map(str::to_owned),
-            ModelText::Legacy(text) => text.to_utf8(),
         });
     Ok((spent, reentry, Some(format!("{} reconciliation.charges", rel))))
 }
 
-fn is_cell_lockset(root: &PyStr, p: &PyStr) -> bool {
+fn is_cell_lockset(root: &Path, p: &Text<'static>) -> bool {
     is_campaign_cell_lockset(root, p)
 }
 
@@ -502,11 +537,11 @@ impl Provider for GateHost<'_> {
 }
 
 impl memory::Host for GateHost<'_> {
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
-        self.streams.stderr.push_py(text);
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
+        self.streams.stderr.push_str(text);
         Ok(())
     }
-    fn call_log(&mut self, _message: &PyStr) -> Res<()> {
+    fn call_log(&mut self, _message: &str) -> Res<()> {
         Ok(())
     }
 }
@@ -514,32 +549,47 @@ impl memory::Host for GateHost<'_> {
 // ── run_trial (mock / dry-run in process; the real docker session through run_trial_session) ──────────────────────────
 
 struct TrialOpts {
-    image: Option<PyStr>,
+    image: Option<std::ffi::OsString>,
     timeout: f64,
     dry_run: bool,
-    mock_profile: Option<PyStr>,
-    served_model_name: Option<PyStr>,
+    mock_profile: Option<Text<'static>>,
+    served_model_name: Option<Text<'static>>,
     port: Option<i64>,
-    nas_mount: PyStr,
-    nas_container_root: PyStr,
-    tiktoken_host_path: Option<PyStr>,
-    jit_cache_root: PyStr,
+    nas_mount: std::ffi::OsString,
+    nas_container_root: std::ffi::OsString,
+    tiktoken_host_path: Option<std::ffi::OsString>,
+    jit_cache_root: std::ffi::OsString,
     max_jobs: Option<i64>,
-    manifest: PyStr,
+    manifest: Text<'static>,
     tp: i64,
     checkpoint_bytes: Option<i64>,
     unified_memory: Option<bool>,
     overhead_mib: Option<i64>,
 }
 
-fn run_trial(candidate: &ModelJson, run_dir: &PyStr, n: i64, o: &TrialOpts) -> R<ModelJson> {
-    let base = run_dir.to_utf8().unwrap_or_default();
+fn run_trial(
+    candidate: &ModelJson,
+    run_dir: &Text<'static>,
+    n: i64,
+    o: &TrialOpts,
+) -> R<ModelJson> {
+    let base = run_dir.as_str().map(str::to_owned).unwrap_or_default();
     let log_path = if base.ends_with('/') { format!("{}trial{:02}_vllm.log", base, n) } else { format!("{}/trial{:02}_vllm.log", base, n) };
     if o.dry_run || o.mock_profile.is_some() {
         let mock = raise(o.mock_profile.as_ref().map(read_model_json).transpose())?
             .unwrap_or(ModelJson::Native(Value::Null));
-        let prov = if o.mock_profile.is_some() { PROVENANCE_MOCK } else { PROVENANCE_DRY_RUN };
-        return raise(mock_trial_record(candidate.clone(), n, mock, &PyStr::new(&log_path), prov));
+        let prov = if o.mock_profile.is_some() {
+            PROVENANCE_MOCK
+        } else {
+            PROVENANCE_DRY_RUN
+        };
+        return raise(mock_trial_record(
+            candidate.clone(),
+            n,
+            mock,
+            &Text::from(log_path.to_string()),
+            prov,
+        ));
     }
     let opts = SessionOpts {
         image: o.image.clone(),
@@ -560,7 +610,7 @@ fn run_trial(candidate: &ModelJson, run_dir: &PyStr, n: i64, o: &TrialOpts) -> R
     };
     let stop = |e: SessionError| match e {
         SessionError::Stop { status, text } => Stop::Raw(status, text),
-        SessionError::Failure(f) => Stop::Die(raised(f)),
+        SessionError::Error(f) => Stop::Die(raised(f)),
     };
     // `recipe.py` called `run_trial.run_trial()` directly: the grounding backstop of `run_trial.py main()` is not on this path; the
     // budget declaration is inside the session.
@@ -594,19 +644,19 @@ fn keep_measured_floor(mut res: sm::Clamp, floor: Option<i64>, last_max_safe: &m
 // ── the command ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 pub struct Args {
-    pub config: PyStr,
-    pub candidate: PyStr,
+    pub config: Text<'static>,
+    pub candidate: Text<'static>,
     pub dry_run: bool,
-    pub mock_profile: Option<PyStr>,
-    pub run_id: Option<PyStr>,
-    pub topic: Option<PyStr>,
+    pub mock_profile: Option<Text<'static>>,
+    pub run_id: Option<Text<'static>>,
+    pub topic: Option<Text<'static>>,
     pub cap: i64,
     /// `--image`; `None` only on the docker-free paths (the real trial requires it · plan_26111708 B L1).
-    pub image: Option<PyStr>,
+    pub image: Option<std::ffi::OsString>,
     pub timeout: i64,
     pub overhead_mib: Option<i64>,
     pub force: bool,
-    pub lockset_out: Option<PyStr>,
+    pub lockset_out: Option<Text<'static>>,
 }
 
 fn trial_gmu<'a>(
@@ -626,7 +676,10 @@ fn trial_gmu<'a>(
 
 fn report_float(key: &str, number: f64) -> Step<Value> {
     Number::from_f64(number).map(Value::Number).ok_or_else(|| {
-        raised(Failure::new("ValueError", &format!("$.{key}: a NaN or infinite float is not JSON")))
+        raised(Error::new(
+            ErrorKind::Value,
+            format!("$.{key}: a NaN or infinite float is not JSON"),
+        ))
     })
 }
 
@@ -654,13 +707,20 @@ fn gmu_roles_record(roles: &Roles, trial: Option<(ModelValue<'_>, &'static str)>
 }
 
 fn now_iso() -> String {
-    Clock::Local.now_iso().to_utf8().unwrap_or_default()
+    crate::feedback::local_now_iso()
 }
 
-fn write_lockset(path: &PyStr, lockset: &Record) -> R<()> {
-    let mut text = raise(operation_record::render(lockset, false, Layout::Pretty(2)).map_err(|error| Failure::new(error.class, "json dump 실패")))?;
+fn write_lockset(path: &Text<'static>, lockset: &Record) -> R<()> {
+    let mut text = raise(
+        operation_record::render(lockset, false, Layout::Pretty(2))
+            .map_err(|error| Error::new(error.kind(), "json dump 실패")),
+    )?;
     text.push_str("\n");
-    if let Some(parent) = path.to_utf8().and_then(|p| std::path::Path::new(&p).parent().map(|x| x.to_path_buf())) {
+    if let Some(parent) = path
+        .as_str()
+        .map(str::to_owned)
+        .and_then(|p| std::path::Path::new(&p).parent().map(|x| x.to_path_buf()))
+    {
         let _ = std::fs::create_dir_all(parent);
     }
     raise(crate::recipe_set::write_text(path, &text, false))
@@ -683,8 +743,8 @@ pub trait TrialEngine {
 pub fn cmd_simulate_engine(
     streams: &mut Streams,
     a: &Args,
-    root: &PyStr,
-    skill_root: &PyStr,
+    root: &Path,
+    skill_root: &Path,
     mut engine: Option<&mut dyn TrialEngine>,
 ) -> R<i32> {
     let cfg = load_config(&a.config)?;
@@ -705,8 +765,13 @@ pub fn cmd_simulate_engine(
         streams.eprint(&Message::new().lit("[recipe] ⓘ --candidate 가 캠페인 셀 lockset 이다 — 수렴 각인을 그 파일에 쓴다(--lockset-out 기본값): ").text(&a.candidate).done());
     }
     if let Some(out) = &lockset_out {
-        let real = |p: &PyStr| std::fs::canonicalize(p.to_utf8().unwrap_or_default()).ok();
-        if std::path::Path::new(&out.to_utf8().unwrap_or_default()).exists() && !a.force && real(out) != real(&a.candidate) {
+        let real = |p: &Text<'static>| {
+            std::fs::canonicalize(p.as_str().map(str::to_owned).unwrap_or_default()).ok()
+        };
+        if std::path::Path::new(&out.as_str().map(str::to_owned).unwrap_or_default()).exists()
+            && !a.force
+            && real(out) != real(&a.candidate)
+        {
             return Err(die_py(1, Message::new().lit("--lockset-out 대상이 이미 있다: ").text(out).lit(" — --candidate 와 같은 파일(셀 lockset materialize)이 아니면 --force 로만 덮어쓴다.").done()).into());
         }
     }
@@ -716,15 +781,15 @@ pub fn cmd_simulate_engine(
     let gate_margin = roles.gate_margin;
     let deploy_gmu = roles.deploy_gmu;
     let tp_divisor = roles.tp_divisor;
-    streams.eprint(&PyStr::new(&format!(
+    streams.eprint(&Text::from(format!(
         "[recipe] gmu 역할({} 흐름): deploy_gmu={:.3} ({}) · gate_margin={:.3} ({}) · budget=per_card_vram {:.2} GiB ({}) · gpu_model={} · TP={}(÷{}) · lockset gmu_source={}",
         roles.flow, deploy_gmu, roles.deploy_gmu_source, gate_margin, roles.gate_margin_source, budget, roles.budget_source, roles.gpu_model, tp, tp_divisor, roles.gmu_source
     )));
     if roles.gmu_source != "target_gmu" {
-        streams.eprint(&PyStr::new(&format!("[recipe] ⚠ 배포 gmu 가 정본 칸(target_gpu.target_gmu)에서 오지 않았다 — {}. lockset gmu_source={} 로 각인한다.", roles.deploy_gmu_source, roles.gmu_source)));
+        streams.eprint(&Text::from(format!("[recipe] ⚠ 배포 gmu 가 정본 칸(target_gpu.target_gmu)에서 오지 않았다 — {}. lockset gmu_source={} 로 각인한다.", roles.deploy_gmu_source, roles.gmu_source)));
     }
     if deploy_gmu > gate_margin + 1e-9 {
-        streams.eprint(&PyStr::new(&format!("[recipe] ⓘ deploy_gmu {:.3} > gate_margin {:.3} — 클램프 산식 천장(budget×deploy_gmu)이 검증 게이트 천장(budget×gate_margin)보다 높다. 게이트는 weights+overhead 만 본다(기재 · 차단 ✗).", deploy_gmu, gate_margin)));
+        streams.eprint(&Text::from(format!("[recipe] ⓘ deploy_gmu {:.3} > gate_margin {:.3} — 클램프 산식 천장(budget×deploy_gmu)이 검증 게이트 천장(budget×gate_margin)보다 높다. 게이트는 weights+overhead 만 본다(기재 · 차단 ✗).", deploy_gmu, gate_margin)));
     }
     let (dtp, dtp_state, dtp_src) = declared_axis_tp(&cfg);
     let declared_axes_check = json!({
@@ -738,8 +803,8 @@ pub fn cmd_simulate_engine(
         },
     });
     match dtp {
-        Some(d) if d != tp => streams.eprint(&PyStr::new(&format!("[recipe] ⚠ declared_axes.tp={} ≠ 해소 TP={} — TP 의 권위는 manifest 다. 선언을 고쳐라(기재 · 차단 ✗).", d, tp))),
-        None if dtp_state == "malformed" => streams.eprint(&PyStr::new(&format!("[recipe] ⚠ {} — 해소 TP={} 와 대조하지 못했다(기재 · 차단 ✗).", dtp_src, tp))),
+        Some(d) if d != tp => streams.eprint(&Text::from(format!("[recipe] ⚠ declared_axes.tp={} ≠ 해소 TP={} — TP 의 권위는 manifest 다. 선언을 고쳐라(기재 · 차단 ✗).", d, tp))),
+        None if dtp_state == "malformed" => streams.eprint(&Text::from(format!("[recipe] ⚠ {} — 해소 TP={} 와 대조하지 못했다(기재 · 차단 ✗).", dtp_src, tp))),
         _ => {}
     }
 
@@ -748,7 +813,10 @@ pub fn cmd_simulate_engine(
     let mut candidate = load_candidate(&a.candidate)?;
     let raw_lockset = candidate.clone();
     let fields = candidate.value().object().expect("candidate lockset");
-    let quant = fields.field("kv_cache_quant").text().and_then(|text| text.to_pystr().to_utf8());
+    let quant = fields
+        .field("kv_cache_quant")
+        .text()
+        .and_then(|text| text.to_wire_text().as_str().map(str::to_owned));
     let kv_dtype_bytes = sm::kv_dtype_bytes(quant.as_deref());
     let plan = batch_plan(&mut candidate, &cfg, &vocab)?;
     let mut kv_origin: Option<&str> = if !candidate.value().get("kv_cache_memory_bytes").expect("candidate lockset").is_null() { Some("input") } else { None };
@@ -756,22 +824,28 @@ pub fn cmd_simulate_engine(
         let tail1 = if !plan.derive {
             format!(" · 손레버 batch={} 유지(덮어쓰기 ✗ · KV-fit 은 대조 기재)", plan.hand_batch.unwrap_or(0))
         } else if let Some(pb) = &plan.prior_batch {
-            format!(" · 직전 산출 batch={} 는 승계하지 않는다", operation_record::display(pb).to_utf8().unwrap_or_default())
+            format!(
+                " · 직전 산출 batch={} 는 승계하지 않는다",
+                operation_record::display(pb)
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_default()
+            )
         } else {
             String::new()
         };
         let tail2 = plan.prior_kv.as_ref().map_or(String::new(), |kv| {
             format!(" · 직전 산출 KV 클램프={} 는 승계하지 않는다(trial1 을 언클램프 실측으로 되돌린다)",
-                operation_record::display(kv).to_utf8().unwrap_or_default())
+                operation_record::display(kv).as_str().map(str::to_owned).unwrap_or_default())
         });
         let showi = |v: Option<i64>| v.map_or("None".to_string(), |x| x.to_string());
-        streams.eprint(&PyStr::new(&format!(
+        streams.eprint(&Text::from(format!(
             "[recipe] max-num-seqs 계획: mode={} · 요구={}({}) · 대표 길이={}({}){}{}",
             if plan.derive { "derive" } else { "hand-lever" }, showi(plan.requirement), plan.requirement_state, showi(plan.typical), plan.typical_state, tail1, tail2
         )));
     }
     for an in &plan.anomalies {
-        streams.eprint(&PyStr::new(&format!("[recipe] ⚠ {}(기재 · 차단 ✗)", an)));
+        streams.eprint(&Text::from(format!("[recipe] ⚠ {}(기재 · 차단 ✗)", an)));
     }
 
     // trial inputs
@@ -789,26 +863,33 @@ pub fn cmd_simulate_engine(
         candidate.set_field("gpu_memory_utilization", candidate_value(&Record::Float(deploy_gmu))?);
     }
     let (device_total, device_total_src) = resolve_device_total_gib(&cfg, root)?;
-    streams.eprint(&PyStr::new(&format!("[recipe] device_total_gib={:.2} ({})", device_total, device_total_src)));
+    streams.eprint(&Text::from(format!(
+        "[recipe] device_total_gib={:.2} ({})",
+        device_total, device_total_src
+    )));
 
-    let run_id: PyStr = if let Some(r) = &a.run_id {
+    let run_id: Text<'static> = if let Some(r) = &a.run_id {
         r.clone()
     } else {
         let topic = a.topic.clone().unwrap_or_else(|| {
             let t = if parsed.model_id.is_empty() {
                 "sim".to_owned()
             } else {
-                parsed.model_id.to_utf8().unwrap_or_default()
+                parsed
+                    .model_id
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_default()
             };
-            PyStr::new(&t.replace('/', "_"))
+            Text::from((t.replace('/', "_")).to_string())
         });
         let iso = now_iso();
         let stamp: String = format!("{}{}{}{}", &iso[0..4], &iso[5..7], &iso[8..10], &iso[11..13]);
-        let mut r = PyStr::new(&format!("{}_1_", stamp));
-        r.push_py(&topic);
+        let mut r = Text::from(format!("{}_1_", stamp));
+        r.push_text(&topic);
         r
     };
-    let log = sl(RunLog::create(root, &run_id))?;
+    let log = sl(RunLog::create(&path_text(root), &run_id))?;
     let run_dir = log.path();
     streams.eprint(&Message::new().lit("[recipe] simlog run_dir: ").text(run_dir).done());
 
@@ -820,15 +901,25 @@ pub fn cmd_simulate_engine(
         timeout: a.timeout as f64,
         dry_run: a.dry_run,
         mock_profile: a.mock_profile.clone(),
-        served_model_name: served.as_str().map(PyStr::new),
+        served_model_name: served.as_str().map(|text| Text::from(text.to_owned())),
         port: trial_integer(&serving["port"]),
-        nas_mount: nas_root.as_str().map_or_else(PyStr::default, PyStr::new),
-        nas_container_root: PyStr::new(container_root.as_str().unwrap_or("/app/models")),
-        tiktoken_host_path: cfg["tiktoken_host_path"].as_str().map(PyStr::new),
+        nas_mount: nas_root.as_str().unwrap_or_default().into(),
+        nas_container_root: container_root.as_str().unwrap_or("/app/models").into(),
+        tiktoken_host_path: cfg["tiktoken_host_path"]
+            .as_str()
+            .map(std::ffi::OsString::from),
         jit_cache_root: cfg["jit_cache_root"]
             .as_str()
             .filter(|path| !path.is_empty())
-            .map_or_else(|| join(&join(&join(root, &s("output")), &s(topo)), &s("cache")), PyStr::new),
+            .map_or_else(
+                || {
+                    root.join("output")
+                        .join(topo)
+                        .join("cache")
+                        .into_os_string()
+                },
+                std::ffi::OsString::from,
+            ),
         max_jobs: Some(trial_integer(&cfg["max_jobs"]).unwrap_or(4)),
         manifest: mpath.clone(),
         tp,
@@ -841,14 +932,21 @@ pub fn cmd_simulate_engine(
     let (lite_spent, reentry_status, spent_src) = lite_charges(root, &a.candidate)?;
     let cap = cap_declared - lite_spent;
     if lite_spent != 0 {
-        streams.eprint(&PyStr::new(&format!("[recipe] ⓘ lite ② 차감 {}건({}) → cap {} − {} = {}", lite_spent, spent_src.clone().unwrap_or_default(), cap_declared, lite_spent, cap)));
+        streams.eprint(&Text::from(format!(
+            "[recipe] ⓘ lite ② 차감 {}건({}) → cap {} − {} = {}",
+            lite_spent,
+            spent_src.clone().unwrap_or_default(),
+            cap_declared,
+            lite_spent,
+            cap
+        )));
         if reentry_status.as_deref() != Some("approved") {
-            streams.eprint(&PyStr::new(&format!("[recipe] ⚠ 재발동 결정 기록이 없다(reentry.status={}) — 사람 승인을 받았으면 `campaign_init.sh --reentry-decide <cell> --decision approve --route explorer --approved-by … --utc …` 로 남겨라", reentry_status.as_deref().map_or("None".to_string(), |s| format!("'{}'", s)))));
+            streams.eprint(&Text::from(format!("[recipe] ⚠ 재발동 결정 기록이 없다(reentry.status={}) — 사람 승인을 받았으면 `campaign_init.sh --reentry-decide <cell> --decision approve --route explorer --approved-by … --utc …` 로 남겨라", reentry_status.as_deref().map_or("None".to_string(), |s| format!("'{}'", s)))));
         }
     }
     if cap <= 0 {
-        streams.eprint(&PyStr::new(&format!("[recipe] ── Model-C (HITL) — reconciliation_cap 소진(선언 {} · lite ② 차감 {}) · 트라이얼 없이 멈춘다 ──", cap_declared, lite_spent)));
-        streams.eprint(&PyStr::new(&format!("[recipe]   이 셀은 서빙은 됐으나 lite ② 실사용 불가가 cap 만큼 반복됐다 — 서빙전략 재탐색이 아니라 사람 판단(upstream 재빌드 · 음성정직 · 셀 폐기)이 다음이다. 출처: {}", spent_src.unwrap_or_default())));
+        streams.eprint(&Text::from(format!("[recipe] ── Model-C (HITL) — reconciliation_cap 소진(선언 {} · lite ② 차감 {}) · 트라이얼 없이 멈춘다 ──", cap_declared, lite_spent)));
+        streams.eprint(&Text::from(format!("[recipe]   이 셀은 서빙은 됐으나 lite ② 실사용 불가가 cap 만큼 반복됐다 — 서빙전략 재탐색이 아니라 사람 판단(upstream 재빌드 · 음성정직 · 셀 폐기)이 다음이다. 출처: {}", spent_src.unwrap_or_default())));
         return Ok(3);
     }
 
@@ -878,9 +976,9 @@ pub fn cmd_simulate_engine(
     if is_hybrid && plan.derive && candidate.value().get("batch").expect("candidate lockset").is_null() {
         if let Some(r) = plan.requirement {
             candidate.set_field("batch", Value::from(r));
-            streams.eprint(&PyStr::new(&format!("[recipe] ⓘ 하이브리드(Mamba 계열) 모델 — 첫 트라이얼부터 선언 요구 batch={} 를 넘긴다(vLLM max_num_seqs ≤ Mamba 캐시 블록 · config/compilation.py:1503-1524 · plan_26111708 B L3). 측정 뒤 min(요구, KV-fit) 로 다시 산출한다.", r)));
+            streams.eprint(&Text::from(format!("[recipe] ⓘ 하이브리드(Mamba 계열) 모델 — 첫 트라이얼부터 선언 요구 batch={} 를 넘긴다(vLLM max_num_seqs ≤ Mamba 캐시 블록 · config/compilation.py:1503-1524 · plan_26111708 B L3). 측정 뒤 min(요구, KV-fit) 로 다시 산출한다.", r)));
         } else {
-            streams.eprint(&PyStr::new("[recipe] ⓘ 하이브리드(Mamba 계열) 모델 · 동시성 요구 미선언 — 첫 트라이얼은 batch 없이 간다. 엔진이 Mamba 캐시 블록 초과로 거부하면 그 보고값으로 batch 상한을 정한다(실측 · plan_26111708 B L3)."));
+            streams.eprint(&Text::from("[recipe] ⓘ 하이브리드(Mamba 계열) 모델 · 동시성 요구 미선언 — 첫 트라이얼은 batch 없이 간다. 엔진이 Mamba 캐시 블록 초과로 거부하면 그 보고값으로 batch 상한을 정한다(실측 · plan_26111708 B L3)."));
         }
     }
 
@@ -906,7 +1004,7 @@ pub fn cmd_simulate_engine(
         sm::resolve_clamp_kv(&profile, max_len, batch, budget, deploy_gmu, tp_divisor, kv_fit_length(&plan, cand), &formula)
     };
     let failure = |class, adjustment, note: &str| {
-        Classification::new(class, adjustment, PyStr::new(note))
+        Classification::new(class, adjustment, Text::from(note.to_string()))
     };
     let append_record = |record: Map<String, Value>, history: &mut Vec<Value>| -> R<()> {
         let record = Value::Object(record);
@@ -959,7 +1057,11 @@ pub fn cmd_simulate_engine(
         };
         let trial_fields = trial.value().object().expect("trial record");
         let prov = trial_fields.field("provenance");
-        if !prov.text().is_some_and(|text| ["measured", "mock", "dry-run"].iter().any(|p| text.equals(p))) {
+        if !prov.text().is_some_and(|text| {
+            ["measured", "mock", "dry-run"]
+                .iter()
+                .any(|p| text.as_str().eq(&Some(p)))
+        }) {
             return Err(die_py(7, Message::new().lit(&format!("trial provenance 미표기/미지값({})", prov.to_record().repr())).lit(" — run_trial 계약 위반. 출처 미상 결과는 판정에 쓰지 않는다(plan_26081314 D1).").done()).into());
         }
         let clamped = !fields.field("kv_cache_memory_bytes").is_null();
@@ -967,10 +1069,15 @@ pub fn cmd_simulate_engine(
         let fallback = trial_fields.field("effective_gmu").float().ok();
         enrich_trial_profile(&mut trial, device_total, fallback.or_else(fallback_gmu), clamped);
         let trial_fields = trial.value().object().expect("trial record");
-        let log_text = trial_fields.field("log_path").text().and_then(|path| {
-            let path = path.to_pystr();
-            is_file(&path).then(|| read_bytes(&path).ok()).flatten()
-        }).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default();
+        let log_text = trial_fields
+            .field("log_path")
+            .text()
+            .and_then(|path| {
+                let path = path.to_wire_text();
+                is_file(&path).then(|| read_bytes(&path).ok()).flatten()
+            })
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
         sl(log.write_trial(crate::simlog::TrialLog {
             number: trial_number,
             engine_log: &log_text,
@@ -1077,7 +1184,7 @@ pub fn cmd_simulate_engine(
                             der.insert("mamba_cache_cap".into(), Value::from(limit));
                             der.insert("reason".into(), Value::from(format!("{} · 엔진 실측 Mamba 캐시 블록 상한 {} 으로 batch={} (max-num-seqs ≤ Mamba 블록 · config/compilation.py:1503-1524)", d.reason, limit, limit)));
                         }
-                        streams.eprint(&PyStr::new(&format!("[recipe] max-num-seqs → batch={} (엔진 실측 Mamba 캐시 블록 상한 · plan_26111708 B L3)", limit)));
+                        streams.eprint(&Text::from(format!("[recipe] max-num-seqs → batch={} (엔진 실측 Mamba 캐시 블록 상한 · plan_26111708 B L3)", limit)));
                     }
                 }
                 if clamp_provisional && native_field(cand, "batch").is_null() {
@@ -1190,9 +1297,9 @@ pub fn cmd_simulate_engine(
                 )));
                 append_record(rec, &mut history)?;
                 if trial_number == cap {
-                    verdict.note = PyStr::new(&format!(
+                    verdict.note = Text::from(format!(
                         "cap({}) 소진 — 위상 2 가 batch 를 {}→{} 로 낮췄으나 재검증 트라이얼을 돌 칸이 없다(트라이얼 자체는 통과). --cap 을 늘려 다시 돈다 — 산식 경로는 측정·클램프 검증·위상 2 재검증까지 최소 3칸이 든다. 원 분류: {}",
-                        cap, json_display(&batch_before), new_batch, verdict.note.to_utf8().expect("native classifier note"),
+                        cap, json_display(&batch_before), new_batch, verdict.note.as_str().map(str::to_owned).expect("native classifier note"),
                     ));
                 }
                 continue;
@@ -1335,8 +1442,12 @@ pub fn cmd_simulate_engine(
             let verified = check.is_some_and(|check| check.checked && !check.exceeds);
             der.insert("verified".into(), Value::Bool(verified));
             if !verified {
-                let reason = check.map(|check| &check.reason).filter(|reason| !reason.is_empty());
-                let gap = reason.map(json_text).transpose().map_err(raised)?.unwrap_or_else(|| "클램프 트라이얼 재검증 기록이 없다(수렴 전 종료 또는 위상 2 미도달)".into());
+                let reason = check
+                    .map(|check| &check.reason)
+                    .filter(|reason| !reason.is_empty());
+                let gap = reason.cloned().unwrap_or_else(|| {
+                    "클램프 트라이얼 재검증 기록이 없다(수렴 전 종료 또는 위상 2 미도달)".into()
+                });
                 der.insert("verified_gap".into(), Value::String(gap));
             }
         }
@@ -1384,7 +1495,7 @@ struct Ctx {
     derivation: Option<Members>,
     kv_origin: Option<&'static str>,
     declared_axes_check: Value,
-    out: Option<PyStr>,
+    out: Option<Text<'static>>,
     hand: bool,
 }
 
@@ -1393,29 +1504,87 @@ fn build_lockset(cand: &Map<String, Value>, ctx: &Ctx, trial: ModelObject<'_>, r
     for k in ["batch", "kv_cache_memory_bytes", "attention_backend", "tool_call_parser", "reasoning_parser"] {
         out.set(k, Record::from(native_field(cand, k).clone()));
     }
-    let derived_source = ctx.derivation.as_ref().and_then(|d| d.field("batch_source")).and_then(|source| {
-        ModelValue::Wire(source).text().and_then(|text| text.to_pystr().to_utf8())
-    });
-    let batch_source = if ctx.hand { Some("hand-lever") } else { derived_source.as_deref() };
-    let kv_source = if native_field(cand, "kv_cache_memory_bytes").is_null() { None } else if ctx.kv_origin == Some("trial-loop") { Some("measured-clamp") } else { Some("hand") };
-    out.set("provenance", Record::from(vocab.stamp("provenance", Some("explorer-phase2"))?));
-    out.set("batch_source", Record::from(vocab.stamp("batch_source", batch_source)?));
-    out.set("kv_source", Record::from(vocab.stamp("kv_source", kv_source)?));
-    out.set("gmu_source", Record::from(vocab.stamp("gmu_source", Some(roles.gmu_source))?));
+    let derived_source = ctx
+        .derivation
+        .as_ref()
+        .and_then(|d| d.field("batch_source"))
+        .and_then(|source| {
+            ModelValue::Wire(source)
+                .text()
+                .and_then(|text| text.to_wire_text().as_str().map(str::to_owned))
+        });
+    let batch_source = if ctx.hand {
+        Some("hand-lever")
+    } else {
+        derived_source.as_deref()
+    };
+    let kv_source = if native_field(cand, "kv_cache_memory_bytes").is_null() {
+        None
+    } else if ctx.kv_origin == Some("trial-loop") {
+        Some("measured-clamp")
+    } else {
+        Some("hand")
+    };
+    out.set(
+        "provenance",
+        Record::from(vocab.stamp("provenance", Some("explorer-phase2"))?),
+    );
+    out.set(
+        "batch_source",
+        Record::from(vocab.stamp("batch_source", batch_source)?),
+    );
+    out.set(
+        "kv_source",
+        Record::from(vocab.stamp("kv_source", kv_source)?),
+    );
+    out.set(
+        "gmu_source",
+        Record::from(vocab.stamp("gmu_source", Some(roles.gmu_source))?),
+    );
     out.set("_explorer_stamp_howto", string("recipe.sh simulate 수렴이 기계 각인한 칸(2026-09-14 · plan_26091407 §4.2·§4.3): provenance·batch·batch_source·kv_cache_memory_bytes·kv_source·gmu_source·trial_provenance·batch_derivation·gmu_roles. *_source 는 값을 낸 규칙이고, 그 규칙의 입력이 실측이었는지는 trial_provenance 가 말한다. kv_source=hand 는 입력 lockset 클램프를 트라이얼이 바꾸지 않고 검증만 했다는 뜻이다."));
     let provenance = trial.field("provenance");
     out.set("trial_provenance", provenance.to_record());
-    out.set("measured", Record::Bool(provenance.text().is_some_and(|text| text.equals("measured"))));
-    out.set("batch_derivation", ctx.derivation.clone().map_or(Record::Null, Record::Object));
-    out.set("gmu_roles", gmu_roles_record(roles, Some(trial_gmu(trial, cand)))?);
-    out.set("declared_axes_check", Record::from(ctx.declared_axes_check.clone()));
+    out.set(
+        "measured",
+        Record::Bool(
+            provenance
+                .text()
+                .is_some_and(|text| text.as_str().eq(&Some("measured"))),
+        ),
+    );
+    out.set(
+        "batch_derivation",
+        ctx.derivation.clone().map_or(Record::Null, Record::Object),
+    );
+    out.set(
+        "gmu_roles",
+        gmu_roles_record(roles, Some(trial_gmu(trial, cand)))?,
+    );
+    out.set(
+        "declared_axes_check",
+        Record::from(ctx.declared_axes_check.clone()),
+    );
     Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn converged_path(
-    streams: &mut Streams, a: &Args, cfg: &Value, model: ServingModel<'_>, model_id: &PyStr, cand: &Map<String, Value>, trial: ModelObject<'_>, tp: i64, roles: &Roles,
-    log: &RunLog, run_id: &PyStr, history: &[Value], ctx: &Ctx, vocab: &Vocab, root: &PyStr, skill_root: &PyStr,
+    streams: &mut Streams,
+    a: &Args,
+    cfg: &Value,
+    model: ServingModel<'_>,
+    model_id: &Text<'static>,
+    cand: &Map<String, Value>,
+    trial: ModelObject<'_>,
+    tp: i64,
+    roles: &Roles,
+    log: &RunLog,
+    run_id: &Text<'static>,
+    history: &[Value],
+    ctx: &Ctx,
+    vocab: &Vocab,
+    root: &Path,
+    skill_root: &Path,
     engine: Option<&mut dyn TrialEngine>,
 ) -> R<()> {
     let budget = roles.budget_gib;
@@ -1437,7 +1606,7 @@ fn converged_path(
     let total = calculated_total.as_ref().map_or(measured("total_pool_gib"), ModelJson::value);
 
     let (name, port, served) = validate_serving(&cfg["serving"])?;
-    let port = PyStr::new(&port.to_string());
+    let port = Text::from(port.to_string());
 
     let (trial_gmu, trial_gmu_source) = trial_gmu(trial, cand);
     if let Ok(tg) = trial_gmu.float() {
@@ -1460,7 +1629,7 @@ fn converged_path(
     }
     recipe_fields.insert("target_gpu".into(), cfg["target_gpu"].clone());
 
-    let out_root = join(&join(root, &s("output")), &s(topology_of(root)));
+    let out_root = path_text(&root.join("output").join(topology_of(root)));
     let multi = manifest_topology(root)? == "multi";
     if multi {
         for note in apply_multi_knobs(&mut recipe_fields, tp)? {
@@ -1468,8 +1637,10 @@ fn converged_path(
         }
     }
     let recipe = Value::Object(recipe_fields);
-    let image = Image::from_field(ModelValue::Native(native_field(cand, "image")))
-        .or_else(|| a.image.as_ref().and_then(Image::from_text));
+    let image = Image::from_field(ModelValue::Native(native_field(cand, "image"))).or_else(|| {
+        let image = a.image.as_ref()?;
+        Image::from_text(&crate::cliparse::argument_text(image))
+    });
     let env = Environment {
         name: &name,
         host_port: &port,
@@ -1480,7 +1651,7 @@ fn converged_path(
         build_dockerfile: None,
         vllm_ref: None,
     };
-    let mut warnings = PyStr::default();
+    let mut warnings = Text::default();
     let outcome = recipe_set::generate_triplet(
         model,
         recipe_set::Recipe {
@@ -1492,20 +1663,20 @@ fn converged_path(
         a.force,
         &mut warnings,
     );
-    streams.stderr.push_py(&warnings);
+    streams.stderr.push_text(&warnings);
     let paths = match outcome {
         Ok(p) => p,
-        Err(f) if f.class == "FileExistsError" => {
-            let mut t = f.message.clone();
+        Err(f) if f.class() == "FileExistsError" => {
+            let mut t = f.wire_message();
             t.push_str(" (덮어쓰려면 --force)");
             return Err(die_py(1, t).into());
         }
         Err(f) => return Err(raised(f).into()),
     };
-    streams.print(&PyStr::new("[recipe] 수렴 — 생성된 3종 세트:"));
+    streams.print(&Text::from("[recipe] 수렴 — 생성된 3종 세트:"));
     for p in &paths {
-        let mut line = PyStr::new("  - ");
-        line.push_py(p);
+        let mut line = Text::from("  - ");
+        line.push_text(p);
         streams.print(&line);
     }
     let lockset_fields = ModelObject::Wire(&lockset);
@@ -1516,12 +1687,14 @@ fn converged_path(
             .field(lockset_fields.field("gmu_source")).lit(" · kv_source=")
             .field(lockset_fields.field("kv_source")).lit(" · trial_provenance=")
             .field(final_prov).lit("): ").done();
-        line.push_py(out);
+        line.push_text(out);
         streams.print(&line);
     } else {
-        streams.eprint(&PyStr::new("[recipe] ⓘ --lockset-out 미지정 ∧ --candidate 가 캠페인 셀 lockset 이 아니다 — 각인된 lockset 은 run_summary.json 의 lockset 칸에만 남는다(셀 lockset 에 남기려면 --lockset-out 으로 경로를 넘겨라)."));
+        streams.eprint(&Text::from("[recipe] ⓘ --lockset-out 미지정 ∧ --candidate 가 캠페인 셀 lockset 이 아니다 — 각인된 lockset 은 run_summary.json 의 lockset 칸에만 남는다(셀 lockset 에 남기려면 --lockset-out 으로 경로를 넘겨라)."));
     }
-    let measured = final_prov.text().is_some_and(|text| text.equals("measured"));
+    let measured = final_prov
+        .text()
+        .is_some_and(|text| text.as_str().eq(&Some("measured")));
     let mut sum = Members::new();
     sum.set("run_id", Record::String(record_text(run_id)));
     sum.set("converged", Record::Bool(true));
@@ -1550,7 +1723,9 @@ fn converged_path(
     streams.eprint(&Message::new().lit("[recipe] simlog 요약: ").text(&sp).done());
 
     if engine.is_none() && (a.dry_run || a.mock_profile.is_some()) {
-        streams.eprint(&PyStr::new("[recipe] (dry-run) 되먹임 로그 기록 생략 — 실측 아님."));
+        streams.eprint(&Text::from(
+            "[recipe] (dry-run) 되먹임 로그 기록 생략 — 실측 아님.",
+        ));
         return Ok(());
     }
     let native_total = match total {
@@ -1587,7 +1762,10 @@ fn converged_path(
     if let Some(fake) = engine {
         fake.feedback(&rec);
     } else {
-        let jsonl = join(&join(skill_root, &s("feedback")), &s("recipe_feedback.jsonl"));
+        let jsonl = join(
+            &path_text(&skill_root.join("feedback")),
+            &s("recipe_feedback.jsonl"),
+        );
         match total {
             ModelValue::Native(_) => raise(feedback::append_record(rec, &jsonl, &Clock::Local))?,
             other => {
@@ -1624,11 +1802,22 @@ fn add_breakdown(left: ModelValue<'_>, right: ModelValue<'_>) -> ModelJson {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn hitl(streams: &mut Streams, log: &RunLog, run_id: &PyStr, cand: &Map<String, Value>, trial: Option<ModelObject<'_>>, fc: Option<&Classification<agent_runtime_support::json::wire::Record>>, history: &[Value], cap: i64, roles: &Roles, ctx: &Ctx) {
+fn hitl(
+    streams: &mut Streams,
+    log: &RunLog,
+    run_id: &Text<'static>,
+    cand: &Map<String, Value>,
+    trial: Option<ModelObject<'_>>,
+    fc: Option<&Classification<agent_runtime_support::json::wire::Record>>,
+    history: &[Value],
+    cap: i64,
+    roles: &Roles,
+    ctx: &Ctx,
+) {
     let run_dir = log.path();
     let class = fc.map_or(FailureClass::Unknown, |verdict| verdict.class);
     let fclass = class.as_str();
-    let empty_note = PyStr::default();
+    let empty_note = Text::default();
     let note = fc.map_or(&empty_note, |verdict| &verdict.note);
     let log_path = trial.map_or(ModelValue::NULL, |trial| trial.field("log_path"));
     let prov = trial.map_or(ModelValue::NULL, |trial| trial.field("provenance"));
@@ -1643,7 +1832,7 @@ fn hitl(streams: &mut Streams, log: &RunLog, run_id: &PyStr, cand: &Map<String, 
             "last_trial_log": null,
             "correction_history": history,
             "provenance": null,
-            "measured": prov.text().is_some_and(|text| text.equals("measured")),
+            "measured": prov.text().is_some_and(|text| text.as_str().eq(&Some("measured"))),
             "gmu_roles": null,
         })) else { unreachable!() };
         sum.set("last_trial_log", log_path.to_record());
@@ -1653,14 +1842,26 @@ fn hitl(streams: &mut Streams, log: &RunLog, run_id: &PyStr, cand: &Map<String, 
         sl(log.write_summary(&Record::Object(sum)))
     };
     let _ = summary();
-    streams.eprint(&PyStr::new("[recipe] ── Model-C (HITL) — 자동 수렴 실패 ──"));
-    streams.eprint(&Message::new().lit(&format!("[recipe] failure_class={} :: ", fclass)).text(note).done());
+    streams.eprint(&Text::from(
+        "[recipe] ── Model-C (HITL) — 자동 수렴 실패 ──",
+    ));
+    streams.eprint(
+        &Message::new()
+            .lit(&format!("[recipe] failure_class={} :: ", fclass))
+            .text(note)
+            .done(),
+    );
     if class == FailureClass::VramInfeasible {
-        streams.eprint(&PyStr::new("[recipe] 구조적 VRAM 초과 — 예산 상향 / max_model_len·batch 하향 / KV quant(fp8) / weight quant 검토 필요."));
+        streams.eprint(&Text::from("[recipe] 구조적 VRAM 초과 — 예산 상향 / max_model_len·batch 하향 / KV quant(fp8) / weight quant 검토 필요."));
     } else if class == FailureClass::Unknown {
-        streams.eprint(&PyStr::new("[recipe] 알려진 시그니처 미매칭 — 로그를 사람이 분류해야 함."));
+        streams.eprint(&Text::from(
+            "[recipe] 알려진 시그니처 미매칭 — 로그를 사람이 분류해야 함.",
+        ));
     } else {
-        streams.eprint(&PyStr::new(&format!("[recipe] cap({}) 소진 또는 폴백 소진 — 추가 조정은 사람이 판단.", cap)));
+        streams.eprint(&Text::from(format!(
+            "[recipe] cap({}) 소진 또는 폴백 소진 — 추가 조정은 사람이 판단.",
+            cap
+        )));
     }
     streams.eprint(&Message::new().lit("[recipe] 증거 simlog 경로: ").text(run_dir).done());
     if log_path.is_truthy() {

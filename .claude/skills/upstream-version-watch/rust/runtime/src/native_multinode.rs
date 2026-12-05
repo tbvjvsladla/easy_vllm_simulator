@@ -1883,7 +1883,7 @@ fn resolve_up_method(repo: &Path, values: &Values) -> Result<BuildMethod, String
             };
             Some(
                 method
-                    .to_utf8()
+                    .to_str()
                     .ok_or("option value must be UTF-8")?
                     .parse::<BuildMethod>()
                     .map_err(|error| error.to_string())?,

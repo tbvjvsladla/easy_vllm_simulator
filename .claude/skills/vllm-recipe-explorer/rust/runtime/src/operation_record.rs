@@ -1,12 +1,11 @@
 //! Ordered JSON at the recipe operation and fixture boundaries.
 
+use crate::error::{Error, ErrorKind};
 use crate::model_files::wire_text;
 use crate::pyexpr::{exception, Res};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{Signature, Source};
 use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::decimal::{float_from_int, int_from_float};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::BigInt;
 use std::borrow::Cow;
@@ -35,11 +34,29 @@ pub fn string(value: &str) -> Record {
     Record::String(value.to_owned().into())
 }
 
-pub fn text(value: &PyStr) -> Text<'static> {
-    Text::from_code_points(value.code_points().to_vec())
+pub fn text(value: &Text<'static>) -> Text<'static> {
+    value.clone()
 }
 
-pub(crate) fn code_text(value: &PyStr) -> Record {
+pub(crate) fn trim_wire(value: &Text<'_>) -> Text<'static> {
+    use agent_runtime_support::text::{is_space, is_space_point};
+
+    if let Some(text) = value.as_str() {
+        return text.trim_matches(is_space).to_owned().into();
+    }
+    let points = value.code_points().collect::<Vec<_>>();
+    let start = points
+        .iter()
+        .position(|&point| !is_space_point(point))
+        .unwrap_or(points.len());
+    let end = points
+        .iter()
+        .rposition(|&point| !is_space_point(point))
+        .map_or(start, |index| index + 1);
+    Text::from_code_points(points[start..end].to_vec())
+}
+
+pub(crate) fn code_text(value: &Text<'static>) -> Record {
     Record::String(text(value))
 }
 
@@ -56,15 +73,16 @@ pub fn object<const N: usize>(fields: [(&str, Record); N]) -> Record {
     )
 }
 
-pub fn parse_str(input: &str) -> Result<Record, Failure> {
+pub fn parse_str(input: &str) -> Result<Record, Error> {
     let document = wire::from_str(input).map_err(crate::model_files::wire_failure)?;
     Ok(Record::decode(document.root()))
 }
 
-pub fn parse(input: &PyStr) -> Result<Record, Failure> {
+pub fn parse(input: &Text<'static>) -> Result<Record, Error> {
     let bytes = input
-        .to_surrogateescape_bytes()
-        .map_err(|error| Failure::new("UnicodeEncodeError", &error.message()))?;
+        .to_os_bytes()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| Error::new(ErrorKind::TextEncode, error.to_string()))?;
     let document = wire::from_stdin(&bytes).map_err(crate::model_files::wire_failure)?;
     Ok(Record::decode(document.root()))
 }
@@ -86,11 +104,14 @@ pub fn bind<'a>(
     signature: &Signature,
     args: &'a [Record],
     kwargs: &'a Members,
-) -> Result<Vec<Cow<'a, Record>>, Failure> {
+) -> Result<Vec<Cow<'a, Record>>, Error> {
     let sources = signature
         .sources(args.len(), kwargs.iter().map(|(name, _)| name))
         .map_err(|error| {
-            Failure::with_message("TypeError", PyStr::from_code_points(error.message_points()))
+            Error::from_wire(
+                ErrorKind::Type,
+                Text::from_code_points(error.message_points()),
+            )
         })?;
     Ok(signature
         .params
@@ -112,66 +133,27 @@ pub enum Layout {
 }
 
 /// JSONL uses ASCII escapes, while CLI text can carry original code points.
-pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<PyStr, Failure> {
-    fn quote(out: &mut Vec<u32>, text: &Text<'_>, ascii: bool) {
-        out.push(u32::from('"'));
-        for point in text.code_points() {
-            let escape = match point {
-                0x22 => r#"\""#,
-                0x5c => r"\\",
-                0x08 => r"\b",
-                0x0c => r"\f",
-                0x0a => r"\n",
-                0x0d => r"\r",
-                0x09 => r"\t",
-                _ if point < 0x20 || (ascii && point >= 0x7f) => {
-                    let mut escape = String::new();
-                    if point <= 0xffff {
-                        write!(escape, "\\u{point:04x}").expect("writing a string");
-                    } else {
-                        let high = 0xd800 + ((point - 0x10000) >> 10);
-                        let low = 0xdc00 + ((point - 0x10000) & 0x3ff);
-                        write!(escape, "\\u{high:04x}\\u{low:04x}").expect("writing a string");
-                    }
-                    add(out, &escape);
-                    continue;
-                }
-                _ => {
-                    out.push(point);
-                    continue;
-                }
-            };
-            add(out, escape);
-        }
-        out.push(u32::from('"'));
-    }
-
-    fn add(out: &mut Vec<u32>, text: &str) {
-        out.extend(text.chars().map(u32::from));
-    }
-
-    fn newline(out: &mut Vec<u32>, depth: usize, indent: usize) {
-        out.push(u32::from('\n'));
-        out.extend(std::iter::repeat_n(u32::from(' '), depth * indent));
+pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<Text<'static>, Error> {
+    fn newline(out: &mut Text<'_>, depth: usize, indent: usize) {
+        out.push_str("\n");
+        out.push_str(&" ".repeat(depth * indent));
     }
 
     fn sequence<T>(
-        out: &mut Vec<u32>,
+        out: &mut Text<'_>,
         items: &[T],
         delimiters: (&str, &str),
         depth: usize,
         layout: Layout,
-        mut item: impl FnMut(&mut Vec<u32>, &T) -> Result<(), Failure>,
-    ) -> Result<(), Failure> {
+        mut item: impl FnMut(&mut Text<'_>, &T) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         if matches!(layout, Layout::Pretty(_)) && depth >= 995 {
             return Err(too_deep());
         }
-        add(out, delimiters.0);
+        out.push_str(delimiters.0);
         for (index, value) in items.iter().enumerate() {
             if index > 0 {
-                add(
-                    out,
-                    if matches!(layout, Layout::Compact) {
+                out.push_str(if matches!(layout, Layout::Compact) {
                         ", "
                     } else {
                         ","
@@ -188,45 +170,45 @@ pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<PyStr, Fail
                 newline(out, depth, width);
             }
         }
-        add(out, delimiters.1);
+        out.push_str(delimiters.1);
         Ok(())
     }
 
-    fn too_deep() -> Failure {
-        Failure::new(
-            "RecursionError",
+    fn too_deep() -> Error {
+        Error::new(
+            ErrorKind::RecursionLimit,
             "RecursionError: maximum recursion depth exceeded",
         )
     }
 
     fn format(
-        out: &mut Vec<u32>,
+        out: &mut Text<'_>,
         value: &Record,
         ascii: bool,
         layout: Layout,
         depth: usize,
-    ) -> Result<(), Failure> {
+    ) -> Result<(), Error> {
         match value {
-            Record::Null => add(out, "null"),
-            Record::Bool(flag) => add(out, if *flag { "true" } else { "false" }),
+            Record::Null => out.push_str("null"),
+            Record::Bool(flag) => out.push_str(if *flag { "true" } else { "false" }),
             Record::Integer(digits) => {
                 let count = digits.trim_start_matches('-').len();
                 if count > 4300 {
-                    return Err(Failure::new(
-                        "ValueError",
+                    return Err(Error::new(
+                        ErrorKind::Value,
                         "ValueError: Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
                     ));
                 }
-                add(out, if digits == "-0" { "0" } else { digits });
+                out.push_str(if digits == "-0" { "0" } else { digits });
             }
             Record::Float(_) if matches!(layout, Layout::Pretty(_)) && depth >= 995 => {
                 return Err(too_deep());
             }
-            Record::Float(number) if number.is_nan() => add(out, "NaN"),
-            Record::Float(number) if *number == f64::INFINITY => add(out, "Infinity"),
-            Record::Float(number) if *number == f64::NEG_INFINITY => add(out, "-Infinity"),
-            Record::Float(number) => add(out, &float_repr(*number)),
-            Record::String(text) => quote(out, text, ascii),
+            Record::Float(number) if number.is_nan() => out.push_str("NaN"),
+            Record::Float(number) if *number == f64::INFINITY => out.push_str("Infinity"),
+            Record::Float(number) if *number == f64::NEG_INFINITY => out.push_str("-Infinity"),
+            Record::Float(number) => out.push_str(&float_repr(*number)),
+            Record::String(text) => out.push_json_string(text, ascii),
             Record::Array(items) => {
                 sequence(out, items, ("[", "]"), depth, layout, |out, item| {
                     format(out, item, ascii, layout, depth + 1)
@@ -239,10 +221,8 @@ pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<PyStr, Fail
                 depth,
                 layout,
                 |out, (name, value)| {
-                    quote(out, name, ascii);
-                    add(
-                        out,
-                        if matches!(layout, Layout::Tight) {
+                    out.push_json_string(name, ascii);
+                    out.push_str(if matches!(layout, Layout::Tight) {
                             ":"
                         } else {
                             ": "
@@ -255,9 +235,9 @@ pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<PyStr, Fail
         Ok(())
     }
 
-    let mut output = Vec::new();
+    let mut output = Text::from(String::new());
     format(&mut output, value, ascii, layout, 0)?;
-    Ok(PyStr::from_code_points(output))
+    Ok(output)
 }
 
 pub struct Request {
@@ -270,14 +250,13 @@ pub struct Request {
 }
 
 
-pub fn request(line: &PyStr) -> Result<Request, Record> {
+pub fn request(line: &[u8]) -> Result<Request, Record> {
     request_with(line, &["globals"])
 }
 
-pub fn request_with(line: &PyStr, extras: &[&str]) -> Result<Request, Record> {
-    use crate::api::{read_request, request_bytes, WireRequest};
-    let bytes = request_bytes(line).map_err(|message| request_error(Record::Null, &message))?;
-    let document = read_request(&bytes).map_err(|message| request_error(Record::Null, &message))?;
+pub fn request_with(line: &[u8], extras: &[&str]) -> Result<Request, Record> {
+    use crate::api::{read_request, WireRequest};
+    let document = read_request(line).map_err(|message| request_error(Record::Null, &message))?;
     let request = WireRequest::parse(&document, Some(extras)).map_err(|(id, message)| {
         request_error(id.map_or(Record::Null, Record::decode), &message)
     })?;
@@ -360,21 +339,22 @@ pub fn response(
     }
 }
 
-pub fn render_line(row: &Record) -> Result<String, Failure> {
-    render(row, true, Layout::Compact).map(|text| text.to_utf8().expect("ASCII JSON"))
+pub fn render_line(row: &Record) -> Result<String, Error> {
+    render(row, true, Layout::Compact).map(|text| text.into_utf8().expect("ASCII JSON"))
 }
 
 pub fn evaluate_jsonl(
     input: &[u8],
-    mut respond: impl FnMut(&PyStr) -> Record,
-) -> Result<Vec<u8>, Failure> {
+    mut respond: impl FnMut(&[u8]) -> Record,
+) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    for piece in input.split(|&byte| byte == b'\n') {
-        let line = PyStr::from_surrogateescape(piece);
-        if line.strip().is_empty() {
+    for line in input.split(|&byte| byte == b'\n') {
+        if std::str::from_utf8(line)
+            .is_ok_and(|text| text.chars().all(agent_runtime_support::text::is_space))
+        {
             continue;
         }
-        out.extend_from_slice(render_line(&respond(&line))?.as_bytes());
+        out.extend_from_slice(render_line(&respond(line))?.as_bytes());
         out.push(b'\n');
     }
     Ok(out)
@@ -385,19 +365,19 @@ pub fn evaluate_jsonl(
 pub fn write_json_chunks<E>(
     value: &Record,
     indent: usize,
-    mut sink: impl FnMut(&PyStr) -> Result<(), E>,
-    dump_error: impl Fn(Failure) -> E,
+    mut sink: impl FnMut(&Text<'_>) -> Result<(), E>,
+    dump_error: impl Fn(Error) -> E,
 ) -> Result<(), E> {
     fn walk<E>(
         value: &Record,
         level: usize,
         indent: usize,
-        sink: &mut impl FnMut(&PyStr) -> Result<(), E>,
-        dump_error: &impl Fn(Failure) -> E,
+        sink: &mut impl FnMut(&Text<'_>) -> Result<(), E>,
+        dump_error: &impl Fn(Error) -> E,
     ) -> Result<(), E> {
         let too_deep = || {
-            dump_error(Failure::new(
-                "RecursionError",
+            dump_error(Error::new(
+                ErrorKind::RecursionLimit,
                 "RecursionError: maximum recursion depth exceeded",
             ))
         };
@@ -414,7 +394,7 @@ pub fn write_json_chunks<E>(
             Record::Array(items) if !items.is_empty() => {
                 let padding = newline(level + 1);
                 for (index, item) in items.iter().enumerate() {
-                    let mut prefix = PyStr::new(if index == 0 { "[" } else { "," });
+                    let mut prefix = Text::from(if index == 0 { "[" } else { "," });
                     prefix.push_str(&padding);
                     if matches!(item, Record::Float(_)) && level + 1 >= 995 {
                         return Err(too_deep());
@@ -423,27 +403,27 @@ pub fn write_json_chunks<E>(
                         sink(&prefix)?;
                         walk(item, level + 1, indent, sink, dump_error)?;
                     } else {
-                        prefix.push_py(&scalar(item)?);
+                        prefix.push_text(&scalar(item)?);
                         sink(&prefix)?;
                     }
                 }
-                sink(&PyStr::new(&newline(level)))?;
-                sink(&PyStr::new("]"))
+                sink(&Text::from(newline(level)))?;
+                sink(&Text::from("]"))
             }
             Record::Object(fields) if !fields.is_empty() => {
                 let padding = newline(level + 1);
-                sink(&PyStr::new("{"))?;
-                sink(&PyStr::new(&padding))?;
+                sink(&Text::from("{"))?;
+                sink(&Text::from(padding.as_str()))?;
                 for (index, (key, item)) in fields.iter().enumerate() {
                     if index != 0 {
-                        sink(&PyStr::new(&format!(",{padding}")))?;
+                        sink(&Text::from(format!(",{padding}")))?;
                     }
                     sink(&scalar(&Record::String(key.clone()))?)?;
-                    sink(&PyStr::new(": "))?;
+                    sink(&Text::from(": "))?;
                     walk(item, level + 1, indent, sink, dump_error)?;
                 }
-                sink(&PyStr::new(&newline(level)))?;
-                sink(&PyStr::new("}"))
+                sink(&Text::from(newline(level)))?;
+                sink(&Text::from("}"))
             }
             _ => sink(&scalar(value)?),
         }
@@ -498,9 +478,9 @@ pub(crate) fn int_of(value: &Record) -> Res<BigInt> {
         Record::Integer(digits) => Ok(digits.parse().expect("validated integer")),
         Record::Float(number) => int_from_float(*number).map_err(exception),
         Record::String(text) => int_from_points(&text.code_points().collect::<Vec<_>>()).map_err(exception),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
+        other => Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "int() argument must be a string, a bytes-like object or a real number, not '{}'",
                 other.type_name()
             ),
@@ -517,9 +497,9 @@ pub(crate) fn float_of(value: &Record) -> Res<f64> {
         }
         Record::Float(number) => Ok(*number),
         Record::String(text) => float_from_points(&text.code_points().collect::<Vec<_>>()).map_err(exception),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
+        other => Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "float() argument must be a string or a real number, not '{}'",
                 other.type_name()
             ),
@@ -530,9 +510,9 @@ pub(crate) fn float_of(value: &Record) -> Res<f64> {
 pub(crate) fn mapping(value: &Record) -> Res<&Members> {
     match value {
         Record::Object(fields) => Ok(fields),
-        other => Err(Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", other.type_name()),
+        other => Err(Error::new(
+            ErrorKind::Attribute,
+            format!("'{}' object has no attribute 'get'", other.type_name()),
         )),
     }
 }
@@ -550,7 +530,7 @@ pub(crate) fn item<'a>(value: &'a Record, key: &str) -> Res<&'a Record> {
         Record::String(_) => "string indices must be integers, not 'str'".to_owned(),
         other => format!("'{}' object is not subscriptable", other.type_name()),
     };
-    Err(Failure::new("TypeError", &message))
+    Err(Error::new(ErrorKind::Type, &message))
 }
 
 pub(crate) fn items(value: &Record) -> Res<Cow<'_, [Record]>> {
@@ -564,26 +544,29 @@ pub(crate) fn items(value: &Record) -> Res<Cow<'_, [Record]>> {
                 .map(|point| Record::String(Text::from_code_points(vec![point])))
                 .collect(),
         )),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!("'{}' object is not iterable", other.type_name()),
+        other => Err(Error::new(
+            ErrorKind::Type,
+            format!("'{}' object is not iterable", other.type_name()),
         )),
     }
 }
 
-pub(crate) fn display(value: &Record) -> PyStr {
+pub(crate) fn display(value: &Record) -> Text<'static> {
     match value {
         Record::String(text) => wire_text(text),
-        other => PyStr::new(&other.repr()),
+        other => Text::from(other.repr()),
     }
 }
 
-pub(crate) fn stripped_lower(value: &Record) -> Res<PyStr> {
+pub(crate) fn stripped_lower(value: &Record) -> Res<Option<String>> {
     match value {
-        Record::String(text) => Ok(crate::pyexpr::lower(&wire_text(text).strip())),
-        other => Err(Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'strip'", other.type_name()),
+        Record::String(text) => Ok(text.as_str().map(|text| {
+            text.trim_matches(agent_runtime_support::text::is_space)
+                .to_lowercase()
+        })),
+        other => Err(Error::new(
+            ErrorKind::Attribute,
+            format!("'{}' object has no attribute 'strip'", other.type_name()),
         )),
     }
 }
@@ -624,10 +607,11 @@ impl Scalar {
     }
 }
 
-fn unsupported(operator: &str, left_type: &str, right_type: &str) -> Failure {
-    Failure::new("TypeError", &format!(
-        "unsupported operand type(s) for {operator}: '{left_type}' and '{right_type}'"
-    ))
+fn unsupported(operator: &str, left_type: &str, right_type: &str) -> Error {
+    Error::new(
+        ErrorKind::Type,
+        format!("unsupported operand type(s) for {operator}: '{left_type}' and '{right_type}'"),
+    )
 }
 
 fn repeat_sequence(value: &Record, count: &BigInt) -> Option<Res<Record>> {
@@ -638,15 +622,19 @@ fn repeat_sequence(value: &Record, count: &BigInt) -> Option<Res<Record>> {
     };
     Some((|| {
         let count = i64::try_from(count).map_err(|_| {
-            Failure::new("OverflowError", "cannot fit 'int' into an index-sized integer")
+            Error::new(
+                ErrorKind::Overflow,
+                "cannot fit 'int' into an index-sized integer",
+            )
         })?;
         let count = usize::try_from(count.max(0)).expect("nonnegative index");
         let total = length.checked_mul(count).filter(|&n| i64::try_from(n).is_ok());
-        let memory_error = |_| Failure::new("MemoryError", "");
+        let memory_error = |_| Error::new(ErrorKind::Memory, "");
         match value {
             Record::Array(values) => {
                 let mut repeated = Vec::new();
-                repeated.try_reserve_exact(total.ok_or_else(|| Failure::new("MemoryError", ""))?)
+                repeated
+                    .try_reserve_exact(total.ok_or_else(|| Error::new(ErrorKind::Memory, ""))?)
                     .map_err(memory_error)?;
                 if length != 0 {
                     for _ in 0..count {
@@ -656,7 +644,9 @@ fn repeat_sequence(value: &Record, count: &BigInt) -> Option<Res<Record>> {
                 Ok(Record::Array(repeated))
             }
             Record::String(value) => {
-                let total = total.ok_or_else(|| Failure::new("OverflowError", "repeated string is too long"))?;
+                let total = total.ok_or_else(|| {
+                    Error::new(ErrorKind::Overflow, "repeated string is too long")
+                })?;
                 let mut repeated = Vec::new();
                 repeated.try_reserve_exact(total).map_err(memory_error)?;
                 if length != 0 {
@@ -686,7 +676,10 @@ pub(crate) fn multiply(left: &Record, right: &Record) -> Res<Record> {
             if matches!(left, Record::Array(_) | Record::String(_))
                 || matches!(right, Record::Array(_) | Record::String(_)) =>
         {
-            Err(Failure::new("TypeError", "can't multiply sequence by non-int of type 'float'"))
+            Err(Error::new(
+                ErrorKind::Type,
+                "can't multiply sequence by non-int of type 'float'",
+            ))
         }
         _ => Err(unsupported("*", left.type_name(), right.type_name())),
     }
@@ -701,7 +694,10 @@ pub(crate) fn float_div(left: f64, right: &Record) -> Res<f64> {
     let divisor = Scalar::of(right).ok_or_else(|| unsupported("/", "float", right.type_name()))?;
     let divisor = divisor.float()?;
     if divisor == 0.0 {
-        Err(Failure::new("ZeroDivisionError", "float division by zero"))
+        Err(Error::new(
+            ErrorKind::DivisionByZero,
+            "float division by zero",
+        ))
     } else {
         Ok(left / divisor)
     }
@@ -716,10 +712,15 @@ pub(crate) fn div_by_4096(value: &Record) -> Res<f64> {
 }
 
 pub(crate) fn float_le(left: f64, right: &Record) -> Res<bool> {
-    let operand = Scalar::of(right).ok_or_else(|| Failure::new(
-        "TypeError",
-        &format!("'<=' not supported between instances of 'float' and '{}'", right.type_name()),
-    ))?;
+    let operand = Scalar::of(right).ok_or_else(|| {
+        Error::new(
+            ErrorKind::Type,
+            format!(
+                "'<=' not supported between instances of 'float' and '{}'",
+                right.type_name()
+            ),
+        )
+    })?;
     Ok(match operand {
         Scalar::Float(right) => left <= right,
         Scalar::Integer(_) if left == f64::NEG_INFINITY => true,
@@ -744,16 +745,22 @@ pub(crate) fn float_gt(left: f64, right: &Record) -> Res<bool> {
         Some(Scalar::Float(right)) => Ok(left > right),
         Some(Scalar::Integer(_)) if left.is_nan() => Ok(false),
         Some(Scalar::Integer(_)) => float_le(left, right).map(|le| !le),
-        None => Err(Failure::new(
-            "TypeError",
-            &format!("'>' not supported between instances of 'float' and '{}'", right.type_name()),
+        None => Err(Error::new(
+            ErrorKind::Type,
+            format!(
+                "'>' not supported between instances of 'float' and '{}'",
+                right.type_name()
+            ),
         )),
     }
 }
 
 pub(crate) fn ensure_hashable(value: &Record) -> Res<()> {
     if matches!(value, Record::Array(_) | Record::Object(_)) {
-        Err(Failure::new("TypeError", &format!("unhashable type: '{}'", value.type_name())))
+        Err(Error::new(
+            ErrorKind::Type,
+            format!("unhashable type: '{}'", value.type_name()),
+        ))
     } else {
         Ok(())
     }
@@ -789,10 +796,13 @@ pub(crate) fn compare_integer(
 ) -> Res<Option<std::cmp::Ordering>> {
     use std::cmp::Ordering;
     let Some(left) = Scalar::of(value) else {
-        return Err(Failure::new("TypeError", &format!(
-            "'{operator}' not supported between instances of '{}' and 'int'",
-            value.type_name()
-        )));
+        return Err(Error::new(
+            ErrorKind::Type,
+            format!(
+                "'{operator}' not supported between instances of '{}' and 'int'",
+                value.type_name()
+            ),
+        ));
     };
     Ok(match left {
         Scalar::Integer(left) => Some(left.cmp(right)),

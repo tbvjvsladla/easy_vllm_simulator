@@ -3,6 +3,7 @@
 //! name in usage and help is the original `.py` name; an exception nothing handles ends the run with the complete final
 //! `Class: message` block on standard error, status 1.
 
+use agent_runtime_support::json::wire::Text;
 use crate::classifier::{classify, classify_wire};
 use crate::cli::Run;
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
@@ -10,7 +11,6 @@ use crate::model_cli::{uncaught, Streams};
 use crate::model_dyn::json_int;
 use crate::model_files::{read_model_json, ModelJson};
 use crate::pyexpr::Res;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{render, Layout};
 use agent_runtime_support::serde_json::Value as Json;
@@ -62,7 +62,7 @@ pub fn spec() -> Spec {
 }
 
 /// `sim_classify.py ...`: `_main(argv)`.
-pub fn sim_classify_main(args: &[PyStr], columns: Option<&str>) -> Run {
+pub fn sim_classify_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     let spec = spec();
     let values = match parse_arguments(&spec, args, columns) {
         Outcome::Values(values) => values,
@@ -74,11 +74,11 @@ pub fn sim_classify_main(args: &[PyStr], columns: Option<&str>) -> Run {
             let writes = if stdout.is_empty() {
                 Vec::new()
             } else {
-                vec![stdout.clone()]
+                vec![Text::from(stdout.clone())]
             };
             return Run {
                 status,
-                stdout,
+                stdout: stdout.into(),
                 stderr,
                 writes,
             };
@@ -92,7 +92,7 @@ pub fn sim_classify_main(args: &[PyStr], columns: Option<&str>) -> Run {
         Some(Value::Float(number)) => *number,
         _ => unreachable!("required float argument"),
     };
-    let trial = match read_model_json(trial_path) {
+    let trial = match read_model_json(&crate::cliparse::argument_text(trial_path)) {
         Ok(trial) => trial,
         Err(failure) => return uncaught(streams, &failure),
     };
@@ -125,8 +125,8 @@ fn classify_file(
             // KV-fit can be an exact integer outside native JSON, even when
             // its input was a string in an otherwise native trial document.
             Err(failure)
-                if failure.class == "OverflowError"
-                    && failure.message.equals("integer outside native JSON range") => {}
+                if failure.class() == "OverflowError"
+                    && failure.message().eq("integer outside native JSON range") => {}
             Err(failure) => return Err(failure),
         }
     }

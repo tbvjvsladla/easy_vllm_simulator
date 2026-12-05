@@ -12,16 +12,17 @@
 //! The four module constants are values given to each call ([`Constants`]), never read from the environment. Observation: the HTTP
 //! steps are told to an [`Observe`] (the checks' control record); production tells nothing.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::functional_http::{open, parse_url, OpenError};
 use crate::model_dyn::{json_text, json_truthy};
-use crate::model_files::{model_json_from_text, wire_text, ModelJson, ModelValue};
+use crate::model_files::{wire_text, ModelJson, ModelValue};
 use crate::operation_record::{self, bind, integer, object, string, text as record_text, truthy, Layout, Members};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use crate::model_files::decode_utf8;
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space};
 use crate::operation_record::ObjectFields;
 use agent_runtime_support::serde_json::{self, Value};
 
@@ -59,7 +60,9 @@ pub struct Constants<V = Record> {
 
 impl Constants {
     pub fn canonical() -> Constants {
-        Self::with_weather(operation_record::parse(&PyStr::new(WEATHER_TOOL)).expect("a fixed JSON text"))
+        Self::with_weather(
+            operation_record::parse(&Text::from(WEATHER_TOOL)).expect("a fixed JSON text"),
+        )
     }
 
     /// The constants as the module holds them, in the source's order.
@@ -120,14 +123,20 @@ impl<V> Constants<V> {
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────────────
 
-fn failure(error: Failure) -> Raised {
+fn failure(error: Error) -> Raised {
     Raised::from(error)
 }
 
-fn dump_error(error: Failure) -> Raised {
-    let message = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
-    let prefix = format!("{}: ", error.class);
-    Raised::plain(error.class, message.strip_prefix(&prefix).unwrap_or(&message))
+fn dump_error(error: Error) -> Raised {
+    let message = error
+        .wire_message()
+        .into_utf8()
+        .expect("JSON encoder diagnostics are UTF-8");
+    let prefix = format!("{}: ", error.class());
+    Raised::plain(
+        error.class(),
+        message.strip_prefix(&prefix).unwrap_or(&message),
+    )
 }
 
 fn dict_of(pairs: Vec<(&str, Record)>) -> Record {
@@ -147,7 +156,11 @@ fn shown(raised: &Raised) -> String {
     format!(
         "{}: {}",
         raised.class,
-        raised.message.to_utf8().unwrap_or_default()
+        raised
+            .message
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_default()
     )
 }
 
@@ -200,19 +213,19 @@ pub fn post_chat(
 
 fn exchange<V: SmokeValue, R: SmokeValue>(
     observer: &mut dyn Observe,
-    base: &PyStr,
+    base: &Text<'static>,
     payload: &V,
     timeout: &Record,
 ) -> Result<R, Raised> {
-    let mut points = base.code_points().to_vec();
+    let mut points = base.code_points().collect::<Vec<_>>();
     while points.last() == Some(&u32::from('/')) {
         points.pop();
     }
-    let mut url = PyStr::from_code_points(points);
+    let mut url = Text::from_code_points(points);
     url.push_str("/v1/chat/completions");
     let data = operation_record::render(&payload.wire_payload(), true, Layout::Compact)
         .map_err(dump_error)?
-        .to_utf8()
+        .into_utf8()
         .expect("ASCII JSON")
         .into_bytes();
     note(
@@ -259,21 +272,19 @@ fn exchange<V: SmokeValue, R: SmokeValue>(
             );
             let read = reply.read_all();
             read_events(observer, "http", &read);
-            let decoded = read.and_then(|bytes| {
-                decode_utf8(&bytes)
-                    .map_err(failure)
-            });
+            let decoded =
+                read.and_then(|bytes| decode_utf8(&bytes).map(str::to_owned).map_err(failure));
             note(observer, "http_close", Vec::new());
             match decoded.and_then(|text| R::decode_reply(&text)) {
                 Ok(value) => Ok(value),
                 Err(raised) => {
-                    error_value::<R>(PyStr::new(&format!("exception: {}", shown(&raised))))
+                    error_value::<R>(Text::from(format!("exception: {}", shown(&raised))))
                 }
             }
         }
         Err(OpenError::Url { reason }) => {
-            let mut message = PyStr::new("<urlopen error ");
-            message.push_py(&reason);
+            let mut message = Text::from("<urlopen error ");
+            message.push_text(&reason);
             message.push_str(">");
             note(
                 observer,
@@ -284,14 +295,14 @@ fn exchange<V: SmokeValue, R: SmokeValue>(
                     ("message", Record::String(record_text(&message))),
                 ],
             );
-            let mut text = PyStr::new("urlerror: ");
-            text.push_py(&reason);
+            let mut text = Text::from("urlerror: ");
+            text.push_text(&reason);
             error_value::<R>(text)
         }
         Err(OpenError::Status(mut reply)) => {
             let code = reply.status;
-            let mut message = PyStr::new(&format!("HTTP Error {code}: "));
-            message.push_py(&reply.reason);
+            let mut message = Text::from(format!("HTTP Error {code}: "));
+            message.push_text(&reply.reason);
             note(
                 observer,
                 "urlopen_error",
@@ -307,12 +318,10 @@ fn exchange<V: SmokeValue, R: SmokeValue>(
             read_events(observer, "http_error", &read);
             let detail = read
                 .ok()
-                .and_then(|bytes| decode_utf8(&bytes).ok())
+                .and_then(|bytes| decode_utf8(&bytes).ok().map(str::to_owned))
                 .unwrap_or_default();
-            let mut text = PyStr::new(&format!("http_{code}: "));
-            text.push_py(&PyStr::from_code_points(
-                detail.code_points().iter().copied().take(300).collect(),
-            ));
+            let mut text = Text::from(format!("http_{code}: "));
+            text.push_str(&detail.chars().take(300).collect::<String>());
             error_value::<R>(text)
         }
         Err(OpenError::Other(raised)) => {
@@ -325,7 +334,7 @@ fn exchange<V: SmokeValue, R: SmokeValue>(
                     ("message", Record::String(record_text(&raised.message))),
                 ],
             );
-            error_value::<R>(PyStr::new(&format!("exception: {}", shown(&raised))))
+            error_value::<R>(Text::from(format!("exception: {}", shown(&raised))))
         }
     }
 }
@@ -342,7 +351,7 @@ trait SmokeValue: Clone {
     fn integer(n: i64) -> Self;
     fn zero_float() -> Self;
     fn text(text: &str) -> Self;
-    fn report_text(text: PyStr) -> Result<Self, Raised>;
+    fn report_text(text: Text<'static>) -> Result<Self, Raised>;
     fn is_null(&self) -> bool;
     fn truthy(&self) -> bool;
     fn is_object(&self) -> bool;
@@ -352,7 +361,7 @@ trait SmokeValue: Clone {
     fn non_blank(&self) -> bool;
     fn is_text(&self, literal: &str) -> bool;
     fn wire_payload(&self) -> Record;
-    fn decode_reply(text: &PyStr) -> Result<Self, Raised>;
+    fn decode_reply(text: &str) -> Result<Self, Raised>;
 }
 
 impl SmokeValue for Record {
@@ -365,7 +374,7 @@ impl SmokeValue for Record {
     fn integer(n: i64) -> Self { integer(n) }
     fn zero_float() -> Self { Self::Float(0.0) }
     fn text(value: &str) -> Self { string(value) }
-    fn report_text(value: PyStr) -> Result<Self, Raised> {
+    fn report_text(value: Text<'static>) -> Result<Self, Raised> {
         Ok(Self::String(record_text(&value)))
     }
     fn is_null(&self) -> bool { matches!(self, Self::Null) }
@@ -387,8 +396,8 @@ impl SmokeValue for Record {
         matches!(self, Self::String(value) if value.as_str() == Some(literal))
     }
     fn wire_payload(&self) -> Record { self.clone() }
-    fn decode_reply(value: &PyStr) -> Result<Self, Raised> {
-        operation_record::parse(value).map_err(failure)
+    fn decode_reply(value: &str) -> Result<Self, Raised> {
+        operation_record::parse_str(value).map_err(failure)
     }
 }
 
@@ -419,7 +428,7 @@ impl SmokeValue for Value {
     fn text(text: &str) -> Self {
         Self::from(text)
     }
-    fn report_text(text: PyStr) -> Result<Self, Raised> {
+    fn report_text(text: Text<'static>) -> Result<Self, Raised> {
         json_text(&text).map(Self::String).map_err(failure)
     }
     fn is_null(&self) -> bool {
@@ -452,16 +461,16 @@ impl SmokeValue for Value {
     fn wire_payload(&self) -> Record {
         Record::from(self.clone())
     }
-    fn decode_reply(text: &PyStr) -> Result<Self, Raised> {
-        match model_json_from_text(text).map_err(failure)? {
+    fn decode_reply(text: &str) -> Result<Self, Raised> {
+        match crate::model_files::model_json_from_utf8(text.as_bytes()).map_err(failure)? {
             ModelJson::Native(value) => Ok(value),
             ModelJson::Wire(value) => operation_record::project(&value)
-                .map_err(|error| failure(Failure::new("ValueError", &error.to_string()))),
+                .map_err(|error| failure(Error::new(ErrorKind::Value, error.to_string()))),
         }
     }
 }
 
-fn error_value<V: SmokeValue>(text: PyStr) -> Result<V, Raised> {
+fn error_value<V: SmokeValue>(text: Text<'static>) -> Result<V, Raised> {
     Ok(V::object(vec![("_error", V::report_text(text)?)]))
 }
 
@@ -625,7 +634,7 @@ fn run_smoke<V: SmokeValue, R: SmokeValue>(
 /// A null mock response selects HTTP, while an object supplies local responses.
 pub fn smoke(
     observer: &mut dyn Observe,
-    base_url: &PyStr,
+    base_url: &Text<'static>,
     served_model_name: &Value,
     candidate: &Value,
     timeout: f64,
@@ -641,7 +650,7 @@ pub fn smoke(
 }
 
 pub(crate) struct SmokeInputs<'a> {
-    pub base_url: &'a PyStr,
+    pub base_url: &'a Text<'static>,
     pub model: ModelValue<'a>,
     pub candidate: ModelValue<'a>,
     pub mocks: ModelValue<'a>,

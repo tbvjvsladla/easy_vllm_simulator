@@ -8,7 +8,6 @@
 //! `.py` SOURCE text as evidence, the clause now reads the Rust source that carries the same property (the `.py` is no longer
 //! the implementation), with the same fail-closed, non-vacuous shape.
 use crate::support::*;
-use crate::recipe_boundary;
 use agent_runtime_support::json::wire::Record;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -146,7 +145,8 @@ fn require_flag_gate_caller(src: &str, what: &str) -> R {
 fn recipe_dispatch(tmp: &Path, argv: &[String]) -> R<i32> {
     let skill = tmp.join(".claude/skills/vllm-recipe-explorer");
     mkdirs(&skill)?;
-    Ok(recipe_boundary::recipe_status(&skill, argv))
+    let args: Vec<_> = argv.iter().map(std::ffi::OsString::from).collect();
+    Ok(recipe_runtime::recipe_cmd::recipe_main(&args, None, &skill).status)
 }
 
 fn stop_text(s: sweep_stop::campaign_write::Stop) -> Fail {
@@ -590,8 +590,12 @@ pub fn predicate_TERRAFORM_FLAG_GATE_C2() -> R {
 
     // info-only/advisory/HF-lookup capability survives Flag absence entirely.
     let cfg = fixture_json("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
-    let cprec = recipe_runtime::model_card::config_precision_value(&cfg).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
-    req(cprec.to_utf8().unwrap_or_default().starts_with("fp8"), "informational config-precision cross-check needs zero HW/Flag context")?;
+    let cprec = recipe_runtime::model_card::config_precision_value(&cfg)
+        .map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
+    req(
+        cprec.starts_with("fp8"),
+        "informational config-precision cross-check needs zero HW/Flag context",
+    )?;
     let card = "| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n";
     req(recipe_runtime::model_card::card_has_precision_evidence(card, "DeepSeek-V4-Flash"), "predicate requirement failed at original line 2184")
 }

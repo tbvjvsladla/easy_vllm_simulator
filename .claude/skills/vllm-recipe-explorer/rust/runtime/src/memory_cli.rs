@@ -5,6 +5,8 @@
 //! before any parsing, so it wins over every other argument, a bad one included. Program name in usage and help is the original
 //! `.py` name. Standard error is written as it happens (a cache drop can take half a minute), standard output at the end.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
 use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
@@ -17,8 +19,6 @@ use crate::memory_selftest::self_test;
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::{uncaught, Streams};
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::integer;
 use num_bigint::BigInt;
@@ -27,28 +27,32 @@ use std::io::Write;
 /// The places the program writes: [`Host`]'s standard error and callable log, and standard output.
 pub trait CliHost: Host {
     /// `sys.stdout.write(text)`.
-    fn write_stdout(&mut self, text: &PyStr);
+    fn write_stdout(&mut self, text: &str);
 
     /// `print(text)`: the text, then its newline, as two writes.
-    fn print_stdout(&mut self, text: &PyStr) {
+    fn print_stdout(&mut self, text: &str) {
         self.write_stdout(text);
-        self.write_stdout(&PyStr::new("\n"));
+        self.write_stdout("\n");
     }
 
     /// What `argparse` does for a usage error (`error()`): `print_usage(sys.stderr)`, then `exit(2, "prog: error: ...")`, which writes
     /// the message to `sys.stderr` again. Both go through `_print_message`, which suppresses `AttributeError` and `OSError`. A
     /// `sys.stderr` that is `None` makes `print_usage` choose `sys.stdout` for the usage (written there as a plain write), while the
     /// message, written to `None`, is dropped; with neither stream nothing is written. Nothing here can fail or stop the program.
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr);
+    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>);
 
     /// `print_help()` (the `--help` action): written to `sys.stdout`; where that is `None`, `_print_message` falls back to
     /// `sys.stderr`; where both are `None`, nothing. Failures are suppressed.
-    fn parser_help(&mut self, help: &PyStr);
+    fn parser_help(&mut self, help: &str);
 
     /// The report of an exception nothing handled, written by the interpreter itself after the program stopped (so, unlike a
     /// program write, never through anything the program redirected).
-    fn write_uncaught(&mut self, text: &PyStr) {
-        let _ = self.write_stderr(text);
+    fn write_wire_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+        self.write_stderr(&text.to_string())
+    }
+
+    fn write_uncaught(&mut self, text: &Text<'static>) {
+        let _ = self.write_wire_stderr(text);
     }
 }
 
@@ -156,12 +160,12 @@ fn gate_command(
     };
     if let Some(path) = model_path {
         let mut warnings = Vec::new();
-        checkpoint = checkpoint_at(path, &mut warnings)?;
+        checkpoint = checkpoint_at(&crate::cliparse::argument_text(path), &mut warnings)?;
         for warning in warnings {
-            let mut line = PyStr::new("[preload-gate] ⚠ ");
-            line.push_py(&warning);
+            let mut line = Text::from("[preload-gate] ⚠ ");
+            line.push_text(&warning);
             line.push_str("\n");
-            host.write_stderr(&line)?;
+            host.write_wire_stderr(&line)?;
         }
     }
     let tp = integer_or(values, "tp", 1);
@@ -201,8 +205,8 @@ fn gate_command(
 /// self-test looks for the patch under the repository three directories above it).
 pub fn execute(
     host: &mut dyn CliHost,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> Res<i32> {
     execute_with(host, skill_root, args, columns, GateMode::Legacy)
@@ -210,12 +214,12 @@ pub fn execute(
 
 fn execute_with(
     host: &mut dyn CliHost,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
     mode: GateMode,
 ) -> Res<i32> {
-    if args.iter().any(|arg| arg.equals("--self-test")) {
+    if args.iter().any(|arg| arg == "--self-test") {
         return self_test(host, skill_root);
     }
     match parse_arguments(&spec(), args, columns) {
@@ -230,7 +234,8 @@ fn execute_with(
             if !stderr.is_empty() {
                 // The parser formats usage and error as one text; the two routes are told apart by the usage the same formatter
                 // generates (never by looking for a newline, which the error text may contain).
-                let usage = PyStr::new(&format_usage(&spec(), terminal_width(columns)));
+                let usage =
+                    Text::from((format_usage(&spec(), terminal_width(columns))).to_string());
                 let (usage, message) = split_usage(&usage, &stderr);
                 host.parser_error(&usage, &message);
             }
@@ -241,28 +246,34 @@ fn execute_with(
 }
 
 /// The usage the parser put first in `report`, and the rest; no usage at the start means no usage part.
-pub(crate) fn split_usage(usage: &PyStr, report: &PyStr) -> (PyStr, PyStr) {
-    let (head, all) = (usage.code_points(), report.code_points());
-    if all.starts_with(head) {
+pub(crate) fn split_usage(
+    usage: &Text<'static>,
+    report: &Text<'static>,
+) -> (Text<'static>, Text<'static>) {
+    let (head, all) = (
+        usage.code_points().collect::<Vec<_>>(),
+        report.code_points().collect::<Vec<_>>(),
+    );
+    if all.starts_with(&head) {
         (
             usage.clone(),
-            PyStr::from_code_points(all[head.len()..].to_vec()),
+            Text::from_code_points(all[head.len()..].to_vec()),
         )
     } else {
-        (PyStr::default(), report.clone())
+        (Text::default(), report.clone())
     }
 }
 
 /// The final `Class: message` block of an exception nothing handled, as it ends the run on standard error.
-pub fn uncaught_block(failure: &Failure) -> PyStr {
+pub fn uncaught_block(failure: &Error) -> Text<'static> {
     uncaught(Streams::default(), failure).stderr
 }
 
 /// `main()` as a process runs it: the exit status, with an exception nothing handles reported and turned into status 1.
 pub fn run(
     host: &mut dyn CliHost,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> i32 {
     run_with(host, skill_root, args, columns, GateMode::Legacy)
@@ -270,8 +281,8 @@ pub fn run(
 
 fn run_with(
     host: &mut dyn CliHost,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
     mode: GateMode,
 ) -> i32 {
@@ -288,24 +299,22 @@ fn run_with(
 /// that fails is the `OSError` it raises, returned here and never swallowed: the caller (the gate's default log, the argument parser,
 /// the warnings) stops at the failed write exactly where the original's `print` raised. Bytes a partial write already delivered stay
 /// delivered; nothing is buffered or replayed.
-pub fn write_text_to(sink: &mut dyn Write, text: &PyStr) -> Res<()> {
-    sink.write_all(&text.to_backslashreplace_bytes())
+pub fn write_text_to(sink: &mut dyn Write, text: &Text<'static>) -> Res<()> {
+    sink.write_all(&text.to_string().into_bytes())
         .map_err(|error| crate::stdio::os_failure(&error))
 }
 
 /// [`write_text_to`] the real standard error.
-pub fn write_real_stderr(text: &PyStr) -> Res<()> {
+pub fn write_real_stderr(text: &Text<'static>) -> Res<()> {
     write_text_to(&mut std::io::stderr(), text)
 }
 
 /// `print(text)` onto the standard-output stream for a text that already ends with its newline (`print` writes the text and then its
 /// own newline, as two writes); any other text is a plain write.
-pub fn print_to_stream(streams: &mut Streams, text: &PyStr) {
-    if text.ends_with_code_point(u32::from('\n')) {
-        let points = text.code_points();
-        streams.print(&PyStr::from_code_points(
-            points[..points.len() - 1].to_vec(),
-        ));
+pub fn print_to_stream(streams: &mut Streams, text: &Text<'static>) {
+    if text.code_points().last() == Some(u32::from('\n')) {
+        let points = text.code_points().collect::<Vec<_>>();
+        streams.print(&Text::from_code_points(points[..points.len() - 1].to_vec()));
     } else {
         streams.write(text);
     }
@@ -336,31 +345,34 @@ impl<P: Provider> Provider for ProcessHost<'_, P> {
 
 impl<P: Provider> Host for ProcessHost<'_, P> {
     /// `print(text, file=sys.stderr)`: standard error, else (it was closed at start) the standard output stream, else nowhere.
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
-        if self.start.stderr_open {
-            write_real_stderr(text)
-        } else {
-            if self.start.stdout_open {
-                print_to_stream(&mut self.streams, text);
-            }
-            Ok(())
-        }
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
+        self.write_wire_stderr(&Text::from(text.to_owned()))
     }
 
-    fn call_log(&mut self, _message: &PyStr) -> Res<()> {
-        Err(Failure::new(
-            "RuntimeError",
+    fn call_log(&mut self, _message: &str) -> Res<()> {
+        Err(Error::new(
+            ErrorKind::Runtime,
             "the command line holds no callable log",
         ))
     }
 }
 
 impl<P: Provider> CliHost for ProcessHost<'_, P> {
-    fn write_stdout(&mut self, text: &PyStr) {
-        self.streams.write(text);
+    fn write_wire_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+        if self.start.stderr_open {
+            return write_real_stderr(text);
+        }
+        if self.start.stdout_open {
+            print_to_stream(&mut self.streams, text);
+        }
+        Ok(())
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn write_stdout(&mut self, text: &str) {
+        self.streams.write(&Text::from(text.to_owned()));
+    }
+
+    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -370,15 +382,15 @@ impl<P: Provider> CliHost for ProcessHost<'_, P> {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
-            self.streams.write(help);
+            self.write_stdout(help);
         } else if self.start.stderr_open {
-            let _ = write_real_stderr(help);
+            let _ = self.write_stderr(help);
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &Text<'static>) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
@@ -389,15 +401,19 @@ impl<P: Provider> CliHost for ProcessHost<'_, P> {
 /// that cannot be written changes it, as it does in Python).
 pub fn run_process<P: Provider>(
     provider: &mut P,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> i32 {
     run_process_with(provider, skill_root, args, columns, GateMode::Legacy)
 }
 
 /// Runs the installed CLI with the system's integer memory observations.
-pub fn run_system_process(skill_root: &PyStr, args: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run_system_process(
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
+    columns: Option<&str>,
+) -> i32 {
     run_process_with(
         &mut crate::memory_system::System::new(),
         skill_root,
@@ -409,8 +425,8 @@ pub fn run_system_process(skill_root: &PyStr, args: &[PyStr], columns: Option<&s
 
 fn run_process_with<P: Provider>(
     provider: &mut P,
-    skill_root: &PyStr,
-    args: &[PyStr],
+    skill_root: &std::path::Path,
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
     mode: GateMode,
 ) -> i32 {

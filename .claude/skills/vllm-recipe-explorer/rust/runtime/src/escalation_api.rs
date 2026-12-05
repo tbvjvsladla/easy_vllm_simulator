@@ -8,12 +8,12 @@
 //!   replaces any of `MODEL_PLANE_SYMPTOMS`, `HOST_PLANE_SIGNS`, `REFUTED_BY_KILL`. A request carries no other member.
 //! * `judge-session`: the same request, with the classifier loaded by the caller at the original's load point (see [`serve_session`]).
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::escalation::{judge, Dependency, Loaded, Raised, Vocabulary, MODULE};
 use crate::operation_record::{bind, request_with, Request};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use crate::operation_record::text;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use std::io::{BufRead, Write};
@@ -70,7 +70,7 @@ pub fn call_judge(
 fn record(
     id: Record,
     outcome: Result<Members, Raised>,
-    stderr: PyStr,
+    stderr: Text<'static>,
     args: Vec<Record>,
     kwargs: Members,
 ) -> Record {
@@ -98,8 +98,8 @@ fn record(
 fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Raised::from(Failure::new("RequestError", message))),
-        PyStr::default(),
+        Err(Raised::from(Error::new(ErrorKind::Request, message))),
+        Text::default(),
         Vec::new(),
         Members::new(),
     )
@@ -117,7 +117,7 @@ fn vocabulary_of(request: &Request) -> Result<Vocabulary, Record> {
 }
 
 /// Answers one request line, the classifier being `dependency`.
-pub fn answer(line: &PyStr, dependency: &mut dyn Dependency) -> Record {
+pub fn answer(line: &[u8], dependency: &mut dyn Dependency) -> Record {
     let request = match request_with(line, &["globals"]) {
         Ok(request) => request,
         Err(row) => return row,
@@ -128,32 +128,21 @@ pub fn answer(line: &PyStr, dependency: &mut dyn Dependency) -> Record {
     };
     let outcome = resolve(&request.operation)
         .and_then(|()| call_judge(dependency, &vocabulary, &request.args, &request.kwargs));
-    let mut stderr = PyStr::default();
+    let mut stderr = Text::default();
     for text in dependency.take_stderr() {
-        stderr.push_py(&text);
+        stderr.push_text(&text);
     }
     record(request.id, outcome, stderr, request.args, request.kwargs)
 }
 
 /// One output line of a record.
-pub fn render(row: &Record) -> Result<String, Failure> {
+pub fn render(row: &Record) -> Result<String, Error> {
     operation_record::render_line(row)
 }
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
-pub fn evaluate_jsonl(input: &[u8], dependency: &mut dyn Dependency) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(render(&answer(&line, dependency))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+pub fn evaluate_jsonl(input: &[u8], dependency: &mut dyn Dependency) -> Result<Vec<u8>, Error> {
+    operation_record::evaluate_jsonl(input, |line| answer(line, dependency))
 }
 
 // ── the loader session ───────────────────────────────────────────────────────────────────────────
@@ -192,7 +181,8 @@ impl Dependency for SessionLoader<'_> {
         }
         let malformed = || aborted("malformed_ack");
         let Record::Object(ack) =
-            operation_record::parse(&PyStr::from_surrogateescape(&reply)).map_err(|_| malformed())?
+            operation_record::parse(&Text::from_os_bytes(&reply).into_owned())
+                .map_err(|_| malformed())?
         else {
             return Err(malformed());
         };
@@ -217,7 +207,7 @@ impl Dependency for SessionLoader<'_> {
         }
     }
 
-    fn utc(&mut self, _value: &PyStr, _field: &str) -> Result<Record, Raised> {
+    fn utc(&mut self, _value: &Text<'static>, _field: &str) -> Result<Record, Raised> {
         Err(Raised::plain(
             "RuntimeError",
             "a loader session serves judge only",
@@ -226,7 +216,7 @@ impl Dependency for SessionLoader<'_> {
 
     fn kill_events(
         &mut self,
-        _lines: &[PyStr],
+        _lines: &[Text<'static>],
         _started: &Record,
         _ended: &Record,
         _tolerance_s: &num_bigint::BigInt,
@@ -240,7 +230,7 @@ impl Dependency for SessionLoader<'_> {
 
 fn write_final(output: &mut dyn Write, row: &Record) -> std::io::Result<()> {
     let line = operation_record::render_line(row)
-        .map_err(|error| std::io::Error::other(error.line().to_utf8().unwrap_or_default()))?;
+        .map_err(|error| std::io::Error::other(error.line().into_utf8().unwrap_or_default()))?;
     writeln!(output, "{line}")?;
     output.flush()
 }
@@ -256,7 +246,7 @@ pub fn serve_session(input: &mut dyn BufRead, output: &mut dyn Write) -> std::io
     let mut first = Vec::new();
     let request = match input.read_until(b'\n', &mut first)? {
         0 => Err(request_record(Record::Null, "no request")),
-        _ => request_with(&PyStr::from_surrogateescape(&first), &["globals"]),
+        _ => request_with(&first, &["globals"]),
     };
     let request = match request {
         Ok(request) => request,
@@ -286,7 +276,7 @@ pub fn serve_session(input: &mut dyn BufRead, output: &mut dyn Write) -> std::io
         other => record(
             request.id,
             other,
-            PyStr::default(),
+            Text::default(),
             request.args,
             request.kwargs,
         ),

@@ -24,7 +24,8 @@ use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::text::decode_file_utf8;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
-use recipe_runtime::operation_record::{object, string, text};
+use recipe_runtime::operation_record::{object, string};
+use crate::protocol_record::text;
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::model_files::{is_dir, is_file, join, os_failure};
 use crate::tagged::fspath;
@@ -142,20 +143,20 @@ const NO_INDEX: &str = "index.json 부재(단일 샤드 체크포인트일 수 �
 
 /// `os.path.isfile(path)`, told to the trace.
 pub fn isfile(world: &mut LayoutWorld<'_>, path: &PyStr) -> bool {
-    let found = is_file(path);
+    let found = is_file(&text(path));
     world.observe(path, Observation::IsFile(found));
     found
 }
 
 /// `os.path.isdir(path)`, told to the trace.
 pub fn isdir(world: &mut LayoutWorld<'_>, path: &PyStr) -> bool {
-    let found = is_dir(path);
+    let found = is_dir(&text(path));
     world.observe(path, Observation::IsDir(found));
     found
 }
 
 fn failure_thrown(failure: Failure) -> Box<Thrown> {
-    Thrown::plain(Raised::from(failure))
+    Thrown::plain(crate::protocol_record::raised_from_failure(failure))
 }
 
 /// A file that was opened: its path as `open()` took it and the open file, which is read only when a step asks for bytes.
@@ -180,7 +181,7 @@ fn os_repr(class: &str, error: &std::io::Error) -> Option<String> {
 }
 
 fn os_open_failure(error: &std::io::Error, path: &PyStr) -> OpenFailure {
-    let failure = os_failure(error, Some(path));
+    let failure = crate::protocol_record::recipe_failure(os_failure(error, Some(&text(path))));
     OpenFailure {
         os_repr: os_repr(failure.class, error),
         thrown: failure_thrown(failure),
@@ -194,7 +195,13 @@ fn open_for_text(world: &mut LayoutWorld<'_>, name: &PyStr) -> Result<Opened, Op
     let opened = open_file(name);
     if let Err(failure) = &opened {
         let raised = &failure.thrown.raised;
-        world.observe(name, Observation::OpenError(&raised.class, &raised.message));
+        world.observe(
+            name,
+            Observation::OpenError(
+                &raised.class,
+                &crate::protocol_record::points(&raised.message),
+            ),
+        );
     }
     opened.map(|file| Opened {
         name: name.clone(),
@@ -254,7 +261,7 @@ fn decode_thrown(
 fn json_thrown(error: LoadError, document: &PyStr) -> Box<Thrown> {
     match error {
         LoadError::Decode { message, position, .. } => Box::new(Thrown {
-            raised: Raised::new("JSONDecodeError", "json.decoder", PyStr::new(&error.to_string())),
+            raised: crate::protocol_record::raised("JSONDecodeError", "json.decoder", PyStr::new(&error.to_string())),
             ctors: vec![Some(Ctor::Json {
                 msg: message.to_string(),
                 doc: document.clone(),
@@ -305,7 +312,7 @@ fn json_load(world: &mut LayoutWorld<'_>, file: &mut Opened) -> Result<ShellJson
     world.observe(&file.name, Observation::Read);
     let mut bytes = Vec::new();
     if let Err(error) = file.file.read_to_end(&mut bytes) {
-        let failure = os_failure(&error, None);
+        let failure = crate::protocol_record::recipe_failure(os_failure(&error, None));
         world.observe(
             &file.name,
             Observation::ReadError(failure.class, &failure.message),
@@ -438,7 +445,7 @@ fn first_method(
                 ));
             }
             Err(StreamFailure::Read(error)) => {
-                let failure = os_failure(&error, None);
+                let failure = crate::protocol_record::recipe_failure(os_failure(&error, None));
                 world.observe(
                     &file.name,
                     Observation::IterError(failure.class, &failure.message),
@@ -555,7 +562,7 @@ pub(crate) enum IndexKeys {
 
 pub(crate) fn read_index_keys(world: &mut LayoutWorld<'_>, directory: &PyStr) -> Done<IndexKeys> {
     for name in INDEX_FILES {
-        let path = join(directory, &PyStr::new(name));
+        let path = PyStr::from(join(&text(directory), &name.into()));
         if !isfile(world, &path) {
             continue;
         }
@@ -596,7 +603,7 @@ pub fn read_num_nextn(world: &mut LayoutWorld<'_>, model_dir: &Argument) -> Done
 }
 
 pub(crate) fn read_nextn(world: &mut LayoutWorld<'_>, directory: &PyStr) -> Done<Nextn<'static>> {
-    let path = join(directory, &PyStr::new("config.json"));
+    let path = PyStr::from(join(&text(directory), &"config.json".into()));
     let mut file = match open_for_text(world, &path) {
         Ok(file) => file,
         Err(failure) if failure.thrown.is_a("OSError") => return Ok(Nextn::Absent),

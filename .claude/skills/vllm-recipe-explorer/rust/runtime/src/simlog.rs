@@ -19,16 +19,17 @@
 //! Observation: every file-system step is the real one; a [`Host`] may be told about them (the checks' control record), and production
 //! passes one that is not interested. Nothing here selects a provider or looks anything up.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::model_files::{exists, is_dir, join, os_failure, wire_text, ModelValue};
 use crate::operation_record::{
     self, bind, int_of, string, text, Layout, Members, ObjectFields,
 };
 use crate::recipe_set::split_path;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::{CodePointString as PyStr, EncodeFailure};
+use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use std::io::Write;
@@ -50,7 +51,7 @@ pub trait Host {
     /// `file_close_error`, `file_close`.
     fn record(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
     /// The raw end of a file just opened. A production host keeps the real file; the checks' host may wrap it in a controlled one.
-    fn raw_file(&mut self, _path: &PyStr, file: std::fs::File) -> Box<dyn Raw> {
+    fn raw_file(&mut self, _path: &Text<'static>, file: std::fs::File) -> Box<dyn Raw> {
         Box::new(FsRaw::new(file))
     }
 }
@@ -63,7 +64,7 @@ impl Host for Plain {}
 /// The five arguments of a `UnicodeEncodeError` (`encoding` is always `utf-8`, the reason `surrogates not allowed`).
 #[derive(Clone, Debug)]
 pub struct EncodeArgs {
-    pub object: PyStr,
+    pub object: Text<'static>,
     pub start: usize,
     pub end: usize,
 }
@@ -108,15 +109,15 @@ fn thrown(raised: Raised) -> Box<Thrown> {
     Thrown::plain(raised)
 }
 
-fn from_failure(failure: Failure) -> Box<Thrown> {
+fn from_failure(failure: Error) -> Box<Thrown> {
     thrown(Raised::from(failure))
 }
 
-fn encode_error(object: &PyStr, failure: EncodeFailure) -> Box<Thrown> {
+fn encode_error(object: &Text<'_>, failure: EncodeError) -> Box<Thrown> {
     Box::new(Thrown {
-        raised: Raised::plain("UnicodeEncodeError", &failure.message()),
+        raised: Raised::plain("UnicodeEncodeError", &failure.to_string()),
         row_args: vec![Some(EncodeArgs {
-            object: object.clone(),
+            object: object.clone().into_owned(),
             start: failure.start,
             end: failure.end,
         })],
@@ -124,9 +125,12 @@ fn encode_error(object: &PyStr, failure: EncodeFailure) -> Box<Thrown> {
 }
 
 /// What `json` raised, as the message Python prints (without the class name the display adds).
-fn dump_error(error: Failure) -> Box<Thrown> {
-    let class = error.class;
-    let shown = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
+fn dump_error(error: Error) -> Box<Thrown> {
+    let class = error.class();
+    let shown = error
+        .wire_message()
+        .into_utf8()
+        .expect("JSON encoder diagnostics are UTF-8");
     let message = shown
         .strip_prefix(&format!("{class}: "))
         .unwrap_or(&shown)
@@ -142,14 +146,15 @@ fn type_error(message: String) -> Box<Thrown> {
 
 /// The path as the operating system sees it: `os.fsencode` (a lone surrogate that is not an escaped byte is the
 /// `UnicodeEncodeError` for the whole path text), an embedded NUL is the `ValueError` of the system call.
-fn fs_path(path: &PyStr) -> Done<PathBuf> {
+fn fs_path(path: &Text<'static>) -> Done<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let bytes = path
-        .to_surrogateescape_bytes()
+        .to_os_bytes()
+        .map(std::borrow::Cow::into_owned)
         .map_err(|failure| encode_error(path, failure))?;
     if bytes.contains(&0) {
-        return Err(from_failure(Failure::new(
-            "ValueError",
+        return Err(from_failure(Error::new(
+            ErrorKind::Value,
             "embedded null byte",
         )));
     }
@@ -157,7 +162,7 @@ fn fs_path(path: &PyStr) -> Done<PathBuf> {
 }
 
 /// `os.mkdir(name, 0o777)` as `os.makedirs(..., exist_ok=True)` treats it: an existing directory is fine, any other `OSError` is raised.
-fn mkdir(name: &PyStr) -> Done<()> {
+fn mkdir(name: &Text<'static>) -> Done<()> {
     let native = fs_path(name)?;
     match std::fs::DirBuilder::new().mode(0o777).create(&native) {
         Ok(()) => Ok(()),
@@ -172,7 +177,7 @@ fn mkdir(name: &PyStr) -> Done<()> {
 }
 
 /// `os.makedirs(name, exist_ok=True)` (default mode, the process umask): the missing parents first, as the original does.
-fn makedirs_text(name: &PyStr) -> Done<()> {
+fn makedirs_text(name: &Text<'static>) -> Done<()> {
     let (mut head, mut tail) = split_path(name);
     if tail.is_empty() {
         (head, tail) = split_path(&head);
@@ -183,7 +188,7 @@ fn makedirs_text(name: &PyStr) -> Done<()> {
             Err(failure) if failure.raised.class == "FileExistsError" => {}
             Err(failure) => return Err(failure),
         }
-        if tail.equals(".") {
+        if tail.as_str().eq(&Some(".")) {
             return Ok(());
         }
     }
@@ -225,7 +230,7 @@ fn makedirs(host: &mut dyn Host, path: &Record) -> Done<()> {
     outcome
 }
 
-fn directory_text(run_dir: &Record) -> PyStr {
+fn directory_text(run_dir: &Record) -> Text<'static> {
     match run_dir {
         Record::String(dir) => wire_text(dir),
         _ => unreachable!("a run directory that is not text failed in makedirs"),
@@ -352,7 +357,7 @@ const TEXT_CHUNK: usize = 8192;
 /// are handed to the buffered writer when they reach 8192; the buffered writer copies what fits, otherwise flushes its buffer and
 /// writes directly whatever is larger than its buffer. Nothing is flushed by `Drop`: a file the caller does not close keeps its bytes.
 pub struct TextFile {
-    path: PyStr,
+    path: Text<'static>,
     raw: Box<dyn Raw>,
     buffer_size: usize,
     buffer: Vec<u8>,
@@ -369,7 +374,7 @@ fn io_error(error: &std::io::Error, handled: Option<&Thrown>) -> Box<Thrown> {
 }
 
 impl TextFile {
-    pub fn new(path: PyStr, raw: Box<dyn Raw>) -> TextFile {
+    pub fn new(path: Text<'static>, raw: Box<dyn Raw>) -> TextFile {
         let buffer_size = raw.buffer_size();
         TextFile {
             path,
@@ -461,7 +466,7 @@ impl TextFile {
 
     /// `fh.write(chunk)` for text: the chunk is encoded first (a lone surrogate fails the whole chunk), then it is written through the
     /// buffers; any failure is a `file_write_error` of the observed file.
-    pub fn write_text(&mut self, host: &mut dyn Host, chunk: &PyStr) -> Done<()> {
+    pub fn write_text(&mut self, host: &mut dyn Host, chunk: &Text<'_>) -> Done<()> {
         let outcome = encode_chunk(chunk).and_then(|bytes| self.write_bytes(&bytes));
         if let Err(failure) = &outcome {
             self.record_failed_write(host, failure);
@@ -542,7 +547,7 @@ impl TextFile {
     }
 }
 
-fn open_text(host: &mut dyn Host, path: &PyStr, append: bool) -> Done<TextFile> {
+fn open_text(host: &mut dyn Host, path: &Text<'static>, append: bool) -> Done<TextFile> {
     if host.enabled() {
         let mut keywords = Members::new();
         keywords.set("encoding", string("utf-8"));
@@ -593,8 +598,8 @@ fn open_text(host: &mut dyn Host, path: &PyStr, append: bool) -> Done<TextFile> 
 
 /// `text.encode("utf-8")` as `TextIOWrapper.write` does it: a lone surrogate is a `UnicodeEncodeError` (the whole chunk is the object,
 /// the first run of surrogates the positions), and nothing of the chunk is accepted.
-fn encode_chunk(chunk: &PyStr) -> Done<Vec<u8>> {
-    let points = chunk.code_points();
+fn encode_chunk(chunk: &Text<'_>) -> Done<Vec<u8>> {
+    let points = chunk.code_points().collect::<Vec<_>>();
     let surrogate = |point: u32| (0xD800..=0xDFFF).contains(&point);
     if let Some(start) = points.iter().position(|&point| surrogate(point)) {
         let end = start
@@ -604,14 +609,18 @@ fn encode_chunk(chunk: &PyStr) -> Done<Vec<u8>> {
                 .count();
         return Err(encode_error(
             chunk,
-            EncodeFailure {
+            EncodeError {
                 start,
                 end,
                 first: points[start],
             },
         ));
     }
-    Ok(chunk.to_utf8().expect("no surrogate").into_bytes())
+    Ok(chunk
+        .as_str()
+        .map(str::to_owned)
+        .expect("no surrogate")
+        .into_bytes())
 }
 
 /// `with open(path, mode, encoding="utf-8") as fh: body(fh)`: the file is closed whether or not the body raised. A body that raised and
@@ -619,7 +628,7 @@ fn encode_chunk(chunk: &PyStr) -> Done<Vec<u8>> {
 /// handler does); a close failure alone has no context; the body's exception alone is the body's.
 fn with_text<T>(
     host: &mut dyn Host,
-    path: &PyStr,
+    path: &Text<'static>,
     append: bool,
     body: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<T>,
 ) -> Done<T> {
@@ -652,7 +661,7 @@ fn dump_json(host: &mut dyn Host, file: &mut TextFile, value: &Record) -> Done<(
 
 /// `os.path.join(repo_root, "docs", "simlog", run_id)`: a `repo_root` that is not a path fails first (`os.fspath`), then the first
 /// component that is not (`join() argument must be ...`, raised `from None`).
-fn join_run(repo_root: &Record, run_id: &Record) -> Done<PyStr> {
+fn join_run(repo_root: &Record, run_id: &Record) -> Done<Text<'static>> {
     let Record::String(root) = repo_root else {
         return Err(type_error(format!(
             "expected str, bytes or os.PathLike object, not {}", repo_root.type_name()
@@ -675,9 +684,9 @@ fn join_run(repo_root: &Record, run_id: &Record) -> Done<PyStr> {
     Ok(run_path(&wire_text(root), &wire_text(id)))
 }
 
-fn run_path(root: &PyStr, id: &PyStr) -> PyStr {
-    let docs = join(root, &PyStr::new("docs"));
-    let simlog = join(&docs, &PyStr::new("simlog"));
+fn run_path(root: &Text<'static>, id: &Text<'static>) -> Text<'static> {
+    let docs = join(root, &Text::from("docs"));
+    let simlog = join(&docs, &Text::from("simlog"));
     join(&simlog, id)
 }
 
@@ -688,7 +697,7 @@ pub fn new_run_dir(host: &mut dyn Host, repo_root: &Record, run_id: &Record) -> 
 }
 
 /// `"trial%02d" % int(trial_number)`.
-pub fn trial_prefix(trial_number: &Record) -> Done<PyStr> {
+pub fn trial_prefix(trial_number: &Record) -> Done<Text<'static>> {
     let number = int_of(trial_number).map_err(from_failure)?;
     let digits = number.to_string();
     let magnitude = digits.trim_start_matches('-');
@@ -703,7 +712,7 @@ pub fn trial_prefix(trial_number: &Record) -> Done<PyStr> {
     } else {
         format!("0{magnitude}")
     };
-    Ok(PyStr::new(&format!("trial{shown}")))
+    Ok(Text::from(format!("trial{shown}")))
 }
 
 /// Request fields retained until each trial file is opened and written.
@@ -727,7 +736,7 @@ pub fn write_trial(host: &mut dyn Host, yaml_enabled: bool, arguments: TrialArgu
         &prefix,
         |host, file| {
             if matches!(log_text, Record::Null) {
-                file.write_text(host, &PyStr::default())
+                file.write_text(host, &Text::default())
             } else {
                 file.write_value(host, log_text)
             }
@@ -758,19 +767,19 @@ fn dump_candidate_yaml(
                 thrown(Raised::new(
                     "RepresenterError",
                     "yaml.representer",
-                    PyStr::new(&error.to_string()),
+                    Text::from(error.to_string()),
                 ))
             })?;
             &native
         }
     };
-    file.write_text(host, &PyStr::new(&yaml::to_block_text(value)))
+    file.write_text(host, &Text::from(yaml::to_block_text(value).to_string()))
 }
 
 fn write_trial_files(
     host: &mut dyn Host,
-    run_dir: &PyStr,
-    prefix: &PyStr,
+    run_dir: &Text<'static>,
+    prefix: &Text<'static>,
     write_log: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
     write_profile: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
     write_candidate: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
@@ -804,8 +813,12 @@ pub fn append_correction(
     append_correction_at(host, &directory_text(run_dir), record).map(|value| Record::String(text(&value)))
 }
 
-fn append_correction_at(host: &mut dyn Host, run_dir: &PyStr, record: &Record) -> Done<PyStr> {
-    let path = join(run_dir, &PyStr::new("correction_history.jsonl"));
+fn append_correction_at(
+    host: &mut dyn Host,
+    run_dir: &Text<'static>,
+    record: &Record,
+) -> Done<Text<'static>> {
+    let path = join(run_dir, &Text::from("correction_history.jsonl"));
     let mut line = operation_record::render(record, false, Layout::Compact).map_err(dump_error)?;
     with_text(host, &path, true, |host, file| {
         line.push_str("\n");
@@ -819,8 +832,12 @@ pub fn write_summary(host: &mut dyn Host, run_dir: &Record, summary: &Record) ->
     write_summary_at(host, &directory_text(run_dir), summary).map(|value| Record::String(text(&value)))
 }
 
-fn write_summary_at(host: &mut dyn Host, run_dir: &PyStr, summary: &Record) -> Done<PyStr> {
-    let path = join(run_dir, &PyStr::new("run_summary.json"));
+fn write_summary_at(
+    host: &mut dyn Host,
+    run_dir: &Text<'static>,
+    summary: &Record,
+) -> Done<Text<'static>> {
+    let path = join(run_dir, &Text::from("run_summary.json"));
     with_text(host, &path, false, |host, file| {
         dump_json(host, file, summary)
     })?;
@@ -836,29 +853,29 @@ pub(crate) struct TrialLog<'a> {
 }
 
 pub(crate) struct RunLog {
-    directory: PyStr,
+    directory: Text<'static>,
 }
 
 impl RunLog {
-    pub(crate) fn create(root: &PyStr, run_id: &PyStr) -> Done<Self> {
+    pub(crate) fn create(root: &Text<'static>, run_id: &Text<'static>) -> Done<Self> {
         let directory = run_path(root, run_id);
         makedirs_text(&directory)?;
         Ok(Self { directory })
     }
 
-    pub(crate) fn path(&self) -> &PyStr {
+    pub(crate) fn path(&self) -> &Text<'static> {
         &self.directory
     }
 
     pub(crate) fn write_trial(&self, trial: TrialLog<'_>) -> Done<()> {
         let TrialLog { number: trial_number, engine_log: log_text, profile, candidate, smoke } = trial;
         makedirs_text(&self.directory)?;
-        let prefix = PyStr::new(&format!("trial{trial_number:02}"));
+        let prefix = Text::from(format!("trial{trial_number:02}"));
         write_trial_files(
             &mut Plain,
             &self.directory,
             &prefix,
-            |host, file| file.write_text(host, &PyStr::new(log_text)),
+            |host, file| file.write_text(host, &Text::from(log_text.to_string())),
             |host, file| dump_json(host, file, &profile.to_record()),
             |host, file| dump_candidate_yaml(host, file, candidate),
             |host, file| dump_json(host, file, &smoke.to_record()),

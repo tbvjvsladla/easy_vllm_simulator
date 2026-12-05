@@ -2,12 +2,12 @@
 //! already provides: floor division across `bool`/`int`/`float`, the value of an `or` chain, `dict` keys of any hashable type
 //! with Python's equality, a warnings list that may not be a list, and `round()`/true division of integers.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::model_files::ModelValue;
 use crate::pyexpr::{exception, Res};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::decimal::{float_from_int, int_from_float};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -27,8 +27,8 @@ pub(crate) fn json_int(number: &BigInt) -> Res<Value> {
     if let Ok(unsigned) = u64::try_from(number) {
         return Ok(Value::from(unsigned));
     }
-    Err(Failure::new(
-        "OverflowError",
+    Err(Error::new(
+        ErrorKind::Overflow,
         "integer outside native JSON range",
     ))
 }
@@ -36,7 +36,7 @@ pub(crate) fn json_int(number: &BigInt) -> Res<Value> {
 pub(crate) fn json_float(number: f64) -> Res<Value> {
     agent_runtime_support::serde_json::Number::from_f64(number)
         .map(Value::Number)
-        .ok_or_else(|| Failure::new("ValueError", "nonfinite JSON number"))
+        .ok_or_else(|| Error::new(ErrorKind::Value, "nonfinite JSON number"))
 }
 
 pub(crate) fn json_member<'a>(value: &'a Value, key: &str) -> Res<&'a Value> {
@@ -47,12 +47,15 @@ pub(crate) fn json_to_float(value: &Value) -> Res<f64> {
     match value {
         Value::Number(number) => Ok(number.as_f64().expect("a JSON number")),
         Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
-        Value::String(text) => {
-            agent_runtime_support::decimal::float_from_points(PyStr::new(text).code_points()).map_err(exception)
-        }
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
+        Value::String(text) => agent_runtime_support::decimal::float_from_points(
+            &Text::from(text.to_string())
+                .code_points()
+                .collect::<Vec<_>>(),
+        )
+        .map_err(exception),
+        other => Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "float() argument must be a string or a real number, not '{}'",
                 json_type_name(other),
             ),
@@ -60,9 +63,10 @@ pub(crate) fn json_to_float(value: &Value) -> Res<f64> {
     }
 }
 
-pub(crate) fn json_text(text: &PyStr) -> Res<String> {
-    text.to_utf8()
-        .ok_or_else(|| Failure::new("UnicodeEncodeError", "JSON text contains a lone surrogate"))
+pub(crate) fn json_text(text: &Text<'static>) -> Res<String> {
+    text.as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| Error::new(ErrorKind::TextEncode, "JSON text contains a lone surrogate"))
 }
 
 pub(crate) fn json_truthy(value: &Value) -> bool {
@@ -90,24 +94,24 @@ pub(crate) fn json_type_name(value: &Value) -> &'static str {
 
 pub(crate) fn json_mapping(value: &Value) -> Res<&Map<String, Value>> {
     value.as_object().ok_or_else(|| {
-        Failure::new(
-            "AttributeError",
-            &format!("'{}' object has no attribute 'get'", json_type_name(value)),
+        Error::new(
+            ErrorKind::Attribute,
+            format!("'{}' object has no attribute 'get'", json_type_name(value)),
         )
     })
 }
 
-/// `PyStr` from text.
-pub fn s(text: &str) -> PyStr {
-    PyStr::new(text)
+/// `Text<'static>` from text.
+pub fn s(text: &str) -> Text<'static> {
+    Text::from(text.to_string())
 }
 
 /// The text of a message assembled from parts (`%s` of a value is its `str()`).
-pub struct Message(PyStr);
+pub struct Message(Text<'static>);
 
 impl Message {
     pub fn new() -> Self {
-        Message(PyStr::default())
+        Message(Text::default())
     }
 
     pub fn lit(mut self, text: &str) -> Self {
@@ -124,8 +128,8 @@ impl Message {
         self.text(&value.display_text())
     }
 
-    pub fn text(mut self, text: &PyStr) -> Self {
-        self.0.push_py(text);
+    pub fn text(mut self, text: &Text<'static>) -> Self {
+        self.0.push_text(text);
         self
     }
 
@@ -145,7 +149,7 @@ impl Message {
         self
     }
 
-    pub fn done(self) -> PyStr {
+    pub fn done(self) -> Text<'static> {
         self.0
     }
 }
@@ -172,15 +176,15 @@ impl<'a> Warnings<'a> {
         }
     }
 
-    pub fn push(&mut self, text: PyStr) -> Res<()> {
+    pub fn push(&mut self, text: Text<'static>) -> Res<()> {
         match self {
             Warnings::RecordList(items) => {
                 items.push(Record::String(crate::operation_record::text(&text)));
                 Ok(())
             }
-            Warnings::NotAList(type_name) => Err(Failure::new(
-                "AttributeError",
-                &format!("'{type_name}' object has no attribute 'append'"),
+            Warnings::NotAList(type_name) => Err(Error::new(
+                ErrorKind::Attribute,
+                format!("'{type_name}' object has no attribute 'append'"),
             )),
         }
     }
@@ -228,8 +232,8 @@ pub fn is_type_or_value_error(class: &str) -> bool {
 /// CPython's `float_floor_div` of two doubles.
 fn float_floor_div(numerator: f64, denominator: f64) -> Res<f64> {
     if denominator == 0.0 {
-        return Err(Failure::new(
-            "ZeroDivisionError",
+        return Err(Error::new(
+            ErrorKind::DivisionByZero,
             "float floor division by zero",
         ));
     }
@@ -270,17 +274,21 @@ pub(crate) fn floor_div_fields(
             None => ModelJson::Wire(Record::Float(number)),
         });
     }
-    Err(Failure::new(
-        "TypeError",
-        &format!("unsupported operand type(s) for //: '{}' and '{}'", left.type_name(), right.type_name()),
+    Err(Error::new(
+        ErrorKind::Type,
+        format!(
+            "unsupported operand type(s) for //: '{}' and '{}'",
+            left.type_name(),
+            right.type_name()
+        ),
     ))
 }
 
 /// `a // b` for two integers (floor division: the quotient rounds toward minus infinity).
 pub fn int_floor_div(a: &BigInt, b: &BigInt) -> Res<BigInt> {
     if b.is_zero() {
-        return Err(Failure::new(
-            "ZeroDivisionError",
+        return Err(Error::new(
+            ErrorKind::DivisionByZero,
             "integer division or modulo by zero",
         ));
     }
@@ -304,7 +312,10 @@ pub fn round_to_int(number: f64) -> Res<BigInt> {
 pub fn int_over_float(native: &BigInt, divisor: f64) -> Res<f64> {
     let numerator = float_from_int(native).map_err(exception)?;
     if divisor == 0.0 {
-        return Err(Failure::new("ZeroDivisionError", "float division by zero"));
+        return Err(Error::new(
+            ErrorKind::DivisionByZero,
+            "float division by zero",
+        ));
     }
     Ok(numerator / divisor)
 }
@@ -372,7 +383,7 @@ impl<V, K> Default for KeyMap<V, K> {
 
 #[derive(Clone)]
 enum ModelKeyIdentity {
-    Text(PyStr),
+    Text(Text<'static>),
     Null,
     Integer(BigInt),
     Float(u64),
@@ -405,7 +416,7 @@ impl ModelKey {
         use ModelKeyIdentity::*;
         let identity = if let Some(text) = value.text() {
             return Ok(Self {
-                identity: Text(text.to_pystr()),
+                identity: Text(text.to_wire_text()),
                 repr: String::new(),
             });
         } else if value.is_null() {
@@ -426,19 +437,20 @@ impl ModelKey {
                 Float(number.to_bits())
             }
         } else {
-            return Err(Failure::new(
-                "TypeError",
-                &format!("unhashable type: '{}'", value.type_name()),
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!("unhashable type: '{}'", value.type_name()),
             ));
         };
         let repr = value
             .display_text()
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .expect("numeric and null keys are ASCII");
         Ok(Self { identity, repr })
     }
 
-    pub(crate) fn text(&self) -> Option<&PyStr> {
+    pub(crate) fn text(&self) -> Option<&Text<'static>> {
         match &self.identity {
             ModelKeyIdentity::Text(text) => Some(text),
             _ => None,
@@ -450,7 +462,7 @@ impl ModelKey {
     }
 
     pub(crate) fn repr(&self) -> String {
-        self.text().map_or_else(|| self.repr.clone(), PyStr::repr)
+        self.text().map_or_else(|| self.repr.clone(), Text::repr)
     }
 
     pub(crate) fn json_key(&self) -> agent_runtime_support::json::wire::Text<'static> {
@@ -471,54 +483,83 @@ impl ModelKey {
 }
 
 /// `str` sort order of two texts (code point order, as Python compares strings).
-pub fn compare_text(a: &PyStr, b: &PyStr) -> std::cmp::Ordering {
+pub fn compare_text(a: &Text<'static>, b: &Text<'static>) -> std::cmp::Ordering {
+    if let (Some(a), Some(b)) = (a.as_str(), b.as_str()) {
+        return a.cmp(b);
+    }
     a.code_points().cmp(b.code_points())
 }
 
-/// `value[:-n]` / `rstrip` helpers on `PyStr`.
-pub fn rstrip_slashes(text: &PyStr) -> PyStr {
+/// `value[:-n]` / `rstrip` helpers on `Text<'static>`.
+pub fn rstrip_slashes(text: &Text<'static>) -> Text<'static> {
+    if let Some(text) = text.as_str() {
+        return text.trim_end_matches('/').to_owned().into();
+    }
     let slash = u32::from('/');
-    let mut points = text.code_points().to_vec();
+    let mut points = text.code_points().collect::<Vec<_>>();
     while points.last() == Some(&slash) {
         points.pop();
     }
-    PyStr::from_code_points(points)
+    Text::from_code_points(points)
 }
 
 /// `text.lstrip("/")`.
-pub fn lstrip_slashes(text: &PyStr) -> PyStr {
+pub fn lstrip_slashes(text: &Text<'static>) -> Text<'static> {
+    if let Some(text) = text.as_str() {
+        return text.trim_start_matches('/').to_owned().into();
+    }
     let slash = u32::from('/');
-    let points = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
     let start = points
         .iter()
         .position(|&c| c != slash)
         .unwrap_or(points.len());
-    PyStr::from_code_points(points[start..].to_vec())
+    Text::from_code_points(points[start..].to_vec())
 }
 
 /// `text.startswith(prefix)`.
-pub fn starts_with(text: &PyStr, prefix: &PyStr) -> bool {
-    text.code_points().starts_with(prefix.code_points())
+pub fn starts_with(text: &Text<'static>, prefix: &Text<'static>) -> bool {
+    if let (Some(text), Some(prefix)) = (text.as_str(), prefix.as_str()) {
+        return text.starts_with(prefix);
+    }
+    let mut points = text.code_points();
+    prefix
+        .code_points()
+        .all(|point| points.next() == Some(point))
 }
 
 /// `text.endswith(suffix)`.
-pub fn ends_with(text: &PyStr, suffix: &str) -> bool {
+pub fn ends_with(text: &Text<'static>, suffix: &str) -> bool {
+    if let Some(text) = text.as_str() {
+        return text.ends_with(suffix);
+    }
     let suffix: Vec<u32> = suffix.chars().map(u32::from).collect();
-    text.code_points().ends_with(&suffix)
+    text.code_points().collect::<Vec<_>>().ends_with(&suffix)
 }
 
 /// The text from code point `start` on.
-pub fn tail_from(text: &PyStr, start: usize) -> PyStr {
-    PyStr::from_code_points(text.code_points()[start.min(text.len())..].to_vec())
+pub fn tail_from(text: &Text<'static>, start: usize) -> Text<'static> {
+    if let Some(text) = text.as_str() {
+        let at = text
+            .char_indices()
+            .nth(start)
+            .map_or(text.len(), |(at, _)| at);
+        return text[at..].to_owned().into();
+    }
+    Text::from_code_points(text.code_points().skip(start).collect())
 }
 
 /// Whether `needle` occurs in `text` (`needle in text`).
-pub fn contains(text: &PyStr, needle: &str) -> bool {
+pub fn contains(text: &Text<'static>, needle: &str) -> bool {
+    if let Some(text) = text.as_str() {
+        return text.contains(needle);
+    }
     let needle: Vec<u32> = needle.chars().map(u32::from).collect();
     if needle.is_empty() {
         return true;
     }
     text.code_points()
+        .collect::<Vec<_>>()
         .windows(needle.len())
         .any(|window| window == needle.as_slice())
 }

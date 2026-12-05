@@ -2,9 +2,9 @@
 //! (positional, keyword, defaults and the `TypeError`s of a wrong call). Used by the numeric API and the benchmark
 //! program; the business functions themselves live in their own modules.
 
+use crate::error::{Error, ErrorKind};
 use crate::pyexpr::Res;
 use crate::{estimate_vram as ev, quant_table as qt, rank_recipes as rr};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{optional, required, Argument, Param, Signature, Source};
 use agent_runtime_support::json::wire::{Array, Fields};
 use agent_runtime_support::serde_json::Value;
@@ -256,21 +256,21 @@ pub const FUNCTIONS: &[Function] = &[
 pub const MODULES: [&str; 3] = ["quant_table", "estimate_vram", "rank_recipes"];
 
 /// Resolves `module.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static Function, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static Function, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if !MODULES.contains(&module) {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.module == module && function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
 }

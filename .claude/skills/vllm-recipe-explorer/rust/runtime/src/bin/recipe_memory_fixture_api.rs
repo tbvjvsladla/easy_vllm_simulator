@@ -11,7 +11,7 @@
 //!   (standard input inherited, output discarded, 20 s), then prints one JSON line `{"status": N | null, "protocol": TEXT}` where
 //!   `TEXT` is what is still in the protocol descriptor: it proves the command inherited standard input, not the protocol channel.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::{integer, render_line, text, Members, ObjectFields};
 use recipe_runtime::memory::HelperRun;
@@ -38,7 +38,8 @@ fn option(arguments: &[std::ffi::OsString], name: &str) -> Option<std::ffi::OsSt
 }
 
 fn write_control(path: &std::ffi::OsStr, record: &Record) -> Result<(), String> {
-    let text = render_line(record).map_err(|error| error.message.to_utf8().unwrap_or_default())?;
+    let text = render_line(record)
+        .map_err(|error| error.wire_message().into_utf8().unwrap_or_default())?;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -106,13 +107,16 @@ fn runner_probe(arguments: &[std::ffi::OsString]) -> ExitCode {
     }
     let mut row = Members::new();
     row.set("status", status);
-    row.set("protocol", Record::String(text(&PyStr::from_surrogateescape(&rest))));
+    row.set(
+        "protocol",
+        Record::String(text(&Text::from_os_bytes(&rest).into_owned())),
+    );
     match render_line(&Record::Object(row)) {
         Ok(text) => {
             let _ = writeln!(std::io::stdout(), "{text}");
             ExitCode::SUCCESS
         }
-        Err(error) => fail(&error.message.to_utf8().unwrap_or_default()),
+        Err(error) => fail(&error.wire_message().into_utf8().unwrap_or_default()),
     }
 }
 
@@ -132,10 +136,10 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = PyStr::from_surrogateescape(root.as_bytes());
-    let case = match Case::parse(&PyStr::from_surrogateescape(&text)) {
+    let root = Text::from_os_bytes(root.as_bytes()).into_owned();
+    let case = match Case::parse(&Text::from_os_bytes(&text).into_owned()) {
         Ok(case) => case,
-        Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
     };
     match mode.as_os_str().as_bytes() {
         b"case" => match run_api_case(&case, &root) {
@@ -144,7 +148,7 @@ fn main() -> ExitCode {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => fail(&format!("cannot write the control record: {error}")),
             },
-            Err(failure) => fail(&failure.line().to_utf8().unwrap_or_default()),
+            Err(failure) => fail(&failure.line().into_utf8().unwrap_or_default()),
         },
         b"session" => {
             let descriptor = match descriptor_of(&arguments) {
@@ -153,7 +157,7 @@ fn main() -> ExitCode {
             };
             let mut machine = match case.machine(&root, false) {
                 Ok(machine) => machine,
-                Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+                Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
             };
             let served = match descriptor {
                 // SAFETY: `number` came from `descriptor_of` (validated by `input_fd_option`, above 2), it is the caller's protocol

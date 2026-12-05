@@ -1,7 +1,7 @@
 //! File listing, temporary directories and the argument parser of the model scripts' file handling: what their callers rely on,
 //! observed on directories made for each check.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::model_files::{entries_ending_with, PrivateDirectory};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -22,12 +22,12 @@ fn the_weight_files_of_a_directory_are_found_by_their_name_tail() {
     ] {
         std::fs::write(directory.path().join(name), b"x").expect("a file");
     }
-    let root = PyStr::new(&directory.path().to_string_lossy());
+    let root = Text::from(directory.path().to_string_lossy().to_string());
     let names = |suffix: &str| {
         let mut found: Vec<String> = entries_ending_with(&root, suffix)
             .iter()
             .map(|path| {
-                let text = path.to_utf8().expect("text");
+                let text = path.as_str().map(str::to_owned).expect("text");
                 text.rsplit('/').next().expect("a name").to_string()
             })
             .collect();
@@ -40,7 +40,13 @@ fn the_weight_files_of_a_directory_are_found_by_their_name_tail() {
     );
     assert_eq!(names(".bin"), ["c.bin"]);
     assert!(names(".gguf").is_empty());
-    let missing = PyStr::new(&directory.path().join("absent").to_string_lossy());
+    let missing = Text::from(
+        directory
+            .path()
+            .join("absent")
+            .to_string_lossy()
+            .to_string(),
+    );
     assert!(entries_ending_with(&missing, ".safetensors").is_empty());
 }
 
@@ -128,11 +134,11 @@ fn the_argument_parser_reads_equals_values_refuses_option_like_values_and_ends_w
         }),
     };
     let run = |line: &[&str]| {
-        let arguments: Vec<PyStr> = line.iter().map(|text| PyStr::new(text)).collect();
+        let arguments: Vec<_> = line.iter().copied().map(std::ffi::OsString::from).collect();
         parse(&spec, &arguments, Some("80"))
     };
     let text_of = |values: &std::collections::BTreeMap<&'static str, Value>, key: &str| match values.get(key) {
-        Some(Value::Text(own)) => Some(own.to_utf8().expect("text")),
+        Some(Value::Text(own)) => Some(own.to_str().map(str::to_owned).expect("text")),
         _ => None,
     };
     match run(&["--nas-root=/data", "--json", "model"]) {

@@ -4,7 +4,8 @@
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::float_repr;
 use crate::tagged::{Argument, ArgumentMap, SpecialKind};
-use recipe_runtime::operation_record::{string, text, Layout};
+use recipe_runtime::operation_record::{string, Layout};
+use crate::protocol_record::text;
 
 pub(crate) fn tag(name: &str, data: Argument) -> Argument {
     Argument::List(vec![Argument::str(name), data])
@@ -69,7 +70,7 @@ pub(crate) fn encode_record(value: &Argument) -> Result<Record, String> {
         Argument::Bool(flag) => wire_tag("bool", Record::Bool(*flag)),
         Argument::Int(number) => wire_tag("int", string(&number.to_string())),
         Argument::Float(number) => wire_tag("float", string(&float_repr(*number))),
-        Argument::Str(text) => wire_tag("str", Record::String(recipe_runtime::operation_record::text(text))),
+        Argument::Str(text) => wire_tag("str", Record::String(crate::protocol_record::text(text))),
         Argument::Bytes(bytes) => wire_tag("bytes", string(&encode_hex(bytes))),
         Argument::List(items) => wire_tag("list", wire_members(items)?),
         Argument::Tuple(items) => wire_tag("tuple", wire_members(items)?),

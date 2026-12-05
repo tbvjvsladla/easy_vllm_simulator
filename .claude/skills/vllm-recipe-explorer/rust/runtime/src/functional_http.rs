@@ -13,8 +13,9 @@
 //! (a `NotImplementedError`), the environment's proxy variables, following a redirect (a 3xx is an HTTP status like any other),
 //! non-ASCII host names, a timeout of zero or one that is not a number.
 
+use crate::operation_record::trim_wire;
+use agent_runtime_support::json::wire::Text;
 use crate::escalation::Raised;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use std::io::{Read, Write};
@@ -29,7 +30,7 @@ fn plain(class: &str, message: &str) -> Raised {
 }
 
 fn module_error(class: &str, module: &str, message: &str) -> Raised {
-    Raised::new(class, module, PyStr::new(message))
+    Raised::new(class, module, Text::from(message.to_string()))
 }
 
 // ── the URL, as `urllib.request.Request` takes it apart ──────────────────────────────────────────
@@ -38,12 +39,12 @@ fn module_error(class: &str, module: &str, message: &str) -> Raised {
 #[derive(Clone, Debug)]
 pub struct UrlRequest {
     /// `req.type`: the scheme, lower-cased.
-    pub scheme: PyStr,
+    pub scheme: Text<'static>,
     /// `req.host`: the authority after `unquote`, `None` when the URL has none.
-    pub host: Option<PyStr>,
-    pub selector: PyStr,
+    pub host: Option<Text<'static>>,
+    pub selector: Text<'static>,
     /// `req.full_url` (the URL with its fragment).
-    pub full_url: PyStr,
+    pub full_url: Text<'static>,
 }
 
 fn points(text: &str) -> Vec<u32> {
@@ -55,22 +56,22 @@ fn starts(haystack: &[u32], needle: &str) -> bool {
 }
 
 /// `urllib.parse.unwrap`.
-fn unwrap(url: &PyStr) -> PyStr {
-    let mut text = url.strip();
-    let all = text.code_points().to_vec();
+fn unwrap(url: &Text<'static>) -> Text<'static> {
+    let mut text = trim_wire(url);
+    let all = text.code_points().collect::<Vec<_>>();
     if all.first() == Some(&u32::from('<')) && all.last() == Some(&u32::from('>')) {
-        text = PyStr::from_code_points(all[1..all.len() - 1].to_vec()).strip();
+        text = trim_wire(&Text::from_code_points(all[1..all.len() - 1].to_vec()));
     }
-    let all = text.code_points().to_vec();
+    let all = text.code_points().collect::<Vec<_>>();
     if starts(&all, "URL:") {
-        text = PyStr::from_code_points(all[4..].to_vec()).strip();
+        text = trim_wire(&Text::from_code_points(all[4..].to_vec()));
     }
     text
 }
 
 /// `urllib.parse.unquote` of a host: percent escapes decoded as UTF-8 with replacement characters.
-fn unquote(text: &PyStr) -> PyStr {
-    let source = text.code_points();
+fn unquote(text: &Text<'static>) -> Text<'static> {
+    let source = text.code_points().collect::<Vec<_>>();
     if !source.contains(&u32::from('%')) {
         return text.clone();
     }
@@ -102,7 +103,7 @@ fn unquote(text: &PyStr) -> PyStr {
         at += 1;
     }
     flush(&mut bytes, &mut out);
-    PyStr::from_code_points(out)
+    Text::from_code_points(out)
 }
 
 /// `_splittype`: `([^/:]+):(.*)` with the scheme lower-cased, else no scheme.
@@ -148,9 +149,9 @@ fn split_host(rest: &[u32]) -> (Option<Vec<u32>>, Vec<u32>) {
 }
 
 /// `urllib.request.Request(url)`: `ValueError("unknown url type: ...")` for a URL without a scheme.
-pub fn parse_url(url: &PyStr) -> Result<UrlRequest, Raised> {
+pub fn parse_url(url: &Text<'static>) -> Result<UrlRequest, Raised> {
     let unwrapped = unwrap(url);
-    let all = unwrapped.code_points().to_vec();
+    let all = unwrapped.code_points().collect::<Vec<_>>();
     let (without_fragment, fragment) = match all.iter().rposition(|&p| p == u32::from('#')) {
         Some(at) => (all[..at].to_vec(), Some(all[at + 1..].to_vec())),
         None => (all.clone(), None),
@@ -160,7 +161,7 @@ pub fn parse_url(url: &PyStr) -> Result<UrlRequest, Raised> {
         full.push(u32::from('#'));
         full.extend_from_slice(tag);
     }
-    let full_url = PyStr::from_code_points(full);
+    let full_url = Text::from_code_points(full);
     let (scheme, rest) = split_type(&without_fragment);
     let Some(scheme) = scheme else {
         return Err(plain(
@@ -170,9 +171,9 @@ pub fn parse_url(url: &PyStr) -> Result<UrlRequest, Raised> {
     };
     let (host, selector) = split_host(&rest);
     Ok(UrlRequest {
-        scheme: PyStr::from_code_points(scheme),
-        host: host.map(|h| unquote(&PyStr::from_code_points(h))),
-        selector: PyStr::from_code_points(selector),
+        scheme: Text::from_code_points(scheme),
+        host: host.map(|h| unquote(&Text::from_code_points(h))),
+        selector: Text::from_code_points(selector),
         full_url,
     })
 }
@@ -183,7 +184,7 @@ pub fn parse_url(url: &PyStr) -> Result<UrlRequest, Raised> {
 #[derive(Debug)]
 pub enum OpenError {
     /// `urllib.error.URLError(reason)`: `str(error)` is `<urlopen error REASON>`.
-    Url { reason: PyStr },
+    Url { reason: Text<'static> },
     /// `urllib.error.HTTPError`: a non-2xx answer, whose body is still to be read.
     Status(Box<Reply>),
     /// Any other exception.
@@ -192,7 +193,7 @@ pub enum OpenError {
 
 fn url_error(reason: &str) -> OpenError {
     OpenError::Url {
-        reason: PyStr::new(reason),
+        reason: Text::from(reason.to_string()),
     }
 }
 
@@ -298,18 +299,20 @@ fn escaped_character(point: u32) -> String {
 }
 
 /// `HTTPConnection._get_hostport`: the host and the port of the authority (`InvalidURL` for a port that is not a number).
-fn host_port(authority: &PyStr) -> Result<(PyStr, BigInt), Raised> {
-    let all = authority.code_points().to_vec();
+fn host_port(authority: &Text<'static>) -> Result<(Text<'static>, BigInt), Raised> {
+    let all = authority.code_points().collect::<Vec<_>>();
     let colon = all.iter().rposition(|&p| p == u32::from(':'));
     let bracket = all.iter().rposition(|&p| p == u32::from(']'));
     let (mut host, mut port) = (all.clone(), BigInt::from(80));
     if let Some(i) = colon {
         if bracket.is_none_or(|j| i > j) {
-            let digits = PyStr::from_code_points(all[i + 1..].to_vec());
+            let digits = Text::from_code_points(all[i + 1..].to_vec());
             if digits.is_empty() {
                 host = all[..i].to_vec();
             } else {
-                match agent_runtime_support::decimal::int_from_points(digits.code_points()) {
+                match agent_runtime_support::decimal::int_from_points(
+                    &digits.code_points().collect::<Vec<_>>(),
+                ) {
                     Ok(number) => {
                         port = number;
                         host = all[..i].to_vec();
@@ -320,7 +323,7 @@ fn host_port(authority: &PyStr) -> Result<(PyStr, BigInt), Raised> {
                             "http.client",
                             &format!(
                                 "nonnumeric port: '{}'",
-                                digits.to_utf8().unwrap_or_default()
+                                digits.as_str().map(str::to_owned).unwrap_or_default()
                             ),
                         ))
                     }
@@ -331,25 +334,26 @@ fn host_port(authority: &PyStr) -> Result<(PyStr, BigInt), Raised> {
     if host.first() == Some(&u32::from('[')) && host.last() == Some(&u32::from(']')) {
         host = host[1..host.len() - 1].to_vec();
     }
-    Ok((PyStr::from_code_points(host), port))
+    Ok((Text::from_code_points(host), port))
 }
 
 /// The control-character test of `http.client` (`[\x00-\x20\x7f]`): the first offending character.
-fn disallowed(text: &PyStr) -> Option<u32> {
+fn disallowed(text: &Text<'static>) -> Option<u32> {
     text.code_points()
+        .collect::<Vec<_>>()
         .iter()
         .copied()
         .find(|&p| p <= 0x20 || p == 0x7F)
 }
 
-fn control_characters(text: &PyStr, found: u32) -> Raised {
+fn control_characters(text: &Text<'static>, found: u32) -> Raised {
     module_error(
         "InvalidURL",
         "http.client",
         &format!(
             "URL can't contain control characters. {} (found at least {})",
             text.repr(),
-            PyStr::from_code_points(vec![found]).repr()
+            Text::from_code_points(vec![found]).repr()
         ),
     )
 }
@@ -447,7 +451,7 @@ enum Body {
 pub struct Reply {
     pub status: u32,
     /// `response.reason`, stripped (the `msg` of an `HTTPError`).
-    pub reason: PyStr,
+    pub reason: Text<'static>,
     source: Option<Source>,
     body: Body,
 }
@@ -623,7 +627,7 @@ fn bad_status(line: &[u8]) -> Raised {
     Raised::new(
         "BadStatusLine",
         "http.client",
-        PyStr::new(if text.is_empty() { "''" } else { &text }),
+        Text::from((if text.is_empty() { "''" } else { &text }).to_owned()),
     )
 }
 
@@ -774,7 +778,7 @@ fn begin(mut source: Source) -> Result<Reply, Raised> {
     };
     Ok(Reply {
         status,
-        reason: PyStr::new(reason.trim()),
+        reason: Text::from(reason.trim().to_string()),
         source: Some(source),
         body,
     })
@@ -783,7 +787,11 @@ fn begin(mut source: Source) -> Result<Reply, Raised> {
 /// `urllib.request.urlopen(req, timeout=...)` for a `POST` of `data`: the answer of a 2xx, `OpenError::Status` for any other
 /// status, or what `urllib` raised.
 pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply, OpenError> {
-    let scheme = request.scheme.to_utf8().unwrap_or_default();
+    let scheme = request
+        .scheme
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_default();
     match scheme.as_str() {
         "http" => {}
         "https" | "file" | "ftp" | "data" => {
@@ -805,7 +813,7 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply
     }
     // `putrequest`: the selector is validated, then the whole request line is ASCII.
     let selector = if request.selector.is_empty() {
-        PyStr::new("/")
+        Text::from("/")
     } else {
         request.selector.clone()
     };
@@ -813,7 +821,7 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply
         return Err(OpenError::Other(control_characters(&selector, found)));
     }
     let line_prefix = "POST ".chars().count();
-    let sel_points = selector.code_points();
+    let sel_points = selector.code_points().collect::<Vec<_>>();
     if let Some(start) = sel_points.iter().position(|&p| p > 0x7F) {
         let end = start
             + sel_points[start..]
@@ -835,14 +843,14 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply
         };
         return Err(OpenError::Other(plain("UnicodeEncodeError", &message)));
     }
-    if authority.code_points().iter().any(|&p| p > 0x7F) {
+    if authority.code_points().any(|p| p > 0x7F) {
         return Err(OpenError::Other(plain(
             "NotImplementedError",
             "a non-ASCII host name is outside the native HTTP client's profile",
         )));
     }
-    let selector_text = selector.to_utf8().unwrap_or_default();
-    let authority_text = authority.to_utf8().unwrap_or_default();
+    let selector_text = selector.as_str().map(str::to_owned).unwrap_or_default();
+    let authority_text = authority.as_str().map(str::to_owned).unwrap_or_default();
     let timeout = timeout_of(timeout).map_err(OpenError::Other)?;
 
     // connect (`socket.create_connection`): every address in turn, the last error is the error
@@ -853,13 +861,20 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply
             "getsockaddrarg: port must be 0-65535.",
         )));
     };
-    let host_text = host.to_utf8().unwrap_or_default();
+    let host_text = host.as_str().map(str::to_owned).unwrap_or_default();
     let addresses: Vec<std::net::SocketAddr> =
         match (host_text.as_str(), u16::try_from(port_number).unwrap_or(0)).to_socket_addrs() {
             Ok(found) => found.collect(),
             Err(error) => {
                 return Err(OpenError::Url {
-                    reason: PyStr::new(&io_exception(&error).message.to_utf8().unwrap_or_default()),
+                    reason: Text::from(
+                        io_exception(&error)
+                            .message
+                            .as_str()
+                            .map(str::to_owned)
+                            .unwrap_or_default()
+                            .to_string(),
+                    ),
                 })
             }
         };
@@ -880,7 +895,7 @@ pub fn open(request: &UrlRequest, data: &[u8], timeout: &Record) -> Result<Reply
     }
     let Some(stream) = stream else {
         let reason = last.map_or_else(
-            || PyStr::new("getaddrinfo returns an empty list"),
+            || Text::from("getaddrinfo returns an empty list"),
             |raised| raised.message,
         );
         return Err(OpenError::Url { reason });

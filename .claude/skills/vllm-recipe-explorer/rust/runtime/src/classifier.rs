@@ -5,13 +5,13 @@
 //!
 //! The runtime works on ordered JSON values. The JSONL v1 API uses the same
 //! decision order with wide wire records.
+use crate::error::{Error, ErrorKind};
+use std::borrow::Cow;
 use crate::model_dyn::{int_floor_div, json_int, json_member, json_text, json_truthy, Message};
 use crate::model_files::ModelValue;
 use crate::operation_record::{ensure_hashable, float_gt, float_of, mapping, multiply, truthy, Members};
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{Map, Value};
 use fancy_regex::Regex;
 use num_bigint::BigInt;
@@ -52,7 +52,7 @@ trait TrialValue: Clone {
     fn null() -> Self;
     fn from_bool(flag: bool) -> Self;
     fn from_int(number: BigInt) -> Res<Self>;
-    fn from_text(text: PyStr) -> Res<Self>;
+    fn from_text(text: Text<'static>) -> Res<Self>;
     fn field_value(&self) -> ModelValue<'_>;
     fn or_empty<'a>(&'a self, empty: &'a Self) -> &'a Self {
         if self.truthy() {
@@ -102,7 +102,7 @@ impl TrialValue for Value {
     fn from_int(number: BigInt) -> Res<Self> {
         json_int(&number)
     }
-    fn from_text(text: PyStr) -> Res<Self> {
+    fn from_text(text: Text<'static>) -> Res<Self> {
         json_text(&text).map(Self::String)
     }
     fn field_value(&self) -> ModelValue<'_> {
@@ -114,8 +114,10 @@ impl TrialValue for Record {
 
     fn member(&self, key: &str) -> Res<&Self> {
         if !matches!(self, Self::Object(_)) {
-            return Err(Failure::new("AttributeError",
-                &format!("'{}' object has no attribute 'get'", self.type_name())));
+            return Err(Error::new(
+                ErrorKind::Attribute,
+                format!("'{}' object has no attribute 'get'", self.type_name()),
+            ));
         }
         Ok(self.get(key).unwrap_or(&Self::Null))
     }
@@ -146,8 +148,10 @@ impl TrialValue for Record {
     fn from_int(number: BigInt) -> Res<Self> {
         Ok(Self::Integer(number.to_string()))
     }
-    fn from_text(text: PyStr) -> Res<Self> {
-        Ok(Self::String(Text::from_code_points(text.code_points().to_vec())))
+    fn from_text(text: Text<'static>) -> Res<Self> {
+        Ok(Self::String(Text::from_code_points(
+            text.code_points().collect::<Vec<_>>(),
+        )))
     }
     fn field_value(&self) -> ModelValue<'_> {
         ModelValue::Wire(self)
@@ -168,7 +172,7 @@ pub(crate) struct KvFitCheck<V> {
     batch: V,
     length: V,
     tokens: V,
-    pub reason: PyStr,
+    pub reason: String,
 }
 
 fn kv_fit_fields<V: TrialValue>(check: KvFitCheck<V>) -> Res<V::Object> {
@@ -179,7 +183,7 @@ fn kv_fit_fields<V: TrialValue>(check: KvFitCheck<V>) -> Res<V::Object> {
     V::put(&mut out, "batch", check.batch);
     V::put(&mut out, "kv_fit_length", check.length);
     V::put(&mut out, "kv_cache_tokens", check.tokens);
-    V::put(&mut out, "reason", V::from_text(check.reason)?);
+    V::put(&mut out, "reason", V::from_text(check.reason.into())?);
     Ok(out)
 }
 
@@ -201,7 +205,7 @@ fn check_kv_fit<V: TrialValue>(trial: &V, typical: &V) -> Res<KvFitCheck<V>> {
         batch: candidate.member("batch")?.clone(),
         length: typical.clone(),
         tokens: profile.member("kv_cache_tokens")?.clone(),
-        reason: PyStr::default(),
+        reason: String::new(),
     };
     let gap = if !typical.truthy() {
         Some("대표 길이 L 미지정(손레버 batch 이거나 batch 미정) — 재검증 대상 아님")
@@ -215,7 +219,7 @@ fn check_kv_fit<V: TrialValue>(trial: &V, typical: &V) -> Res<KvFitCheck<V>> {
         None
     };
     if let Some(reason) = gap {
-        out.reason = PyStr::new(reason);
+        out.reason = reason.to_owned();
         return Ok(out);
     }
     let tokens = out.tokens.field_value().int()?;
@@ -224,44 +228,19 @@ fn check_kv_fit<V: TrialValue>(trial: &V, typical: &V) -> Res<KvFitCheck<V>> {
     // Native JSON may refuse the exact fit before batch coercion.
     out.fit = Some(V::from_int(fit.clone())?);
     if fit < BigInt::one() {
-        out.reason = Message::new()
-            .lit("KV-fit 0 — 엔진 KV 토큰 ")
-            .int(&tokens)
-            .lit(" 가 대표 길이 ")
-            .int(&length)
-            .lit(" 보다 작다(판정 불가 · 선언을 확인하라)")
-            .done();
+        out.reason = format!("KV-fit 0 — 엔진 KV 토큰 {tokens} 가 대표 길이 {length} 보다 작다(판정 불가 · 선언을 확인하라)");
         return Ok(out);
     }
     out.checked = true;
     let batch = out.batch.field_value().int()?;
     let exceeds = batch > fit;
     out.exceeds = exceeds;
-    out.reason = Message::new()
-        .lit("batch ")
-        .int(&batch)
-        .lit(" ")
-        .lit(if exceeds { ">" } else { "≤" })
-        .lit(" KV-fit ")
-        .int(&fit)
-        .lit(" (= 엔진 KV 토큰 ")
-        .int(&tokens)
-        .lit(" ÷ L ")
-        .int(&length)
-        .lit(")")
-        .done();
+    let comparison = if exceeds { ">" } else { "≤" };
+    out.reason =
+        format!("batch {batch} {comparison} KV-fit {fit} (= 엔진 KV 토큰 {tokens} ÷ L {length})");
     Ok(out)
 }
 // ── the error text ────────────────────────────────────────────────────────────────────────────────
-fn points_of(literal: &str) -> Vec<u32> {
-    literal.chars().map(u32::from).collect()
-}
-fn find_literal(haystack: &[u32], needle: &[u32]) -> bool {
-    !needle.is_empty()
-        && haystack
-            .windows(needle.len())
-            .any(|window| window == needle)
-}
 /// The five shapes of an error text that show an exception: a traceback header, the word `ERROR` followed on its line by `Error` or
 /// `Exception`, an exception name with a colon at the start of a line, `CompilationError`, and the engine's initialization failure.
 static EXCEPTION_SHAPES: LazyLock<Regex> = LazyLock::new(|| {
@@ -270,29 +249,33 @@ static EXCEPTION_SHAPES: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("the fixed exception pattern compiles")
 });
-/// Whether the error excerpt shows an exception (see [`EXCEPTION_SHAPES`]). A code point that is not a scalar value (a lone
-/// surrogate) is read as U+FFFD.
-pub fn has_exception(excerpt: &PyStr) -> bool {
-    let text: String = excerpt
-        .code_points()
-        .iter()
-        .map(|&point| char::from_u32(point).unwrap_or('\u{fffd}'))
-        .collect();
+/// Whether the engine log contains an exception signature.
+pub fn has_exception(excerpt: &str) -> bool {
     EXCEPTION_SHAPES
-        .is_match(&text)
+        .is_match(excerpt)
         .expect("a pattern without look-around or back-references cannot fail while matching")
 }
+
 /// The text `re.search` is given: only a string can be searched.
-fn searchable(value: ModelValue<'_>) -> Res<PyStr> {
-    value.text().map(|text| text.to_pystr()).ok_or_else(|| {
-        Failure::new(
-            "TypeError",
-            &format!(
+fn searchable(value: ModelValue<'_>) -> Res<Cow<'_, str>> {
+    let text = value.text().ok_or_else(|| {
+        Error::new(
+            ErrorKind::Type,
+            format!(
                 "expected string or bytes-like object, got '{}'",
                 value.type_name()
             ),
         )
-    })
+    })?;
+    if let Some(text) = text.as_str() {
+        return Ok(Cow::Borrowed(text));
+    }
+    let decoded = text
+        .to_wire_text()
+        .code_points()
+        .map(|point| char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
+    Ok(Cow::Owned(decoded))
 }
 // ── arithmetic on the caller's budget and margin ─────────────────────────────────────────────────
 /// A sequence's own error names the other operand's type.
@@ -301,9 +284,13 @@ pub fn product(left: &Record, right: &Record) -> Res<Record> {
         if matches!(sequence, Record::String(_) | Record::Array(_))
             && !matches!(other, Record::Integer(_) | Record::Bool(_))
         {
-            return Err(Failure::new("TypeError", &format!(
-                "can't multiply sequence by non-int of type '{}'", other.type_name()
-            )));
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!(
+                    "can't multiply sequence by non-int of type '{}'",
+                    other.type_name()
+                ),
+            ));
         }
     }
     multiply(left, right)
@@ -318,9 +305,9 @@ fn fixed_number(value: ModelValue<'_>, places: u32) -> Res<String> {
         value if value.integer().is_some() || value.floating().is_some() => {
             Ok(fixed_float(value.float()?, places))
         }
-        _ => Err(Failure::new(
-            "TypeError",
-            &format!("must be real number, not {}", value.type_name()),
+        _ => Err(Error::new(
+            ErrorKind::Type,
+            format!("must be real number, not {}", value.type_name()),
         )),
     }
 }
@@ -436,12 +423,16 @@ impl Adjustment {
 pub(crate) struct Classification<V> {
     pub class: FailureClass,
     pub adjustment: Option<Adjustment>,
-    pub note: PyStr,
+    pub note: Text<'static>,
     pub kv_fit_check: Option<KvFitCheck<V>>,
 }
 
 impl<V> Classification<V> {
-    pub(crate) fn new(class: FailureClass, adjustment: Option<Adjustment>, note: PyStr) -> Self {
+    pub(crate) fn new(
+        class: FailureClass,
+        adjustment: Option<Adjustment>,
+        note: Text<'static>,
+    ) -> Self {
         Self {
             class,
             adjustment,
@@ -471,11 +462,11 @@ fn classification_fields<V: TrialValue>(decision: Classification<V>) -> Res<V::O
     V::put(
         &mut result,
         "failure_class",
-        V::from_text(PyStr::new(decision.class.as_str()))?,
+        V::from_text(Text::from(decision.class.as_str().to_string()))?,
     );
     let target = decision
         .adjustment
-        .map(|target| V::from_text(PyStr::new(target.as_str())));
+        .map(|target| V::from_text(Text::from(target.as_str().to_string())));
     V::put(
         &mut result,
         "adjust_target",
@@ -602,8 +593,8 @@ fn classify_trial<V: TrialValue>(
     let error_excerpt = trial.member("error_excerpt")?;
     let health_wait = trial.member("health_wait")?.or_empty(&empty);
     let wait_outcome = health_wait.member("outcome")?.field_value().text();
-    let mut wait_note = PyStr::default();
-    if wait_outcome.is_some_and(|text| text.equals("container_died")) {
+    let mut wait_note = Text::default();
+    if wait_outcome.is_some_and(|text| text.as_str().eq(&Some("container_died"))) {
         let state = health_wait.member("container_state")?;
         let waited = health_wait.member("waited_s")?.field_value();
         wait_note = Message::new()
@@ -613,7 +604,7 @@ fn classify_trial<V: TrialValue>(
             .lit(&waited_seconds(waited)?)
             .lit("s 경과 — 타임아웃 소진 아님)]")
             .done();
-    } else if wait_outcome.is_some_and(|text| text.equals("timeout")) {
+    } else if wait_outcome.is_some_and(|text| text.as_str().eq(&Some("timeout"))) {
         let waited = health_wait.member("waited_s")?.field_value();
         wait_note = Message::new()
             .lit(" [준비대기 종단=timeout(")
@@ -626,10 +617,10 @@ fn classify_trial<V: TrialValue>(
         let excerpt = if error_excerpt.truthy() {
             searchable(error_excerpt.field_value())?
         } else {
-            PyStr::default()
+            Cow::Borrowed("")
         };
         for signature in OOM_SIGNATURES {
-            if find_literal(excerpt.code_points(), &points_of(signature)) {
+            if excerpt.contains(signature) {
                 let note = Message::new()
                     .lit("OOM 시그니처 매칭('")
                     .lit(signature)
@@ -647,7 +638,7 @@ fn classify_trial<V: TrialValue>(
         let kv_seen = profile.profile_gib("kv_cache_gib")?;
         if let (Some(kv), false) = (kv_seen, exception_shown) {
             let weights_seen = profile.profile_gib("weights_gib")?;
-            let mut over = PyStr::default();
+            let mut over = Text::default();
             if let Some(safe) = budget.watchdog_ceiling()? {
                 let weights = match weights_seen {
                     Some(value) if value != 0.0 => value,
@@ -662,7 +653,10 @@ fn classify_trial<V: TrialValue>(
                 let shown_resident = fixed_float(resident, 2);
                 let shown_safe = fixed_float(safe, 1);
                 if safe == 0.0 {
-                    return Err(Failure::new("ZeroDivisionError", "float division by zero"));
+                    return Err(Error::new(
+                        ErrorKind::DivisionByZero,
+                        "float division by zero",
+                    ));
                 }
                 let shown_percent = fixed_float(100.0 * resident / safe, 0);
                 over = Message::new()
@@ -692,7 +686,7 @@ fn classify_trial<V: TrialValue>(
             ));
         }
         let log_path = trial.member("log_path")?;
-        let mut why = PyStr::default();
+        let mut why = Text::default();
         if exception_shown {
             why.push_str("엔진이 **예외를 남기고** 실패했다(외부 종료 아님) — 메모리 축이 아닐 가능성이 높다. 로그의 traceback 을 직접 읽어라. ");
             if let Some(kv) = kv_seen {
@@ -708,7 +702,7 @@ fn classify_trial<V: TrialValue>(
             .lit("시그니처 미매칭 = 미지 실패이지 불가 아님")
             .done();
         if log_path.truthy() {
-            note.push_py(
+            note.push_text(
                 &Message::new()
                     .lit(" (raw log: ")
                     .field(log_path.field_value())
@@ -716,7 +710,7 @@ fn classify_trial<V: TrialValue>(
                     .done(),
             );
         }
-        note.push_py(&wait_note);
+        note.push_text(&wait_note);
         return Ok(Classification::new(FailureClass::Unknown, None, note));
     }
     // load OK: the VRAM ceiling
@@ -766,7 +760,7 @@ fn classify_trial<V: TrialValue>(
         return Ok(Classification::new(
             FailureClass::Functional,
             Some(target),
-            PyStr::new(note),
+            Text::from(note.to_string()),
         ));
     }
     // everything is fine
@@ -774,7 +768,7 @@ fn classify_trial<V: TrialValue>(
         let mut result = Classification::new(
             FailureClass::Passed,
             None,
-            PyStr::new("load OK·VRAM OK·functional 통과 → 수렴."),
+            Text::from("load OK·VRAM OK·functional 통과 → 수렴."),
         );
         if typical.truthy() {
             let check = check_kv_fit(trial, typical)?;
@@ -782,12 +776,12 @@ fn classify_trial<V: TrialValue>(
                 result.adjustment = Some(Adjustment::Batch);
                 result.note = Message::new()
                     .lit("load OK·VRAM OK·functional 통과 — 단 KV-fit 재검증: ")
-                    .text(&check.reason)
+                    .lit(&check.reason)
                     .lit(" → batch 를 KV-fit 으로 낮춰 재검증(실패 아님 · 산식 재조정).")
                     .done();
             } else {
                 result.note.push_str(" KV-fit 재검증: ");
-                result.note.push_py(&check.reason);
+                result.note.push_str(&check.reason);
                 result.note.push_str(".");
             }
             result.kv_fit_check = Some(check);
@@ -797,6 +791,6 @@ fn classify_trial<V: TrialValue>(
     Ok(Classification::new(
         FailureClass::Unknown,
         None,
-        PyStr::new("load OK·VRAM OK 이나 functional 판정 불가 → Model-C(HITL)."),
+        Text::from("load OK·VRAM OK 이나 functional 판정 불가 → Model-C(HITL)."),
     ))
 }

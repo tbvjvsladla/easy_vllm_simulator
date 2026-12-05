@@ -7,6 +7,8 @@
 //! (`model_add`, `host_add`) or replace `refuted` before the call. `@CASE@` in a text is the root. Nothing here is a classifier: every
 //! launcher call is the existing owner's.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
 use crate::escalation::{Dependency, Loaded, Raised, Vocabulary};
 use crate::escalation_api::call_judge;
@@ -16,25 +18,23 @@ use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::model_files::wire_text;
 use crate::operation_record::text;
 use num_bigint::BigInt;
 
-fn rebase(value: &Record, root: &PyStr) -> Record {
+fn rebase(value: &Record, root: &Text<'static>) -> Record {
     match value {
         Record::String(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
             let decoded = wire_text(text);
-            let points = decoded.code_points();
+            let points = decoded.code_points().collect::<Vec<_>>();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
             while at < points.len() {
                 if points[at..].starts_with(&marker) {
-                    out.extend_from_slice(root.code_points());
+                    out.extend(root.code_points());
                     at += marker.len();
                 } else {
                     out.push(points[at]);
@@ -57,8 +57,8 @@ fn rebase(value: &Record, root: &PyStr) -> Record {
     }
 }
 
-fn spec_error(message: &str) -> Failure {
-    Failure::new("SpecError", message)
+fn spec_error(message: &str) -> Error {
+    Error::new(ErrorKind::FixtureSpec, message)
 }
 
 /// A case read from its JSON text.
@@ -70,9 +70,13 @@ pub struct Case {
 }
 
 impl Case {
-    pub fn parse(text: &PyStr) -> Res<Case> {
-        let Record::Object(members) = operation_record::parse(text)
-            .map_err(|error| spec_error(&format!("the spec is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
+    pub fn parse(text: &Text<'static>) -> Res<Case> {
+        let Record::Object(members) = operation_record::parse(text).map_err(|error| {
+            spec_error(&format!(
+                "the spec is not JSON: {}",
+                error.wire_message().into_utf8().unwrap_or_default()
+            ))
+        })?
         else {
             return Err(spec_error("the spec is not an object"));
         };
@@ -121,7 +125,7 @@ impl Case {
         vocabulary
     }
 
-    pub fn cli_arguments(&self, root: &PyStr) -> Res<Vec<PyStr>> {
+    pub fn cli_arguments(&self, root: &Text<'static>) -> Res<Vec<Text<'static>>> {
         self.args
             .iter()
             .map(|argument| match rebase(argument, root) {
@@ -133,7 +137,7 @@ impl Case {
 }
 
 /// `<root>/node/.claude/skills/vllm-recipe-explorer`.
-pub fn skill_root(root: &PyStr) -> PyStr {
+pub fn skill_root(root: &Text<'static>) -> Text<'static> {
     let mut path = root.clone();
     path.push_str("/node/.claude/skills/vllm-recipe-explorer");
     path
@@ -145,12 +149,12 @@ pub struct Controlled {
     streams: Streams,
     start: StdioAtStart,
     live: bool,
-    captured: PyStr,
-    pending: PyStr,
+    captured: Text<'static>,
+    pending: Text<'static>,
 }
 
 impl Controlled {
-    pub fn new(root: &PyStr, live: bool) -> Controlled {
+    pub fn new(root: &Text<'static>, live: bool) -> Controlled {
         Controlled {
             bridge: Bridge::original_layout(&skill_root(root)).recording(),
             streams: Streams::default(),
@@ -160,24 +164,25 @@ impl Controlled {
                 StdioAtStart::OPEN
             },
             live,
-            captured: PyStr::default(),
-            pending: PyStr::default(),
+            captured: Text::default(),
+            pending: Text::default(),
         }
     }
 
-    fn stderr_event(&mut self, text: &PyStr) {
-        self.captured.push_py(text);
-        self.pending.push_py(text);
+    fn stderr_event(&mut self, text: &Text<'static>) {
+        self.captured.push_text(text);
+        self.pending.push_text(text);
         let newline = u32::from('\n');
         while let Some(at) = self
             .pending
             .code_points()
+            .collect::<Vec<_>>()
             .iter()
             .position(|&point| point == newline)
         {
-            let points = self.pending.code_points().to_vec();
-            let line = PyStr::from_code_points(points[..=at].to_vec());
-            self.pending = PyStr::from_code_points(points[at + 1..].to_vec());
+            let points = self.pending.code_points().collect::<Vec<_>>();
+            let line = Text::from_code_points(points[..=at].to_vec());
+            self.pending = Text::from_code_points(points[at + 1..].to_vec());
             self.bridge
                 .note("stderr", vec![("text", Record::String(operation_record::text(&line)))]);
         }
@@ -196,13 +201,13 @@ impl Dependency for Controlled {
         self.bridge.load()
     }
 
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<Record, Raised> {
+    fn utc(&mut self, value: &Text<'static>, field: &str) -> Result<Record, Raised> {
         self.bridge.utc(value, field)
     }
 
     fn kill_events(
         &mut self,
-        lines: &[PyStr],
+        lines: &[Text<'static>],
         started: &Record,
         ended: &Record,
         tolerance_s: &BigInt,
@@ -210,7 +215,7 @@ impl Dependency for Controlled {
         self.bridge.kill_events(lines, started, ended, tolerance_s)
     }
 
-    fn take_stderr(&mut self) -> Vec<PyStr> {
+    fn take_stderr(&mut self) -> Vec<Text<'static>> {
         self.bridge.take_stderr()
     }
 
@@ -220,7 +225,7 @@ impl Dependency for Controlled {
 }
 
 impl CliHost for Controlled {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
         if self.live && !self.start.stderr_open {
             if self.start.stdout_open {
                 print_to_stream(&mut self.streams, text);
@@ -234,10 +239,10 @@ impl CliHost for Controlled {
         Ok(())
     }
 
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn write_stderr(&mut self, text: &Text<'static>) -> Res<()> {
         if self.live && !self.start.stderr_open {
-            return Err(Failure::new(
-                "AttributeError",
+            return Err(Error::new(
+                ErrorKind::Attribute,
                 "'NoneType' object has no attribute 'write'",
             ));
         }
@@ -248,11 +253,11 @@ impl CliHost for Controlled {
         Ok(())
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
+    fn write_stdout(&mut self, text: &Text<'static>) {
         self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = self.print_stderr_raw(text);
@@ -262,7 +267,7 @@ impl CliHost for Controlled {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &Text<'static>) {
         if self.start.stdout_open {
             self.streams.write(help);
         } else if self.start.stderr_open {
@@ -270,7 +275,7 @@ impl CliHost for Controlled {
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &Text<'static>) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
@@ -279,7 +284,7 @@ impl CliHost for Controlled {
 
 impl Controlled {
     /// A write to standard error that is an event when it succeeded (the parser's own writes).
-    fn print_stderr_raw(&mut self, text: &PyStr) -> Res<()> {
+    fn print_stderr_raw(&mut self, text: &Text<'static>) -> Res<()> {
         if self.live {
             write_real_stderr(text)?;
         }
@@ -292,7 +297,7 @@ fn finish(
     mut row: Members,
     host: &Controlled,
     vocabulary: &Vocabulary,
-    streams: Option<(PyStr, Vec<Record>, Members)>,
+    streams: Option<(Text<'static>, Vec<Record>, Members)>,
 ) -> Record {
     let (trace, rpc) = host.observations();
     row.set("trace", trace);
@@ -309,7 +314,7 @@ fn finish(
 }
 
 /// Runs one API case in `root`: the control record in the original collector's format.
-pub fn run_api_case(case: &Case, root: &PyStr) -> Record {
+pub fn run_api_case(case: &Case, root: &Text<'static>) -> Record {
     let mut host = Controlled::new(root, false);
     let vocabulary = case.vocabulary();
     let Record::Array(args) = rebase(&Record::Array(case.args.clone()), root) else {
@@ -340,19 +345,20 @@ pub fn run_api_case(case: &Case, root: &PyStr) -> Record {
 /// Runs one command-line case in `root` (the standard streams are the real ones): the exit status and the control record.
 pub fn run_cli_case(
     case: &Case,
-    root: &PyStr,
-    args: &[PyStr],
+    root: &Text<'static>,
+    args: &[Text<'static>],
     columns: Option<&str>,
 ) -> (i32, Record) {
     let mut host = Controlled::new(root, true);
     let vocabulary = case.vocabulary();
-    let outcome = execute(&mut host, &vocabulary, args, columns);
+    let args = crate::cliparse::wire_arguments(args).expect("fixture CLI arguments fit OS strings");
+    let outcome = execute(&mut host, &vocabulary, &args, columns);
     let mut row = Members::new();
     row.set("id", case.id.clone());
     let status = match outcome {
         Ok(done) => {
             let status = done.status;
-            let mut exit = Raised::new("SystemExit", "builtins", PyStr::new(&status.to_string()));
+            let mut exit = Raised::new("SystemExit", "builtins", Text::from(status.to_string()));
             exit.set_exit_status(status);
             if let Some(context) = done.context {
                 exit.cause = Some(Box::new(context));
@@ -393,7 +399,7 @@ pub fn run_cli_case(
     let status = emit(&Run {
         status,
         stdout: streams.stdout,
-        stderr: PyStr::default(),
+        stderr: Text::default(),
         writes: streams.writes,
     });
     (status, finish(row, &host, &vocabulary, None))

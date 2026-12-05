@@ -24,7 +24,7 @@ fn deliver(program: &str, bytes: &[u8]) -> ExitCode {
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+            let line = os_failure(&error).line().into_utf8().unwrap_or_default();
             let _ = writeln!(
                 std::io::stderr(),
                 "{program}: cannot write standard output: {line}"
@@ -109,7 +109,7 @@ fn evaluate_channel(
         None => std::io::stdin().lock().read_to_end(&mut bytes),
     };
     if let Err(error) = read {
-        let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+        let line = os_failure(&error).line().into_utf8().unwrap_or_default();
         return failed(program, &format!("cannot read the requests: {line}"));
     }
     match evaluate(bytes) {
@@ -131,7 +131,9 @@ pub fn run_with_events(
     };
     match command.as_str() {
         "constants" if rest.is_empty() => {
-            match constants().and_then(|value| render_line(&value).map_err(failure_line)) {
+            match constants()
+                .and_then(|value| render_line(&value).map_err(|error| error.to_string()))
+            {
                 Ok(text) => deliver(program, format!("{text}\n").as_bytes()),
                 Err(problem) => failed(program, &problem),
             }

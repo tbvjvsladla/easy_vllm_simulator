@@ -9,9 +9,7 @@ use crate::memory::{
     mem_available_mib, open_text_file, try_drop_caches, DropSystem, HelperRequest, HelperRun,
     MeminfoSource, Provider, DROP_HELPER, MEMINFO_PATH,
 };
-use crate::model_files::exists;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use std::io::Read;
 use std::process::{Command, ExitStatus, Stdio};
@@ -19,12 +17,12 @@ use std::time::{Duration, Instant};
 
 /// A memory file read in place of `/proc/meminfo`.
 pub struct FileMeminfo {
-    path: PyStr,
+    path: std::path::PathBuf,
 }
 
 impl FileMeminfo {
-    pub fn new(path: PyStr) -> Self {
-        FileMeminfo { path }
+    pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
+        FileMeminfo { path: path.into() }
     }
 }
 
@@ -108,13 +106,15 @@ impl Default for System {
 
 impl MeminfoSource for System {
     fn open(&mut self) -> Res<Box<dyn Read>> {
-        Ok(Box::new(open_text_file(&PyStr::new(MEMINFO_PATH))?))
+        Ok(Box::new(open_text_file(std::path::Path::new(
+            MEMINFO_PATH,
+        ))?))
     }
 }
 
 impl DropSystem for System {
     fn helper_exists(&mut self) -> bool {
-        exists(&PyStr::new(DROP_HELPER))
+        std::path::Path::new(DROP_HELPER).exists()
     }
 
     fn run_helper(&mut self, request: &HelperRequest) -> HelperRun {

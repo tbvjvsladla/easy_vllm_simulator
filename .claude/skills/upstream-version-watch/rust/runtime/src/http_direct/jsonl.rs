@@ -18,7 +18,8 @@ use super::{
 };
 use crate::dto::encode_record;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{self, string, text};
+use recipe_runtime::operation_record::{string};
+use crate::protocol_record::text;
 use crate::dto_decode::bind_required;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use crate::torch_pin::Raised;
@@ -270,5 +271,5 @@ pub fn answer(line: &PyStr) -> Record {
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
     let dialer = UreqDialer::new();
     let proxies = ProxyEnvironment::from_process();
-    operation_record::evaluate_jsonl(input, |line| answer_with(line, &proxies, &dialer))
+    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, &proxies, &dialer))
 }

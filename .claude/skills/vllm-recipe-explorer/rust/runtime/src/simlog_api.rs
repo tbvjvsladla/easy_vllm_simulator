@@ -10,11 +10,10 @@
 //!
 //! The paths of a request are used as given, with the process's own working directory and umask; the writes are the real ones.
 
+use crate::error::Error;
 use crate::escalation::Raised;
 use crate::operation_record::{self, integer, reply, string, text, Members, ObjectFields};
 use crate::simlog::{call, Done, Function, Host, Plain, Thrown, MODULE, YAML_VERSION};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 
 /// The module's profile and formats.
@@ -133,7 +132,7 @@ fn yaml_of(globals: Option<Record>) -> Result<bool, String> {
 }
 
 /// Answers one request line and performs the requested writes.
-pub fn answer(line: &PyStr, host: &mut dyn Host) -> Record {
+pub fn answer(line: &[u8], host: &mut dyn Host) -> Record {
     let request = match operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -156,6 +155,6 @@ pub fn answer(line: &PyStr, host: &mut dyn Host) -> Record {
 pub use crate::operation_record::render_line as render;
 
 /// `evaluate-jsonl`: every non-blank line, in order.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Error> {
     operation_record::evaluate_jsonl(input, |line| answer(line, &mut Plain))
 }

@@ -23,7 +23,7 @@ use crate::dto::encode_record;
 use crate::protocol_record::read_points;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{self, integer, string};
+use recipe_runtime::operation_record::{integer, string};
 use crate::dto_decode::{decode_args_record, decode_kwargs_record};
 use crate::http_direct::PyException;
 use crate::wheel_api::exception_row;
@@ -338,7 +338,7 @@ pub fn answer(line: &PyStr) -> Record {
 
 /// `evaluate-jsonl`: every non-blank line answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    operation_record::evaluate_jsonl(input, answer)
+    crate::protocol_record::evaluate_jsonl(input, answer)
 }
 
 #[cfg(test)]

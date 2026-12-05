@@ -8,7 +8,8 @@ use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::text::{CodePointString, Failure};
 use num_bigint::BigInt;
 use num_traits::Zero;
-use recipe_runtime::operation_record::{integer, text, Layout};
+use recipe_runtime::operation_record::{integer, Layout};
+use crate::protocol_record::text;
 use std::sync::{Arc, OnceLock};
 
 pub fn read(input: &str) -> Result<Argument, Error> {
@@ -518,7 +519,7 @@ impl Argument {
     }
 
     pub fn dumps_unicode(&self) -> Result<CodePointString, Failure> {
-        recipe_runtime::operation_record::render(&self.wire()?, false, Layout::Compact)
+        crate::protocol_record::render(&self.wire()?, false, Layout::Compact)
     }
 }
 

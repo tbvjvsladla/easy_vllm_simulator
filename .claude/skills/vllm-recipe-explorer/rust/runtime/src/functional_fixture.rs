@@ -6,6 +6,7 @@
 //! here (the record has no `python_routing`); it is accepted and ignored. The HTTP is real (the base URL is the caller's own peer); the
 //! record's `trace` lists the HTTP steps and, for the command line, the file reads and the standard-error lines in order.
 
+use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
 use crate::escalation::Raised;
 use crate::functional_cli::execute;
@@ -17,20 +18,18 @@ use crate::operation_record::{self, exception_fields, integer, string, text as r
 use crate::model_cli::Streams;
 use crate::pyexpr::Res;
 use crate::transform_cli::{finish, Console, Exit};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 
-fn rebase(value: &Record, root: &PyStr, base: &PyStr) -> Record {
+fn rebase(value: &Record, root: &Text<'static>, base: &Text<'static>) -> Record {
     match value {
         Record::String(text) => {
-            let replace = |points: &[u32], marker: &str, with: &PyStr| -> Vec<u32> {
+            let replace = |points: &[u32], marker: &str, with: &Text<'static>| -> Vec<u32> {
                 let marker: Vec<u32> = marker.chars().map(u32::from).collect();
                 let mut out = Vec::with_capacity(points.len());
                 let mut at = 0;
                 while at < points.len() {
                     if points[at..].starts_with(&marker) {
-                        out.extend_from_slice(with.code_points());
+                        out.extend(with.code_points());
                         at += marker.len();
                     } else {
                         out.push(points[at]);
@@ -57,22 +56,26 @@ fn rebase(value: &Record, root: &PyStr, base: &PyStr) -> Record {
     }
 }
 
-fn spec_error(message: &str) -> Failure {
-    Failure::new("SpecError", message)
+fn spec_error(message: &str) -> Error {
+    Error::new(ErrorKind::FixtureSpec, message)
 }
 
 /// A case read from its JSON text.
 pub struct Case {
     pub id: Record,
-    function: Option<PyStr>,
+    function: Option<Text<'static>>,
     args: Vec<Record>,
     kwargs: Members,
 }
 
 impl Case {
-    pub fn parse(text: &PyStr) -> Res<Case> {
-        let Record::Object(members) = operation_record::parse(text)
-            .map_err(|error| spec_error(&format!("the spec is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
+    pub fn parse(text: &Text<'static>) -> Res<Case> {
+        let Record::Object(members) = operation_record::parse(text).map_err(|error| {
+            spec_error(&format!(
+                "the spec is not JSON: {}",
+                error.wire_message().into_utf8().unwrap_or_default()
+            ))
+        })?
         else {
             return Err(spec_error("the spec is not an object"));
         };
@@ -107,7 +110,11 @@ impl Case {
         })
     }
 
-    pub fn cli_arguments(&self, root: &PyStr, base: &PyStr) -> Res<Vec<PyStr>> {
+    pub fn cli_arguments(
+        &self,
+        root: &Text<'static>,
+        base: &Text<'static>,
+    ) -> Res<Vec<Text<'static>>> {
         self.args
             .iter()
             .map(|argument| match rebase(argument, root, base) {
@@ -161,7 +168,7 @@ fn finished(
 }
 
 /// Runs one API case: the control record in the original collector's format (without `python_routing`).
-pub fn run_api_case(case: &Case, root: &PyStr, base: &PyStr) -> Record {
+pub fn run_api_case(case: &Case, root: &Text<'static>, base: &Text<'static>) -> Record {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
@@ -175,7 +182,7 @@ pub fn run_api_case(case: &Case, root: &PyStr, base: &PyStr) -> Record {
     let function = case
         .function
         .as_ref()
-        .and_then(|name| name.to_utf8())
+        .and_then(|name| name.as_str().map(str::to_owned))
         .as_deref()
         .and_then(Function::named)
         .ok_or_else(|| {
@@ -185,7 +192,7 @@ pub fn run_api_case(case: &Case, root: &PyStr, base: &PyStr) -> Record {
                     "module '{MODULE}' has no attribute {}",
                     case.function
                         .as_ref()
-                        .map_or_else(|| "None".to_string(), PyStr::repr)
+                        .map_or_else(|| "None".to_string(), Text::repr)
                 ),
             )
         });
@@ -217,7 +224,7 @@ struct Controlled {
     streams: Streams,
     start: StdioAtStart,
     trace: Vec<Record>,
-    pending: PyStr,
+    pending: Text<'static>,
 }
 
 impl Controlled {
@@ -226,28 +233,29 @@ impl Controlled {
             streams: Streams::default(),
             start: startup_stdio(),
             trace: Vec::new(),
-            pending: PyStr::default(),
+            pending: Text::default(),
         }
     }
 
-    fn stderr_event(&mut self, text: &PyStr) {
-        self.pending.push_py(text);
+    fn stderr_event(&mut self, text: &Text<'static>) {
+        self.pending.push_text(text);
         let newline = u32::from('\n');
         while let Some(at) = self
             .pending
             .code_points()
+            .collect::<Vec<_>>()
             .iter()
             .position(|&point| point == newline)
         {
-            let points = self.pending.code_points().to_vec();
-            let line = PyStr::from_code_points(points[..=at].to_vec());
-            self.pending = PyStr::from_code_points(points[at + 1..].to_vec());
+            let points = self.pending.code_points().collect::<Vec<_>>();
+            let line = Text::from_code_points(points[..=at].to_vec());
+            self.pending = Text::from_code_points(points[at + 1..].to_vec());
             self.trace
                 .push(event("stderr", vec![("text", Record::String(record_text(&line)))]));
         }
     }
 
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn write_stderr(&mut self, text: &Text<'static>) -> Res<()> {
         write_real_stderr(text)?;
         self.stderr_event(text);
         Ok(())
@@ -255,7 +263,7 @@ impl Controlled {
 }
 
 impl Console for Controlled {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
         if !self.start.stderr_open {
             if self.start.stdout_open {
                 print_to_stream(&mut self.streams, text);
@@ -265,11 +273,11 @@ impl Console for Controlled {
         self.write_stderr(text)
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
+    fn write_stdout(&mut self, text: &Text<'static>) {
         self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = self.write_stderr(text);
@@ -279,7 +287,7 @@ impl Console for Controlled {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &Text<'static>) {
         if self.start.stdout_open {
             self.streams.write(help);
         } else if self.start.stderr_open {
@@ -287,7 +295,7 @@ impl Console for Controlled {
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &Text<'static>) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
@@ -297,21 +305,22 @@ impl Console for Controlled {
         self.trace.push(event(name, fields));
     }
 
-    fn read_stdin(&mut self) -> Result<PyStr, Raised> {
+    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
         crate::transform_cli::read_process_stdin()
     }
 }
 
 /// Runs one command-line case (the standard streams are the real ones): the exit status and the control record.
-pub fn run_cli_case(case: &Case, args: &[PyStr], columns: Option<&str>) -> (i32, Record) {
+pub fn run_cli_case(case: &Case, args: &[Text<'static>], columns: Option<&str>) -> (i32, Record) {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
     let mut console = Controlled::new();
-    let outcome = execute(&mut console, args, columns);
+    let args = crate::cliparse::wire_arguments(args).expect("fixture CLI arguments fit OS strings");
+    let outcome = execute(&mut console, &args, columns);
     let (status, kind, raised) = match outcome {
         Ok(Exit { status, context }) => {
-            let mut exit = Raised::new("SystemExit", "builtins", PyStr::new(&status.to_string()));
+            let mut exit = Raised::new("SystemExit", "builtins", Text::from(status.to_string()));
             exit.set_exit_status(status);
             if let Some(context) = context {
                 exit.cause = Some(Box::new(context));
@@ -340,7 +349,7 @@ pub fn run_cli_case(case: &Case, args: &[PyStr], columns: Option<&str>) -> (i32,
     let status = emit(&Run {
         status,
         stdout: streams.stdout,
-        stderr: PyStr::default(),
+        stderr: Text::default(),
         writes: streams.writes,
     });
     (status, finished(row, trace, None))

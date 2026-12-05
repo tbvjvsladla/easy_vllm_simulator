@@ -17,7 +17,8 @@ use crate::thrown::{Done, Thrown};
 use agent_runtime_support::text::Failure;
 use crate::protocol_record::{points, read_points};
 use agent_runtime_support::json::wire::{Record, Text};
-use recipe_runtime::operation_record::{integer, object, string, text};
+use recipe_runtime::operation_record::{integer, object, string};
+use crate::protocol_record::text;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{from_json_argument, json_keywords, Argument, ArgumentMap};
 use recipe_runtime::escalation::Raised;
@@ -177,7 +178,7 @@ pub(crate) fn put_outcome(row: &mut Record, cli: bool, outcome: &Done<Argument>)
             );
             row.set("type", string(&thrown.raised.class));
             row.set("module", string(&thrown.raised.module));
-            row.set("message", Record::String(text(&thrown.raised.message)));
+            row.set("message", Record::String(thrown.raised.message.clone()));
             row.set("exception_chain", thrown.chain_record());
             if let Some(code) = thrown.code() {
                 row.set("code", code);
@@ -194,7 +195,7 @@ pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record 
     let argv = match case.argv(root) {
         Ok(argv) => argv,
         Err(failure) => {
-            let thrown = Thrown::plain(Raised::from(failure));
+            let thrown = Thrown::plain(crate::protocol_record::raised_from_failure(failure));
             put_outcome(&mut row, false, &Err(thrown));
             return row;
         }
@@ -286,7 +287,13 @@ pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, R
     let argv = match case.argv(root) {
         Ok(argv) => argv,
         Err(failure) => {
-            put_outcome(&mut row, true, &Err(Thrown::plain(Raised::from(failure))));
+            put_outcome(
+                &mut row,
+                true,
+                &Err(Thrown::plain(crate::protocol_record::raised_from_failure(
+                    failure,
+                ))),
+            );
             row.set("status", integer(1));
             return (1, row);
         }

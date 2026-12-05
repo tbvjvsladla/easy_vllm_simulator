@@ -12,6 +12,7 @@
 //! * `production_cases`: the installed programs (the layout the skill root and the asset are derived from).
 //! * `session_cases`: the loader session with a scripted caller.
 
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
@@ -21,7 +22,6 @@ use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
 use record_checks::InspectRecord;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
@@ -43,7 +43,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -285,7 +285,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
 }
 
 fn fixture_environment(command: &mut Command, case: &Case) {
@@ -632,14 +632,17 @@ mod reference_cases {
         );
         assert!(project_traceback(b"Traceback (most recent call last):\n  File \"/elsewhere/other.py\", line 1, in f\n    x\nE: m\n").is_err());
         assert!(project_traceback(b"Traceback (most recent call last):\nE: m\n").is_err());
-        let record = loads_text(&PyStr::new(r#"{"a": 1, "b": [true, null]}"#)).expect("json");
+        let record = loads_text(&Text::from(r#"{"a": 1, "b": [true, null]}"#)).expect("json");
         for changed in [
             r#"{"a": 1.0, "b": [true, null]}"#,
             r#"{"b": [true, null], "a": 1}"#,
             r#"{"a": 1, "b": [1, null]}"#,
         ] {
             assert!(
-                !same_record(&record, &loads_text(&PyStr::new(changed)).expect("json")),
+                !same_record(
+                    &record,
+                    &loads_text(&Text::from(changed.to_string())).expect("json")
+                ),
                 "{changed}"
             );
         }
@@ -706,7 +709,7 @@ mod production_cases {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
-            .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
             .collect()
     }
 
@@ -801,7 +804,7 @@ mod production_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
         let saved = load("bundle.json");
         let reference = member(&saved, "constants");
         for name in [
@@ -1055,7 +1058,7 @@ mod session_cases {
             if lines.read_line(&mut text).expect("a line") == 0 {
                 break;
             }
-            let value = loads_text(&PyStr::new(&text)).expect("a JSON line");
+            let value = loads_text(&Text::from(text.to_string())).expect("a JSON line");
             let Record::Object(members) = &value else {
                 panic!("not an object")
             };
@@ -1115,7 +1118,7 @@ mod session_cases {
         let ended = drive(57, Reply::Loaded(KINDS));
         assert_eq!(ended.events.len(), 1);
         assert!(same_record(
-            &loads_text(&PyStr::new(r#"{"event": "load", "seq": 1}"#)).expect("json"),
+            &loads_text(&Text::from(r#"{"event": "load", "seq": 1}"#)).expect("json"),
             &ended.events[0]
         ));
         assert!(
@@ -1306,7 +1309,8 @@ mod boundary_cases {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let record = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("a record");
+        let record =
+            loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("a record");
         let message = message_after_rstrip(text);
         assert_eq!(text_of(member(&record, "type")), "ImportError");
         assert_eq!(text_of(member(&record, "message")), message);
@@ -1353,7 +1357,7 @@ mod raise_decoding_cases {
         lines.read_line(&mut last).expect("the final record");
         let output = child.wait_with_output().expect("the session ends");
         assert_eq!(output.status.code(), Some(0));
-        loads_text(&PyStr::new(&last)).expect("a record")
+        loads_text(&Text::from(last.to_string())).expect("a record")
     }
 
     fn is_malformed(chain: &str) -> bool {
@@ -1491,7 +1495,7 @@ mod raise_decoding_cases {
         for chain in valid {
             let last = drive_raise(&chain);
             assert_eq!(text_of(member(&last, "kind")), "exception", "{chain}");
-            let want = loads_text(&PyStr::new(&chain)).expect("json");
+            let want = loads_text(&Text::from(chain.to_string())).expect("json");
             assert!(
                 same_record(&want, member(&last, "exception_chain")),
                 "{chain}\n{}",

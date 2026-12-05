@@ -1,5 +1,5 @@
-use agent_runtime_support::text::CodePointString as PyStr;
 
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
@@ -28,7 +28,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -293,7 +293,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
 }
 
 /// Starts `program args...` the way a caller passes a protocol descriptor (Python's `pass_fds`): the pipe the caller writes to is
@@ -908,7 +908,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match loads_text(&PyStr::new(text.trim_end())) {
+        match loads_text(&Text::from(text.trim_end().to_string())) {
             Ok(got) => {
                 let want = rebase_all(
                     &without(
@@ -1065,7 +1065,7 @@ fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec
     let output = command.output().expect("run the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+        .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
         .collect();
     (output, records)
 }
@@ -1080,7 +1080,7 @@ mod contract_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
         let module = member(&got, "functional_smoke");
         let names: Vec<String> = match module {
             Record::Object(map) => map
@@ -1293,7 +1293,7 @@ mod new_cases {
         assert!(
             same_record(
                 member(&record, "value"),
-                &loads_text(&PyStr::new(r#"{"a": 1}"#)).expect("json")
+                &loads_text(&Text::from(r#"{"a": 1}"#)).expect("json")
             ),
             "{}",
             record.repr()
@@ -1301,14 +1301,14 @@ mod new_cases {
         let until_end = raw_peer(b"HTTP/1.0 200 OK\r\n\r\n[1, 2]");
         assert!(same_record(
             member(&post(&until_end.base, "2.0"), "value"),
-            &loads_text(&PyStr::new("[1, 2]")).expect("json")
+            &loads_text(&Text::from("[1, 2]")).expect("json")
         ));
         let hundred = raw_peer(
             b"HTTP/1.1 100 Continue\r\nX: y\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
         );
         assert!(same_record(
             member(&post(&hundred.base, "2.0"), "value"),
-            &loads_text(&PyStr::new("{}")).expect("json")
+            &loads_text(&Text::from("{}")).expect("json")
         ));
         // Not an object: any JSON value is the answer.
         let scalar = raw_peer(b"HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\nnull");
@@ -1358,7 +1358,7 @@ mod new_cases {
             assert!(
                 same_record(
                     member(&record, "value"),
-                    &loads_text(&PyStr::new("{}")).expect("json")
+                    &loads_text(&Text::from("{}")).expect("json")
                 ),
                 "{size:?}: {}",
                 record.repr()

@@ -8,7 +8,6 @@ use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{ArgumentMap, Argument};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
-use recipe_runtime::escalation::Raised;
 
 /// `SOURCE_BUILD_MIN`: torch from this (major, minor) on is proposed as `source-build`.
 pub const SOURCE_BUILD_MIN: (i64, i64) = (2, 11);
@@ -259,7 +258,7 @@ pub fn require(condition: &Argument, message: &Argument) -> Done<Argument> {
     if condition.is_truthy() {
         return Ok(Argument::None);
     }
-    let mut raised = Raised::new("AssertionError", "builtins", py_str(message));
+    let mut raised = crate::protocol_record::raised("AssertionError", "builtins", py_str(message));
     raised.module = "builtins".to_string();
     Err(Thrown::plain(raised))
 }

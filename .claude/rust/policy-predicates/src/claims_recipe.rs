@@ -21,13 +21,19 @@ fn rt_src(rel: &str) -> R<String> {
     read(&format!("{RECIPE_RT}/{rel}"))
 }
 
-/// The text of one top-level Rust `fn <name>(` (with or without `pub`) up to its closing column-0 brace.
+/// The text of one top-level Rust function through its closing column-0 brace.
 fn rust_fn_body(src: &str, name: &str) -> R<String> {
-    let head = format!("fn {name}(");
+    let head = format!("fn {name}");
     let start = src
         .match_indices(&head)
         .map(|(i, _)| i)
-        .find(|&i| i == 0 || src[..i].ends_with('\n') || src[..i].ends_with("pub "))
+        .find(|&i| {
+            src[i + head.len()..].starts_with(['(', '<'])
+                && src[..i]
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|prefix| matches!(prefix, "" | "pub " | "pub(crate) "))
+        })
         .ok_or_else(|| Fail::predicate(format!("Rust function {} not found in the owner source", repr(name))))?;
     let rest = &src[start..];
     let end = rest.find("\n}\n").map(|e| e + 3).unwrap_or(rest.len());
@@ -173,7 +179,7 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C8() -> R {
     req(apply.len() == 1, "--apply must never default to True")?;
     req(apply[0].kind == Kind::Flag, "--apply must never default to True")?;
     let src = rt_src("src/cleanup_docker.rs")?;
-    let main_src = rust_fn_body(&src, "main")?;
+    let main_src = rust_fn_body(&src, "main_with_repo")?;
     let dry_run_idx = index(&main_src, "if !apply {")?;
     let apply_section_idx = index_from(&main_src, "return Ok(());", dry_run_idx)?;
     let rmi_idx = index(&main_src, "run_command(world, &rmi, 120)")?;
@@ -236,7 +242,7 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C3() -> R {
     req(params.len() >= 4 && !params.contains(&"model_source") && !params.contains(&"mode"), "predicate requirement failed at original line 1164")?;
 
     let cfg = fixture_json("{\"quantization_config\": {\"quant_method\": \"fp8\"}}")?;
-    let cprec = recipe_boundary::config_precision(&cfg)?;
+    let cprec = recipe_runtime::model_card::config_precision_value(&cfg)?;
     req(cprec.starts_with("fp8"), "predicate requirement failed at original line 1168")?;
     let card = "| DeepSeek-V4-Flash | FP4 + FP8 Mixed (experts FP4) |\n";
     req(recipe_runtime::model_card::card_has_precision_evidence(card, "DeepSeek-V4-Flash"), "predicate requirement failed at original line 1171")
@@ -247,28 +253,86 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C5() -> R {
     use agent_runtime_support::serde_json::json;
     use recipe_runtime::operation_record::{string, ObjectFields};
     let fetch_called = std::cell::Cell::new(false);
-    let r = recipe_boundary::external_vram(&Record::Null, |_| {
-        fetch_called.set(true);
-        Record::Null
-    })?;
-    req(!fetch_called.get(), "the network boundary must not be reached without a repo_id")?;
-    req(r.field("verdict").and_then(Record::text).and_then(|value| value.as_str()) == Some("UNAVAILABLE"), "predicate requirement failed at original line 1234")?;
-    req(matches!(r.field("external_total"), Some(Record::Null)), "no fabricated external total on lookup failure")?;
-    let reason = r.field("reason").and_then(Record::text).and_then(|value| value.as_str()).unwrap_or_default();
-    req(reason.contains("repo_id") || reason.contains("미지정"), "predicate requirement failed at original line 1236")?;
+    let r = recipe_runtime::model_card::crosscheck_external_vram(
+        &Record::Null,
+        &Record::Null,
+        &Record::Float(0.05),
+        &|_| {
+            fetch_called.set(true);
+            Ok(Record::Null)
+        },
+    )?;
+    req(
+        !fetch_called.get(),
+        "the network boundary must not be reached without a repo_id",
+    )?;
+    req(
+        r.field("verdict")
+            .and_then(Record::text)
+            .and_then(|value| value.as_str())
+            == Some("UNAVAILABLE"),
+        "predicate requirement failed at original line 1234",
+    )?;
+    req(
+        matches!(r.field("external_total"), Some(Record::Null)),
+        "no fabricated external total on lookup failure",
+    )?;
+    let reason = r
+        .field("reason")
+        .and_then(Record::text)
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    req(
+        reason.contains("repo_id") || reason.contains("미지정"),
+        "predicate requirement failed at original line 1236",
+    )?;
 
-    let r_ok = recipe_boundary::external_vram(&string("org/model"), |_| {
-        Record::from(json!({"ok": true, "total": 1000000, "parameters": {"BF16": 500000, "F8_E4M3": 500000}}))
-    })?;
-    req(r_ok.field("verdict").and_then(Record::text).and_then(|value| value.as_str()) == Some("OK") && r_ok.field("mode").and_then(Record::text).and_then(|value| value.as_str()) == Some("ephemeral-estimate"), "predicate requirement failed at original line 1247")?;
-    req(matches!(r_ok.field("external_total"), Some(Record::Integer(number)) if number == "1000000"), "predicate requirement failed at original line 1248")?;
-    req(r_ok.field("external_native_weight_bytes_est").is_some_and(|value| !matches!(value, Record::Null)), "a successful ephemeral lookup must produce a real (non-None) pre-download size estimate")?;
-    req(r_ok.field("external_native_weight_gib_est").is_some_and(|value| !matches!(value, Record::Null)), "predicate requirement failed at original line 1251")
+    let r_ok = recipe_runtime::model_card::crosscheck_external_vram(
+        &Record::Null,
+        &string("org/model"),
+        &Record::Float(0.05),
+        &|_| {
+            Ok(Record::from(
+                json!({"ok": true, "total": 1000000, "parameters": {"BF16": 500000, "F8_E4M3": 500000}}),
+            ))
+        },
+    )?;
+    req(
+        r_ok.field("verdict")
+            .and_then(Record::text)
+            .and_then(|value| value.as_str())
+            == Some("OK")
+            && r_ok
+                .field("mode")
+                .and_then(Record::text)
+                .and_then(|value| value.as_str())
+                == Some("ephemeral-estimate"),
+        "predicate requirement failed at original line 1247",
+    )?;
+    req(
+        matches!(r_ok.field("external_total"), Some(Record::Integer(number)) if number == "1000000"),
+        "predicate requirement failed at original line 1248",
+    )?;
+    req(
+        r_ok.field("external_native_weight_bytes_est")
+            .is_some_and(|value| !matches!(value, Record::Null)),
+        "a successful ephemeral lookup must produce a real (non-None) pre-download size estimate",
+    )?;
+    req(
+        r_ok.field("external_native_weight_gib_est")
+            .is_some_and(|value| !matches!(value, Record::Null)),
+        "predicate requirement failed at original line 1251",
+    )
 }
 
 fn build_yaml_lines(recipe_json: &str) -> R<Vec<String>> {
     let recipe = fixture_json(recipe_json)?;
-    let yaml = recipe_boundary::build_yaml(&recipe)?;
+    let yaml = recipe_runtime::recipe_set::build_yaml_value(
+        "/app/models/org/model",
+        "org/model",
+        &recipe,
+        8000,
+    )?;
     Ok(splitlines(&yaml).into_iter().map(str::to_string).collect())
 }
 
@@ -330,11 +394,19 @@ pub fn kv_c3_scenario(budget_gib: f64, margin: f64, weights_gib: f64) -> R {
 pub fn predicate_KV_ABSOLUTE_CLAMP_PORTABILITY_C4() -> R {
     let src = rt_src("src/recipe_cmd.rs")?;
     let lookup_src = rust_fn_body(&src, "lookup_gpu_spec")?;
-    req(!lookup_src.to_lowercase().contains("manifest"), "_lookup_gpu_spec must never read manifest state")?;
-    let (per_card, is_unified) = recipe_boundary::lookup_gpu_spec("NVIDIA GB10");
+    req(
+        !lookup_src.to_lowercase().contains("manifest"),
+        "_lookup_gpu_spec must never read manifest state",
+    )?;
+    let (per_card, is_unified) =
+        recipe_runtime::recipe_cmd::lookup_gpu_spec("NVIDIA GB10", &repo_root());
     req(is_unified == Some(true) && per_card.is_none(), "GB10's references.md section is marked unified-memory but has no per-card VRAM line (quick-win override required) -- proves this is a static reference lookup, not a live scan")?;
-    let (per_card2, is_unified2) = recipe_boundary::lookup_gpu_spec("nonexistent-gpu-xyz");
-    req(per_card2.is_none() && is_unified2.is_none(), "predicate requirement failed at original line 1406")?;
+    let (per_card2, is_unified2) =
+        recipe_runtime::recipe_cmd::lookup_gpu_spec("nonexistent-gpu-xyz", &repo_root());
+    req(
+        per_card2.is_none() && is_unified2.is_none(),
+        "predicate requirement failed at original line 1406",
+    )?;
     let budget_src = rust_fn_body(&src, "resolve_target_gpu_budget")?;
     req(!budget_src.to_lowercase().contains("manifest") && !budget_src.contains("read_manifest"), "resolve_target_gpu_budget (config-time intent plane) must never read manifest state -- it is a pure function of cfg.target_gpu + the static references.md lookup")?;
     let tp_src = rust_fn_body(&src, "target_tp")?;

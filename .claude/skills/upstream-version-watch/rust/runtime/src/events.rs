@@ -332,7 +332,7 @@ fn parse_write_ack(ack: &Record) -> Result<Acknowledgement, String> {
         }
     }
     Ok(Acknowledgement::Exception(Box::new(Thrown {
-        raised: Raised::new(class, module, points(message)),
+        raised: crate::protocol_record::raised(class, module, points(message)),
         ctors: vec![ctor],
         bases: Some(bases),
     })))

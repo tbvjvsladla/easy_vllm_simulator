@@ -48,7 +48,7 @@ pub fn conclude(console: &mut LiveConsole, end: End) -> i32 {
         End::Returned => 0,
         End::Exited(exit) => exit_status(&exit),
         End::Raised(thrown) => {
-            console.write_uncaught(&thrown.raised.report());
+            console.write_uncaught(&PyStr::from(thrown.raised.report()));
             1
         }
     };

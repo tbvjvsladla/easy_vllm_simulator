@@ -37,9 +37,8 @@ use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use crate::zip_archive::write_stored_archive;
 use agent_runtime_support::text::CodePointString as PyStr;
-use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
-};
+use crate::gate_cli::parse;
+use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStringExt;
 
@@ -212,7 +211,7 @@ enum Mode {
 
 fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
     let text = |dest: &str| match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     };
     let mode = if values.contains_key("self_test") {
@@ -259,6 +258,8 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
+            let stdout = PyStr::new(&stdout);
+            let stderr = PyStr::from(stderr);
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
         }
@@ -278,7 +279,7 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Rendered(failure.raised.report()));
+        return Err(Stop::Rendered(PyStr::from(failure.raised.report())));
     }
     Err(Stop::Exit(status))
 }
@@ -351,7 +352,13 @@ fn print_line(
         .host
         .out(text)
         .and_then(|()| world.host.out(&PyStr::new("\n")));
-    written.map_err(|failure| Stop::Rendered(print_report(site, &failure.raised.report(), script)))
+    written.map_err(|failure| {
+        Stop::Rendered(print_report(
+            site,
+            &PyStr::from(failure.raised.report()),
+            script,
+        ))
+    })
 }
 
 /// The header text and report lines of a finished read.

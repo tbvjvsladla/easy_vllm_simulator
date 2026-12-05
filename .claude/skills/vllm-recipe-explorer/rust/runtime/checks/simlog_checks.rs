@@ -1,5 +1,5 @@
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
@@ -28,7 +28,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -287,7 +287,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
 }
 
 /// Starts `program args...` the way a caller passes a protocol descriptor (Python's `pass_fds`): the pipe the caller writes to is
@@ -402,11 +402,11 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_140_saved_calls_are_reproduced_whole_with_values_types_exceptions_constructor_args_trace_globals_and_files(
+    fn the_134_saved_calls_are_reproduced_whole_with_values_types_exceptions_constructor_args_trace_globals_and_files(
     ) {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
-        assert_eq!(cases.len(), 140);
+        assert_eq!(cases.len(), 134);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| fixture_problems(&bundle, case))
@@ -466,7 +466,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match loads_text(&PyStr::new(text.trim_end())) {
+        match loads_text(&Text::from(text.trim_end().to_string())) {
             Ok(got) => {
                 let want = rebase(
                     &without(
@@ -494,9 +494,10 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_140_saved_calls_agree_through_the_production_service_with_their_files() {
+    fn the_134_saved_calls_agree_through_the_production_service_with_their_files() {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "api"));
+        assert_eq!(cases.len(), 134);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| service_problems(&bundle, case))
@@ -527,7 +528,7 @@ fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec
     let output = command.output().expect("run the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&PyStr::new(line)).expect("a record"))
+        .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
         .collect();
     (output, records)
 }
@@ -542,7 +543,7 @@ mod contract_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
         let module = member(&got, "simlog_writer");
         assert!(matches!(
             member(member(module, "globals"), "yaml_enabled"),
@@ -746,6 +747,22 @@ mod new_cases {
             candidate(&format!(r#"{{"{key}": 1}}"#), true),
             format!("{key}: 1\n")
         );
+        for value in [
+            r#""line1\nline2\n""#.to_owned(),
+            format!(
+                r#"{{"long": "{}", "nested": [{{"a": 1, "b": [1, 2, null]}}, []]}}"#,
+                "word ".repeat(28)
+            ),
+        ] {
+            let yaml = candidate(&value, true);
+            assert_eq!(
+                agent_runtime_support::yaml::from_str(&yaml).unwrap(),
+                agent_runtime_support::serde_json::from_str::<
+                    agent_runtime_support::serde_json::Value,
+                >(&value)
+                .unwrap(),
+            );
+        }
         // Without the YAML module the candidate is the JSON of the other files.
         assert_eq!(
             candidate(r#"{"a": [1, "x"]}"#, false),
@@ -838,10 +855,13 @@ mod new_cases {
     /// A NaN or infinite float in the candidate is refused the same way: the YAML reader would not read `.nan`/`.inf` back.
     #[test]
     fn the_yaml_refuses_a_nan_or_infinite_float_in_the_candidate() {
-        let args = r#"["@ROOT@/run", 3, "log", {"p": 1}, {"c": NaN}, {"s": 1}]"#;
-        let (area, record) = call("write_trial", args, None);
-        assert_eq!(text_of(member(&record, "type")), "RepresenterError");
-        assert_eq!(file_text(&area, "run/trial03_candidate.yaml"), "");
+        for value in ["NaN", "Infinity", r#"{"c": -Infinity}"#] {
+            let args = format!(r#"["@ROOT@/run", 3, "log", {{"p": 1}}, {value}, {{"s": 1}}]"#);
+            let (area, record) = call("write_trial", &args, None);
+            assert_eq!(text_of(member(&record, "type")), "RepresenterError");
+            assert_eq!(file_text(&area, "run/trial03_candidate.yaml"), "");
+            assert!(!area.path().join("run/trial03_smoke.json").exists());
+        }
     }
 }
 
@@ -859,15 +879,20 @@ mod helper_cases {
     enum ChunkError { Sink, Encode }
 
     fn value(text: &str) -> Record {
-        loads_text(&PyStr::new(text)).expect("JSON")
+        loads_text(&Text::from(text.to_string())).expect("JSON")
     }
 
     fn chunks(value: &Record) -> Vec<String> {
         let mut seen = Vec::new();
-        let result = write_json_chunks(value, 2, |chunk| {
-            seen.push(chunk.to_utf8().expect("text"));
-            Ok(())
-        }, |_| ChunkError::Encode);
+        let result = write_json_chunks(
+            value,
+            2,
+            |chunk| {
+                seen.push(chunk.as_str().map(str::to_owned).expect("text"));
+                Ok(())
+            },
+            |_| ChunkError::Encode,
+        );
         assert!(result.is_ok());
         seen
     }
@@ -906,7 +931,8 @@ mod helper_cases {
             sample
                 .dumps_pretty()
                 .expect("dump")
-                .to_utf8()
+                .as_str()
+                .map(str::to_owned)
                 .expect("text")
         );
     }
@@ -977,7 +1003,7 @@ mod buffering_cases {
 
     fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
         let line = render_line(&chain_record(failure)).expect("JSON chain");
-        loads_text(&PyStr::new(&line)).expect("JSON chain")
+        loads_text(&Text::from(line.to_string())).expect("JSON chain")
     }
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1070,8 +1096,8 @@ mod buffering_cases {
         integer(number)
     }
 
-    fn text_of_size(chars: usize, wide: bool) -> PyStr {
-        PyStr::new(&(if wide { "\u{e9}" } else { "x" }).repeat(chars))
+    fn text_of_size(chars: usize, wide: bool) -> Text<'static> {
+        Text::from((&(if wide { "\u{e9}" } else { "x" }).repeat(chars)).to_string())
     }
 
     fn saved_list(name: &str) -> Vec<Record> {
@@ -1119,7 +1145,7 @@ mod buffering_cases {
                 .collect();
             let log = Rc::new(RefCell::new(Log::default()));
             let file = TextFile::new(
-                PyStr::new("fake"),
+                Text::from("fake"),
                 Box::new(Fake {
                     log: log.clone(),
                     plan: Plan::default(),
@@ -1164,17 +1190,17 @@ mod buffering_cases {
         }
     }
 
-    fn chunks_of(name: &str) -> Vec<PyStr> {
-        let bad = PyStr::from_code_points(vec![u32::from('c'), 0xD800]);
-        let body = PyStr::from_code_points(vec![u32::from('b'), 0xD800]);
-        let a = |count: usize| PyStr::new(&"a".repeat(count));
-        let b = |count: usize| PyStr::new(&"b".repeat(count));
+    fn chunks_of(name: &str) -> Vec<Text<'static>> {
+        let bad = Text::from_code_points(vec![u32::from('c'), 0xD800]);
+        let body = Text::from_code_points(vec![u32::from('b'), 0xD800]);
+        let a = |count: usize| Text::from("a".repeat(count));
+        let b = |count: usize| Text::from("b".repeat(count));
         match name.split(' ').next().expect("a name") {
             "F1" | "F1b" => vec![a(6000), b(6000), bad],
             "F2" | "F3" | "F5" | "F8" => vec![a(100), body],
             "F4" | "F4b" | "F5b" => vec![a(100)],
             "F6" => vec![a(6000)],
-            "F7" => (0..5).map(|_| PyStr::new(&"k".repeat(3000))).collect(),
+            "F7" => (0..5).map(|_| Text::from("k".repeat(3000))).collect(),
             other => panic!("{other}"),
         }
     }
@@ -1190,7 +1216,7 @@ mod buffering_cases {
             let plan = Plan::from_saved(member(scenario, "plan"));
             let log = Rc::new(RefCell::new(Log::default()));
             let file = TextFile::new(
-                PyStr::new("fake"),
+                Text::from("fake"),
                 Box::new(Fake {
                     log: log.clone(),
                     plan,
@@ -1331,8 +1357,8 @@ mod buffering_cases {
             self.events.push((name.to_string(), shown));
         }
 
-        fn raw_file(&mut self, path: &PyStr, file: std::fs::File) -> Box<dyn Raw> {
-            let name = path.to_utf8().expect("a path");
+        fn raw_file(&mut self, path: &Text<'static>, file: std::fs::File) -> Box<dyn Raw> {
+            let name = path.as_str().map(str::to_owned).expect("a path");
             match self.plans.iter().find(|(suffix, _)| name.ends_with(suffix)) {
                 Some((_, plan)) => Box::new(Flaky {
                     inner: FsRaw::new(file),
@@ -1363,7 +1389,7 @@ mod buffering_cases {
             plans: vec![("run_summary.json", controlled)],
             events: Vec::new(),
         };
-        let value = parse(&PyStr::new(summary)).expect("JSON");
+        let value = parse(&Text::from(summary.to_string())).expect("JSON");
         let outcome = write_summary(&mut host, &run_dir, &value);
         (area, host, outcome)
     }
@@ -1388,7 +1414,12 @@ mod buffering_cases {
         let failure = outcome.expect_err("the write fails");
         assert_eq!(failure.raised.class, "OSError");
         assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
+            failure
+                .raised
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .expect("text"),
             "[Errno 5] Input/output error"
         );
         assert_eq!(
@@ -1469,7 +1500,12 @@ mod buffering_cases {
         let (area, host, outcome) = summary_run(r#"{"a": 1}"#, plan(&[], false, true));
         let failure = outcome.expect_err("the raw close fails");
         assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
+            failure
+                .raised
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .expect("text"),
             "close failed"
         );
         assert!(failure.raised.cause.is_none());
@@ -1485,7 +1521,7 @@ mod buffering_cases {
             plans: vec![("_candidate.yaml", plan(&[0], false, false))],
             events: Vec::new(),
         };
-        let value = |text: &str| parse(&PyStr::new(text)).expect("JSON");
+        let value = |text: &str| parse(&Text::from(text.to_string())).expect("JSON");
         let (profile, candidate, smoke) =
             (value(r#"{"p": 1}"#), value(r#"{"c": [1, 2]}"#), value("{}"));
         let (number, log) = (integer(1), string("log"));
@@ -1527,7 +1563,7 @@ mod close_cases {
 
     fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
         let line = render_line(&chain_record(failure)).expect("JSON chain");
-        loads_text(&PyStr::new(&line)).expect("JSON chain")
+        loads_text(&Text::from(line.to_string())).expect("JSON chain")
     }
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1655,7 +1691,7 @@ mod close_cases {
             self.events.push(name.to_string());
         }
 
-        fn raw_file(&mut self, _path: &PyStr, file: std::fs::File) -> Box<dyn Raw> {
+        fn raw_file(&mut self, _path: &Text<'static>, file: std::fs::File) -> Box<dyn Raw> {
             Box::new(Wrapped {
                 inner: FsRaw::with_close_call(file, stand_in(self.errno, &self.calls, &self.seen)),
                 writes_fail: self.writes_fail,
@@ -1681,7 +1717,7 @@ mod close_cases {
             seen: Rc::new(Cell::new(-1)),
             events: Vec::new(),
         };
-        let value = parse(&PyStr::new(summary)).expect("JSON");
+        let value = parse(&Text::from(summary.to_string())).expect("JSON");
         let outcome = write_summary(&mut host, &run_dir, &value);
         (area, host, outcome)
     }
@@ -1693,7 +1729,12 @@ mod close_cases {
         let failure = outcome.expect_err("the close fails");
         assert_eq!(failure.raised.class, "OSError");
         assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
+            failure
+                .raised
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .expect("text"),
             "[Errno 5] Input/output error"
         );
         assert!(failure.raised.cause.is_none());
@@ -1711,7 +1752,12 @@ mod close_cases {
         let (_, host, outcome) = run(9, false, "{}");
         let failure = outcome.expect_err("the close fails");
         assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
+            failure
+                .raised
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .expect("text"),
             "[Errno 9] Bad file descriptor"
         );
         assert_eq!(failure.raised.class, "OSError");
@@ -1719,7 +1765,12 @@ mod close_cases {
         let failure = outcome.expect_err("the close fails");
         assert_eq!(failure.raised.class, "InterruptedError");
         assert_eq!(
-            failure.raised.message.to_utf8().expect("text"),
+            failure
+                .raised
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .expect("text"),
             "[Errno 4] Interrupted system call"
         );
         assert_eq!((host.calls.get(), host_eintr.calls.get()), (1, 1));

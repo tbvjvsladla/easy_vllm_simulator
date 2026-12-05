@@ -11,7 +11,6 @@ use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
 use record_checks::InspectRecord;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use recipe_runtime::api::answer;
 use recipe_runtime::operation_record::render_line as render;
@@ -24,7 +23,7 @@ fn json(text: &str) -> Record {
 fn call(operation: &str, args: &str, kwargs: &str) -> Record {
     let line =
         format!(r#"{{"id": "t", "operation": "{operation}", "args": {args}, "kwargs": {kwargs}}}"#);
-    let row = answer(&PyStr::new(&line));
+    let row = answer(line.as_bytes());
     json(&render(&row).expect("renders"))
 }
 
@@ -48,8 +47,16 @@ fn exception_of(row: &Record) -> (String, String) {
         row.repr()
     );
     (
-        member(row, "type").display_text().to_utf8().unwrap(),
-        member(row, "message").display_text().to_utf8().unwrap(),
+        member(row, "type")
+            .display_text()
+            .as_str()
+            .map(str::to_owned)
+            .unwrap(),
+        member(row, "message")
+            .display_text()
+            .as_str()
+            .map(str::to_owned)
+            .unwrap(),
     )
 }
 
@@ -251,7 +258,7 @@ fn the_record_protocol_marks_tuples_and_answers_every_request_even_a_bad_one() {
             "args must be an array",
         ),
     ] {
-        let row = json(&render(&answer(&PyStr::new(line))).unwrap());
+        let row = json(&render(&answer(line.as_bytes())).unwrap());
         let (class, message) = exception_of(&row);
         assert_eq!(class, "RequestError", "{line}");
         assert!(message.contains(fragment), "{line}: {message}");
@@ -293,7 +300,13 @@ fn equal_headroom_results_keep_their_candidate_order() {
     let ids = |key: &str| match member(&result, key) {
         Record::Array(items) => items
             .iter()
-            .map(|item| member(item, "id").display_text().to_utf8().unwrap())
+            .map(|item| {
+                member(item, "id")
+                    .display_text()
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap()
+            })
             .collect::<Vec<_>>(),
         other => panic!("{}", other.repr()),
     };

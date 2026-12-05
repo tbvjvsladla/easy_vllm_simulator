@@ -14,7 +14,11 @@
 //!   end for their shell callers, the deployed-root anchoring, the production clock's text, and the directory making.
 
 use agent_runtime_support::json::wire::{Record, Text};
-fn wire_text(value: &PyStr) -> Record { Record::String(Text::from_code_points(value.code_points().to_vec())) }
+fn wire_text(value: &Text<'static>) -> Record {
+    Record::String(Text::from_code_points(
+        value.code_points().collect::<Vec<_>>(),
+    ))
+}
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::integer;
@@ -22,7 +26,6 @@ use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
 use record_checks::InspectRecord;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
@@ -77,7 +80,7 @@ mod support {
 
     pub fn load(relative: &str) -> Record {
         let bytes = std::fs::read(data(relative)).expect("saved data");
-        loads_text(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+        loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
     }
 
     pub fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -98,50 +101,59 @@ mod support {
         }
     }
 
-    pub fn text_of(value: &Record) -> PyStr {
+    pub fn text_of(value: &Record) -> Text<'static> {
         match value {
-            Record::String(text) => PyStr::from_code_points(text.code_points().collect()),
+            Record::String(text) => Text::from_code_points(text.code_points().collect()),
             other => panic!("not text: {}", other.repr()),
         }
     }
 
-    pub fn native(text: &PyStr) -> PathBuf {
+    pub fn native(text: &Text<'static>) -> PathBuf {
         PathBuf::from(OsString::from_vec(
-            text.to_surrogateescape_bytes().expect("a path"),
+            text.to_os_bytes()
+                .map(std::borrow::Cow::into_owned)
+                .expect("a path"),
         ))
     }
 
     /// `text.replace(token, with)` over code points (the text may hold lone surrogates).
-    pub fn replace_token(text: &PyStr, token: &str, with: &PyStr) -> PyStr {
+    pub fn replace_token(text: &Text<'static>, token: &str, with: &Text<'static>) -> Text<'static> {
         let needle: Vec<u32> = token.chars().map(u32::from).collect();
-        let points = text.code_points();
+        let points = text.code_points().collect::<Vec<_>>();
         let mut out: Vec<u32> = Vec::with_capacity(points.len());
         let mut at = 0;
         while at < points.len() {
             if points[at..].starts_with(&needle) {
-                out.extend_from_slice(with.code_points());
+                out.extend(with.code_points());
                 at += needle.len();
             } else {
                 out.push(points[at]);
                 at += 1;
             }
         }
-        PyStr::from_code_points(out)
+        Text::from_code_points(out)
     }
 
     /// Every string of the value with `@CASE@` replaced by `root`.
-    pub fn rebased(value: &Record, root: &PyStr) -> Record {
+    pub fn rebased(value: &Record, root: &Text<'static>) -> Record {
         match value {
-            Record::String(text) => wire_text(&replace_token(&PyStr::from_code_points(text.code_points().collect()), "@CASE@", root)),
+            Record::String(text) => wire_text(&replace_token(
+                &Text::from_code_points(text.code_points().collect()),
+                "@CASE@",
+                root,
+            )),
             Record::Array(items) => {
                 Record::Array(items.iter().map(|item| rebased(item, root)).collect())
             }
             Record::Object(map) => {
                 let mut copy = Members::new();
                 for (key, item) in map.iter() {
-                    let key = PyStr::from_code_points(key.code_points().collect());
+                    let key = Text::from_code_points(key.code_points().collect());
                     let key = replace_token(&key, "@CASE@", root);
-                    copy.push((Text::from_code_points(key.code_points().to_vec()), rebased(item, root)));
+                    copy.push((
+                        Text::from_code_points(key.code_points().collect::<Vec<_>>()),
+                        rebased(item, root),
+                    ));
                 }
                 Record::Object(copy)
             }
@@ -198,10 +210,10 @@ mod support {
 /// One file-tree entry as the saved snapshots describe it.
 #[derive(Debug, PartialEq, Eq, Clone)]
 struct Entry {
-    path: PyStr,
+    path: Text<'static>,
     mode: u32,
     kind: String,
-    target: Option<PyStr>,
+    target: Option<Text<'static>>,
     bytes: Option<Vec<u8>>,
 }
 
@@ -221,9 +233,9 @@ mod tree {
         let kind = info.file_type();
         let relative = path.strip_prefix(root).expect("below the root");
         let shown = if relative.as_os_str().is_empty() {
-            PyStr::new(".")
+            Text::from(".")
         } else {
-            PyStr::from_surrogateescape(relative.as_os_str().as_bytes())
+            Text::from_os_bytes(relative.as_os_str().as_bytes()).into_owned()
         };
         let mode = info.permissions().mode() & 0o7777;
         if kind.is_symlink() {
@@ -232,7 +244,7 @@ mod tree {
                 path: shown,
                 mode,
                 kind: "link".to_string(),
-                target: Some(PyStr::from_surrogateescape(target.as_os_str().as_bytes())),
+                target: Some(Text::from_os_bytes(target.as_os_str().as_bytes()).into_owned()),
                 bytes: None,
             });
         } else if kind.is_dir() {
@@ -278,15 +290,22 @@ mod tree {
             .filter(|row| {
                 !has(row, "source")
                     && !text_of(member(row, "path"))
-                        .to_utf8()
+                        .as_str()
+                        .map(str::to_owned)
                         .unwrap_or_default()
                         .ends_with("/vllm-recipe-explorer/scripts/run_trial.py")
             })
             .map(|row| {
-                let kind = text_of(member(row, "kind")).to_utf8().expect("text");
+                let kind = text_of(member(row, "kind"))
+                    .as_str()
+                    .map(str::to_owned)
+                    .expect("text");
                 let bytes = match kind.as_str() {
                     "file" => Some(base64_decode(
-                        &text_of(member(row, "base64")).to_utf8().expect("text"),
+                        &text_of(member(row, "base64"))
+                            .as_str()
+                            .map(str::to_owned)
+                            .expect("text"),
                     )),
                     _ => None,
                 };
@@ -350,7 +369,7 @@ fn run_under_capture_umask(command: &mut Command) -> &mut Command {
 struct Case {
     _directory: PrivateDirectory,
     root: PathBuf,
-    root_text: PyStr,
+    root_text: Text<'static>,
 }
 
 impl Case {
@@ -359,7 +378,7 @@ impl Case {
             PrivateDirectory::create(&format!("generation-{label}-")).expect("a private directory");
         let root = directory.path().join("case");
         make_dirs(&root);
-        let root_text = PyStr::from_surrogateescape(root.as_os_str().as_bytes());
+        let root_text = Text::from_os_bytes(root.as_os_str().as_bytes()).into_owned();
         Case {
             _directory: directory,
             root,
@@ -379,13 +398,17 @@ fn setup(case: &Record, root: &Path, command_line: bool) {
         // directory is made (the saved trees' rows of those scripts are dropped by `tree::saved`).
         let scripts = root.join("node/.claude/skills/vllm-recipe-explorer/scripts");
         make_dirs(&scripts);
-        if text_of(member(case, "owner")).equals("gen_recipe_set") {
+        if text_of(member(case, "owner"))
+            .as_str()
+            .eq(&Some("gen_recipe_set"))
+        {
             let defaults = load("default-inputs.json");
             if !(has(case, "missing_parsed")) {
                 let parsed: Vec<u8> = if has(case, "parsed_bytes") {
                     hex_decode(
                         &text_of(member(case, "parsed_bytes"))
-                            .to_utf8()
+                            .as_str()
+                            .map(str::to_owned)
                             .expect("hex"),
                     )
                 } else {
@@ -410,7 +433,10 @@ fn setup(case: &Record, root: &Path, command_line: bool) {
             if has(case, "companion") {
                 // The companion is now the Rust trial owner's two sources (`anchor::trial_source_paths`): "actual" = the live
                 // sources of this crate, "missing" = neither, any other text = that text as `run_trial.rs` and an empty session.
-                let companion = text_of(member(case, "companion")).to_utf8().expect("text");
+                let companion = text_of(member(case, "companion"))
+                    .as_str()
+                    .map(str::to_owned)
+                    .expect("text");
                 let sources = root.join(COMPANION_DIR);
                 let live = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
                 match companion.as_str() {
@@ -436,16 +462,21 @@ fn setup(case: &Record, root: &Path, command_line: bool) {
     if has(case, "setup") {
         for item in items(member(case, "setup")) {
             let parts = items(item);
-            let kind = text_of(&parts[0]).to_utf8().expect("text");
+            let kind = text_of(&parts[0])
+                .as_str()
+                .map(str::to_owned)
+                .expect("text");
             let path = root.join(native(&text_of(&parts[1])));
             assert!(
                 !text_of(&parts[1])
                     .code_points()
+                    .collect::<Vec<_>>()
                     .windows(2)
                     .any(|pair| pair == [46, 46])
-                    && !text_of(&parts[1]).equals("")
+                    && !text_of(&parts[1]).as_str().eq(&Some(""))
                     && !text_of(&parts[1])
-                        .to_utf8()
+                        .as_str()
+                        .map(str::to_owned)
                         .unwrap_or_default()
                         .starts_with('/'),
                 "a setup path stays inside the case"
@@ -467,9 +498,13 @@ fn setup(case: &Record, root: &Path, command_line: bool) {
                 }
                 "file" | "file-text" | "file-hex" => {
                     let bytes = if kind == "file-hex" {
-                        hex_decode(&text_of(&parts[2]).to_utf8().expect("hex"))
+                        hex_decode(&text_of(&parts[2]).as_str().map(str::to_owned).expect("hex"))
                     } else {
-                        text_of(&parts[2]).to_utf8().expect("text").into_bytes()
+                        text_of(&parts[2])
+                            .as_str()
+                            .map(str::to_owned)
+                            .expect("text")
+                            .into_bytes()
                     };
                     write(&path, &bytes);
                     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode(3)))
@@ -490,7 +525,7 @@ fn show(entries: &[Entry]) -> String {
                 entry.path.repr(),
                 entry.mode,
                 entry.kind,
-                entry.target.as_ref().map(PyStr::repr),
+                entry.target.as_ref().map(Text::repr),
                 entry
                     .bytes
                     .as_ref()
@@ -571,12 +606,12 @@ mod reference_cases {
         Ok(rest.to_vec())
     }
 
-    fn api_request(case: &Record, root: &PyStr) -> Record {
+    fn api_request(case: &Record, root: &Text<'static>) -> Record {
         let mut request = Members::new();
         request.set("id", member(case, "id").clone());
         let mut operation = text_of(member(case, "owner"));
         operation.push_str(".");
-        operation.push_py(&text_of(member(case, "function")));
+        operation.push_text(&text_of(member(case, "function")));
         request.set("operation", wire_text(&operation));
         request.set("args", member(case, "args").clone());
         request.set("kwargs", member(case, "kwargs").clone());
@@ -587,7 +622,10 @@ mod reference_cases {
     }
 
     fn run_api(case: &Record) -> Option<String> {
-        let id = text_of(member(case, "id")).to_utf8().expect("text");
+        let id = text_of(member(case, "id"))
+            .as_str()
+            .map(str::to_owned)
+            .expect("text");
         let directory = Case::new(&id);
         setup(case, &directory.root, false);
         let before = tree::snapshot(&directory.root);
@@ -633,7 +671,7 @@ mod reference_cases {
         if rows.len() != 1 {
             return Some(format!("{id}: {} records", rows.len()));
         }
-        let got = loads_text(&PyStr::from_surrogateescape(rows[0])).expect("a record");
+        let got = loads_text(&Text::from_os_bytes(rows[0]).into_owned()).expect("a record");
         let expected = rebased(
             &load(&format!("api/{id}/original.json")),
             &directory.root_text,
@@ -684,8 +722,14 @@ mod reference_cases {
     }
 
     fn run_command_line(case: &Record) -> Option<String> {
-        let id = text_of(member(case, "id")).to_utf8().expect("text");
-        let owner = text_of(member(case, "owner")).to_utf8().expect("text");
+        let id = text_of(member(case, "id"))
+            .as_str()
+            .map(str::to_owned)
+            .expect("text");
+        let owner = text_of(member(case, "owner"))
+            .as_str()
+            .map(str::to_owned)
+            .expect("text");
         let directory = Case::new(&id);
         setup(case, &directory.root, true);
         // The program is staged where the deployed skill keeps its executables: a copy, never a link.
@@ -710,7 +754,7 @@ mod reference_cases {
                 "node/.claude/skills/vllm-recipe-explorer/rust/runtime/target/release/{owner}"
             );
             entries.into_iter().partition(|entry| {
-                let path = entry.path.to_utf8().unwrap_or_default();
+                let path = entry.path.as_str().map(str::to_owned).unwrap_or_default();
                 skip.contains(&path.as_str())
                     || path == binary_path
                     || path == COMPANION_DIR
@@ -730,7 +774,12 @@ mod reference_cases {
             .iter()
             .map(|argument| {
                 let rebased = replace_token(&text_of(argument), "@CASE@", &directory.root_text);
-                OsString::from_vec(rebased.to_surrogateescape_bytes().expect("an argument"))
+                OsString::from_vec(
+                    rebased
+                        .to_os_bytes()
+                        .map(std::borrow::Cow::into_owned)
+                        .expect("an argument"),
+                )
             })
             .collect();
         let began = recipe_runtime::feedback::local_now_iso();
@@ -794,21 +843,23 @@ mod reference_cases {
             let log = "logs/feedback.jsonl";
             let at = actual_after
                 .iter()
-                .position(|entry| entry.path.equals(log))
+                .position(|entry| entry.path.as_str().eq(&Some(log)))
                 .expect("the log");
             let want_at = expected_after
                 .iter()
-                .position(|entry| entry.path.equals(log))
+                .position(|entry| entry.path.as_str().eq(&Some(log)))
                 .expect("the saved log");
             let raw = actual_after[at].bytes.clone().expect("log bytes");
             let want_raw = expected_after[want_at]
                 .bytes
                 .clone()
                 .expect("saved log bytes");
-            let record = loads_text(&PyStr::from_surrogateescape(&raw)).expect("a record");
-            let want = loads_text(&PyStr::from_surrogateescape(&want_raw)).expect("a saved record");
+            let record = loads_text(&Text::from_os_bytes(&raw).into_owned()).expect("a record");
+            let want =
+                loads_text(&Text::from_os_bytes(&want_raw).into_owned()).expect("a saved record");
             let stamp = text_of(member(&record, "timestamp"))
-                .to_utf8()
+                .as_str()
+                .map(str::to_owned)
                 .expect("text");
             let keys = |value: &Record| match value {
                 Record::Object(map) => map.iter().map(|(key, _)| key.clone()).collect::<Vec<_>>(),
@@ -817,7 +868,8 @@ mod reference_cases {
             let interval = instant(&began) <= instant(&stamp) && instant(&stamp) <= instant(&ended);
             if !(stamp
                 == text_of(member(&record, "selection_timestamp"))
-                    .to_utf8()
+                    .as_str()
+                    .map(str::to_owned)
                     .expect("text")
                 && instant(&stamp).is_some()
                 && interval
@@ -837,7 +889,8 @@ mod reference_cases {
                     })
                     .dumps_unicode()
                     .expect("JSON")
-                    .to_utf8()
+                    .as_str()
+                    .map(str::to_owned)
                     .expect("text")
                 };
                 let (needle, replacement) = (shown(&record), shown(&want));
@@ -899,12 +952,11 @@ mod reference_cases {
 }
 
 mod parser_cases {
-    use super::*;
     use recipe_runtime::cliparse::{parse, Outcome, Value};
     use recipe_runtime::generation_cli::{feedback_spec, generator_spec};
 
-    fn args(list: &[&str]) -> Vec<PyStr> {
-        list.iter().map(|argument| PyStr::new(argument)).collect()
+    fn args(list: &[&str]) -> Vec<std::ffi::OsString> {
+        list.iter().copied().map(std::ffi::OsString::from).collect()
     }
 
     const REQUIRED: [&str; 12] = [
@@ -938,11 +990,16 @@ mod parser_cases {
         ok.extend(["--topology=multi", "--force"]);
         match parse(&generator, &args(&ok), Some("80")) {
             Outcome::Values(values) => {
-                assert!(matches!(values.get("topology"), Some(Value::Text(text)) if text.equals("multi")));
+                assert!(
+                    matches!(values.get("topology"), Some(Value::Text(text)) if text == "multi")
+                );
                 assert!(matches!(values.get("force"), Some(Value::Flag)));
             }
             Outcome::Exit { status, stderr, .. } => {
-                panic!("refused with {status}: {}", stderr.to_utf8().unwrap_or_default())
+                panic!(
+                    "refused with {status}: {}",
+                    stderr.as_str().map(str::to_owned).unwrap_or_default()
+                )
             }
         }
         assert_eq!(exits_with(&generator, &["-h"]), 0);
@@ -995,13 +1052,15 @@ mod clock_cases {
                 .expect("send");
         }
         let output = child.wait_with_output().expect("ends");
-        let record = loads_text(&PyStr::from_surrogateescape(
-            output.stdout.split(|&b| b == b'\n').next().expect("a line"),
-        ))
+        let record = loads_text(
+            &Text::from_os_bytes(output.stdout.split(|&b| b == b'\n').next().expect("a line"))
+                .into_owned(),
+        )
         .expect("a record");
         let field = |name: &str| {
             text_of(member(member(&record, "value"), name))
-                .to_utf8()
+                .as_str()
+                .map(str::to_owned)
                 .expect("text")
         };
         (field("timestamp"), field("selection_timestamp"))
@@ -1056,10 +1115,10 @@ mod path_cases {
         let base = PrivateDirectory::create("generation-makedirs-").expect("a private directory");
         std::fs::write(base.path().join("file"), b"x").expect("file");
         let root = base.path().to_string_lossy().into_owned();
-        makedirs(&PyStr::new(&format!("{root}/a/b/c"))).expect("nested directories are made");
+        makedirs(&Text::from(format!("{root}/a/b/c"))).expect("nested directories are made");
         assert!(base.path().join("a/b/c").is_dir());
-        makedirs(&PyStr::new(&format!("{root}/a/b/c/"))).expect("an existing directory is accepted");
-        assert!(makedirs(&PyStr::new(&format!("{root}/file/sub"))).is_err());
+        makedirs(&Text::from(format!("{root}/a/b/c/"))).expect("an existing directory is accepted");
+        assert!(makedirs(&Text::from(format!("{root}/file/sub"))).is_err());
         assert!(!base.path().join("file/sub").exists());
     }
 }
@@ -1079,7 +1138,6 @@ mod companion_cases {
             live.push_str(&std::fs::read_to_string(live_dir.join(name)).expect("a live source"));
             live.push('\n');
         }
-        let live = PyStr::new(&live);
         let consumed = rust_trial_consumed_fields(&live);
         for field in SERVE_KNOB_KEYS {
             // The generator uses these two knobs in Compose without the trial reading them directly.
@@ -1088,10 +1146,10 @@ mod companion_cases {
             }
             assert!(consumed.iter().any(|name| name == field), "{field}");
         }
-        let source_with_gap = PyStr::new("candidate.get(\"unknown_serve_knob\")");
+        let source_with_gap = "candidate.get(\"unknown_serve_knob\")";
         assert_eq!(
-            rust_trial_serve_knob_gaps(&source_with_gap).expect("gaps"),
-            vec![PyStr::new("unknown_serve_knob")]
+            rust_trial_serve_knob_gaps(source_with_gap).expect("gaps"),
+            vec![Text::from("unknown_serve_knob")]
         );
         assert!(rust_trial_serve_knob_gaps(&live).expect("gaps").is_empty());
     }
@@ -1103,15 +1161,17 @@ mod anchor_cases {
 
     #[test]
     fn the_skill_root_is_five_directories_above_the_program_and_its_two_places_hang_off_it() {
-        let root = skill_root_of(&PyStr::new(
+        let root = skill_root_of(Path::new(
             "/n/.claude/skills/vllm-recipe-explorer/rust/runtime/target/release/gen_recipe_set",
         ));
-        assert!(root.equals("/n/.claude/skills/vllm-recipe-explorer"));
-        assert!(default_log_path(&root)
-            .equals("/n/.claude/skills/vllm-recipe-explorer/feedback/recipe_feedback.jsonl"));
+        assert_eq!(root, Path::new("/n/.claude/skills/vllm-recipe-explorer"));
+        assert_eq!(
+            default_log_path(&root),
+            Path::new("/n/.claude/skills/vllm-recipe-explorer/feedback/recipe_feedback.jsonl")
+        );
         let sources: Vec<String> = trial_source_paths(&root)
             .iter()
-            .map(|path| path.to_utf8().expect("text"))
+            .map(|path| path.to_str().expect("text").to_owned())
             .collect();
         assert_eq!(
             sources,
@@ -1121,7 +1181,7 @@ mod anchor_cases {
             ]
         );
         // A shallower path just ends at the top.
-        assert!(skill_root_of(&PyStr::new("/a/b")).equals("/"));
+        assert_eq!(skill_root_of(Path::new("/a/b")), Path::new("/"));
     }
 
     /// A staged program learns its root from the path it was started by, lexically: links in that path are not resolved and a
@@ -1147,9 +1207,10 @@ mod anchor_cases {
                 String::from_utf8_lossy(&output.stderr)
             );
             let record =
-                loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+                loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
             text_of(member(&record, "DEFAULT_LOG_PATH"))
-                .to_utf8()
+                .as_str()
+                .map(str::to_owned)
                 .expect("text")
         };
         let base = area.path().to_string_lossy().into_owned();
@@ -1207,13 +1268,17 @@ mod anchor_cases {
         }
         let output = child.wait_with_output().expect("ends");
         assert_eq!(output.status.code(), Some(0));
-        let record = loads_text(&PyStr::from_surrogateescape(
-            output.stdout.split(|&b| b == b'\n').next().expect("a line"),
-        ))
+        let record = loads_text(
+            &Text::from_os_bytes(output.stdout.split(|&b| b == b'\n').next().expect("a line"))
+                .into_owned(),
+        )
         .expect("a record");
         let expected_path = format!("{}/feedback/recipe_feedback.jsonl", area.root.display());
         assert_eq!(
-            text_of(member(&record, "value")).to_utf8().expect("text"),
+            text_of(member(&record, "value"))
+                .as_str()
+                .map(str::to_owned)
+                .expect("text"),
             expected_path
         );
         let written = std::fs::read_to_string(&expected_path).expect("the default log");
@@ -1241,7 +1306,7 @@ mod constants_cases {
         let output = output_locked(&mut command).expect("run the service");
         assert_eq!(output.status.code(), Some(0));
         let constants =
-            loads_text(&PyStr::from_surrogateescape(&output.stdout)).expect("constants");
+            loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
         let keys: Vec<String> = match &constants {
             Record::Object(map) => map
                 .iter()
@@ -1264,7 +1329,7 @@ mod constants_cases {
         let strings = |value: &Record| -> Vec<String> {
             items(value)
                 .iter()
-                .map(|item| text_of(item).to_utf8().expect("text"))
+                .map(|item| text_of(item).as_str().map(str::to_owned).expect("text"))
                 .collect()
         };
         use recipe_runtime::{feedback, recipe_set};
@@ -1281,7 +1346,12 @@ mod constants_cases {
         let native_text: Vec<_> = native
             .iter()
             .filter(|item| !matches!(item, Record::Null))
-            .map(|item| text_of(item).to_utf8().expect("quantization"))
+            .map(|item| {
+                text_of(item)
+                    .as_str()
+                    .map(str::to_owned)
+                    .expect("quantization")
+            })
             .collect();
         assert_eq!(native.len(), recipe_set::NATIVE_QUANT_TEXTS.len() + 1);
         assert_eq!(native_text, recipe_set::NATIVE_QUANT_TEXTS);
@@ -1293,7 +1363,8 @@ mod constants_cases {
             &Record::Float(0.77)
         );
         assert!(text_of(member(&constants, "DEFAULT_LOG_PATH"))
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .expect("text")
             .ends_with("/feedback/recipe_feedback.jsonl"));
     }
@@ -1314,13 +1385,22 @@ mod parity_cases {
             .join("generation_parity")
             .join("cases.json");
         let bytes = std::fs::read(path).expect("the authored cases");
-        let cases = loads_text(&PyStr::from_surrogateescape(&bytes)).expect("authored JSON");
+        let cases = loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("authored JSON");
         assert_eq!(items(&cases).len(), 14);
         let mut wrong: Vec<String> = Vec::new();
         for case in items(&cases) {
-            let id = text_of(member(case, "id")).to_utf8().expect("text");
-            let request = text_of(member(case, "request")).to_utf8().expect("text");
-            let expected = text_of(member(case, "expected")).to_utf8().expect("text");
+            let id = text_of(member(case, "id"))
+                .as_str()
+                .map(str::to_owned)
+                .expect("text");
+            let request = text_of(member(case, "request"))
+                .as_str()
+                .map(str::to_owned)
+                .expect("text");
+            let expected = text_of(member(case, "expected"))
+                .as_str()
+                .map(str::to_owned)
+                .expect("text");
             let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_api"));
             command
                 .arg("evaluate-jsonl")

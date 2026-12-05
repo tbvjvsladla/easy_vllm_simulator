@@ -11,6 +11,8 @@
 //! (never a callable), and the provider is the real [`System`](crate::memory_system::System). A request that names anything else is
 //! answered by a `RequestError` record, never executed.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::memory::{
     checkpoint_bytes_for, gate, gate_for_system, offloadable_bytes_for, try_drop_caches,
     DropSystem, GateArguments, Host, LogChoice, MeminfoSource, Provider, DEFAULT_FLOOR_MIB,
@@ -18,12 +20,10 @@ use crate::memory::{
 };
 use crate::memory_system::System;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
 use crate::operation_record::{self, bind, integer, object, string, text, Members, ObjectFields};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 
 /// The module `preload_ram_gate`.
@@ -102,21 +102,21 @@ pub const FUNCTIONS: &[Function] = &[
 ];
 
 /// Resolves `preload_ram_gate.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static Function, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static Function, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if module != MODULE {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
 }
@@ -161,8 +161,8 @@ impl Function {
         if log.is_some()
             && !(matches!(self.operation, Operation::Gate) && supplied(GATE_LOG))
         {
-            return Err(Failure::new(
-                "RequestError",
+            return Err(Error::new(
+                ErrorKind::Request,
                 "a log descriptor needs the gate's log argument to be supplied",
             ));
         }
@@ -223,7 +223,7 @@ pub fn constants() -> Record {
 pub(crate) fn response(
     id: Record,
     outcome: Res<Record>,
-    stderr: &PyStr,
+    stderr: &Text<'static>,
     args: Vec<Record>,
     kwargs: Members,
 ) -> Record {
@@ -236,8 +236,8 @@ pub(crate) fn response(
         }
         Err(failure) => {
             row.set("kind", string("exception"));
-            row.set("type", string(failure.class));
-            row.set("message", Record::String(text(&failure.message)));
+            row.set("type", string(failure.class()));
+            row.set("message", Record::String(failure.wire_message()));
         }
     }
     row.set("stdout", string(""));
@@ -250,7 +250,7 @@ pub(crate) fn response(
 /// The standard error of one request: what the gate's default log wrote, kept for the record.
 struct Captured<'a, M: Machine> {
     machine: &'a mut M,
-    stderr: PyStr,
+    stderr: Text<'static>,
 }
 
 impl<M: Machine> Provider for Captured<'_, M> {
@@ -268,14 +268,14 @@ impl<M: Machine> Provider for Captured<'_, M> {
 }
 
 impl<M: Machine> Host for Captured<'_, M> {
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
-        self.stderr.push_py(text);
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
+        self.stderr.push_str(text);
         Ok(())
     }
 
-    fn call_log(&mut self, _message: &PyStr) -> Res<()> {
-        Err(Failure::new(
-            "RuntimeError",
+    fn call_log(&mut self, _message: &str) -> Res<()> {
+        Err(Error::new(
+            ErrorKind::Runtime,
             "a data request holds no callable log",
         ))
     }
@@ -292,18 +292,18 @@ impl<M: Machine> Environment for Captured<'_, M> {
 }
 
 /// Answers one request line against `machine`.
-pub fn answer<M: Machine>(line: &PyStr, machine: &mut M) -> Record {
+pub fn answer<M: Machine>(line: &[u8], machine: &mut M) -> Record {
     answer_with(line, machine, gate)
 }
 
-fn answer_with<M: Machine>(line: &PyStr, machine: &mut M, run_gate: GateCall) -> Record {
+fn answer_with<M: Machine>(line: &[u8], machine: &mut M, run_gate: GateCall) -> Record {
     let mut request = match operation_record::request_with(line, &[]) {
         Ok(request) => request,
         Err(row) => return row,
     };
     let mut env = Captured {
         machine,
-        stderr: PyStr::default(),
+        stderr: Text::default(),
     };
     let outcome = resolve(&request.operation).and_then(|function| {
         function.call_with(
@@ -321,12 +321,12 @@ pub use crate::operation_record::render_line as render;
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each. `Err` is a record that could not be
 /// written as JSON (nothing is returned in that case).
-pub fn evaluate_jsonl<M: Machine>(input: &[u8], machine: &mut M) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl<M: Machine>(input: &[u8], machine: &mut M) -> Result<Vec<u8>, Error> {
     evaluate_with(input, machine, gate)
 }
 
 /// Answers the installed service's requests using the system memory provider.
-pub fn evaluate_system_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_system_jsonl(input: &[u8]) -> Result<Vec<u8>, Error> {
     evaluate_with(input, &mut System::new(), gate_for_system)
 }
 
@@ -334,17 +334,6 @@ fn evaluate_with<M: Machine>(
     input: &[u8],
     machine: &mut M,
     run_gate: GateCall,
-) -> Result<Vec<u8>, Failure> {
-    let text = PyStr::from_surrogateescape(input);
-    let newline = u32::from('\n');
-    let mut out = Vec::new();
-    for piece in text.code_points().split(|&point| point == newline) {
-        let line = PyStr::from_code_points(piece.to_vec());
-        if line.strip().is_empty() {
-            continue;
-        }
-        out.extend_from_slice(render(&answer_with(&line, machine, run_gate))?.as_bytes());
-        out.push(b'\n');
-    }
-    Ok(out)
+) -> Result<Vec<u8>, Error> {
+    operation_record::evaluate_jsonl(input, |line| answer_with(line, machine, run_gate))
 }

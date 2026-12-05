@@ -25,9 +25,8 @@ use agent_runtime_support::json;
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use fancy_regex::Regex;
-use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
-};
+use crate::gate_cli::parse;
+use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use std::collections::BTreeMap;
 use std::os::unix::ffi::OsStringExt;
 
@@ -166,7 +165,7 @@ fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &PyStr) -> F
         Outcome::Values(found) => {
             values = found;
             let text = |dest: &str| match values.get(dest) {
-                Some(Value::Text(text)) => Some(text.clone()),
+                Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
                 _ => None,
             };
             return Ok(Arguments {
@@ -179,6 +178,8 @@ fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &PyStr) -> F
             stdout,
             stderr,
         } => {
+            let stdout = PyStr::new(&stdout);
+            let stderr = PyStr::from(stderr);
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
         }
@@ -198,7 +199,7 @@ fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &PyStr) -> F
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Rendered(failure.raised.report()));
+        return Err(Stop::Rendered(PyStr::from(failure.raised.report())));
     }
     Err(Stop::Exit(status))
 }
@@ -323,7 +324,11 @@ fn print_report(
         .out(text)
         .and_then(|()| world.host.out(&PyStr::new("\n")));
     written.map_err(|failure| {
-        Stop::Rendered(block_report(&failure.raised.report(), site, script_path))
+        Stop::Rendered(block_report(
+            &PyStr::from(failure.raised.report()),
+            site,
+            script_path,
+        ))
     })
 }
 

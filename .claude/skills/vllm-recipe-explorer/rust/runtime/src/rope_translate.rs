@@ -16,12 +16,12 @@
 //! The two module globals the declared profile may change are values given to each call ([`Profile`]); an alias or identity of a
 //! caller's tuple is not modelled.
 
+use agent_runtime_support::json::wire::Text;
 use crate::model_files::wire_text;
 use crate::operation_record::{float_of, int_of, integer, string, text, truthy, Members, ObjectFields};
 use crate::pyexpr::{exception, Res};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::decimal::{float_from_int, int_from_float, int_true_divide};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::format_general_decimal;
 use num_bigint::BigInt;
 
@@ -39,7 +39,7 @@ pub const ROPE_CONTAINERS: [&[&str]; 4] = [
 /// config itself) and the rope types an extension may start from (JSON scalars).
 #[derive(Clone, Debug)]
 pub struct Profile {
-    pub containers: Vec<Vec<PyStr>>,
+    pub containers: Vec<Vec<Text<'static>>>,
     pub extendable: Vec<Record>,
 }
 
@@ -49,7 +49,7 @@ impl Profile {
         Profile {
             containers: ROPE_CONTAINERS
                 .iter()
-                .map(|path| path.iter().map(|key| PyStr::new(key)).collect())
+                .map(|path| path.iter().map(|key| Text::from(key.to_string())).collect())
                 .collect(),
             extendable: vec![
                 string("default"),
@@ -134,10 +134,10 @@ fn repr(text: &agent_runtime_support::json::wire::Text<'_>) -> String {
     agent_runtime_support::repr_text::exact::repr_code_points(text.code_points(), 0)
 }
 
-fn display(value: &Record) -> PyStr {
+fn display(value: &Record) -> Text<'static> {
     match value {
         Record::String(text) => wire_text(text),
-        _ => PyStr::new(&value.repr()),
+        _ => Text::from(value.repr()),
     }
 }
 
@@ -178,30 +178,30 @@ fn factor_record(value: Factor) -> Record {
     }
 }
 
-fn dotted(path: &[PyStr]) -> PyStr {
-    let mut text = PyStr::default();
+fn dotted(path: &[Text<'static>]) -> Text<'static> {
+    let mut text = Text::default();
     for (position, key) in path.iter().enumerate() {
         if position > 0 {
             text.push_str(".");
         }
-        text.push_py(key);
+        text.push_text(key);
     }
     text
 }
 
 /// `cur[key]` when `cur` is a dictionary holding `key`.
-fn step<'a>(current: &'a Record, key: &PyStr) -> Option<&'a Record> {
+fn step<'a>(current: &'a Record, key: &Text<'static>) -> Option<&'a Record> {
     match current {
         Record::Object(map) => map
             .iter()
-            .find(|(name, _)| name.code_points().eq(key.code_points().iter().copied()))
+            .find(|(name, _)| name.code_points().eq(key.code_points()))
             .map(|(_, value)| value),
         _ => None,
     }
 }
 
 /// `_get(cfg, path)`: the dictionary at the path, `None` for anything else.
-fn container_at<'a>(cfg: &'a Record, path: &[PyStr]) -> Option<&'a Members> {
+fn container_at<'a>(cfg: &'a Record, path: &[Text<'static>]) -> Option<&'a Members> {
     let mut current = cfg;
     for key in path {
         current = step(current, key)?;
@@ -222,7 +222,7 @@ fn native_size(cfg: &Record) -> Res<Option<(BigInt, &'static str)>> {
         let mut current = cfg;
         let mut found = true;
         for key in path {
-            match step(current, &PyStr::new(key)) {
+            match step(current, &Text::from(key.to_string())) {
                 Some(next) => current = next,
                 None => {
                     found = false;
@@ -260,16 +260,16 @@ fn format_factor(value: &Factor) -> Res<String> {
     Ok(format_general_decimal(number, 6, false))
 }
 
-fn message(parts: &[&PyStr]) -> PyStr {
-    let mut text = PyStr::default();
+fn message(parts: &[&Text<'static>]) -> Text<'static> {
+    let mut text = Text::default();
     for part in parts {
-        text.push_py(part);
+        text.push_text(part);
     }
     text
 }
 
-fn plain(text: &str) -> PyStr {
-    PyStr::new(text)
+fn plain(text: &str) -> Text<'static> {
+    Text::from(text.to_string())
 }
 
 pub(crate) struct Translation {
@@ -277,10 +277,10 @@ pub(crate) struct Translation {
     native: Option<(BigInt, &'static str)>,
     pub needed: Option<bool>,
     pub overrides: Option<Members>,
-    pub container_path: Option<PyStr>,
+    pub container_path: Option<Text<'static>>,
     pub factor: Option<Factor>,
-    pub unknowns: Vec<PyStr>,
-    pub reasons: Vec<PyStr>,
+    pub unknowns: Vec<Text<'static>>,
+    pub reasons: Vec<Text<'static>>,
 }
 
 impl Translation {
@@ -412,15 +412,15 @@ fn decide(
         .iter()
         .find_map(|path| container_at(cfg, path).map(|container| (container, path)));
     let Some((container, path)) = found else {
-        let mut text = PyStr::new("rope 설정 딕셔너리를 찾지 못했다(");
-        let mut joined = PyStr::default();
+        let mut text = Text::from("rope 설정 딕셔너리를 찾지 못했다(");
+        let mut joined = Text::default();
         for (position, path) in profile.containers.iter().enumerate() {
             if position > 0 {
                 joined.push_str(" · ");
             }
-            joined.push_py(&dotted(path));
+            joined.push_text(&dotted(path));
         }
-        text.push_py(&joined);
+        text.push_text(&joined);
         text.push_str(
             " 어디에도 없다) — 어느 키에 얹어야 하는지 모른 채 override 를 만들면 조용히 무시된다.",
         );
@@ -489,14 +489,14 @@ fn decide(
         merged = wrapper;
     }
     out.overrides = Some(merged);
-    let mut names: Vec<PyStr> = container.iter().map(|(name, _)| wire_text(name)).collect();
+    let mut names: Vec<Text<'static>> = container.iter().map(|(name, _)| wire_text(name)).collect();
     names.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-    let mut listed = PyStr::default();
+    let mut listed = Text::default();
     for (position, name) in names.iter().enumerate() {
         if position > 0 {
             listed.push_str(", ");
         }
-        listed.push_py(name);
+        listed.push_text(name);
     }
     if listed.is_empty() {
         listed = plain("없음");

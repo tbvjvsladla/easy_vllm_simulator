@@ -1,13 +1,8 @@
-use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::cli::{emit, quant_table};
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<PyStr> = std::env::args_os()
-        .skip(1)
-        .map(|arg| PyStr::from_surrogateescape(arg.as_bytes()))
-        .collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
     let status = emit(&quant_table(&args, Some(&columns)));

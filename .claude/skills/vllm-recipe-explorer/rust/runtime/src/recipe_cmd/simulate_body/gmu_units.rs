@@ -12,6 +12,7 @@
 //!   "load exception" is therefore an absent owner file, and a shape defect is a missing `KNOB_SOURCES` table; each still has to stop
 //!   with exit 5 naming the cause (no panic), and a contract-shaped owner still loads.
 
+use agent_runtime_support::json::wire::Text;
 use super::super::{declared_axis_tp, gpu_roles};
 use super::{batch_plan, declared_axis, is_campaign_cell_lockset, lockset_vocab, VOCAB_REL};
 use crate::classifier;
@@ -21,7 +22,6 @@ use crate::model_cli::Streams;
 use crate::model_files::{ModelJson, ModelValue};
 use crate::simulate_math::{self as sm, Plan, Profile};
 use crate::operation_record::{self, ObjectFields};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{self, Value};
 use std::path::Path;
@@ -36,15 +36,11 @@ const TARGET: &str = r#"{"gpu_model": "NVIDIA RTX PRO 6000", "per_card_vram_gib"
 const REFERENCES_REL: &str = ".claude/skills/wiki-desk/reference/references.md";
 
 fn j(text: &str) -> Record {
-    operation_record::parse(&PyStr::new(text)).expect("a fixture JSON text")
+    operation_record::parse(&Text::from(text.to_string())).expect("a fixture JSON text")
 }
 
 fn config(text: &str) -> Value {
     serde_json::from_str(text).expect("a fixture config")
-}
-
-fn root_of(path: &Path) -> PyStr {
-    PyStr::new(&path.to_string_lossy())
 }
 
 fn key(v: &Record, k: &str) -> Record {
@@ -115,8 +111,8 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
         std::fs::create_dir_all(refs.parent().expect("a parent")).expect("the references directory");
         std::fs::copy(repo.join(REFERENCES_REL), &refs).expect("the GPU specification table");
     }
-    let (f, d) = (root_of(&froot), root_of(&droot));
-    let roles = |cfg: &str, root: &PyStr| {
+    let (f, d) = (froot, droot);
+    let roles = |cfg: &str, root: &Path| {
         let mut streams = Streams::default();
         gpu_roles(&mut streams, &config(cfg), 1, root)
     };
@@ -137,7 +133,9 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
                 || format!("{} {} {}", t.gmu_source, t.budget_gib, t.flow),
             );
         }
-        Err(e) => r.ck("U1 target 흐름", false, || format!("stop {}: {:?}", e.code, e.text.to_utf8())),
+        Err(e) => r.ck("U1 target 흐름", false, || {
+            format!("stop {}: {:?}", e.code, e.text.as_str().map(str::to_owned))
+        }),
     }
 
     // U2 — host flow
@@ -154,7 +152,9 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
                 || format!("{} {}", h.gmu_source, h.deploy_gmu_source),
             );
         }
-        Err(e) => r.ck("U2 host 흐름", false, || format!("stop {}: {:?}", e.code, e.text.to_utf8())),
+        Err(e) => r.ck("U2 host 흐름", false, || {
+            format!("stop {}: {:?}", e.code, e.text.as_str().map(str::to_owned))
+        }),
     }
     match roles(r#"{"safety_margin": 0.95, "test_device_total_gib": 100}"#, &f) {
         Ok(hc) => r.ck(
@@ -175,7 +175,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     let conflict = roles(r#"{"safety_margin": 0.9, "test_device_total_gib": 100, "vram_budget_gb": 24}"#, &f);
     r.ck(
         "U2 host 흐름: 선언 예산 vram_budget_gb=24 ↔ 노드 per_card 100 충돌 → exit 5(실측이 선언을 조용히 덮지 않는다)",
-        matches!(&conflict, Err(e) if e.code == 5 && e.text.to_utf8().unwrap_or_default().contains("target_gpu 블록")),
+        matches!(&conflict, Err(e) if e.code == 5 && e.text.as_str().map(str::to_owned).unwrap_or_default().contains("target_gpu 블록")),
         || format!("died={} code={:?}", conflict.is_err(), conflict.as_ref().err().map(|e| e.code)),
     );
     match roles(r#"{"safety_margin": 0.9, "test_device_total_gib": 100, "vram_budget_gb": 98}"#, &f) {
@@ -283,7 +283,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             is_text(&key(&v, "failure_class"), "none") && is_text(&key(&v, "adjust_target"), "batch") && is_int(&key(&v, "kv_fit"), 10),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 classify", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 classify", false, || format!("{:?}", e.wire_message().into_utf8())),
     }
     let check_of = |v: &Record, field: &str| key(&key(v, "kv_fit_check"), field);
     match classify(&trial(&format!(r#"{{"batch": 10, "kv_cache_memory_bytes": {clamp20}}}"#)), operation_record::integer(1000)) {
@@ -294,11 +294,24 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
                 && matches!(check_of(&v, "exceeds"), Record::Bool(false)),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 경계", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 경계", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
-    match classify(&trial(&format!(r#"{{"batch": 11, "kv_cache_memory_bytes": {clamp20}}}"#)), operation_record::integer(1000)) {
-        Ok(v) => r.ck("U5 경계 +1: batch 11 > KV-fit 10 → adjust_target=batch", is_text(&key(&v, "adjust_target"), "batch"), || shown(&v)),
-        Err(e) => r.ck("U5 경계 +1", false, || format!("{:?}", e.message.to_utf8())),
+    match classify(
+        &trial(&format!(
+            r#"{{"batch": 11, "kv_cache_memory_bytes": {clamp20}}}"#
+        )),
+        operation_record::integer(1000),
+    ) {
+        Ok(v) => r.ck(
+            "U5 경계 +1: batch 11 > KV-fit 10 → adjust_target=batch",
+            is_text(&key(&v, "adjust_target"), "batch"),
+            || shown(&v),
+        ),
+        Err(e) => r.ck("U5 경계 +1", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
     match classify(&over, Record::Null) {
         Ok(v) => r.ck(
@@ -306,7 +319,9 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             none(&key(&v, "adjust_target")) && !matches!(&v, Record::Object(dd) if dd.field("kv_fit_check").is_some()),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 비회귀", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 비회귀", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
     match classify(&trial(r#"{"batch": 16, "kv_cache_memory_bytes": null}"#), operation_record::integer(1000)) {
         Ok(v) => r.ck(
@@ -314,7 +329,9 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             none(&key(&v, "adjust_target")) && matches!(check_of(&v, "checked"), Record::Bool(false)),
             || shown(&v),
         ),
-        Err(e) => r.ck("U5 언클램프", false, || format!("{:?}", e.message.to_utf8())),
+        Err(e) => r.ck("U5 언클램프", false, || {
+            format!("{:?}", e.wire_message().into_utf8())
+        }),
     }
 
     // U6 — clamp formula boundaries
@@ -369,7 +386,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     );
 
     // U8 — stamp vocabulary · declared axis shapes · lockset path
-    let repo_root = root_of(&std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf()));
+    let repo_root = std::fs::canonicalize(repo).unwrap_or_else(|_| repo.to_path_buf());
     match lockset_vocab(&repo_root) {
         Ok(vocab) => {
             let stamped = vocab.stamp("batch_source", Some("bogus"));
@@ -412,9 +429,10 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
                 || format!("died={} code={:?}", planned.is_err(), planned.as_ref().err().map(|e| e.code)),
             );
         }
-        Err(e) => r.ck("U8 어휘 소유자 적재", false, || format!("{:?}", e.text.to_utf8())),
+        Err(e) => r.ck("U8 어휘 소유자 적재", false, || {
+            format!("{:?}", e.text.as_str().map(str::to_owned))
+        }),
     }
-    let rr = repo_root.to_utf8().unwrap_or_default();
     let shapes: Vec<bool> = [
         "campaigns/camp-x/cells/c1/lockset.json",
         "campaigns/_template/cells/_cell/lockset.json",
@@ -423,7 +441,12 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
         "campaigns/camp-x/lockset.json",
     ]
     .iter()
-    .map(|rel| is_campaign_cell_lockset(&repo_root, &PyStr::new(&format!("{rr}/{rel}"))))
+    .map(|rel| {
+        is_campaign_cell_lockset(
+            &repo_root,
+            &crate::model_files::path_text(&repo_root.join(rel)),
+        )
+    })
     .collect();
     r.ck(
         "U8 캠페인 셀 lockset 경로 판정: 인스턴스 셀만 참(뼈대 _template·다른 파일·루트·깊이 다름은 거짓)",
@@ -435,7 +458,7 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
     let vroot = tmp.join("vocab_root");
     let vfile = vroot.join(VOCAB_REL);
     std::fs::create_dir_all(vfile.parent().expect("a parent")).expect("the vocabulary directory");
-    let vr = root_of(&vroot);
+    let vr = vroot;
     let good = "pub const LOCKSET_PROVENANCE: [&str; 2] = [\"explorer-phase2\", \"hand-authored\"];\npub const KNOB_SOURCES: [(&str, &[&str]); 3] = [\n    (\"batch_source\", &[\"declared-requirement\"]),\n];\n";
     let cases: [(&str, Option<&str>, &str); 3] = [
         ("어휘 상수 없음(옛 판)", Some("pub const KNOB_SOURCES_OLD: u8 = 0;\n"), "LOCKSET_PROVENANCE"),
@@ -454,7 +477,11 @@ pub fn unit_layer(tmp: &Path, repo: &Path) -> Report {
             }
         }
         let got = lockset_vocab(&vr);
-        let err = got.as_ref().err().map(|e| e.text.to_utf8().unwrap_or_default()).unwrap_or_default();
+        let err = got
+            .as_ref()
+            .err()
+            .map(|e| e.text.as_str().map(str::to_owned).unwrap_or_default())
+            .unwrap_or_default();
         r.ck(
             &format!("U9 lockset 어휘 소유자 {label} → traceback 이 아니라 exit 5 · 원인({want})을 말한다"),
             matches!(&got, Err(e) if e.code == 5) && err.contains(want),

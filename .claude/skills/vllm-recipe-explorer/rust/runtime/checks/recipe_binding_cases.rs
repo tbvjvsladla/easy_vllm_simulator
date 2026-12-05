@@ -18,10 +18,7 @@ const CANDIDATES: &str = r#"[{"id": "b", "quantization": "fp8", "max_model_len":
 fn failure_text(operation: &str, args: &[Record], kwargs: &Members) -> (String, String) {
     let function = resolve(operation).expect("a known function");
     let failure = function.call(args, kwargs).expect_err("the call must fail");
-    (
-        failure.class.to_string(),
-        failure.message.to_utf8().expect("text"),
-    )
+    (failure.class().to_string(), failure.message().into_owned())
 }
 
 #[test]
@@ -244,7 +241,7 @@ fn a_binding_failure_raises_in_cpythons_order_with_its_messages() {
         .bind(&seven, &Members::new())
         .expect_err("surplus");
     assert_eq!(
-        failure.message.to_utf8().expect("text"),
+        failure.message().into_owned(),
         "estimate() takes from 5 to 6 positional arguments but 7 were given"
     );
 }

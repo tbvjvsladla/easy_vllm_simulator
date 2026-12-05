@@ -539,10 +539,11 @@ pub fn main(world: &mut World<'_>) -> Result<(), Stop> {
     match run_action(world, &arguments) {
         Ok(()) => Ok(()),
         Err(Failure::Caught(message)) => report_failure(world, &message),
-        Err(Failure::Thrown(thrown)) if is_handled(&thrown) => {
-            report_failure(world, &thrown.raised.message)
-        }
-        Err(Failure::Thrown(thrown)) => Err(Stop::Uncaught(thrown.raised.report())),
+        Err(Failure::Thrown(thrown)) if is_handled(&thrown) => report_failure(
+            world,
+            &crate::protocol_record::points(&thrown.raised.message),
+        ),
+        Err(Failure::Thrown(thrown)) => Err(Stop::Uncaught(PyStr::from(thrown.raised.report()))),
         Err(Failure::Refused(refusal)) => Err(Stop::Refused(refusal)),
         Err(Failure::Loop { filename, call }) => {
             let script = world

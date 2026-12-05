@@ -58,7 +58,7 @@ impl ErrorScalar {
         use crate::dto::{encode_hex, wire_tag};
         match self {
             Self::Null => Record::Array(vec![string("none")]),
-            Self::Text(text) => wire_tag("str", Record::String(recipe_runtime::operation_record::text(text))),
+            Self::Text(text) => wire_tag("str", Record::String(crate::protocol_record::text(text))),
             Self::Integer(value) => wire_tag("int", string(&value.to_string())),
             Self::Bytes(bytes) => wire_tag("bytes", string(&encode_hex(bytes))),
         }

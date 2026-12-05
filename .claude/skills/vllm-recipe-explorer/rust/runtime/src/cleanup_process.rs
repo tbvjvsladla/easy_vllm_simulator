@@ -19,7 +19,7 @@ use crate::model_files::wire_text;
 use crate::operation_record::{display, integer, string, text};
 use agent_runtime_support::decimal::float_from_int;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::{CodePointString, EncodeFailure};
+use agent_runtime_support::encoding::EncodeError;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -85,9 +85,9 @@ enum CommandLine<'a> {
 }
 
 impl CommandLine<'_> {
-    fn display(&self) -> CodePointString {
+    fn display(&self) -> Text<'static> {
         match self {
-            Self::Native(args) => CodePointString::new(&format!(
+            Self::Native(args) => Text::from(format!(
                 "[{}]",
                 args.iter()
                     .map(|arg| arg.repr())
@@ -102,7 +102,7 @@ impl CommandLine<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum CommandArg<'a> {
     Utf8(&'a str),
-    Text(&'a CodePointString),
+    Text(&'a Text<'static>),
     WireText(&'a Text<'static>),
     NonPath(&'a Record),
 }
@@ -119,11 +119,13 @@ impl<'a> CommandArg<'a> {
         match self {
             Self::Utf8(text) => Ok(OsString::from(text)),
             Self::Text(text) => text
-                .to_surrogateescape_bytes()
+                .to_os_bytes()
+                .map(std::borrow::Cow::into_owned)
                 .map(OsString::from_vec)
                 .map_err(ArgumentError::Encoding),
             Self::WireText(text) => wire_text(text)
-                .to_surrogateescape_bytes()
+                .to_os_bytes()
+                .map(std::borrow::Cow::into_owned)
                 .map(OsString::from_vec)
                 .map_err(ArgumentError::Encoding),
             Self::NonPath(value) => Err(ArgumentError::Type(value.type_name())),
@@ -132,7 +134,7 @@ impl<'a> CommandArg<'a> {
 
     fn repr(self) -> String {
         match self {
-            Self::Utf8(text) => CodePointString::new(text).repr(),
+            Self::Utf8(text) => Text::from(text.to_string()).repr(),
             Self::Text(text) => text.repr(),
             Self::WireText(text) => wire_text(text).repr(),
             Self::NonPath(value) => value.repr(),
@@ -148,9 +150,9 @@ impl<'a> CommandArg<'a> {
         }
     }
 
-    fn display(self) -> CodePointString {
+    fn display(self) -> Text<'static> {
         match self {
-            Self::Utf8(text) => CodePointString::new(text),
+            Self::Utf8(text) => Text::from(text.to_string()),
             Self::Text(text) => text.clone(),
             Self::WireText(text) => wire_text(text),
             Self::NonPath(value) => display(value),
@@ -160,7 +162,7 @@ impl<'a> CommandArg<'a> {
 
 enum ArgumentError {
     Type(&'static str),
-    Encoding(EncodeFailure),
+    Encoding(EncodeError),
     EmbeddedNull,
 }
 
@@ -171,7 +173,7 @@ impl From<ArgumentError> for RunFailure {
                 "TypeError",
                 &format!("expected str, bytes or os.PathLike object, not {type_name}"),
             ),
-            ArgumentError::Encoding(error) => plain("UnicodeEncodeError", &error.message()),
+            ArgumentError::Encoding(error) => plain("UnicodeEncodeError", &error.to_string()),
             ArgumentError::EmbeddedNull => plain("ValueError", "embedded null byte"),
         }
     }
@@ -187,9 +189,9 @@ enum Timeout<'a> {
 }
 
 impl Timeout<'_> {
-    fn display(&self) -> CodePointString {
+    fn display(&self) -> Text<'static> {
         match self {
-            Self::Seconds(seconds) => CodePointString::new(&seconds.to_string()),
+            Self::Seconds(seconds) => Text::from(seconds.to_string()),
             Self::External(timeout) => display(timeout),
         }
     }
@@ -280,14 +282,14 @@ impl<R: Read + AsRawFd> Pipe<R> {
 
 fn expired(
     cmd: &CommandLine<'_>,
-    timeout: &CodePointString,
+    timeout: &Text<'_>,
     stdout: Option<Vec<u8>>,
     stderr: Option<Vec<u8>>,
 ) -> RunFailure {
-    let mut message = CodePointString::new("Command '");
-    message.push_py(&cmd.display());
+    let mut message = Text::from("Command '");
+    message.push_text(&cmd.display());
     message.push_str("' timed out after ");
-    message.push_py(timeout);
+    message.push_text(timeout);
     message.push_str(" seconds");
     RunFailure {
         raised: Box::new(Raised::new("TimeoutExpired", "subprocess", message)),
@@ -456,7 +458,7 @@ fn communicate_inner(
                 let now_left = end - started.elapsed().as_secs_f64();
                 if now_left <= 0.0 {
                     let shown = agent_runtime_support::repr_text::exact::float_repr(left);
-                    return Err(expired(cmd, &CodePointString::new(&shown), None, None));
+                    return Err(expired(cmd, &Text::from(shown.to_string()), None, None));
                 }
                 delay = (delay * 2.0).min(now_left).min(0.05);
                 std::thread::sleep(Duration::from_secs_f64(delay));
@@ -618,7 +620,7 @@ pub(crate) fn run_command(
     observer: &mut dyn Observe,
     args: &[CommandArg<'_>],
     timeout_seconds: u64,
-) -> (i64, CodePointString) {
+) -> (i64, Text<'static>) {
     subprocess_text(run_command_line(
         observer,
         CommandLine::Native(args),
@@ -631,15 +633,15 @@ pub fn run_text(
     observer: &mut dyn Observe,
     cmd: &Record,
     timeout: &Record,
-) -> (i64, CodePointString) {
+) -> (i64, Text<'static>) {
     subprocess_text(run(observer, cmd, timeout))
 }
 
-fn subprocess_text(result: Result<Completed, RunFailure>) -> (i64, CodePointString) {
+fn subprocess_text(result: Result<Completed, RunFailure>) -> (i64, Text<'static>) {
     match result {
         Ok(done) => (
             done.returncode,
-            CodePointString::new(&String::from_utf8_lossy(&done.stdout)),
+            Text::from(String::from_utf8_lossy(&done.stdout).to_string()),
         ),
         Err(failed) => (1, failed.raised.message),
     }

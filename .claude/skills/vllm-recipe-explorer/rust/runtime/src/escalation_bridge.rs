@@ -12,6 +12,7 @@
 //! Python is never run (only the fixed, approved launcher protocol is). The launcher's own environment choices
 //! (`CLASSIFY_CELL_API_BIN` and the others) are inherited from the process, as they are in the original.
 
+use agent_runtime_support::json::wire::Text;
 use crate::escalation::{Dependency, Loaded, Raised, CLASSIFIER_MODULE};
 use crate::feedback::normpath;
 use crate::model_dyn::json_int;
@@ -21,7 +22,7 @@ use crate::model_files::{
 };
 use agent_runtime_support::json::python_default;
 use crate::model_files::decode_file_text;
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
+use agent_runtime_support::text::{is_space_point as is_python_space};
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::operation_record::text;
@@ -66,43 +67,46 @@ const BUILTIN_ERRORS: [&str; 22] = [
 /// Where the original's asset is, from the root of the skill this program belongs to (`<skills>/adversarial-benchmark/scripts/...`):
 /// `classify_cell_native.py`, the file the saved reference cases vary (absent, a directory, unreadable). Only the reference fixture
 /// ([`Bridge::original_layout`]) reads it; the production programs locate the Rust owner's launcher instead ([`owner_path`]).
-pub fn asset_path(skill_root: &PyStr) -> PyStr {
+pub fn asset_path(skill_root: &Text<'static>) -> Text<'static> {
     let relative = format!("../adversarial-benchmark/scripts/{ASSET_NAME}");
-    normpath(&join(skill_root, &PyStr::new(&relative)))
+    normpath(&join(skill_root, &Text::from(relative.to_string())))
 }
 
 /// The canonical classifier of a production run: the Rust classifier owner's launcher `classify_cell_api.sh`, the program every
 /// call goes through (intentional change, plan_26111615: the original located the `.py` adapter beside it only to reach this
 /// launcher, so a checkout without harness `.py` would have refused although its owner is present). Its absence or an unreadable
 /// file is the same refusal the original gave for the adapter, naming this path.
-pub fn owner_path(skill_root: &PyStr) -> PyStr {
+pub fn owner_path(skill_root: &Text<'static>) -> Text<'static> {
     let relative = format!("../adversarial-benchmark/scripts/{LAUNCHER_NAME}");
-    normpath(&join(skill_root, &PyStr::new(&relative)))
+    normpath(&join(skill_root, &Text::from(relative.to_string())))
 }
 
 /// The launcher that belongs to an asset: its neighbour, with symbolic links resolved as `Path.resolve()` resolves them.
-fn launcher_of(asset: &PyStr) -> PyStr {
-    let bytes = asset.to_surrogateescape_bytes().unwrap_or_default();
+fn launcher_of(asset: &Text<'static>) -> Text<'static> {
+    let bytes = asset
+        .to_os_bytes()
+        .map(std::borrow::Cow::into_owned)
+        .unwrap_or_default();
     let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&bytes));
     let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let neighbour = resolved.with_file_name(LAUNCHER_NAME);
-    PyStr::from_surrogateescape(neighbour.as_os_str().as_bytes())
+    Text::from_os_bytes(neighbour.as_os_str().as_bytes()).into_owned()
 }
 
 /// The outcome of one launcher run, as `subprocess.run(..., capture_output=True, text=True)` returns it.
 struct Finished {
     code: i64,
-    stdout: PyStr,
-    stderr: PyStr,
+    stdout: Text<'static>,
+    stderr: Text<'static>,
 }
 
 enum Evaluation<'a> {
     Utc {
-        value: &'a PyStr,
+        value: &'a Text<'static>,
         field: &'a str,
     },
     KillWindow {
-        lines: &'a [PyStr],
+        lines: &'a [Text<'static>],
         started: &'a Record,
         ended: &'a Record,
         tolerance_s: &'a BigInt,
@@ -121,7 +125,7 @@ impl Evaluation<'_> {
         let arguments = match self {
             Self::Utc { value, field } => json!({
                 "value": ascii_string(value),
-                "field": ascii_string(&PyStr::new(field)),
+                "field": ascii_string(&Text::from(field.to_string())),
             }),
             Self::KillWindow {
                 lines,
@@ -157,22 +161,28 @@ impl Evaluation<'_> {
     }
 }
 
-fn ascii_string(text: &PyStr) -> String {
-    let mut encoded = PyStr::default();
-    text.write_json(&mut encoded, true);
-    encoded.to_utf8().expect("ensure_ascii output is ASCII")
+fn ascii_string(text: &Text<'static>) -> String {
+    let mut encoded = Text::default();
+    encoded.push_json_string(text, true);
+    encoded
+        .as_str()
+        .map(str::to_owned)
+        .expect("ensure_ascii output is ASCII")
 }
 
-fn ascii_strings(lines: &[PyStr]) -> String {
-    let mut encoded = PyStr::new("[");
+fn ascii_strings(lines: &[Text<'static>]) -> String {
+    let mut encoded = Text::from("[");
     for (index, line) in lines.iter().enumerate() {
         if index != 0 {
             encoded.push_str(", ");
         }
-        line.write_json(&mut encoded, true);
+        encoded.push_json_string(line, true);
     }
     encoded.push_str("]");
-    encoded.to_utf8().expect("ensure_ascii output is ASCII")
+    encoded
+        .as_str()
+        .map(str::to_owned)
+        .expect("ensure_ascii output is ASCII")
 }
 
 fn encode_argument(value: &Record) -> Result<String, Raised> {
@@ -209,13 +219,13 @@ impl ClassifierRequest<'_> {
 
 /// The canonical classifier, reached through its launcher.
 pub struct Bridge {
-    asset: PyStr,
+    asset: Text<'static>,
     recording: bool,
     trace: Vec<Record>,
     rpc: Vec<Record>,
     runs: u64,
     succeeded: u64,
-    stderr: Vec<PyStr>,
+    stderr: Vec<Text<'static>>,
 }
 
 fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
@@ -230,14 +240,14 @@ fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
 impl Bridge {
     /// The bridge of the installed layout of the program whose skill root is `skill_root`: the Rust owner's launcher
     /// ([`owner_path`]); no `.py` is required.
-    pub fn installed(skill_root: &PyStr) -> Bridge {
-        Bridge::for_asset(owner_path(skill_root))
+    pub fn installed(skill_root: &std::path::Path) -> Bridge {
+        Bridge::for_asset(owner_path(&crate::model_files::path_text(skill_root)))
     }
 
     /// The bridge of the original's layout (`classify_cell_native.py` beside the launcher, [`asset_path`]): only the reference
     /// fixture uses it, over trees built from the committed reference bundle, so the saved cases that vary that file keep
     /// their meaning. Production programs use [`Bridge::installed`].
-    pub fn original_layout(skill_root: &PyStr) -> Bridge {
+    pub fn original_layout(skill_root: &Text<'static>) -> Bridge {
         Bridge {
             asset: asset_path(skill_root),
             recording: false,
@@ -250,7 +260,7 @@ impl Bridge {
     }
 
     /// The bridge of an explicitly named asset (a validation input of a check or a benchmark row; the programs use [`Bridge::installed`]).
-    pub fn for_asset(asset: PyStr) -> Bridge {
+    pub fn for_asset(asset: Text<'static>) -> Bridge {
         Bridge {
             asset,
             recording: false,
@@ -268,7 +278,7 @@ impl Bridge {
         self
     }
 
-    pub fn asset(&self) -> &PyStr {
+    pub fn asset(&self) -> &Text<'static> {
         &self.asset
     }
 
@@ -296,7 +306,7 @@ impl Bridge {
     /// `bash <launcher> <command>`, with a request line on stdin for evaluate-jsonl.
     fn run(
         &mut self,
-        launcher: &PyStr,
+        launcher: &Text<'static>,
         request: ClassifierRequest<'_>,
     ) -> Result<Finished, Raised> {
         let operation = request.operation();
@@ -311,7 +321,10 @@ impl Bridge {
                 ("operation", string(operation)),
             ],
         );
-        let launcher_bytes = launcher.to_surrogateescape_bytes().unwrap_or_default();
+        let launcher_bytes = launcher
+            .to_os_bytes()
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default();
         let mut command = Command::new("bash");
         command
             .arg(std::ffi::OsStr::from_bytes(&launcher_bytes))
@@ -325,7 +338,7 @@ impl Bridge {
         });
         let mut child = command
             .spawn()
-            .map_err(|error| Raised::from(os_failure(&error, Some(&PyStr::new("bash")))))?;
+            .map_err(|error| Raised::from(os_failure(&error, Some(&Text::from("bash")))))?;
         let feeder = payload.map(|text| {
             let mut input = child.stdin.take().expect("a piped standard input");
             let bytes = text.as_bytes().to_vec();
@@ -340,7 +353,9 @@ impl Bridge {
             let _ = thread.join();
         }
         let decode = |bytes: &[u8]| {
-            decode_file_text(bytes).map_err(|error| Raised::from(error))
+            decode_file_text(bytes)
+                .map(Into::into)
+                .map_err(Raised::from)
         };
         let code = {
             use std::os::unix::process::ExitStatusExt;
@@ -387,21 +402,21 @@ impl Bridge {
     /// `_run(argv, payload)` of the module: a failed or noisy run is `RuntimeError`.
     fn transport(
         &mut self,
-        launcher: &PyStr,
+        launcher: &Text<'static>,
         request: ClassifierRequest<'_>,
-    ) -> Result<PyStr, Raised> {
+    ) -> Result<Text<'static>, Raised> {
         let finished = self.run(launcher, request)?;
         if finished.code != 0 || !finished.stderr.is_empty() {
-            let mut message = PyStr::new(&format!(
+            let mut message = Text::from(format!(
                 "classifier native transport failed ({}): ",
                 finished.code
             ));
-            let shown = finished.stderr.code_points();
+            let shown = finished.stderr.code_points().collect::<Vec<_>>();
             let end = shown
                 .iter()
                 .rposition(|&point| !is_python_space(point))
                 .map_or(0, |at| at + 1);
-            message.push_py(&PyStr::from_code_points(shown[..end].to_vec()));
+            message.push_text(&Text::from_code_points(shown[..end].to_vec()));
             return Err(Raised::plain("RuntimeError", "").with_message(message));
         }
         Ok(finished.stdout)
@@ -430,7 +445,7 @@ impl Bridge {
             record
                 .field(key)
                 .text()
-                .is_some_and(|text| text.equals(want))
+                .is_some_and(|text| text.as_str().eq(&Some(want)))
         };
         if !is_text("id", REQUEST_ID) || !is_text("encoding", ENCODING) {
             return Err(Raised::plain(
@@ -439,7 +454,7 @@ impl Bridge {
             ));
         }
         if let Some(text) = record.field("stderr").text() {
-            let text = text.to_pystr();
+            let text = text.to_wire_text();
             if !text.is_empty() {
                 self.stderr.push(text);
             }
@@ -449,7 +464,7 @@ impl Bridge {
                 .field("value_json")
                 .text()
                 .ok_or_else(|| Raised::plain("KeyError", "'value_json'"))?;
-            return model_json_from_text(&text.to_pystr()).map_err(Raised::from);
+            return model_json_from_text(&text.to_wire_text()).map_err(Raised::from);
         }
         if is_text("kind", "exception") {
             return Err(reported(record));
@@ -462,7 +477,7 @@ impl Bridge {
 }
 
 impl Raised {
-    fn with_message(mut self, message: PyStr) -> Raised {
+    fn with_message(mut self, message: Text<'static>) -> Raised {
         self.message = message;
         self
     }
@@ -474,10 +489,13 @@ fn reported(record: ModelObject<'_>) -> Raised {
         record
             .field(key)
             .text()
-            .map(|text| text.to_pystr())
+            .map(|text| text.to_wire_text())
             .unwrap_or_default()
     };
-    let (name, message) = (text("type").to_utf8().unwrap_or_default(), text("message"));
+    let (name, message) = (
+        text("type").as_str().map(str::to_owned).unwrap_or_default(),
+        text("message"),
+    );
     if name == "ClassifyError" {
         return Raised::new("ClassifyError", CLASSIFIER_MODULE, message);
     }
@@ -490,8 +508,8 @@ fn reported(record: ModelObject<'_>) -> Raised {
             }
         }
         None => {
-            let mut line = PyStr::new(&format!("classifier native owner reported {name}: "));
-            line.push_py(&message);
+            let mut line = Text::from(format!("classifier native owner reported {name}: "));
+            line.push_text(&message);
             Raised::new("RuntimeError", "builtins", line)
         }
     }
@@ -523,14 +541,14 @@ impl Dependency for Bridge {
         outcome
     }
 
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<Record, Raised> {
+    fn utc(&mut self, value: &Text<'static>, field: &str) -> Result<Record, Raised> {
         self.evaluate(Evaluation::Utc { value, field })
             .map(ModelJson::into_record)
     }
 
     fn kill_events(
         &mut self,
-        lines: &[PyStr],
+        lines: &[Text<'static>],
         started: &Record,
         ended: &Record,
         tolerance_s: &BigInt,
@@ -544,7 +562,7 @@ impl Dependency for Bridge {
         .map(ModelJson::into_record)
     }
 
-    fn take_stderr(&mut self) -> Vec<PyStr> {
+    fn take_stderr(&mut self) -> Vec<Text<'static>> {
         std::mem::take(&mut self.stderr)
     }
 
@@ -557,8 +575,8 @@ impl Bridge {
     /// `_load_classifier()` without the trace.
     fn load_inner(&mut self) -> Result<Loaded, Raised> {
         if !is_file(&self.asset) {
-            let mut message = PyStr::new("[escalation] FAIL: 사살 어휘의 정본을 찾지 못했다 — ");
-            message.push_py(&self.asset);
+            let mut message = Text::from("[escalation] FAIL: 사살 어휘의 정본을 찾지 못했다 — ");
+            message.push_text(&self.asset);
             message.push_str(
                 "\n  여기에 사본을 두지 않는다(거울 금지). adversarial-benchmark 배달을 확인하라.",
             );

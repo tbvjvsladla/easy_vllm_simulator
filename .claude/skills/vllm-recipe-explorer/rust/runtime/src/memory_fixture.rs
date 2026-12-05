@@ -13,6 +13,7 @@
 //! that the case did not describe, or that ran out of figures, is never answered from the real machine: it is a boundary
 //! violation, the call is recorded as a collector error, and the program ends with status 77.
 
+use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
 use crate::memory::{
     DropSystem, HelperRequest, HelperRun, Host, LogChoice, MeminfoSource, Provider, DROP_HELPER,
@@ -25,9 +26,7 @@ use crate::model_files::wire_text;
 use crate::operation_record::{self, integer, string, text as record_text, Members, ObjectFields};
 use crate::model_cli::Streams;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 use std::io::Read;
 
 /// The exit status of a run that ended in a boundary violation.
@@ -52,7 +51,7 @@ enum Callback {
     /// A callable that records each message; the original value of `callback` is kept for the arguments-after projection.
     Callable {
         shown: Record,
-        raise_on: Option<(u64, &'static str, PyStr)>,
+        raise_on: Option<(u64, &'static str, Text<'static>)>,
     },
 }
 
@@ -67,9 +66,9 @@ pub struct Controlled {
     callback_calls: u64,
     boundary: Option<String>,
     /// Text of the current standard-error line that is not complete yet (no event is recorded for it).
-    pending: PyStr,
+    pending: Text<'static>,
     /// Everything written to standard error through the program's own streams.
-    stderr: PyStr,
+    stderr: Text<'static>,
     live_stderr: bool,
     start: StdioAtStart,
     streams: Streams,
@@ -84,13 +83,13 @@ fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
     Record::Object(row)
 }
 
-fn boundary_failure(message: &str) -> Failure {
-    Failure::new("BoundaryViolation", message)
+fn boundary_failure(message: &str) -> Error {
+    Error::new(ErrorKind::Boundary, message)
 }
 
 impl Controlled {
     /// `root` is the case root (`@CASE@`); `live_stderr` passes standard error through as it is written (the command line).
-    pub fn new(context: Members, root: &PyStr, live_stderr: bool) -> Res<Controlled> {
+    pub fn new(context: Members, root: &Text<'static>, live_stderr: bool) -> Res<Controlled> {
         let callback = match context.field("callback") {
             None => Callback::Default,
             Some(Record::String(name)) if name.as_str() == Some("default") => Callback::Default,
@@ -128,15 +127,15 @@ impl Controlled {
         meminfo_path.push_str("/meminfo");
         Ok(Controlled {
             context,
-            meminfo: FileMeminfo::new(meminfo_path),
+            meminfo: FileMeminfo::new(crate::model_files::os_path(&meminfo_path)?),
             callback,
             trace: Vec::new(),
             mem_consumed: 0,
             drop_calls: 0,
             callback_calls: 0,
             boundary: None,
-            pending: PyStr::default(),
-            stderr: PyStr::default(),
+            pending: Text::default(),
+            stderr: Text::default(),
             live_stderr,
             start: if live_stderr {
                 startup_stdio()
@@ -152,7 +151,7 @@ impl Controlled {
         self.boundary.as_deref()
     }
 
-    fn violate(&mut self, message: &str) -> Failure {
+    fn violate(&mut self, message: &str) -> Error {
         if self.boundary.is_none() {
             self.boundary = Some(message.to_string());
         }
@@ -185,7 +184,7 @@ impl Controlled {
         (Record::Array(self.trace.clone()), Record::Object(state))
     }
 
-    pub fn captured_stderr(&self) -> PyStr {
+    pub fn captured_stderr(&self) -> Text<'static> {
         self.stderr.clone()
     }
 
@@ -317,51 +316,21 @@ impl DropSystem for Controlled {
 }
 
 impl Host for Controlled {
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
-        // A write that fails is not an event: nothing is recorded for it and the failure ends the call where the write was made. With
-        // no standard error at start (command line only) the text is printed on the standard output stream, or nowhere: it is not
-        // standard error, so it is neither an event nor captured stderr.
-        if self.live_stderr {
-            if !self.start.stderr_open {
-                if self.start.stdout_open {
-                    print_to_stream(&mut self.streams, text);
-                }
-                return Ok(());
-            }
-            write_real_stderr(text)?;
-        }
-        self.stderr.push_py(text);
-        self.pending.push_py(text);
-        let newline = u32::from('\n');
-        loop {
-            let at = self
-                .pending
-                .code_points()
-                .iter()
-                .position(|&point| point == newline);
-            let Some(at) = at else { break };
-            let points = self.pending.code_points().to_vec();
-            let line = PyStr::from_code_points(points[..=at].to_vec());
-            self.pending = PyStr::from_code_points(points[at + 1..].to_vec());
-            self.trace
-                .push(event("stderr", vec![("text", Record::String(record_text(&line)))]));
-        }
-        Ok(())
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
+        self.write_wire_stderr(&Text::from(text.to_owned()))
     }
 
-    fn call_log(&mut self, message: &PyStr) -> Res<()> {
+    fn call_log(&mut self, message: &str) -> Res<()> {
         self.callback_calls += 1;
-        self.trace.push(event(
-            "callback",
-            vec![("message", Record::String(record_text(message)))],
-        ));
+        self.trace
+            .push(event("callback", vec![("message", string(message))]));
         if let Callback::Callable {
             raise_on: Some((at, class, text)),
             ..
         } = &self.callback
         {
             if self.callback_calls == *at {
-                return Err(Failure::with_message(class, text.clone()));
+                return Err(Error::from_wire(ErrorKind::External(class), text.clone()));
             }
         }
         Ok(())
@@ -379,30 +348,65 @@ impl Environment for Controlled {
 }
 
 impl CliHost for Controlled {
-    fn write_stdout(&mut self, text: &PyStr) {
-        self.streams.write(text);
+    fn write_wire_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+        // A write that fails is not an event: nothing is recorded for it and the failure ends the call where the write was made. With
+        // no standard error at start (command line only) the text is printed on the standard output stream, or nowhere: it is not
+        // standard error, so it is neither an event nor captured stderr.
+        if self.live_stderr {
+            if !self.start.stderr_open {
+                if self.start.stdout_open {
+                    print_to_stream(&mut self.streams, text);
+                }
+                return Ok(());
+            }
+            write_real_stderr(text)?;
+        }
+        self.stderr.push_text(text);
+        self.pending.push_text(text);
+        let newline = u32::from('\n');
+        loop {
+            let at = self
+                .pending
+                .code_points()
+                .collect::<Vec<_>>()
+                .iter()
+                .position(|&point| point == newline);
+            let Some(at) = at else { break };
+            let points = self.pending.code_points().collect::<Vec<_>>();
+            let line = Text::from_code_points(points[..=at].to_vec());
+            self.pending = Text::from_code_points(points[at + 1..].to_vec());
+            self.trace.push(event(
+                "stderr",
+                vec![("text", Record::String(record_text(&line)))],
+            ));
+        }
+        Ok(())
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn write_stdout(&mut self, text: &str) {
+        self.streams.write(&Text::from(text.to_owned()));
+    }
+
+    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
         if self.start.stderr_open {
             // Two suppressed writes: a failed one is not an event and does not stop the other.
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
-                let _ = self.write_stderr(text);
+                let _ = self.write_wire_stderr(text);
             }
         } else if self.start.stdout_open && !usage.is_empty() {
             self.streams.write(usage);
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
-            self.streams.write(help);
+            self.write_stdout(help);
         } else if self.start.stderr_open {
             let _ = self.write_stderr(help);
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &Text<'static>) {
         // The interpreter's report after the program stopped: a failure to write it is ignored and nothing restarts.
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
@@ -413,7 +417,7 @@ impl CliHost for Controlled {
 // ── cases ────────────────────────────────────────────────────────────────────────────────────────
 
 /// `@CASE@` replaced by the case root, in every text of the value.
-fn rebase(value: &Record, root: &PyStr) -> Record {
+fn rebase(value: &Record, root: &Text<'static>) -> Record {
     match value {
         Record::String(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
@@ -422,7 +426,7 @@ fn rebase(value: &Record, root: &PyStr) -> Record {
             let mut at = 0;
             while at < points.len() {
                 if points[at..].starts_with(&marker) {
-                    out.extend_from_slice(root.code_points());
+                    out.extend(root.code_points());
                     at += marker.len();
                 } else {
                     out.push(points[at]);
@@ -454,14 +458,18 @@ pub struct Case {
     context: Members,
 }
 
-fn spec_error(message: &str) -> Failure {
-    Failure::new("SpecError", message)
+fn spec_error(message: &str) -> Error {
+    Error::new(ErrorKind::FixtureSpec, message)
 }
 
 impl Case {
-    pub fn parse(text: &PyStr) -> Res<Case> {
-        let Record::Object(members) = operation_record::parse(text)
-            .map_err(|error| spec_error(&format!("the spec is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
+    pub fn parse(text: &Text<'static>) -> Res<Case> {
+        let Record::Object(members) = operation_record::parse(text).map_err(|error| {
+            spec_error(&format!(
+                "the spec is not JSON: {}",
+                error.wire_message().into_utf8().unwrap_or_default()
+            ))
+        })?
         else {
             return Err(spec_error("the spec is not an object"));
         };
@@ -492,7 +500,7 @@ impl Case {
     }
 
     /// The machine this case describes.
-    pub fn machine(&self, root: &PyStr, live_stderr: bool) -> Res<Controlled> {
+    pub fn machine(&self, root: &Text<'static>, live_stderr: bool) -> Res<Controlled> {
         Controlled::new(self.context.clone(), root, live_stderr)
     }
 
@@ -501,7 +509,7 @@ impl Case {
     }
 
     /// The command-line arguments of a command-line case, rebased onto `root`.
-    pub fn cli_arguments(&self, root: &PyStr) -> Res<Vec<PyStr>> {
+    pub fn cli_arguments(&self, root: &Text<'static>) -> Res<Vec<Text<'static>>> {
         self.args
             .iter()
             .map(|argument| match rebase(argument, root) {
@@ -512,7 +520,7 @@ impl Case {
     }
 }
 
-fn function_named(name: &str) -> Result<&'static Function, Failure> {
+fn function_named(name: &str) -> Result<&'static Function, Error> {
     crate::memory_api::resolve(&format!("{}.{name}", crate::memory_api::MODULE))
 }
 
@@ -535,7 +543,7 @@ fn finish_record(
 
 /// Runs one API case in `root`: the control record (the original collector's, without the Python routing) and whether a boundary
 /// was violated.
-pub fn run_api_case(case: &Case, root: &PyStr) -> Res<(Record, bool)> {
+pub fn run_api_case(case: &Case, root: &Text<'static>) -> Res<(Record, bool)> {
     let mut machine = case.machine(root, false)?;
     let Record::Array(mut args) = rebase(&Record::Array(case.args.clone()), root) else {
         unreachable!("a list stays a list")
@@ -572,8 +580,8 @@ pub fn run_api_case(case: &Case, root: &PyStr) -> Res<(Record, bool)> {
         }
         Err(failure) => {
             row.set("kind", string("exception"));
-            row.set("type", string(failure.class));
-            row.set("message", Record::String(record_text(&failure.message)));
+            row.set("type", string(failure.class()));
+            row.set("message", Record::String(failure.wire_message()));
         }
     }
     if let Some(reference) = machine.callback_reference() {
@@ -593,13 +601,18 @@ pub fn run_api_case(case: &Case, root: &PyStr) -> Res<(Record, bool)> {
 /// Runs one command-line case in `root` (standard streams are the real ones): the exit status and the control record.
 pub fn run_cli_case(
     case: &Case,
-    root: &PyStr,
-    args: &[PyStr],
-    skill_root: &PyStr,
+    root: &Text<'static>,
+    args: &[Text<'static>],
+    skill_root: &std::path::Path,
     columns: Option<&str>,
 ) -> Res<(i32, Record)> {
     let mut machine = case.machine(root, true)?;
-    let outcome = execute(&mut machine, skill_root, args, columns);
+    let outcome = execute(
+        &mut machine,
+        skill_root,
+        &crate::cliparse::wire_arguments(args)?,
+        columns,
+    );
     let mut row = Members::new();
     row.set("id", case.id.clone());
     let status = match &outcome {
@@ -613,8 +626,8 @@ pub fn run_cli_case(
         Err(failure) => {
             machine.write_uncaught(&uncaught_block(failure));
             row.set("kind", string("exception"));
-            row.set("type", string(failure.class));
-            row.set("message", Record::String(record_text(&failure.message)));
+            row.set("type", string(failure.class()));
+            row.set("message", Record::String(failure.wire_message()));
             row.set("status", integer(1));
             1
         }
@@ -623,7 +636,7 @@ pub fn run_cli_case(
     let status = emit(&Run {
         status,
         stdout: streams.stdout,
-        stderr: PyStr::default(),
+        stderr: Text::default(),
         writes: streams.writes,
     });
     if let Some(message) = machine.boundary() {

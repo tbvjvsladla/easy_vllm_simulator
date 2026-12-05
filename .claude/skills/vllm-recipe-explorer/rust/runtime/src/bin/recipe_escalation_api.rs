@@ -19,7 +19,7 @@ fn deliver(bytes: &[u8]) -> ExitCode {
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+            let line = os_failure(&error).line().into_utf8().unwrap_or_default();
             let _ = writeln!(
                 std::io::stderr(),
                 "recipe_escalation_api: cannot write standard output: {line}"
@@ -50,7 +50,7 @@ fn main() -> ExitCode {
     match command.as_str() {
         "constants" if rest.is_empty() => match render(&constants()) {
             Ok(text) => deliver(format!("{text}\n").as_bytes()),
-            Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
+            Err(failure) => failed(&failure.line().into_utf8().unwrap_or_default()),
         },
         "evaluate-jsonl" => {
             let descriptor = match input_fd_option(rest) {
@@ -69,16 +69,16 @@ fn main() -> ExitCode {
                 None => std::io::stdin().lock().read_to_end(&mut bytes),
             };
             if let Err(error) = read {
-                let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+                let line = os_failure(&error).line().into_utf8().unwrap_or_default();
                 return failed(&format!("cannot read the requests: {line}"));
             }
             let skill_root = match process_skill_root() {
                 Ok(root) => root,
-                Err(failure) => return failed(&failure.line().to_utf8().unwrap_or_default()),
+                Err(failure) => return failed(&failure.line().into_utf8().unwrap_or_default()),
             };
             match evaluate_jsonl(&bytes, &mut Bridge::installed(&skill_root)) {
                 Ok(out) => deliver(&out),
-                Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
+                Err(failure) => failed(&failure.line().into_utf8().unwrap_or_default()),
             }
         }
         "judge-session" => {
@@ -97,7 +97,7 @@ fn main() -> ExitCode {
             match serve_session(&mut input, &mut output) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+                    let line = os_failure(&error).line().into_utf8().unwrap_or_default();
                     failed(&format!("session failed: {line}"))
                 }
             }

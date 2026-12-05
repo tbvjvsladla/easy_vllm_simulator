@@ -8,32 +8,31 @@
 //! final flush is the interpreter's "Exception ignored" report and status 120. The default `REPO` comes from where the INSTALLED binary lives: the skill root is
 //! five directories up from the executable (lexically), `REPO` is three more up, as `os.path.abspath(<script dir>/../../../..)` is.
 
+use agent_runtime_support::json::wire::Text;
 use crate::anchor::process_skill_root;
 use crate::cleanup_docker::{
     encode_thrown, main, parser_write_failure, write_thrown, CleanupConsole, Done, Thrown, World,
 };
 use crate::escalation::Raised;
-use crate::feedback::absolute_text;
 use crate::memory_cli::write_real_stderr;
 use crate::memory_system::{startup_stdio, StdioAtStart};
-use crate::model_files::join;
 use crate::pyexpr::Res;
 use crate::stdio::{inherited_stdout, os_failure, TextStdout};
 use crate::transform_cli::{read_process_stdin, Console};
-use agent_runtime_support::{json::wire::Record, text::CodePointString as PyStr};
-use agent_runtime_support::text::CodePointString;
+use agent_runtime_support::json::wire::Record;
 use std::io::IsTerminal;
 
 /// The program name of `sys.argv[0]` in the normal command line (the usage says `cleanup_docker.py`).
 pub const PROGRAM: &str = "cleanup_docker.sh";
 
 /// The default `REPO` of the installed binary: `os.path.abspath(<skill root>/../../..)`.
-pub fn default_repo() -> Res<PyStr> {
-    let mut path = process_skill_root()?;
+pub fn default_repo() -> Res<std::path::PathBuf> {
+    let root = process_skill_root()?;
+    let mut repo = root.as_path();
     for _ in 0..3 {
-        path = join(&path, &PyStr::new(".."));
+        repo = repo.parent().unwrap_or(repo);
     }
-    absolute_text(&path)
+    Ok(repo.to_path_buf())
 }
 
 /// The inherited standard streams as `sys.stdout` and `sys.stderr` are: standard output through the text layer and the byte layer of
@@ -74,7 +73,7 @@ impl LiveConsole {
     }
 
     /// One argparse write to standard output: a failure argparse does not swallow stops the parser (see `take_parser_failure`).
-    pub fn parser_stdout(&mut self, text: &PyStr) {
+    pub fn parser_stdout(&mut self, text: &Text<'static>) {
         let outcome = self.out(text);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);
@@ -90,10 +89,8 @@ impl LiveConsole {
             Ok(()) => status,
             Err(error) => {
                 if self.start.stderr_open {
-                    let mut report = PyStr::new(
-                        "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n",
-                    );
-                    report.push_py(&os_failure(&error).line());
+                    let mut report = Text::from("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n");
+                    report.push_text(&os_failure(&error).line());
                     report.push_str("\n");
                     let _ = write_real_stderr(&report);
                 }
@@ -110,12 +107,13 @@ impl Default for LiveConsole {
 }
 
 impl CleanupConsole for LiveConsole {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
+    fn out(&mut self, text: &Text<'static>) -> Done<()> {
         if !self.start.stdout_open {
             return Ok(());
         }
         let bytes = text
-            .to_surrogateescape_bytes()
+            .to_os_bytes()
+            .map(std::borrow::Cow::into_owned)
             .map_err(|failure| encode_thrown(text, &failure))?;
         match (self.stdout.as_mut(), self.open_error.as_ref()) {
             (Some(stdout), _) => stdout.write(&bytes).map_err(|error| write_thrown(&error)),
@@ -124,7 +122,7 @@ impl CleanupConsole for LiveConsole {
         }
     }
 
-    fn err(&mut self, text: &PyStr) -> Done<()> {
+    fn err(&mut self, text: &Text<'static>) -> Done<()> {
         if self.start.stderr_open {
             write_real_stderr(text).map_err(|failure| Thrown::plain(Raised::from(failure)))
         } else {
@@ -138,7 +136,7 @@ impl CleanupConsole for LiveConsole {
 }
 
 impl Console for LiveConsole {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
         if self.start.stderr_open {
             write_real_stderr(text)
         } else {
@@ -147,11 +145,11 @@ impl Console for LiveConsole {
         }
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
+    fn write_stdout(&mut self, text: &Text<'static>) {
         let _ = self.out(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -161,7 +159,7 @@ impl Console for LiveConsole {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &Text<'static>) {
         if self.start.stdout_open {
             self.parser_stdout(help);
         } else if self.start.stderr_open {
@@ -169,13 +167,13 @@ impl Console for LiveConsole {
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &Text<'static>) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
     }
 
-    fn read_stdin(&mut self) -> Result<PyStr, Raised> {
+    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
         read_process_stdin()
     }
 }
@@ -202,8 +200,8 @@ pub fn exit_status(exit: &Thrown) -> i32 {
 /// Runs `main(canonical_only=False)` over `argv` (the whole `sys.argv`).
 pub fn run(
     console: &mut dyn CleanupConsole,
-    repo: Res<&CodePointString>,
-    argv: &[CodePointString],
+    repo: Res<&std::path::Path>,
+    argv: &[std::ffi::OsString],
     columns: Option<&str>,
     tracing: bool,
 ) -> End {
@@ -214,6 +212,10 @@ pub fn run(
         false,
         columns,
     );
+    end(outcome)
+}
+
+pub(crate) fn end(outcome: Done<()>) -> End {
     match outcome {
         Ok(()) => End::Returned,
         Err(thrown) if thrown.raised.class == "SystemExit" => End::Exited(thrown),
@@ -236,7 +238,7 @@ pub fn conclude(console: &mut LiveConsole, end: End) -> i32 {
 }
 
 /// The program as a process: `args` are the arguments after the program name.
-pub fn run_process(args: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run_process(args: &[std::ffi::OsString], columns: Option<&str>) -> i32 {
     let mut console = LiveConsole::new();
     let repo = match default_repo() {
         Ok(repo) => repo,
@@ -245,8 +247,8 @@ pub fn run_process(args: &[PyStr], columns: Option<&str>) -> i32 {
             return console.shutdown(1);
         }
     };
-    let mut argv = vec![PyStr::new(PROGRAM)];
-    argv.extend(args.iter().cloned());
+    let mut argv = vec![std::ffi::OsString::from(PROGRAM)];
+    argv.extend_from_slice(args);
     let end = run(&mut console, Ok(&repo), &argv, columns, false);
     conclude(&mut console, end)
 }

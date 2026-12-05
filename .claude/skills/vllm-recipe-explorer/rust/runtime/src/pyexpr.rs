@@ -1,15 +1,15 @@
 //! Exact scalar conversions used by recipe calculations and argument boundaries.
 
-use agent_runtime_support::text::Failure;
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use agent_runtime_support::decimal::{float_from_int, NumberError};
-use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
-pub type Res<T> = Result<T, Failure>;
+pub type Res<T> = Result<T, Error>;
 
-pub fn exception(error: NumberError) -> Failure {
-    Failure::from(error)
+pub fn exception(error: NumberError) -> Error {
+    Error::from(error)
 }
 
 pub fn big(value: i64) -> BigInt {
@@ -22,26 +22,32 @@ pub fn float_of_int(value: &BigInt) -> Res<f64> {
 }
 
 /// `KeyError(key)`.
-pub fn missing_key(key: &str) -> Failure {
-    Failure::new("KeyError", &agent_runtime_support::repr_text::exact::repr_str(key))
+pub fn missing_key(key: &str) -> Error {
+    Error::new(
+        ErrorKind::MissingKey,
+        agent_runtime_support::repr_text::exact::repr_str(key),
+    )
 }
 
-/// `str.lower()` with CPython's Unicode 15 mapping. A lone surrogate is neither cased nor case-ignorable, so it ends
-/// the context of the Final_Sigma rule: each run between surrogates is lowered on its own.
-pub fn lower(text: &PyStr) -> PyStr {
-    let mut out: Vec<u32> = Vec::with_capacity(text.len());
+/// Lowercase a wire string with the standard library. A lone surrogate ends the context
+/// of the final sigma rule, so each UTF-8 run is lowered on its own.
+pub fn lower(text: &Text<'_>) -> Text<'static> {
+    lowercase_runs(text, str::to_lowercase)
+}
+
+pub(crate) fn lowercase_runs(text: &Text<'_>, convert: impl Fn(&str) -> String) -> Text<'static> {
+    if let Some(text) = text.as_str() {
+        return convert(text).into();
+    }
+    let mut out = Vec::new();
     let mut run = String::new();
     let flush = |run: &mut String, out: &mut Vec<u32>| {
         if !run.is_empty() {
-            out.extend(
-                agent_runtime_support::text::lowercase(run)
-                    .chars()
-                    .map(u32::from),
-            );
+            out.extend(convert(run).chars().map(u32::from));
             run.clear();
         }
     };
-    for &point in text.code_points() {
+    for point in text.code_points() {
         match char::from_u32(point) {
             Some(c) => run.push(c),
             None => {
@@ -51,7 +57,7 @@ pub fn lower(text: &PyStr) -> PyStr {
         }
     }
     flush(&mut run, &mut out);
-    PyStr::from_code_points(out)
+    Text::from_code_points(out)
 }
 
 /// `a / 2**shift` for an integer `a`, as Python's integer true division rounds it: one correct rounding of the exact
@@ -72,8 +78,8 @@ pub fn int_div_power_of_two(number: &BigInt, shift: u32) -> Res<f64> {
     };
     let value = folded.to_f64().unwrap_or(f64::INFINITY);
     if value.is_infinite() {
-        return Err(Failure::new(
-            "OverflowError",
+        return Err(Error::new(
+            ErrorKind::Overflow,
             "integer division result too large for a float",
         ));
     }

@@ -149,7 +149,12 @@ fn version_text(text: &PyStr) -> Result<Option<Version>, Raised> {
         Err(Refusal::Invalid) => Ok(None),
         Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
             &thrown.raised.class,
-            &thrown.raised.message.to_utf8().unwrap_or_default(),
+            &thrown
+                .raised
+                .message
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default(),
         )),
     }
 }

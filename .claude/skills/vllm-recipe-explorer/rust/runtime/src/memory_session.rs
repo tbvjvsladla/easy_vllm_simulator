@@ -27,22 +27,20 @@
 //! further machine operation, and the service ends with the `aborted` record (`reason`: `abort`, `eof`, `malformed_ack`, or
 //! `write` when the event could not be delivered). The service ends after the final record in every case.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::memory::{gate, gate_for_system, DropSystem, Host, LogChoice, MeminfoSource, Provider};
 use crate::memory_api::{resolve, response, Environment, GateCall, Machine};
-use crate::operation_record::{self, integer, string, text as record_text, Members, ObjectFields};
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::memory_system::System;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use std::io::{BufRead, Write};
 
-/// The failure class that carries a stop request through the gate; it is never a Python exception.
-const ABORTED: &str = "SessionAborted";
-
-fn aborted(reason: &str) -> Failure {
-    Failure::new(ABORTED, reason)
+/// Carry a stop request through the gate.
+fn aborted(reason: &str) -> Error {
+    Error::new(ErrorKind::SessionAborted, reason)
 }
 
 struct Session<'a, M: Machine> {
@@ -54,11 +52,11 @@ struct Session<'a, M: Machine> {
 
 impl<M: Machine> Session<'_, M> {
     /// Sends one event and waits for its acknowledgement.
-    fn exchange(&mut self, mut event: Members, field: &str, text: &PyStr) -> Res<()> {
+    fn exchange(&mut self, mut event: Members, field: &str, text: &str) -> Res<()> {
         self.sequence += 1;
         let sequence = self.sequence;
         event.set("seq", integer(sequence));
-        event.set(field, Record::String(record_text(text)));
+        event.set(field, string(text));
         let line = operation_record::render_line(&Record::Object(event))?;
         if writeln!(self.output, "{line}")
             .and_then(|()| self.output.flush())
@@ -71,7 +69,7 @@ impl<M: Machine> Session<'_, M> {
             Ok(0) | Err(_) => return Err(aborted("eof")),
             Ok(_) => {}
         }
-        match acknowledgement(&PyStr::from_surrogateescape(&reply), sequence) {
+        match acknowledgement(&Text::from_os_bytes(&reply).into_owned(), sequence) {
             Some(Acknowledgement::Continue) => Ok(()),
             Some(Acknowledgement::Abort) => Err(aborted("abort")),
             None => Err(aborted("malformed_ack")),
@@ -91,7 +89,7 @@ enum Acknowledgement {
 }
 
 /// Only accepts an acknowledgement for the emitted sequence.
-fn acknowledgement(line: &PyStr, sequence: u64) -> Option<Acknowledgement> {
+fn acknowledgement(line: &Text<'static>, sequence: u64) -> Option<Acknowledgement> {
     let Record::Object(members) = operation_record::parse(line).ok()? else {
         return None;
     };
@@ -126,11 +124,11 @@ impl<M: Machine> Provider for Session<'_, M> {
 }
 
 impl<M: Machine> Host for Session<'_, M> {
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
         self.exchange(Self::event("stderr"), "text", text)
     }
 
-    fn call_log(&mut self, message: &PyStr) -> Res<()> {
+    fn call_log(&mut self, message: &str) -> Res<()> {
         self.exchange(Self::event("log"), "message", message)
     }
 }
@@ -146,8 +144,8 @@ impl<M: Machine> Environment for Session<'_, M> {
 }
 
 /// The caller's description of its `log` argument; `None` when the request has none.
-fn descriptor(members: &Members) -> Result<Option<LogChoice>, Failure> {
-    let refused = || Failure::new("RequestError", "log must be a descriptor object");
+fn descriptor(members: &Members) -> Result<Option<LogChoice>, Error> {
+    let refused = || Error::new(ErrorKind::Request, "log must be a descriptor object");
     let Some(given) = members.field("log") else {
         return Ok(None);
     };
@@ -170,7 +168,7 @@ fn descriptor(members: &Members) -> Result<Option<LogChoice>, Failure> {
 
 fn write_final(output: &mut dyn Write, row: &Record) -> std::io::Result<()> {
     let line = operation_record::render_line(row)
-        .map_err(|error| std::io::Error::other(error.line().to_utf8().unwrap_or_default()))?;
+        .map_err(|error| std::io::Error::other(error.line().into_utf8().unwrap_or_default()))?;
     writeln!(output, "{line}")?;
     output.flush()
 }
@@ -199,12 +197,12 @@ fn serve_with<M: Machine>(
     let request = match input.read_until(b'\n', &mut first)? {
         0 => Err(response(
             Record::Null,
-            Err(Failure::new("RequestError", "no request")),
-            &PyStr::default(),
+            Err(Error::new(ErrorKind::Request, "no request")),
+            &Text::default(),
             Vec::new(),
             Members::new(),
         )),
-        _ => operation_record::request_with(&PyStr::from_surrogateescape(&first), &["log"]),
+        _ => operation_record::request_with(&first, &["log"]),
     };
     let mut request = match request {
         Ok(request) => request,
@@ -219,8 +217,8 @@ fn serve_with<M: Machine>(
     let outcome = descriptor(&request.extras).and_then(|log| {
         let function = resolve(&request.operation)?;
         if function.name != "gate" {
-            return Err(Failure::new(
-                "RequestError",
+            return Err(Error::new(
+                ErrorKind::Request,
                 "the session serves preload_ram_gate.gate only",
             ));
         }
@@ -234,15 +232,21 @@ fn serve_with<M: Machine>(
     });
     let sequence = session.sequence;
     let row = match outcome {
-        Err(failure) if failure.class == ABORTED => {
+        Err(failure) if failure.kind() == crate::error::ErrorKind::SessionAborted => {
             let mut row = Members::new();
             row.set("id", request.id);
             row.set("kind", string("aborted"));
-            row.set("reason", Record::String(record_text(&failure.message)));
+            row.set("reason", Record::String(failure.wire_message()));
             row.set("seq", integer(sequence));
             Record::Object(row)
         }
-        other => response(request.id, other, &PyStr::default(), request.args, request.kwargs),
+        other => response(
+            request.id,
+            other,
+            &Text::default(),
+            request.args,
+            request.kwargs,
+        ),
     };
     write_final(output, &row)
 }

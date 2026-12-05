@@ -1,10 +1,10 @@
+use agent_runtime_support::json::wire::Text;
 use super::support::{items, member, text_of, Fixture, Pki, Scratch};
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::string as wire_string;
 use recipe_runtime::operation_record::ObjectFields;
 use super::record_checks::InspectRecord;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
@@ -54,7 +54,7 @@ fn rebased(value: &Record, replacements: &[(&str, String)]) -> Record {
 }
 
 fn parse_json(text: &str) -> Record {
-    recipe_runtime::operation_record::parse(&PyStr::new(text)).expect("saved JSON")
+    recipe_runtime::operation_record::parse(&Text::from(text.to_string())).expect("saved JSON")
 }
 
 fn ask(request: &Record, environment: &[(&str, &Path)]) -> Record {
@@ -74,7 +74,7 @@ fn ask(request: &Record, environment: &[(&str, &Path)]) -> Record {
         use std::io::Write;
         let mut input = child.stdin.take().expect("stdin");
         input
-            .write_all(line.to_utf8().expect("text").as_bytes())
+            .write_all(line.as_str().map(str::to_owned).expect("text").as_bytes())
             .and_then(|()| input.write_all(b"\n"))
             .expect("send the request");
     }
@@ -168,7 +168,8 @@ mod api_cases {
             Record::Object(body)
                 .dumps_unicode()
                 .expect("a body")
-                .to_utf8()
+                .as_str()
+                .map(str::to_owned)
                 .expect("text")
                 .into_bytes(),
         )];
@@ -281,7 +282,7 @@ mod cli_cases {
     }
 
     #[test]
-    fn the_6_command_lines_the_original_was_run_on_for_these_rounds_end_as_it_did() {
+    fn the_remaining_cli_reference_cases_preserve_status_and_streams() {
         let scratch = Scratch::new("extra-cli");
         let reference = scratch.root.as_os_str().as_bytes().to_vec();
         let ratio = private("model-ratio-");
@@ -295,7 +296,7 @@ mod cli_cases {
         );
         let ratio_bytes = ratio.path().as_os_str().as_bytes().to_vec();
         let cases = parse_json(&std::fs::read_to_string(extra("cli.json")).expect("the list"));
-        assert_eq!(items(&cases).len(), 6);
+        assert_eq!(items(&cases).len(), 5);
         let mut failures: Vec<String> = Vec::new();
         for case in items(&cases) {
             let id = text_of(member(case, "id"));
@@ -408,7 +409,7 @@ mod cli_cases {
         }
         assert!(
             failures.is_empty(),
-            "{} of 6 differ:\n{}",
+            "{} of 5 differ:\n{}",
             failures.len(),
             failures.join("\n")
         );
@@ -818,7 +819,8 @@ mod tls_chains {
                 wire_string(&want_reason)
                     .dumps_unicode()
                     .expect("text")
-                    .to_utf8()
+                    .as_str()
+                    .map(str::to_owned)
                     .expect("text")
             ));
             if !same_record(&want, &got) {

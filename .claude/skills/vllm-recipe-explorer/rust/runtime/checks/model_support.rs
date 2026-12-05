@@ -2,11 +2,11 @@
 //! strings, and the loopback HTTP fixture the capture used (extended with two stalling answers for the timeout checks).
 //! A module of the `model_checks` target, shared by its three check modules.
 
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::run_trial_session::utc_iso;
@@ -117,7 +117,7 @@ pub fn data(relative: &str) -> PathBuf {
 
 pub fn load(relative: &str) -> Record {
     let text = std::fs::read_to_string(data(relative)).expect("saved data");
-    loads_text(&PyStr::new(&text)).expect("saved JSON")
+    loads_text(&Text::from(text.to_string())).expect("saved JSON")
 }
 
 pub fn copy_tree(from: &Path, to: &Path) {

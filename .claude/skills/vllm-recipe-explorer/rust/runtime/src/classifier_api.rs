@@ -6,14 +6,13 @@
 //! functions are pure: `stdout` and `stderr` are empty, and the arguments are left as they were supplied. Arguments are bound
 //! before any body runs, with CPython's order and messages.
 
+use crate::error::{Error, ErrorKind};
 use crate::classifier::{self, GIB, OOM_SIGNATURES};
-use crate::operation_record::{bind, integer, reply, string, text, Members, ObjectFields};
+use crate::operation_record::{bind, integer, reply, string, Members, ObjectFields};
 use std::borrow::Cow;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
-use crate::api::{read_request, request_bytes, WireRequest};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::api::{read_request, WireRequest};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 
@@ -60,21 +59,21 @@ pub const FUNCTIONS: &[Function] = &[
 pub const MODULE: &str = "sim_classify";
 
 /// Resolves `sim_classify.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static Function, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static Function, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if module != MODULE {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
 }
@@ -110,26 +109,37 @@ pub fn constants() -> Record {
 
 fn record(id: Record, outcome: Res<Record>, args: Vec<Record>, kwargs: Members) -> Record {
     match outcome {
-        Ok(value) => reply(id, [("kind", string("value")), ("value", value)], args, kwargs),
-        Err(error) => reply(id, [
-            ("kind", string("exception")),
-            ("type", string(error.class)),
-            ("message", Record::String(text(&error.message))),
-        ], args, kwargs),
+        Ok(value) => reply(
+            id,
+            [("kind", string("value")), ("value", value)],
+            args,
+            kwargs,
+        ),
+        Err(error) => reply(
+            id,
+            [
+                ("kind", string("exception")),
+                ("type", string(error.class())),
+                ("message", Record::String(error.wire_message())),
+            ],
+            args,
+            kwargs,
+        ),
     }
 }
 
 fn request_record(id: Record, message: &str) -> Record {
-    record(id, Err(Failure::new("RequestError", message)), Vec::new(), Vec::new())
+    record(
+        id,
+        Err(Error::new(ErrorKind::Request, message)),
+        Vec::new(),
+        Vec::new(),
+    )
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
-    let bytes = match request_bytes(line) {
-        Ok(bytes) => bytes,
-        Err(error) => return request_record(Record::Null, &error),
-    };
-    let document = match read_request(&bytes) {
+pub fn answer(line: &[u8]) -> Record {
+    let document = match read_request(line) {
         Ok(document) => document,
         Err(error) => return request_record(Record::Null, &error),
     };

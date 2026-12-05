@@ -12,9 +12,8 @@ use crate::main_cmd::{argument_error, basename, exit_with, intern, split_usage};
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{SpecialValue, ArgumentMap, Argument, SpecialKind};
-use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
-};
+use crate::gate_cli::parse;
+use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use std::collections::BTreeMap;
 
 /// The program name of `sys.argv[0]` in the command line (every usage and error text says `check_spec_layout.py`).
@@ -108,7 +107,7 @@ fn parse_arguments(world: &mut LayoutWorld<'_>) -> Done<BTreeMap<&'static str, V
             status,
             stdout,
             stderr,
-        } => (status, stdout, stderr),
+        } => (status, PyStr::new(&stdout), PyStr::from(stderr)),
     };
     let mut message = None;
     if !stdout.is_empty() {
@@ -159,7 +158,7 @@ fn without_extra_blank_line(help: &PyStr) -> PyStr {
 
 fn text_option(values: &BTreeMap<&'static str, Value>, key: &str) -> Option<PyStr> {
     match values.get(key) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     }
 }

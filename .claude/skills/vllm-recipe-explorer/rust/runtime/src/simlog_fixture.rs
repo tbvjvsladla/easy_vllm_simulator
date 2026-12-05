@@ -6,17 +6,16 @@
 //! and umask apply); the record's `trace` lists, in order, every `makedirs`, file open, failing write, close and error the library made.
 //! Nothing here writes or compares anything: it is the library's own call.
 
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::model_files::wire_text;
 use crate::operation_record::{self, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::simlog::{call, profile_value, Function, Host, MODULE};
 use crate::simlog_api::exception_fields;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 
-fn rebase(value: &Record, root: &PyStr) -> Record {
+fn rebase(value: &Record, root: &Text<'static>) -> Record {
     match value {
         Record::String(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
@@ -25,7 +24,7 @@ fn rebase(value: &Record, root: &PyStr) -> Record {
             let mut at = 0;
             while at < points.len() {
                 if points[at..].starts_with(&marker) {
-                    out.extend_from_slice(root.code_points());
+                    out.extend(root.code_points());
                     at += marker.len();
                 } else {
                     out.push(points[at]);
@@ -48,23 +47,27 @@ fn rebase(value: &Record, root: &PyStr) -> Record {
     }
 }
 
-fn spec_error(message: &str) -> Failure {
-    Failure::new("SpecError", message)
+fn spec_error(message: &str) -> Error {
+    Error::new(ErrorKind::FixtureSpec, message)
 }
 
 /// A case read from its JSON text.
 pub struct Case {
     pub id: Record,
-    function: PyStr,
+    function: Text<'static>,
     args: Vec<Record>,
     kwargs: Members,
     yaml_enabled: bool,
 }
 
 impl Case {
-    pub fn parse(text: &PyStr) -> Res<Case> {
-        let Record::Object(members) = operation_record::parse(text)
-            .map_err(|error| spec_error(&format!("the spec is not JSON: {}", error.message.to_utf8().unwrap_or_default())))?
+    pub fn parse(text: &Text<'static>) -> Res<Case> {
+        let Record::Object(members) = operation_record::parse(text).map_err(|error| {
+            spec_error(&format!(
+                "the spec is not JSON: {}",
+                error.wire_message().into_utf8().unwrap_or_default()
+            ))
+        })?
         else {
             return Err(spec_error("the spec is not an object"));
         };
@@ -126,7 +129,7 @@ impl Host for Recorder {
 }
 
 /// Runs one case in `root`: the control record in the original collector's format.
-pub fn run_case(case: &Case, root: &PyStr) -> Record {
+pub fn run_case(case: &Case, root: &Text<'static>) -> Record {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
@@ -140,7 +143,8 @@ pub fn run_case(case: &Case, root: &PyStr) -> Record {
     let mut recorder = Recorder { trace: Vec::new() };
     let function = case
         .function
-        .to_utf8()
+        .as_str()
+        .map(str::to_owned)
         .as_deref()
         .and_then(Function::named)
         .ok_or_else(|| {

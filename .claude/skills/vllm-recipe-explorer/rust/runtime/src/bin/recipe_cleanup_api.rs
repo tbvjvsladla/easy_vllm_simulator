@@ -18,7 +18,7 @@ fn deliver(bytes: &[u8]) -> ExitCode {
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+            let line = os_failure(&error).line().into_utf8().unwrap_or_default();
             let _ = writeln!(
                 std::io::stderr(),
                 "recipe_cleanup_api: cannot write standard output: {line}"
@@ -40,7 +40,7 @@ fn failed(problem: &str) -> ExitCode {
 
 /// The default `REPO` of the installed binary and the terminal width (read once).
 fn defaults() -> Result<Defaults, String> {
-    let repo = default_repo().map_err(|failure| failure.line().to_utf8().unwrap_or_default())?;
+    let repo = default_repo().map_err(|failure| failure.line().into_utf8().unwrap_or_default())?;
     Ok(Defaults {
         repo,
         columns: Some(recipe_runtime::cliparse::effective_columns(
@@ -56,10 +56,10 @@ fn main() -> ExitCode {
     };
     match command.as_str() {
         "constants" if rest.is_empty() => match default_repo()
-            .map_err(|failure| failure.line().to_utf8().unwrap_or_default())
+            .map_err(|failure| failure.line().into_utf8().unwrap_or_default())
             .and_then(|repo| {
                 render(&constants(&repo))
-                    .map_err(|failure| failure.line().to_utf8().unwrap_or_default())
+                    .map_err(|failure| failure.line().into_utf8().unwrap_or_default())
             }) {
             Ok(text) => deliver(format!("{text}\n").as_bytes()),
             Err(problem) => failed(&problem),
@@ -81,7 +81,7 @@ fn main() -> ExitCode {
                 None => std::io::stdin().lock().read_to_end(&mut bytes),
             };
             if let Err(error) = read {
-                let line = os_failure(&error).line().to_utf8().unwrap_or_default();
+                let line = os_failure(&error).line().into_utf8().unwrap_or_default();
                 return failed(&format!("cannot read the requests: {line}"));
             }
             let defaults = match defaults() {
@@ -90,7 +90,7 @@ fn main() -> ExitCode {
             };
             match evaluate_jsonl(&bytes, &defaults) {
                 Ok(out) => deliver(&out),
-                Err(failure) => failed(&failure.line().to_utf8().unwrap_or_default()),
+                Err(failure) => failed(&failure.line().into_utf8().unwrap_or_default()),
             }
         }
         "evaluate-events" => {

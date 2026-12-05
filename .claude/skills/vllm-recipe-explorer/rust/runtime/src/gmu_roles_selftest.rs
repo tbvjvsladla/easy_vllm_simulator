@@ -14,10 +14,10 @@
 //! simulate command in process with a deterministic fake engine through the check-only seam `recipe_cmd::simulate_with_engine`
 //! (the original monkeypatched `run_trial`, `preload_ram_gate` and `feedback_append` of an imported `recipe.py`).
 
+use agent_runtime_support::json::wire::Text;
 use crate::observe::same_record;
 use crate::recipe_cmd::lockset_vocabulary;
 use crate::operation_record::{self, ObjectFields};
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{Map, Value};
 use std::os::unix::ffi::OsStrExt;
@@ -131,7 +131,10 @@ fn items(v: &Record) -> Vec<Record> {
 
 /// `str(value)` of an int/None (what the generated yaml prints for the clamp).
 fn str_of(v: &Record) -> String {
-    operation_record::display(v).to_utf8().unwrap_or_default()
+    operation_record::display(v)
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_default()
 }
 
 fn js(s: &str) -> String {
@@ -180,7 +183,7 @@ impl Obj {
 
 fn load_json(path: &Path) -> Option<Record> {
     let bytes = std::fs::read(path).ok()?;
-    operation_record::parse(&PyStr::from_surrogateescape(&bytes)).ok()
+    operation_record::parse(&Text::from_os_bytes(&bytes).into_owned()).ok()
 }
 
 fn yaml_value(yaml: Option<&str>, key: &str) -> Option<String> {
@@ -422,7 +425,7 @@ pub fn cli_layer(tmp: &Path, repo: &Path, recipe: &Path) -> Report {
             return r;
         }
     };
-    let vocab = lockset_vocabulary(&PyStr::from_surrogateescape(fx.root.as_os_str().as_bytes()));
+    let vocab = lockset_vocabulary(&fx.root);
     let stamped = |lk: &Record| -> bool {
         let Ok((provenance, knobs)) = &vocab else {
             return false;
@@ -1083,23 +1086,32 @@ impl Fixture {
         let lk = case.join("lockset.json");
         std::fs::write(&lk, Self::base_lock(&cname).update(lockset).json()).expect("write the lockset");
         std::fs::write(self.root.join("output/single/manifest.yaml"), manifest).expect("the copy's manifest");
-        let p = |path: &Path| PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+        let p = |path: &Path| Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned();
         let run_id = format!("ffx_{name}");
         let args = vec![
-            PyStr::new("--config"),
+            Text::from("--config"),
             p(&cfg_path),
-            PyStr::new("--candidate"),
+            Text::from("--candidate"),
             p(&lk),
-            PyStr::new("--lockset-out"),
+            Text::from("--lockset-out"),
             p(&lk),
-            PyStr::new("--run-id"),
-            PyStr::new(&run_id),
-            PyStr::new("--cap"),
-            PyStr::new(&cap.to_string()),
+            Text::from("--run-id"),
+            Text::from(run_id.to_string()),
+            Text::from("--cap"),
+            Text::from(cap.to_string()),
         ];
-        let mut fake = FakeEngine { eng: engine, calls: Vec::new(), feedback: Vec::new(), log_dir: case.clone() };
-        let run = crate::recipe_cmd::simulate_with_engine(&args, &p(&self.root.join(SKILL_REL)), &mut fake);
-        let stderr = run.stderr.to_utf8().unwrap_or_default();
+        let mut fake = FakeEngine {
+            eng: engine,
+            calls: Vec::new(),
+            feedback: Vec::new(),
+            log_dir: case.clone(),
+        };
+        let run = crate::recipe_cmd::simulate_with_engine(
+            &crate::cliparse::wire_arguments(&args).expect("fixture arguments"),
+            &self.root.join(SKILL_REL),
+            &mut fake,
+        );
+        let stderr = run.stderr.as_str().map(str::to_owned).unwrap_or_default();
         EngineOut {
             rc: run.status,
             calls: fake.calls,

@@ -51,7 +51,7 @@ impl Run {
             End::Returned => 0,
             End::Exited(exit) => exit_status(&exit),
             End::Raised(thrown) => {
-                let plain = thrown.raised.report();
+                let plain = PyStr::from(thrown.raised.report());
                 // a chained exception is not reachable through the known sites; it keeps the plain report
                 let text = if self.frames.is_empty() || thrown.raised.cause.is_some() {
                     plain

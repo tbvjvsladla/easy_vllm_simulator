@@ -57,7 +57,7 @@ impl LiveConsole {
     /// The report of an exception nothing handled, on the real standard error (a failure to write it is ignored).
     pub fn write_uncaught(&mut self, text: &PyStr) {
         if self.start.stderr_open {
-            let _ = write_real_stderr(text);
+            let _ = write_real_stderr(&crate::protocol_record::text(text));
         }
     }
 
@@ -73,9 +73,9 @@ impl LiveConsole {
                     let mut report = PyStr::new(
                         "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n",
                     );
-                    report.push_py(&os_failure(&error).line());
+                    report.push_py(&os_failure(&error).line().into());
                     report.push_str("\n");
-                    let _ = write_real_stderr(&report);
+                    let _ = write_real_stderr(&crate::protocol_record::text(&report));
                 }
                 120
             }
@@ -107,7 +107,8 @@ impl Sink for LiveConsole {
 
     fn err(&mut self, text: &PyStr) -> Done<()> {
         if self.start.stderr_open {
-            write_real_stderr(text).map_err(|failure| Thrown::plain(Raised::from(failure)))
+            write_real_stderr(&crate::protocol_record::text(text))
+                .map_err(|failure| Thrown::plain(Raised::from(failure)))
         } else {
             self.out(text)
         }
@@ -117,14 +118,14 @@ impl Sink for LiveConsole {
         if self.start.stdout_open {
             self.parser_stdout(help);
         } else if self.start.stderr_open {
-            let _ = write_real_stderr(help);
+            let _ = write_real_stderr(&crate::protocol_record::text(help));
         }
     }
 
     fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
-                let _ = write_real_stderr(text);
+                let _ = write_real_stderr(&crate::protocol_record::text(text));
             }
         } else if self.start.stdout_open && !usage.is_empty() {
             self.parser_stdout(usage);

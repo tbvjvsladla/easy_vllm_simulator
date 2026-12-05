@@ -2,7 +2,7 @@
 //! the `fixture` feature, never a production program). Writes the control record (trace, launcher runs, globals before and after,
 //! streams, arguments after) in the original collector's format to the new file `--control`.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::escalation_fixture::{run_api_case, Case};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -39,14 +39,14 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = PyStr::from_surrogateescape(root.as_bytes());
-    let case = match Case::parse(&PyStr::from_surrogateescape(&text)) {
+    let root = Text::from_os_bytes(root.as_bytes()).into_owned();
+    let case = match Case::parse(&Text::from_os_bytes(&text).into_owned()) {
         Ok(case) => case,
-        Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
     };
     let record = run_api_case(&case, &root);
     let written = recipe_runtime::operation_record::render_line(&record)
-        .map_err(|error| error.line().to_utf8().unwrap_or_default())
+        .map_err(|error| error.line().into_utf8().unwrap_or_default())
         .and_then(|text| {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

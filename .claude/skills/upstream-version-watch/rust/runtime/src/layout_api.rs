@@ -20,7 +20,8 @@ use agent_runtime_support::json::call::{required, Param, Signature};
 use crate::protocol_record::{points, read_points};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{self, integer, object, string, text};
+use recipe_runtime::operation_record::{integer, object, string};
+use crate::protocol_record::text;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::escalation::Raised;
@@ -207,10 +208,9 @@ pub struct Request {
 fn invalid(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Thrown::plain(Raised::from(Failure::new(
-            "RequestError",
-            message,
-        )))),
+        Err(Thrown::plain(crate::protocol_record::raised_from_failure(
+            Failure::new("RequestError", message),
+        ))),
         &PyStr::default(),
         &PyStr::default(),
         Vec::new(),
@@ -309,5 +309,5 @@ pub fn answer(line: &PyStr, defaults: &Defaults) -> Record {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    operation_record::evaluate_jsonl(input, |line| answer(line, defaults))
+    crate::protocol_record::evaluate_jsonl(input, |line| answer(line, defaults))
 }

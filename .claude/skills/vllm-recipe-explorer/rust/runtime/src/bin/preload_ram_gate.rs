@@ -1,22 +1,17 @@
-use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::anchor::process_skill_root;
 use recipe_runtime::memory_cli::run_system_process;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<PyStr> = std::env::args_os()
-        .skip(1)
-        .map(|arg| PyStr::from_surrogateescape(arg.as_bytes()))
-        .collect();
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
     let skill_root = match process_skill_root() {
         Ok(root) => root,
         Err(failure) => {
             let _ = writeln!(
                 std::io::stderr(),
                 "preload_ram_gate: {}",
-                failure.line().to_utf8().unwrap_or_default()
+                failure.line().into_utf8().unwrap_or_default()
             );
             return ExitCode::from(1);
         }

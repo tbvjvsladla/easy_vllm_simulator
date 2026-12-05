@@ -12,11 +12,16 @@
 //! (alphanumeric or `_`) and anything else, and `.` as any character but a line feed. Rust's own regular expressions are not assumed
 //! to agree with these (their Unicode version and word rules differ), and the common package provides the character predicates.
 
+use crate::operation_record::trim_wire;
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{json_float, json_int, json_text};
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::decimal::{float_from_points, int_from_points};
-use agent_runtime_support::text::{is_decimal_point as is_decimal_digit, is_space_point as is_python_space, is_word_point as is_python_word, CodePointString as PyStr};
+use agent_runtime_support::text::{
+    is_decimal_point as is_decimal_digit, is_space_point as is_python_space,
+    is_word_point as is_python_word,
+};
 use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{integer, Members, ObjectFields};
 use agent_runtime_support::serde_json::{Map, Value};
@@ -262,7 +267,7 @@ impl Matcher<'_> {
 }
 
 /// `re.search(pattern, text, re.IGNORECASE)`: the text of group 1 of the leftmost match, `None` when nothing matches.
-fn search(items: &[Item], points: &[u32]) -> Option<PyStr> {
+fn search(items: &[Item], points: &[u32]) -> Option<Text<'static>> {
     let matcher = Matcher { text: points };
     for start in 0..=points.len() {
         let mut caps: Captures = (None, None);
@@ -272,7 +277,7 @@ fn search(items: &[Item], points: &[u32]) -> Option<PyStr> {
             true
         }) {
             return found.and_then(|(from, to)| match (from, to) {
-                (Some(from), Some(to)) => Some(PyStr::from_code_points(points[from..to].to_vec())),
+                (Some(from), Some(to)) => Some(Text::from_code_points(points[from..to].to_vec())),
                 _ => None,
             });
         }
@@ -471,9 +476,9 @@ fn backend_pattern() -> Vec<Item> {
 fn searchable(value: &Record) -> Res<Vec<u32>> {
     match value {
         Record::String(text) => Ok(text.code_points().collect()),
-        other => Err(Failure::new(
-            "TypeError",
-            &format!(
+        other => Err(Error::new(
+            ErrorKind::Type,
+            format!(
                 "expected string or bytes-like object, got '{}'",
                 other.type_name()
             ),
@@ -482,10 +487,11 @@ fn searchable(value: &Record) -> Res<Vec<u32>> {
 }
 
 /// `s.replace(",", "")`.
-fn without_commas(grouped: &PyStr) -> PyStr {
-    PyStr::from_code_points(
+fn without_commas(grouped: &Text<'static>) -> Text<'static> {
+    Text::from_code_points(
         grouped
             .code_points()
+            .collect::<Vec<_>>()
             .iter()
             .copied()
             .filter(|&point| point != u32::from(','))
@@ -493,8 +499,9 @@ fn without_commas(grouped: &PyStr) -> PyStr {
     )
 }
 
-fn float_of_number(grouped: &PyStr) -> Res<f64> {
-    float_from_points(without_commas(grouped).code_points()).map_err(crate::pyexpr::exception)
+fn float_of_number(grouped: &Text<'static>) -> Res<f64> {
+    float_from_points(&without_commas(grouped).code_points().collect::<Vec<_>>())
+        .map_err(crate::pyexpr::exception)
 }
 
 fn search_float(pattern: &[Item], points: &[u32]) -> Res<Option<f64>> {
@@ -506,7 +513,7 @@ fn search_float(pattern: &[Item], points: &[u32]) -> Res<Option<f64>> {
 enum Measurement {
     Float(f64),
     Integer(BigInt),
-    Text(PyStr),
+    Text(Text<'static>),
 }
 
 impl Measurement {
@@ -547,13 +554,14 @@ fn measurements(points: &[u32]) -> Res<Fields> {
     let gmu = search_float(&gmu_pattern(), points)?;
     let cuda_graph = search_float(&graph_pattern(), points)?;
     let tokens = match search(&tokens_pattern(), points) {
-        Some(found) => {
-            Some(int_from_points(without_commas(&found).code_points()).map_err(crate::pyexpr::exception)?)
-        }
+        Some(found) => Some(
+            int_from_points(&without_commas(&found).code_points().collect::<Vec<_>>())
+                .map_err(crate::pyexpr::exception)?,
+        ),
         None => None,
     };
     let concurrency = search_float(&concurrency_pattern(), points)?;
-    let backend = search(&backend_pattern(), points).map(|found| found.strip());
+    let backend = search(&backend_pattern(), points).map(|found| trim_wire(&found));
     let overhead = match (total_pool, weights, kv_gib) {
         (Some(total), Some(weights), Some(kv)) => {
             let rest = total - weights - kv;
@@ -592,8 +600,10 @@ const RAW_MATCHED: [&str; 10] = [
 ];
 
 /// Extract the ordered profile from a vLLM log.
-pub fn parse_log(log: &PyStr) -> Res<Map<String, Value>> {
-    native_profile(&measurements(log.code_points())?)
+pub fn parse_log(log: &str) -> Res<Map<String, Value>> {
+    native_profile(&measurements(
+        &log.chars().map(u32::from).collect::<Vec<_>>(),
+    )?)
 }
 
 fn native_profile(fields: &Fields) -> Res<Map<String, Value>> {
@@ -622,8 +632,10 @@ pub(crate) fn parse_log_record(log: &Record) -> Res<Members> {
     Ok(record_profile(measurements(&searchable(log)?)?))
 }
 
-pub(crate) fn log_cli_report(log: &PyStr) -> Res<Record> {
-    Ok(Record::Object(record_profile(measurements(log.code_points())?)))
+pub(crate) fn log_cli_report(log: &Text<'static>) -> Res<Record> {
+    Ok(Record::Object(record_profile(measurements(
+        &log.code_points().collect::<Vec<_>>(),
+    )?)))
 }
 
 fn record_profile(fields: Fields) -> Members {

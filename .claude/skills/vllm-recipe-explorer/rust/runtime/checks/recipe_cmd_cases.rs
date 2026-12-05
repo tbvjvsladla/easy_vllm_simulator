@@ -1,14 +1,18 @@
 //! `recipe.py estimate` port: the Flag gate runs before the config is read (exit 4 on a tree with no manifest), the unported
 //! sub-commands stop with status 2 and a named message, and an empty command line is a usage error.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{self, Value};
 use recipe_runtime::recipe_cmd::recipe_main;
 use std::path::Path;
 use std::process::Command;
 
-fn args(items: &[&str]) -> Vec<PyStr> {
-    items.iter().map(|a| PyStr::new(a)).collect()
+fn args(items: &[&str]) -> Vec<std::ffi::OsString> {
+    items
+        .iter()
+        .copied()
+        .map(std::ffi::OsString::from)
+        .collect()
 }
 
 fn isolate_fixture_repo(root: &Path) {
@@ -21,7 +25,7 @@ fn isolate_fixture_repo(root: &Path) {
 }
 
 /// A checkout without `output/<topology>/manifest.yaml`.
-fn bare_skill_root() -> (std::path::PathBuf, PyStr) {
+fn bare_skill_root() -> (std::path::PathBuf, std::path::PathBuf) {
     // One directory per call: the tests run in parallel in one process and each removes its own base (a shared base raced).
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -29,8 +33,7 @@ fn bare_skill_root() -> (std::path::PathBuf, PyStr) {
     let skill = base.join("x").join("y").join("z");
     std::fs::create_dir_all(&skill).unwrap();
     isolate_fixture_repo(&base);
-    let text = skill.to_str().unwrap().to_string();
-    (base, PyStr::new(&text))
+    (base, skill)
 }
 
 #[test]
@@ -38,7 +41,12 @@ fn flag_gate_precedes_config_load() {
     let (base, root) = bare_skill_root();
     let run = recipe_main(&args(&["estimate", "--auto", "--config", "does/not/exist.yaml"]), Some("80"), &root);
     assert_eq!(run.status, 4);
-    assert!(run.stderr.to_utf8().unwrap().contains("manifest 부재"));
+    assert!(run
+        .stderr
+        .as_str()
+        .map(str::to_owned)
+        .unwrap()
+        .contains("manifest 부재"));
     let _ = std::fs::remove_dir_all(base);
 }
 
@@ -48,7 +56,14 @@ fn no_subcommand_stops_with_the_unported_message() {
     for name in ["simulate", "estimate", "generate"] {
         let run = recipe_main(&args(&[name]), Some("80"), &root);
         assert_eq!(run.status, 2);
-        assert!(!run.stderr.to_utf8().unwrap().contains("미이식"), "{name}");
+        assert!(
+            !run.stderr
+                .as_str()
+                .map(str::to_owned)
+                .unwrap()
+                .contains("미이식"),
+            "{name}"
+        );
     }
     let _ = std::fs::remove_dir_all(base);
 }
@@ -59,11 +74,11 @@ fn simulate_argument_errors_match_the_original() {
     let (base, root) = bare_skill_root();
     let run = recipe_main(&args(&["simulate"]), Some("80"), &root);
     assert_eq!(run.status, 2);
-    let err = run.stderr.to_utf8().unwrap();
+    let err = run.stderr.as_str().map(str::to_owned).unwrap();
     assert!(err.contains("recipe.sh simulate: error: the following arguments are required: --config, --candidate"), "{err}");
     let run = recipe_main(&args(&["simulate", "--config", "x.yaml"]), Some("80"), &root);
     assert_eq!(run.status, 2);
-    let err = run.stderr.to_utf8().unwrap();
+    let err = run.stderr.as_str().map(str::to_owned).unwrap();
     assert!(err.contains("recipe.sh simulate: error: the following arguments are required: --candidate"), "{err}");
     let _ = std::fs::remove_dir_all(base);
 }
@@ -75,11 +90,11 @@ fn generate_argument_errors_match_the_original() {
     let (base, root) = bare_skill_root();
     let run = recipe_main(&args(&["generate"]), Some("80"), &root);
     assert_eq!(run.status, 2);
-    let err = run.stderr.to_utf8().unwrap();
+    let err = run.stderr.as_str().map(str::to_owned).unwrap();
     assert!(err.contains("recipe.sh generate: error: the following arguments are required: --config, --recipe-id"), "{err}");
     let run = recipe_main(&args(&["generate", "--config", "x.yaml"]), Some("80"), &root);
     assert_eq!(run.status, 2);
-    let err = run.stderr.to_utf8().unwrap();
+    let err = run.stderr.as_str().map(str::to_owned).unwrap();
     assert!(err.contains("recipe.sh generate: error: the following arguments are required: --recipe-id"), "{err}");
     let _ = std::fs::remove_dir_all(base);
 }
@@ -108,8 +123,17 @@ fn estimate_requires_a_candidate_source() {
 #[test]
 fn simulate_without_an_image_fails_loudly_and_only_for_a_real_trial() {
     let (base, root) = bare_skill_root();
-    let run = recipe_main(&args(&["simulate", "--config", "x.yaml", "--candidate", "c.json"]), Some("80"), &root);
-    assert_eq!(run.status, 4, "the Flag gate precedes the image check: {}", run.stderr.to_utf8().unwrap());
+    let run = recipe_main(
+        &args(&["simulate", "--config", "x.yaml", "--candidate", "c.json"]),
+        Some("80"),
+        &root,
+    );
+    assert_eq!(
+        run.status,
+        4,
+        "the Flag gate precedes the image check: {}",
+        run.stderr.as_str().map(str::to_owned).unwrap()
+    );
     let _ = std::fs::remove_dir_all(base);
 
     let tree = GenerateTree::new("l1-image", "single", 0);
@@ -120,14 +144,14 @@ fn simulate_without_an_image_fails_loudly_and_only_for_a_real_trial() {
     };
     let run = simulate(&[]);
     assert_eq!(run.status, 2);
-    let err = run.stderr.to_utf8().unwrap();
+    let err = run.stderr.as_str().map(str::to_owned).unwrap();
     assert!(err.contains("--image 미지정") && err.contains("--image <IMAGE_TAG>"), "{err}");
     let run = simulate(&["--image", ""]);
     assert_eq!(run.status, 2, "an empty image is no image");
     // Only the docker-free paths here: a named image on a terraformed tree would go on to a real trial (never in a test).
     for extra in [&["--dry-run"][..], &["--mock-profile", "m.json"][..]] {
         let run = simulate(extra);
-        let err = run.stderr.to_utf8().unwrap();
+        let err = run.stderr.as_str().map(str::to_owned).unwrap();
         assert!(!err.contains("--image 미지정"), "{extra:?}: {err}");
     }
     let _ = std::fs::remove_dir_all(&tree.base);
@@ -147,7 +171,7 @@ fn simulate_rejects_invalid_candidate_json_before_opening_simlog() {
     ] {
         std::fs::write(&input, candidate).unwrap();
         let run = simulate_dry_run(&tree, &input, "invalid-candidate");
-        let err = run.stderr.to_utf8().unwrap();
+        let err = run.stderr.as_str().map(str::to_owned).unwrap();
         assert_eq!(run.status, 1, "{candidate}: {err}");
         assert!(err.contains("--candidate 파싱 실패"), "{candidate}: {err}");
         assert!(!tree.base.join("docs/simlog").exists(), "{candidate}");
@@ -165,14 +189,19 @@ fn simulate_preserves_exact_candidate_until_the_yaml_write() {
         ("surrogate", r#"{"max_model_len":4096,"metadata":{"value":"\ud800"}}"#),
     ] {
         std::fs::write(&input, candidate).unwrap();
-        let exact = recipe_runtime::model_files::load_json_file(&PyStr::new(input.to_str().unwrap())).unwrap();
+        let exact = recipe_runtime::model_files::load_json_file(&Text::from(
+            input.to_str().unwrap().to_string(),
+        ))
+        .unwrap();
         let error = exact.project_checked().unwrap_err();
         let raised = recipe_runtime::escalation::Raised::new(
-            "RepresenterError", "yaml.representer", PyStr::new(&error.to_string()),
+            "RepresenterError",
+            "yaml.representer",
+            Text::from(error.to_string()),
         );
 
         let run = simulate_dry_run(&tree, &input, name);
-        let stderr = run.stderr.to_utf8().unwrap();
+        let stderr = run.stderr.as_str().map(str::to_owned).unwrap();
         assert_eq!(run.status, 1, "{name}: {stderr}");
         assert!(run.stdout.is_empty(), "{name}");
         assert!(stderr.ends_with(&format!("simlog 기록 실패: {raised:?}\n")), "{name}: {stderr}");
@@ -195,10 +224,18 @@ fn simulate_keeps_last_finite_candidate_value_at_the_first_key_position() {
     let input = tree.base.join("candidate.json");
     std::fs::write(&input, r#"{"max_model_len":4096,"batch":1,"metadata":{"z":184467440737095516170,"a":-0,"z":3},"batch":2}"#).unwrap();
     // Baseline simulate loaded this open record as an open JSON record.
-    let baseline = recipe_runtime::model_files::load_json_file(&PyStr::new(input.to_str().unwrap())).unwrap();
+    let baseline = recipe_runtime::model_files::load_json_file(&Text::from(
+        input.to_str().unwrap().to_string(),
+    ))
+    .unwrap();
     let baseline = baseline.project_checked().unwrap();
     let run = simulate_dry_run(&tree, &input, "duplicate-candidate");
-    assert_eq!(run.status, 3, "{}", run.stderr.to_utf8().unwrap());
+    assert_eq!(
+        run.status,
+        3,
+        "{}",
+        run.stderr.as_str().map(str::to_owned).unwrap()
+    );
     let dir = tree.base.join("docs/simlog/duplicate-candidate");
     let yaml = std::fs::read_to_string(dir.join("trial01_candidate.yaml")).unwrap();
     let rendered = agent_runtime_support::yaml::from_str(&yaml).unwrap();
@@ -237,10 +274,25 @@ fn simulate_matches_soft_candidates_at_the_original_decimal_precision() {
         Some("80"),
         &tree.skill,
     );
-    assert_eq!(run.status, 3, "{}", run.stderr.to_utf8().unwrap());
-    let history = std::fs::read_to_string(tree.base.join("docs/simlog/soft-precision/correction_history.jsonl")).unwrap();
-    assert!(history.contains(r#""attention_backend": 0.12345678901234566"#), "{history}");
-    assert!(history.contains(r#""after": {"attention_backend": "right"}"#), "{history}");
+    assert_eq!(
+        run.status,
+        3,
+        "{}",
+        run.stderr.as_str().map(str::to_owned).unwrap()
+    );
+    let history = std::fs::read_to_string(
+        tree.base
+            .join("docs/simlog/soft-precision/correction_history.jsonl"),
+    )
+    .unwrap();
+    assert!(
+        history.contains(r#""attention_backend": 0.12345678901234566"#),
+        "{history}"
+    );
+    assert!(
+        history.contains(r#""after": {"attention_backend": "right"}"#),
+        "{history}"
+    );
 }
 
 #[test]
@@ -264,7 +316,12 @@ fn simulate_preserves_exact_mock_profile_and_smoke_values() {
         Some("80"),
         &tree.skill,
     );
-    assert_eq!(run.status, 3, "{}", run.stderr.to_utf8().unwrap());
+    assert_eq!(
+        run.status,
+        3,
+        "{}",
+        run.stderr.as_str().map(str::to_owned).unwrap()
+    );
     let dir = tree.base.join("docs/simlog/exact-profile");
     assert_eq!(
         std::fs::read_to_string(dir.join("trial01_profile.json")).unwrap(),
@@ -311,7 +368,7 @@ fn candidate_tree(label: &str) -> GenerateTree {
 /// A terraformed checkout with a manifest in `output/single`, a model, a config and an estimate snapshot.
 struct GenerateTree {
     base: std::path::PathBuf,
-    skill: PyStr,
+    skill: std::path::PathBuf,
     config: String,
 }
 
@@ -357,7 +414,6 @@ impl GenerateTree {
             r#"{"model_id": "Org/Model", "tp": 2, "result": {"ranked": [{"id": "r1", "quantization": null, "max_model_len": 4096, "gpu_memory_utilization": 0.9}]}}"#,
         )
         .unwrap();
-        let skill = PyStr::new(skill.to_str().unwrap());
         GenerateTree { base, skill, config: config.to_str().unwrap().to_string() }
     }
 
@@ -385,7 +441,12 @@ impl Drop for GenerateTree {
 fn generate_on_a_single_manifest_listens_on_the_container_port() {
     let tree = GenerateTree::new("single", "single", 0);
     let run = tree.generate();
-    assert_eq!(run.status, 0, "{}", run.stderr.to_utf8().unwrap());
+    assert_eq!(
+        run.status,
+        0,
+        "{}",
+        run.stderr.as_str().map(str::to_owned).unwrap()
+    );
     let yaml = tree.read("configs/cell.yaml");
     let env = tree.read("envs/.env.cell");
     assert!(yaml.lines().any(|l| l == "port: 8000"), "{yaml}");
@@ -406,7 +467,12 @@ fn generate_preserves_an_exact_ranking_record() {
     std::fs::write(&snapshot, ranking).unwrap();
 
     let run = tree.generate();
-    assert_eq!(run.status, 0, "{}", run.stderr.to_utf8().unwrap());
+    assert_eq!(
+        run.status,
+        0,
+        "{}",
+        run.stderr.as_str().map(str::to_owned).unwrap()
+    );
     assert!(!tree.read("configs/cell.yaml").is_empty());
     let record = std::fs::read_to_string(feedback.join("recipe_feedback.jsonl")).unwrap();
     assert!(record.contains(r#""vram_budget_gb": 0, "estimated_vram_gb": 184467440737095516170,"#));
@@ -419,7 +485,12 @@ fn generate_preserves_an_exact_ranking_record() {
 fn generate_on_a_multi_manifest_emits_the_distributed_shape() {
     let tree = GenerateTree::new("multi", "multi", 2);
     let run = tree.generate();
-    assert_eq!(run.status, 0, "{}", run.stderr.to_utf8().unwrap());
+    assert_eq!(
+        run.status,
+        0,
+        "{}",
+        run.stderr.as_str().map(str::to_owned).unwrap()
+    );
     let yaml = tree.read("configs/cell.yaml");
     let env = tree.read("envs/.env.cell");
     for line in ["port: 18080", "tensor-parallel-size: 2", "distributed-executor-backend: ray"] {
@@ -446,11 +517,16 @@ fn generate_refuses_a_topology_it_cannot_shape() {
         let tree = GenerateTree::new(label, topology, nodes);
         // The multi-tp1 snapshot must not carry a TP of its own: TP comes from the manifest (nodes × gpus_per_node).
         if label == "multi-tp1" {
-            let snapshot = std::path::Path::new(tree.skill.to_utf8().unwrap().as_str()).join("feedback/.last_ranking.json");
+            let snapshot = tree.skill.join("feedback/.last_ranking.json");
             std::fs::write(snapshot, r#"{"model_id": "Org/Model", "result": {"ranked": [{"id": "r1", "quantization": null, "max_model_len": 4096, "gpu_memory_utilization": 0.9}]}}"#).unwrap();
         }
         let run = tree.generate();
-        assert_eq!(run.status, 5, "{label}: {}", run.stderr.to_utf8().unwrap());
+        assert_eq!(
+            run.status,
+            5,
+            "{label}: {}",
+            run.stderr.as_str().map(str::to_owned).unwrap()
+        );
         assert!(tree.read("configs/cell.yaml").is_empty(), "{label}");
     }
 }

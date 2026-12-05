@@ -6,7 +6,8 @@
 
 use crate::dto::encode_record;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{self, string, text};
+use recipe_runtime::operation_record::{string};
+use crate::protocol_record::text;
 use crate::ngc_inspect::{Docker, ProcessDocker};
 use crate::ngc_tag::{
     gen_candidates_dto, inspect_env_dto, is_tuple_prefix, norm, release_tuple, Call, Raised, Where, MODULE,
@@ -155,5 +156,5 @@ pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
 
 /// [`evaluate_jsonl`] on any Docker boundary (the checks' stand-in).
 pub fn evaluate_with(input: &[u8], docker: &dyn Docker) -> Result<Vec<u8>, Failure> {
-    operation_record::evaluate_jsonl(input, |line| answer_with(line, docker))
+    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, docker))
 }

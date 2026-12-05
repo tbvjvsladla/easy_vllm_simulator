@@ -200,7 +200,8 @@ impl ShellJson {
             sort_fields(&mut record);
         }
         operation_record::render(&record, true, Layout::Compact)
-            .map(|text| text.to_utf8().expect("ASCII record output"))
+            .map(|text| text.into_utf8().expect("ASCII record output"))
+            .map_err(crate::protocol_record::recipe_failure)
     }
 
     pub(crate) fn pretty(&self) -> String {
@@ -286,7 +287,7 @@ impl fmt::Display for WriteError {
 }
 
 fn render(record: &Record, layout: Layout) -> Result<CodePointString, WriteError> {
-    operation_record::render(record, false, layout).map_err(|error| {
+    crate::protocol_record::render(record, false, layout).map_err(|error| {
         if error.is_value_error() {
             WriteError::IntegerTooLong
         } else {

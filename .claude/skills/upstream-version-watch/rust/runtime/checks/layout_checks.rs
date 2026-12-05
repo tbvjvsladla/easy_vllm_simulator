@@ -2297,7 +2297,7 @@ mod stage2_cases {
         let error = run_nextn(&work, &mut host).expect_err("a list has no `get`");
         assert_eq!(error.raised.class, "AttributeError");
         assert_eq!(
-            error.raised.message.to_utf8().unwrap(),
+            error.raised.message.as_str().unwrap(),
             "'list' object has no attribute 'get'"
         );
         // the member step fails after the read, and the file is closed after it, as before
@@ -2512,7 +2512,7 @@ mod stage2_cases {
             let error = run_index(&work, &mut host).expect_err("no `keys`");
             assert_eq!(error.raised.class, "AttributeError", "{text}");
             assert_eq!(
-                error.raised.message.to_utf8().unwrap(),
+                error.raised.message.as_str().unwrap(),
                 format!("'{shown}' object has no attribute 'keys'"),
                 "{text}"
             );
@@ -2610,7 +2610,7 @@ mod stage2_cases {
             let mut host = Counting::new(true);
             let error = run_index(&work, &mut host).expect_err("the file is not UTF-8");
             assert_eq!(error.raised.class, "UnicodeDecodeError");
-            assert_eq!(error.raised.message.to_utf8().unwrap(), message);
+            assert_eq!(error.raised.message.as_str().unwrap(), message);
             match &error.ctors[0] {
                 Some(Ctor::Decode {
                     encoding,

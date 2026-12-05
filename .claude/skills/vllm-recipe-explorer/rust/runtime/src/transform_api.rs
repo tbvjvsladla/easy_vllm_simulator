@@ -10,14 +10,13 @@
 //!   `EXTENDABLE_ROPE_TYPES`; `parse_log` takes none. A request carries no other member. Neither function reads a file, the
 //!   environment or the network, and neither writes: `stdout` and `stderr` of a record are empty.
 
+use crate::error::Error;
 use crate::escalation::Raised;
 use crate::operation_record::{self, bind, object, response, string, Members};
 use crate::rope_translate::{translate, Profile, MODULE as ROPE_MODULE};
 use crate::vllm_log::{parse_log_record, GIB, MODULE as LOG_MODULE, NUM};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::Value as Json;
 
 fn none() -> Json {
@@ -89,7 +88,7 @@ pub fn call(
 }
 
 /// Answers one request line.
-pub fn answer(line: &PyStr) -> Record {
+pub fn answer(line: &[u8]) -> Record {
     let request = match operation_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -119,6 +118,6 @@ pub fn answer(line: &PyStr) -> Record {
 pub use crate::operation_record::render_line as render;
 
 /// `evaluate-jsonl`: every non-blank line, in order.
-pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
+pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Error> {
     operation_record::evaluate_jsonl(input, answer)
 }

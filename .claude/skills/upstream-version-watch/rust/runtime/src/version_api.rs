@@ -10,7 +10,8 @@ use agent_runtime_support::text::Failure;
 use crate::protocol_record::read_points;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{self, string, text};
+use recipe_runtime::operation_record::{string};
+use crate::protocol_record::text;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{ArgumentMap, Argument};
 
@@ -208,5 +209,5 @@ pub fn answer(line: &PyStr) -> Record {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    operation_record::evaluate_jsonl(input, answer)
+    crate::protocol_record::evaluate_jsonl(input, answer)
 }

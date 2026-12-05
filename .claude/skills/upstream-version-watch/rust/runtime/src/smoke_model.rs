@@ -7,7 +7,6 @@
 //! (a child that writes straight to the descriptor comes out before it).
 
 use crate::gate_cli::{self, Values};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::cliparse::{exit_with_text, Kind, Opt, Positional, Spec};
 use recipe_runtime::memory::{self, GateArguments, Host, LogChoice, Provider};
@@ -394,17 +393,20 @@ impl Provider for GateHost {
 }
 
 impl Host for GateHost {
-    fn write_stderr(&mut self, text: &PyStr) -> memory_res::Res<()> {
-        gate_cli::write_err(&text.to_utf8().unwrap_or_default());
+    fn write_stderr(&mut self, text: &str) -> memory_res::Res<()> {
+        gate_cli::write_err(text);
         Ok(())
     }
-    fn call_log(&mut self, _message: &PyStr) -> memory_res::Res<()> {
-        Err(Failure::new("RuntimeError", "no callable log"))
+    fn call_log(&mut self, _message: &str) -> memory_res::Res<()> {
+        Err(recipe_runtime::error::Error::new(
+            recipe_runtime::error::ErrorKind::Runtime,
+            "no callable log",
+        ))
     }
 }
 
 mod memory_res {
-    pub type Res<T> = Result<T, agent_runtime_support::text::Failure>;
+    pub type Res<T> = recipe_runtime::pyexpr::Res<T>;
 }
 
 fn show_gate_value(value: Option<&Record>) -> String {
@@ -450,7 +452,7 @@ fn ram_gate(
     tp: u64,
     emit: bool,
     native: bool,
-) -> Result<Option<i32>, Failure> {
+) -> Result<Option<i32>, recipe_runtime::error::Error> {
     let hp = string(host_path);
     let mut warns = Record::Array(Vec::new());
     let ckpt = memory::checkpoint_bytes_for(&hp, Some(&mut warns))?;
@@ -609,9 +611,9 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
         if let recipe_runtime::cliparse::Outcome::Exit { stderr, .. } = exit_with_text(
             &spec(),
             recipe_runtime::cliparse::terminal_width(Some(&columns)),
-            &PyStr::new("the following arguments are required: config_name"),
+            &"the following arguments are required: config_name".into(),
         ) {
-            gate_gli_emit(&stderr);
+            gate_gli_emit(&stderr.into());
         }
         return 2;
     };
@@ -736,8 +738,8 @@ fn run_inner(console: &mut Console, script: Option<&PyStr>, args: &[PyStr]) -> i
                         Ok(None) => {}
                         Err(f) => err(&format!(
                             "[NAS-check] ⚠ RAM 게이트 내부 오류 — 생략(모델 실재는 OK): {}({:?})\n",
-                            f.class,
-                            f.message.to_utf8().unwrap_or_default()
+                            f.class(),
+                            f.message()
                         )),
                     }
                 }

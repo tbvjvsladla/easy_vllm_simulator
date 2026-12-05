@@ -2,12 +2,13 @@
 //! flag or a dtype name to bytes per weight. The tables keep the original's keys, values and order; `None` stands for the
 //! original's `None` entries of `VLLM_QUANT_BYTES` (the weight is then the caller's `serve_bpw`).
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::model_dyn::json_type_name;
 use crate::operation_record::{object, string, stripped_lower, Members};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::{is_space_point as is_python_space, CodePointString as PyStr};
+use agent_runtime_support::text::is_space;
 use agent_runtime_support::serde_json::{json, Value};
 
 /// `QUANT_BYTES_PER_WEIGHT`: the GGUF table (reference only).
@@ -119,13 +120,15 @@ pub fn is_mixed_precision_quant(quant: &Record) -> Res<bool> {
         return Ok(false);
     }
     let key = stripped_lower(quant)?;
-    Ok(MIXED_PRECISION_QUANT.iter().any(|name| key.equals(name)))
+    Ok(key
+        .as_deref()
+        .is_some_and(|key| MIXED_PRECISION_QUANT.contains(&key)))
 }
 
-fn table_entry(key: &PyStr) -> Option<Option<f64>> {
+fn table_entry(key: &str) -> Option<Option<f64>> {
     VLLM_QUANT_BYTES
         .iter()
-        .find(|(name, _)| key.equals(name))
+        .find(|(name, _)| key == *name)
         .map(|&(_, value)| value)
 }
 
@@ -135,7 +138,9 @@ pub fn is_offline_only_quant(quant: &Record) -> Res<bool> {
         return Ok(false);
     }
     let key = stripped_lower(quant)?;
-    Ok(OFFLINE_ONLY_QUANT.iter().any(|name| key.equals(name)))
+    Ok(key
+        .as_deref()
+        .is_some_and(|key| OFFLINE_ONLY_QUANT.contains(&key)))
 }
 
 /// The sorted known flags of the error message (`sorted(k for k in VLLM_QUANT_BYTES if k)`), as a list repr.
@@ -146,7 +151,10 @@ fn known_flags() -> String {
         .filter(|name| !name.is_empty())
         .collect();
     names.sort_unstable();
-    let shown: Vec<String> = names.iter().map(|name| PyStr::new(name).repr()).collect();
+    let shown: Vec<String> = names
+        .iter()
+        .map(|name| Text::from(name.to_string()).repr())
+        .collect();
     format!("[{}]", shown.join(", "))
 }
 
@@ -156,9 +164,9 @@ pub fn vllm_quant_bpw(quant: &Record, serve_bpw: &Record) -> Res<Record> {
     match quant_entry(quant)? {
         None => {
             let shown = quant.repr();
-            Err(Failure::new(
-                "ValueError",
-                &format!(
+            Err(Error::new(
+                ErrorKind::Value,
+                format!(
                     "unknown vLLM quantization flag: {shown} (known: {})",
                     known_flags()
                 ),
@@ -174,10 +182,10 @@ fn quant_entry(quant: &Record) -> Res<Option<Option<f64>>> {
         return Ok(Some(None));
     }
     let key = stripped_lower(quant)?;
-    Ok(if key.is_empty() || key.equals("none") {
-        Some(None)
-    } else {
-        table_entry(&key)
+    Ok(match key.as_deref() {
+        Some("" | "none") => Some(None),
+        Some(key) => table_entry(key),
+        None => None,
     })
 }
 
@@ -226,8 +234,7 @@ pub(crate) fn dtype_bpw_parts(dtype: &Record) -> Res<(f64, Option<String>)> {
     if matches!(dtype, Record::Null) {
         return Ok(resolve_dtype(None, || dtype.repr()));
     }
-    let key = stripped_lower(dtype)?;
-    let normalized = key.to_utf8();
+    let normalized = stripped_lower(dtype)?;
     // An argv surrogate cannot match a known dtype.
     Ok(match normalized.as_deref() {
         Some(key) => resolve_dtype(Some(key), || dtype.repr()),
@@ -243,11 +250,15 @@ pub(crate) fn dtype_bpw_field(dtype: crate::model_files::ModelValue<'_>) -> Res<
             if dtype.is_null() {
                 return Ok(resolve_dtype(None, || value.repr()));
             }
-            let text = dtype.text().ok_or_else(|| Failure::new(
-                "AttributeError",
-                &format!("'{}' object has no attribute 'strip'", dtype.type_name()),
-            ))?;
-            let key = crate::pyexpr::lower(&text.to_pystr().strip()).to_utf8();
+            let text = dtype.text().ok_or_else(|| {
+                Error::new(
+                    ErrorKind::Attribute,
+                    format!("'{}' object has no attribute 'strip'", dtype.type_name()),
+                )
+            })?;
+            let key = text
+                .as_str()
+                .map(|text| text.trim_matches(is_space).to_lowercase());
             Ok(match key.as_deref() {
                 Some(key) => resolve_dtype(Some(key), || value.repr()),
                 None => unknown_dtype(value.repr()),
@@ -259,14 +270,11 @@ pub(crate) fn dtype_bpw_field(dtype: crate::model_files::ModelValue<'_>) -> Res<
 pub(crate) fn dtype_bpw_value(dtype: &Value) -> Res<(f64, Option<String>)> {
     let key = match dtype {
         Value::Null => None,
-        Value::String(text) => Some(
-            text.trim_matches(|c| is_python_space(u32::from(c)))
-                .to_lowercase(),
-        ),
+        Value::String(text) => Some(text.trim_matches(is_space).to_lowercase()),
         _ => {
-            return Err(Failure::new(
-                "AttributeError",
-                &format!(
+            return Err(Error::new(
+                ErrorKind::Attribute,
+                format!(
                     "'{}' object has no attribute 'strip'",
                     json_type_name(dtype)
                 ),

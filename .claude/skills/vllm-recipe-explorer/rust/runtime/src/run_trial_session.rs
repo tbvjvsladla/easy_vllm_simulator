@@ -11,19 +11,20 @@
 //! unprotected entry (a stderr line: with no node directory there is nowhere to record it, as in the original).
 //! Progress lines go to stderr live, as in the original.
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::functional_smoke::{smoke_model, Plain, SmokeInputs};
 use crate::model_dyn::{json_float, json_text};
 use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::run_trial::{
-    audit_fields, container_state, docker_cmd_for, host_floor_gmu_cap, poll_health, require_image, DockerOptions,
-    CONTAINER_MODELS, DEFAULT_PORT, DEFAULT_TIMEOUT, HEALTH_POLL_INTERVAL, HOST_FLOOR_HEADROOM_MIB,
-    HOST_FLOOR_MIB, NAS_MOUNT, PROVENANCE_MEASURED,
+    audit_fields, container_state, docker_cmd_for, host_floor_gmu_cap, os_command, poll_health,
+    require_image, DockerOptions, CONTAINER_MODELS, DEFAULT_PORT, DEFAULT_TIMEOUT,
+    HEALTH_POLL_INTERVAL, HOST_FLOOR_HEADROOM_MIB, HOST_FLOOR_MIB, NAS_MOUNT, PROVENANCE_MEASURED,
 };
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
 use crate::operation_record::text as record_text;
 use agent_runtime_support::serde_json::{Map, Value};
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -34,20 +35,20 @@ pub const BUDGET_OVERHEAD_ENV: &str = "TRIAL_BUDGET_OVERHEAD_MIB";
 /// The options of the session (`opts` of the original; absent = `None`).
 #[derive(Clone, Debug, Default)]
 pub struct SessionOpts {
-    pub image: Option<PyStr>,
+    pub image: Option<OsString>,
     pub timeout: Option<f64>,
     pub port: Option<i64>,
     pub smoke_timeout: Option<f64>,
-    pub served_model_name: Option<PyStr>,
-    pub container_name: Option<PyStr>,
-    pub nas_mount: Option<PyStr>,
-    pub tiktoken_host_path: Option<PyStr>,
-    pub nas_container_root: Option<PyStr>,
-    pub jit_cache_root: Option<PyStr>,
+    pub served_model_name: Option<Text<'static>>,
+    pub container_name: Option<OsString>,
+    pub nas_mount: Option<OsString>,
+    pub tiktoken_host_path: Option<OsString>,
+    pub nas_container_root: Option<OsString>,
+    pub jit_cache_root: Option<OsString>,
     pub max_jobs: Option<i64>,
-    pub manifest: Option<PyStr>,
-    pub budget_node_dir: Option<PyStr>,
-    pub model_host_path: Option<PyStr>,
+    pub manifest: Option<Text<'static>>,
+    pub budget_node_dir: Option<Text<'static>>,
+    pub model_host_path: Option<Text<'static>>,
     pub tp: Option<i64>,
     pub overhead_mib: Option<i64>,
     pub checkpoint_bytes: Option<i64>,
@@ -61,12 +62,12 @@ pub struct SessionOpts {
 pub enum SessionError {
     /// A dependency without a Rust owner or a declaration refusal: status and the stderr text.
     Stop { status: i32, text: String },
-    Failure(Failure),
+    Error(Error),
 }
 
-impl From<Failure> for SessionError {
-    fn from(f: Failure) -> SessionError {
-        SessionError::Failure(f)
+impl From<Error> for SessionError {
+    fn from(f: Error) -> SessionError {
+        SessionError::Error(f)
     }
 }
 
@@ -373,7 +374,12 @@ fn budget_ttl_floor_s(root: &Path) -> Result<i64, SessionError> {
 
 /// `_budget_node_dir(opts)`: explicit > the node-identity resolver (`node_identity.sh --resolve`) > `None` (logged).
 fn budget_node_dir(root: &Path, opts: &SessionOpts) -> Option<String> {
-    if let Some(explicit) = opts.budget_node_dir.as_ref().and_then(PyStr::to_utf8).filter(|e| !e.is_empty()) {
+    if let Some(explicit) = opts
+        .budget_node_dir
+        .as_ref()
+        .and_then(|text| text.as_str().map(str::to_owned))
+        .filter(|e| !e.is_empty())
+    {
         return Some(explicit);
     }
     let Some(resolver) = node_tool_path(root, "node_blackbox", "node_identity.sh") else {
@@ -455,7 +461,11 @@ fn checkpoint_bytes(opts: &SessionOpts) -> Result<Option<i64>, &'static str> {
     if let Some(c) = opts.checkpoint_bytes.filter(|c| *c != 0) {
         return Ok(Some(c));
     }
-    let Some(host) = opts.model_host_path.clone().filter(|h| h.to_utf8().is_some_and(|p| Path::new(&p).is_dir())) else {
+    let Some(host) = opts.model_host_path.clone().filter(|h| {
+        h.as_str()
+            .map(str::to_owned)
+            .is_some_and(|p| Path::new(&p).is_dir())
+    }) else {
         return Err("model_host_path_absent");
     };
     match crate::memory::checkpoint_at(&host, &mut Vec::new()) {
@@ -554,14 +564,20 @@ fn budget_clear(root: &Path, node_dir: &str) {
 /// `run_trial(...)` for the real docker path. `candidate` is the loaded candidate; the result is the measured record.
 pub fn run_session(
     candidate: Value,
-    simlog_dir: &PyStr,
+    simlog_dir: &Path,
     trial_number: i64,
     opts: &SessionOpts,
 ) -> Result<Map<String, Value>, SessionError> {
-    let trial = match run_session_with_candidate(ModelJson::Native(candidate), simlog_dir, trial_number, opts)? {
+    let simlog_dir = crate::model_files::path_text(simlog_dir);
+    let trial = match run_session_with_candidate(
+        ModelJson::Native(candidate),
+        &simlog_dir,
+        trial_number,
+        opts,
+    )? {
         ModelJson::Native(trial) => trial,
         ModelJson::Wire(trial) => trial.project_checked()
-            .map_err(|error| Failure::new("ValueError", &error.to_string()))?,
+            .map_err(|error| Error::new(ErrorKind::Value, error.to_string()))?,
     };
     let Value::Object(trial) = trial else { unreachable!("session returns a trial record") };
     Ok(trial)
@@ -569,14 +585,16 @@ pub fn run_session(
 
 pub(crate) fn run_session_with_candidate(
     mut candidate: ModelJson,
-    simlog_dir: &PyStr,
+    simlog_dir: &Text<'static>,
     trial_number: i64,
     opts: &SessionOpts,
 ) -> Result<ModelJson, SessionError> {
     let root = repo_root();
     // plan_26111708 B L1: no default image — a missing one stops the session before docker is touched.
-    let image = require_image(opts.image.as_ref())
-        .map_err(|text| SessionError::Stop { status: 2, text: format!("[trial] 중단: {}\n", text) })?;
+    let image = require_image(opts.image.as_deref()).map_err(|text| SessionError::Stop {
+        status: 2,
+        text: format!("[trial] 중단: {}\n", text),
+    })?;
     let timeout = opts.timeout.unwrap_or(DEFAULT_TIMEOUT);
     let port = opts.port.unwrap_or(DEFAULT_PORT);
     let smoke_timeout = opts.smoke_timeout.unwrap_or(60.0);
@@ -584,9 +602,9 @@ pub(crate) fn run_session_with_candidate(
         .container_name
         .clone()
         .filter(|c| !c.is_empty())
-        .unwrap_or_else(|| PyStr::new(&format!("vllm_trial{:02}", trial_number)));
-    let container = container_name.to_utf8().unwrap_or_default();
-    let sim_dir_text = simlog_dir.to_utf8().unwrap_or_default();
+        .unwrap_or_else(|| format!("vllm_trial{:02}", trial_number).into());
+    let container = container_name.to_str().unwrap_or_default();
+    let sim_dir_text = simlog_dir.as_str().map(str::to_owned).unwrap_or_default();
     let log_path = if sim_dir_text.ends_with('/') {
         format!("{}trial{:02}_vllm.log", sim_dir_text, trial_number)
     } else {
@@ -611,9 +629,12 @@ pub(crate) fn run_session_with_candidate(
         }
     };
 
-    docker_teardown(&container);
+    docker_teardown(container);
 
-    let nas_mount = opts.nas_mount.clone().unwrap_or_else(|| PyStr::new(NAS_MOUNT));
+    let nas_mount = opts
+        .nas_mount
+        .as_deref()
+        .unwrap_or_else(|| OsStr::new(NAS_MOUNT));
     let memwatch_thresh = opts.memwatch_thresh_mib.unwrap_or(HOST_FLOOR_MIB);
 
     let mut gmu_cap_info = Value::Null;
@@ -660,32 +681,48 @@ pub(crate) fn run_session_with_candidate(
     }
 
     let fields = candidate.value().mapping("get")?;
-    let mut warnings: Vec<PyStr> = Vec::new();
+    let mut warnings = Vec::new();
     let docker_cmd = docker_cmd_for(
         fields,
         &DockerOptions {
-            image: &image,
+            image,
             container_name: &container_name,
             port,
-            nas_mount: &nas_mount,
-            tiktoken_host_path: opts.tiktoken_host_path.as_ref(),
-            jit_cache_root: opts.jit_cache_root.as_ref(),
+            nas_mount,
+            tiktoken_host_path: opts.tiktoken_host_path.as_deref(),
+            jit_cache_root: opts.jit_cache_root.as_deref(),
             max_jobs: Some(opts.max_jobs.unwrap_or(4)),
-            nas_container_root: opts.nas_container_root.as_ref(),
+            nas_container_root: opts.nas_container_root.as_deref(),
         },
         &mut warnings,
     )?;
-    for w in &warnings {
-        err(&w.to_utf8().unwrap_or_default());
+    for warning in warnings {
+        err(&warning);
     }
     audit_fields(fields, &docker_cmd)?;
+    let command = os_command(&docker_cmd);
 
     let simlog_path = PathBuf::from(&sim_dir_text);
-    let watchdog = start_memwatch(&root, &container, &simlog_path, trial_number, memwatch_thresh);
+    let watchdog = start_memwatch(
+        &root,
+        container,
+        &simlog_path,
+        trial_number,
+        memwatch_thresh,
+    );
 
     // Serving budget declaration — right after the narrow watchdog, before the load (declare → honored → up, as the multi smoke).
-    let served_text = served_model_name.value().display_text().to_utf8().unwrap_or_default();
-    let budget_label = format!("trial{:02}-{}", trial_number, served_text.rsplit('/').next().unwrap_or(""));
+    let served_text = served_model_name
+        .value()
+        .display_text()
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_default();
+    let budget_label = format!(
+        "trial{:02}-{}",
+        trial_number,
+        served_text.rsplit('/').next().unwrap_or("")
+    );
     let budget = match budget_declare_step(&root, opts, fields, &budget_label, timeout) {
         Ok(b) => b,
         Err(stop) => {
@@ -695,12 +732,19 @@ pub(crate) fn run_session_with_candidate(
         }
     };
     let outcome = session_body(
-        candidate.value(), &docker_cmd, &container, port, timeout, smoke_timeout, served_model_name.value(), &log_path,
+        candidate.value(),
+        &command,
+        container,
+        port,
+        timeout,
+        smoke_timeout,
+        served_model_name.value(),
+        &log_path,
     );
 
     // Always: container teardown, watchdog stop (PID based), page-cache drop, then the budget clear (after teardown: the
     // declaration covers the load, so it outlives the container).
-    docker_teardown(&container);
+    docker_teardown(container);
     stop_memwatch(watchdog);
     drop_caches_best_effort();
     if let Some(node_dir) = &budget {
@@ -749,30 +793,23 @@ struct Body {
     health_wait: Value,
 }
 
-fn write_log(path: &str, text: &str) -> Result<(), Failure> {
-    std::fs::write(path, text).map_err(|e| Failure::new("OSError", &e.to_string()))
+fn write_log(path: &str, text: &str) -> Result<(), Error> {
+    std::fs::write(path, text).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn session_body(
     candidate: ModelValue<'_>,
-    docker_cmd: &[PyStr],
+    command: &[OsString],
     container: &str,
     port: i64,
     timeout: f64,
     smoke_timeout: f64,
     served_model_name: ModelValue<'_>,
     log_path: &str,
-) -> Result<Body, Failure> {
-    let argv: Vec<std::ffi::OsString> = docker_cmd
-        .iter()
-        .map(|a| {
-            use std::os::unix::ffi::OsStringExt;
-            std::ffi::OsString::from_vec(a.to_surrogateescape_bytes().unwrap_or_default())
-        })
-        .collect();
-    let started = Command::new(&argv[0])
-        .args(&argv[1..])
+) -> Result<Body, Error> {
+    let started = Command::new(&command[0])
+        .args(&command[1..])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output();
@@ -780,7 +817,7 @@ fn session_body(
         Ok(o) => o,
         Err(e) => {
             // The original lets the OSError propagate after the finally block (teardown still runs in the caller).
-            return Err(Failure::new("FileNotFoundError", &format!("{}", e)));
+            return Err(Error::new(ErrorKind::FileNotFound, format!("{}", e)));
         }
     };
     if !run_out.status.success() {
@@ -799,18 +836,27 @@ fn session_body(
     let healthy = wait.healthy;
     let mut functional = ModelJson::Native(Value::Null);
     if healthy {
-        let base_url = PyStr::new(&format!("http://127.0.0.1:{}", port));
-        functional = smoke_model(&mut Plain, SmokeInputs {
-            base_url: &base_url,
-            model: served_model_name,
-            candidate,
-            mocks: ModelValue::NULL,
-            timeout: smoke_timeout,
-        }).map_err(|r| Failure::new("RuntimeError", &r.message.to_utf8().unwrap_or_default()))?;
+        let base_url = Text::from(format!("http://127.0.0.1:{}", port));
+        functional = smoke_model(
+            &mut Plain,
+            SmokeInputs {
+                base_url: &base_url,
+                model: served_model_name,
+                candidate,
+                mocks: ModelValue::NULL,
+                timeout: smoke_timeout,
+            },
+        )
+        .map_err(|r| {
+            Error::new(
+                ErrorKind::Runtime,
+                r.message.as_str().map(str::to_owned).unwrap_or_default(),
+            )
+        })?;
     }
     let log_text = docker_logs(container);
     write_log(log_path, &log_text)?;
-    let profile = crate::vllm_log::parse_log(&PyStr::new(&log_text))?;
+    let profile = crate::vllm_log::parse_log(&log_text)?;
     let excerpt = if healthy { Value::Null } else { error_excerpt(&log_text) };
     Ok(Body {
         load_ok: healthy,

@@ -9,13 +9,13 @@
 //! Time comes from a [`Clock`]: the process's local clock in production (`datetime.now().isoformat()`), or one fixed text a
 //! caller supplies for one call (the functional fixture of the API; nothing global is changed).
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{json_text, json_truthy, ModelKey};
 use crate::model_files::{model_path, os_failure, ModelValue};
 use crate::operation_record::{self, items, object, string, text, truthy, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::recipe_set::{makedirs, split_path, write_text};
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{Map, Value};
 use std::os::unix::ffi::OsStrExt;
@@ -56,13 +56,13 @@ pub enum Clock {
     /// The process's local time (the production clock).
     Local,
     /// One fixed text for the call.
-    Fixed(PyStr),
+    Fixed(Text<'static>),
 }
 
 impl Clock {
-    pub fn now_iso(&self) -> PyStr {
+    pub fn now_iso(&self) -> Text<'static> {
         match self {
-            Clock::Local => PyStr::new(&local_now_iso()),
+            Clock::Local => Text::from(local_now_iso().to_string()),
             Clock::Fixed(text) => text.clone(),
         }
     }
@@ -216,7 +216,9 @@ impl Normalized {
     }
 
     fn get(&self, name: &str) -> Option<&Record> {
-        self.0.iter().find(|(key, _)| key.text().is_some_and(|key| key.equals(name)))
+        self.0
+            .iter()
+            .find(|(key, _)| key.text().is_some_and(|key| key.as_str().eq(&Some(name))))
             .map(|(_, value)| value)
     }
 
@@ -245,15 +247,18 @@ fn dict_of(record: &Record) -> Res<Normalized> {
     }
     for (index, item) in items(record)?.iter().enumerate() {
         let Ok(pair) = items(item) else {
-            return Err(Failure::new(
-                "TypeError",
-                &format!("cannot convert dictionary update sequence element #{index} to a sequence"),
+            return Err(Error::new(
+                ErrorKind::Type,
+                format!("cannot convert dictionary update sequence element #{index} to a sequence"),
             ));
         };
         if pair.len() != 2 {
-            return Err(Failure::new(
-                "ValueError",
-                &format!("dictionary update sequence element #{index} has length {}; 2 is required", pair.len()),
+            return Err(Error::new(
+                ErrorKind::Value,
+                format!(
+                    "dictionary update sequence element #{index} has length {}; 2 is required",
+                    pair.len()
+                ),
             ));
         }
         let key = ModelKey::from_open_json(ModelValue::Wire(&pair[0]))?;
@@ -285,19 +290,19 @@ fn normalize_dict(mut out: Normalized, clock: &Clock) -> Normalized {
 }
 
 /// `os.getcwd()`.
-fn current_directory() -> Res<PyStr> {
+fn current_directory() -> Res<Text<'static>> {
     std::env::current_dir()
-        .map(|path| PyStr::from_surrogateescape(path.as_os_str().as_bytes()))
+        .map(|path| Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned())
         .map_err(|error| os_failure(&error, None))
 }
 
 /// `posixpath.normpath(path)`.
-pub fn normpath(path: &PyStr) -> PyStr {
+pub fn normpath(path: &Text<'static>) -> Text<'static> {
     let slash = u32::from('/');
     let dot = u32::from('.');
-    let points = path.code_points();
+    let points = path.code_points().collect::<Vec<_>>();
     if points.is_empty() {
-        return PyStr::new(".");
+        return Text::from(".");
     }
     let leading = points.iter().take_while(|&&point| point == slash).count();
     // Exactly two leading slashes are kept; one, or three and more, are one.
@@ -325,34 +330,35 @@ pub fn normpath(path: &PyStr) -> PyStr {
         out.extend_from_slice(part);
     }
     if out.is_empty() {
-        return PyStr::new(".");
+        return Text::from(".");
     }
-    PyStr::from_code_points(out)
+    Text::from_code_points(out)
 }
 
 /// `os.path.abspath(path)` for a path of any type (a non-path is the `TypeError` of `os.fspath`).
-pub fn abspath(path: &Record) -> Res<PyStr> {
+pub fn abspath(path: &Record) -> Res<Text<'static>> {
     absolute_text(&model_path(ModelValue::Wire(path), false)?)
 }
 
-pub(crate) fn absolute_text(text: &PyStr) -> Res<PyStr> {
-    if text.code_points().first() == Some(&u32::from('/')) {
+pub(crate) fn absolute_text(text: &Text<'static>) -> Res<Text<'static>> {
+    if text.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/')) {
         return Ok(normpath(text));
     }
     let mut joined = current_directory()?;
     if !joined
         .code_points()
+        .collect::<Vec<_>>()
         .last()
         .is_some_and(|&p| p == u32::from('/'))
     {
         joined.push_str("/");
     }
-    joined.push_py(text);
+    joined.push_text(text);
     Ok(normpath(&joined))
 }
 
 /// `os.path.dirname(path)` of a text.
-pub fn dirname(path: &PyStr) -> PyStr {
+pub fn dirname(path: &Text<'static>) -> Text<'static> {
     split_path(path).0
 }
 
@@ -364,10 +370,11 @@ pub fn append(record: &Record, path: &Record, clock: &Clock) -> Res<Record> {
     Ok(path.clone())
 }
 
-pub(crate) fn append_input(record: Record, path: &PyStr, clock: &Clock) -> Res<()> {
+pub(crate) fn append_input(record: Record, path: &Text<'static>, clock: &Clock) -> Res<()> {
     let was_dict = matches!(record, Record::Object(_));
     let fields = dict_of(&record)?;
-    if (was_dict || !matches!(clock, Clock::Fixed(text) if text.to_utf8().is_none()))
+    if (was_dict
+        || !matches!(clock, Clock::Fixed(text) if text.as_str().map(str::to_owned).is_none()))
         && fields.0.iter().all(|(key, _)| key.text().is_some())
     {
         if let Some(Value::Object(record)) = fields.wire().project() {
@@ -377,13 +384,17 @@ pub(crate) fn append_input(record: Record, path: &PyStr, clock: &Clock) -> Res<(
     append_line(path, &normalize_dict(fields, clock).wire())
 }
 
-pub(crate) fn append_exact(fields: Members, path: &PyStr, clock: &Clock) -> Res<()> {
+pub(crate) fn append_exact(fields: Members, path: &Text<'static>, clock: &Clock) -> Res<()> {
     let normalized = normalize(&Record::Object(fields), clock)?;
     append_line(path, &normalized.wire())
 }
 
 /// Normalize a production record and append it in the established JSONL layout.
-pub fn append_record(mut record: Map<String, Value>, path: &PyStr, clock: &Clock) -> Res<()> {
+pub fn append_record(
+    mut record: Map<String, Value>,
+    path: &Text<'static>,
+    clock: &Clock,
+) -> Res<()> {
     let now = clock.now_iso();
     if !record.get("timestamp").is_some_and(json_truthy) {
         record.insert("timestamp".into(), Value::String(json_text(&now)?));
@@ -397,18 +408,18 @@ pub fn append_record(mut record: Map<String, Value>, path: &PyStr, clock: &Clock
     append_line(path, &Record::from(Value::Object(record)))
 }
 
-fn append_line(path: &PyStr, value: &Record) -> Res<()> {
+fn append_line(path: &Text<'static>, value: &Record) -> Res<()> {
     let log_dir = dirname(&absolute_text(path)?);
     if !log_dir.is_empty() {
         makedirs(&log_dir)?;
     }
     let mut line = operation_record::render(value, false, Layout::Compact).map_err(|error| {
-        let text = error.message.to_utf8().expect("encoder diagnostics are UTF-8");
-        let prefix = format!("{}: ", error.class);
-        Failure::new(
-            error.class,
-            text.strip_prefix(&prefix).unwrap_or(&text),
-        )
+        let text = error
+            .wire_message()
+            .into_utf8()
+            .expect("encoder diagnostics are UTF-8");
+        let prefix = format!("{}: ", error.class());
+        Error::new(error.kind(), text.strip_prefix(&prefix).unwrap_or(&text))
     })?;
     line.push_str("\n");
     // The absolute path is used for mkdir. The append opens the original path.

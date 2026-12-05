@@ -14,7 +14,8 @@ use crate::dto::encode_record;
 use crate::protocol_record::points;
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{object, string, text};
+use recipe_runtime::operation_record::{object, string};
+use crate::protocol_record::text;
 use crate::dto_decode::bind_required;
 use crate::host::{Host, Sink, YamlProfile};
 use crate::main_cmd::{main, self_test, PROGRAM};
@@ -25,7 +26,6 @@ use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::escalation::Raised;
-use recipe_runtime::operation_record;
 use recipe_runtime::observe::same_record;
 
 pub const MODULE: &str = "resolve_build_track";
@@ -312,7 +312,7 @@ pub fn record(
         Err(thrown) => {
             row.set("kind", string("exception"));
             row.set("type", string(&thrown.raised.class));
-            row.set("message", Record::String(text(&thrown.raised.message)));
+            row.set("message", Record::String(thrown.raised.message.clone()));
             row.set("exception_chain", thrown.chain_record());
         }
     }
@@ -332,10 +332,9 @@ pub fn record(
 fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Thrown::plain(Raised::from(Failure::new(
-            "RequestError",
-            message,
-        )))),
+        Err(Thrown::plain(crate::protocol_record::raised_from_failure(
+            Failure::new("RequestError", message),
+        ))),
         &PyStr::default(),
         &PyStr::default(),
         Vec::new(),
@@ -352,7 +351,7 @@ pub struct Defaults {
 /// Answers one request line on `host` (the files are read and every real write goes through `host`). The streams of the record are empty:
 /// what the call wrote is whatever `host` did with it.
 pub fn answer_on(line: &PyStr, defaults: &Defaults, host: &mut dyn Host) -> Record {
-    let request = match operation_record::request(line) {
+    let request = match crate::protocol_record::request(line) {
         Ok(request) => request,
         Err(row) => return row,
     };
@@ -405,5 +404,5 @@ pub fn render(row: &Argument) -> Result<String, Failure> {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8], defaults: &Defaults) -> Result<Vec<u8>, Failure> {
-    operation_record::evaluate_jsonl(input, |line| answer(line, defaults))
+    crate::protocol_record::evaluate_jsonl(input, |line| answer(line, defaults))
 }

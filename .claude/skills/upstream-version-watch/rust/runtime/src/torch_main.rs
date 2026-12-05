@@ -26,10 +26,10 @@ use crate::torch_traceback::{
 };
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::float_repr;
+use crate::gate_cli::parse;
 use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
+    format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
-use recipe_runtime::escalation::Raised;
 use std::collections::BTreeMap;
 
 /// The program name of every usage text (`sys.argv[0]`'s basename), whatever the executable is called.
@@ -192,6 +192,8 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
             stdout,
             stderr,
         } => {
+            let stdout = PyStr::new(&stdout);
+            let stderr = PyStr::from(stderr);
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             // the same arguments without the unrecognized ones: when no version is left, the required-argument error comes first
             let unrecognized = unrecognized_in(&rest);
@@ -239,7 +241,7 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<PyStr> {
 
 fn version_of(values: &BTreeMap<&'static str, Value>) -> Option<PyStr> {
     match values.get("vllm_version") {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     }
 }
@@ -532,7 +534,7 @@ fn thrown_from_pin(raised: PinRaised) -> Stop {
         .into_iter()
         .next()
         .expect("a raised exception has a row");
-    let mut error = Raised::new(&row.class, &row.module, row.message);
+    let mut error = crate::protocol_record::raised(&row.class, &row.module, row.message);
     error.code = None;
     // an exception raised inside `packaging.version` passes through frames this port has no metadata for: it is reported by its text alone
     Stop::Uncaught(Thrown::plain(error))

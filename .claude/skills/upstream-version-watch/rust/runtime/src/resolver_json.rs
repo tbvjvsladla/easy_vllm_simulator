@@ -3,7 +3,8 @@
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::text::Failure;
-use recipe_runtime::operation_record::{render, string, text, Layout};
+use recipe_runtime::operation_record::{string, Layout};
+use crate::protocol_record::{render, text};
 use agent_runtime_support::{json, serde_json};
 
 pub(crate) enum Report {

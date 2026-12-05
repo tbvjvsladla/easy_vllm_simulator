@@ -55,7 +55,7 @@ impl OsFault {
 
     /// `str(exc)`.
     pub fn message(&self) -> PyStr {
-        let mut text = os_failure(&self.error).message;
+        let mut text = PyStr::from(os_failure(&self.error).wire_message());
         for (index, file) in self.files.iter().enumerate() {
             text.push_str(if index == 0 { ": " } else { " -> " });
             text.push_str(&PyStr::from_surrogateescape(file).repr());

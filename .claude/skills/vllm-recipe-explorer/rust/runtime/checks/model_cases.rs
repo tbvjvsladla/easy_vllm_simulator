@@ -56,7 +56,8 @@ fn ask(
         request.push(("context", object(vec![("hf_api_base", text(base))])));
     }
     let line = object(request).dumps_unicode().expect("a request line");
-    let row = recipe_runtime::operation_record::render_line(&answer(&line)).expect("JSON reply");
+    let row = recipe_runtime::operation_record::render_line(&answer(&line.to_os_bytes().unwrap()))
+        .expect("JSON reply");
     loads(&row).expect("JSON reply")
 }
 
@@ -116,6 +117,28 @@ fn texts(items: &[&str]) -> Record {
 }
 
 // ── regular expressions with Unicode and IGNORECASE ───────────────────────────────────────────
+
+#[test]
+fn model_card_matching_keeps_established_label_case_equivalences() {
+    use recipe_runtime::model_card::card_has_precision_evidence;
+
+    assert!(card_has_precision_evidence(
+        "| DeepSeek-V4-Flash | FP8 |",
+        "Org/DEEPSEEK-V4-FLASH"
+    ));
+    assert!(card_has_precision_evidence(
+        "| ΜΟΝΤΕΛΟ | FP8 |",
+        "Org/μοντελο"
+    ));
+    assert!(card_has_precision_evidence(
+        "| A\u{1c89}Σ | FP8 |",
+        "Org/A\u{1c89}Σ"
+    ));
+    assert!(!card_has_precision_evidence(
+        "| A\u{1c8a}Σ | FP8 |",
+        "Org/A\u{1c89}Σ"
+    ));
+}
 
 #[test]
 fn card_precision_follows_python_re_ignorecase_for_unicode_letters() {
@@ -234,7 +257,7 @@ fn informational_model_card_checks_emit_info_and_keep_the_skip_reason() {
     let native = recipe_runtime::operation_record::parse(&report_text).expect("JSON report");
     let rendered = recipe_runtime::model_card::human(&native)
         .unwrap()
-        .to_utf8()
+        .into_utf8()
         .unwrap();
     assert!(
         rendered

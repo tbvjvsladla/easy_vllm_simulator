@@ -10,13 +10,12 @@
 //! `FAIL (n)`. The status is 0 when nothing failed, otherwise 1. An exception the derivation raises ends the run uncaught, after
 //! the lines already printed.
 
-use crate::feedback::normpath;
+use agent_runtime_support::json::wire::Text;
 use crate::memory::offloadable_bytes_for;
 use crate::memory_cli::CliHost;
 use crate::model_config::matches_offload_pattern;
-use crate::model_files::{join, os_failure, read_text, PrivateDirectory};
+use crate::model_files::{os_failure, read_text, PrivateDirectory};
 use crate::pyexpr::Res;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::operation_record::{integer, render_line, string, text, Members, ObjectFields};
 use agent_runtime_support::json::wire::Record;
 use std::os::unix::ffi::OsStrExt;
@@ -54,10 +53,10 @@ fn header_text(tensors: &[Tensor]) -> String {
         .expect("a header of integers and text is JSON")
 }
 
-fn io_failure(error: std::io::Error, path: &Path) -> agent_runtime_support::text::Failure {
+fn io_failure(error: std::io::Error, path: &Path) -> crate::error::Error {
     os_failure(
         &error,
-        Some(&PyStr::from_surrogateescape(path.as_os_str().as_bytes())),
+        Some(&Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned()),
     )
 }
 
@@ -82,7 +81,9 @@ fn write_model(directory: &Path, tensors: &[Tensor], payload: usize) -> Res<()> 
 }
 
 fn path_value(directory: &Path) -> Record {
-    Record::String(text(&PyStr::from_surrogateescape(directory.as_os_str().as_bytes())))
+    Record::String(text(
+        &Text::from_os_bytes(directory.as_os_str().as_bytes()).into_owned(),
+    ))
 }
 
 fn is_integer(value: &Record, expected: i64) -> bool {
@@ -105,7 +106,7 @@ impl Checks<'_> {
             line.push_str(detail);
             self.failures += 1;
         }
-        self.host.print_stdout(&PyStr::new(&line));
+        self.host.print_stdout(&line);
     }
 }
 
@@ -150,9 +151,9 @@ fn collect_patches(top: &Path, found: &mut Vec<std::path::PathBuf>) {
 }
 
 /// `--self-test`. `skill_root` is the root of the skill this program belongs to; the repository is three directories above it.
-pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
+pub fn self_test(host: &mut dyn CliHost, skill_root: &Path) -> Res<i32> {
     let mut checks = Checks { host, failures: 0 };
-    let ple = |name: &str| matches_offload_pattern("ple_mmap", &PyStr::new(name));
+    let ple = |name: &str| matches_offload_pattern("ple_mmap", &Text::from(name.to_string()));
     checks.check("G1 패턴이 실제 텐서 이름을 잡는다", ple(PLE_TENSOR), "");
     checks.check(
         "★G2 음성대조: weight_scale 은 잡지 않는다(오프로드 대상이 아니다 — 상주한다)",
@@ -240,37 +241,25 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
     drop(second);
     checks.check(
         "★G11 engram_file 패턴은 PLE 패턴과 다른 말을 한다(교차 오매칭 ✗)",
-        !matches_offload_pattern("engram_file", &PyStr::new(PLE_TENSOR)),
+        !matches_offload_pattern("engram_file", &Text::from(PLE_TENSOR)),
         "",
     );
 
-    let repository = normpath(&join(skill_root, &PyStr::new("../../..")));
+    let repository = skill_root.join("../../..");
     let mut patches = Vec::new();
     for directory in PATCH_DIRECTORIES {
-        let top = join(&repository, &PyStr::new(directory));
-        let bytes = top.to_surrogateescape_bytes().unwrap_or_default();
-        collect_patches(Path::new(std::ffi::OsStr::from_bytes(&bytes)), &mut patches);
+        collect_patches(&repository.join(directory), &mut patches);
     }
     if let Some(patch) = patches.first() {
-        let body = read_text(&PyStr::from_surrogateescape(patch.as_os_str().as_bytes()))?;
-        let copied = body
-            .code_points()
-            .windows(PATCH_PATTERN_COPY.chars().count())
-            .any(|window| {
-                window
-                    .iter()
-                    .copied()
-                    .eq(PATCH_PATTERN_COPY.chars().map(u32::from))
-            });
+        let body = read_text(&Text::from_os_bytes(patch.as_os_str().as_bytes()).into_owned())?;
+        let copied = body.contains(PATCH_PATTERN_COPY);
         checks.check(
             "★G8 교차검증: 패치의 텐서 패턴이 이 사본과 같은 말을 한다",
             copied,
             "→ 패치가 움직였다. MMAP_OFFLOADABLE_PATTERNS 를 따라가라",
         );
     } else {
-        checks.host.print_stdout(&PyStr::new(
-            "  [SKIP] G8 교차검증 — 62-*.sh 가 이 워크트리에 없다(브랜치 추적물 · 워킹트리 부재 ≠ 증거 부재)",
-        ));
+        checks.host.print_stdout("  [SKIP] G8 교차검증 — 62-*.sh 가 이 워크트리에 없다(브랜치 추적물 · 워킹트리 부재 ≠ 증거 부재)");
     }
     let verdict = if checks.failures == 0 {
         String::from("PASS")
@@ -279,6 +268,6 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &PyStr) -> Res<i32> {
     };
     checks
         .host
-        .print_stdout(&PyStr::new(&format!("[preload_ram_gate] {verdict}")));
+        .print_stdout(&format!("[preload_ram_gate] {verdict}"));
     Ok(i32::from(checks.failures != 0))
 }

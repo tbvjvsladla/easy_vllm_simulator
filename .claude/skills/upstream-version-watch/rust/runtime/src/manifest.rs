@@ -8,7 +8,8 @@ use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{object, string, text};
+use recipe_runtime::operation_record::{object, string};
+use crate::protocol_record::text;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::yaml::{self, YamlError};
 use recipe_runtime::escalation::Raised;
@@ -16,6 +17,7 @@ use recipe_runtime::memory::open_text_file;
 use recipe_runtime::model_files::os_failure;
 use crate::tagged::fspath;
 use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
 
 /// What a call runs on, as the manifest code sees it.
 pub struct World<'a> {
@@ -52,7 +54,7 @@ pub fn is_file(world: &mut World<'_>, path: &PyStr) -> bool {
 }
 
 fn failure_thrown(failure: agent_runtime_support::text::Failure) -> Box<Thrown> {
-    Thrown::plain(Raised::from(failure))
+    Thrown::plain(crate::protocol_record::raised_from_failure(failure))
 }
 
 /// `open(path, encoding="utf-8")` and the whole content of the file, told as the collector sees it (`file_open`, `file_open_error`).
@@ -68,14 +70,15 @@ fn open_file(world: &mut World<'_>, name: &PyStr) -> Done<(PyStr, Vec<u8>)> {
     );
     let opened = match name.to_surrogateescape_bytes() {
         Err(failure) => Err(encode_thrown(name, &failure)),
-        Ok(_) => open_text_file(name).map_err(failure_thrown),
+        Ok(bytes) => open_text_file(std::path::Path::new(std::ffi::OsStr::from_bytes(&bytes)))
+            .map_err(|error| Thrown::plain(Raised::from(error))),
     };
     match opened {
         Ok(mut file) => {
             let mut bytes = Vec::new();
             match file.read_to_end(&mut bytes) {
                 Ok(_) => Ok((name.clone(), bytes)),
-                Err(error) => Err(failure_thrown(os_failure(&error, None))),
+                Err(error) => Err(Thrown::plain(Raised::from(os_failure(&error, None)))),
             }
         }
         Err(thrown) => {
@@ -84,7 +87,7 @@ fn open_file(world: &mut World<'_>, name: &PyStr) -> Done<(PyStr, Vec<u8>)> {
                 &name,
                 vec![
                     ("type", string(&thrown.raised.class)),
-                    ("message", Record::String(text(&thrown.raised.message))),
+                    ("message", Record::String(thrown.raised.message.clone())),
                 ],
             );
             Err(thrown)
@@ -95,7 +98,7 @@ fn open_file(world: &mut World<'_>, name: &PyStr) -> Done<(PyStr, Vec<u8>)> {
 /// A YAML failure carries the reader's message with its line and column; there is no constructor state to report.
 fn yaml_thrown(error: YamlError) -> Box<Thrown> {
     Box::new(Thrown {
-        raised: Raised::new("YAMLError", "yaml", PyStr::new(&error.to_string())),
+        raised: crate::protocol_record::raised("YAMLError", "yaml", PyStr::new(&error.to_string())),
         ctors: vec![None],
         bases: None,
     })

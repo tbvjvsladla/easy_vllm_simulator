@@ -9,7 +9,6 @@
 //!   process: output sizes, signals, `PATH` search, the apply sequence), expectations derived from the original source and CPython 3.12.
 
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
 use recipe_runtime::operation_record::{integer, parse, render_line, string, Members, ObjectFields};
@@ -32,11 +31,11 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    parse(&PyStr::from_surrogateescape(&bytes)).expect("saved JSON")
+    parse(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn j(text: &str) -> Record {
-    parse(&PyStr::new(text)).expect("JSON")
+    parse(&Text::from(text.to_string())).expect("JSON")
 }
 
 fn jstr(text: &str) -> String {
@@ -282,7 +281,7 @@ fn write_json(path: &Path, value: &Record) {
 
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    parse(&PyStr::from_surrogateescape(&bytes)).expect("control JSON")
+    parse(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
 }
 
 // ── the owned stand-in `docker` ──────────────────────────────────────────────────────────────────
@@ -500,6 +499,40 @@ fn peer_problems(case: &Record, standin: &Standin) -> Vec<String> {
     let want = member(case, "peer");
     let got = standin.state();
     let mut problems = Vec::new();
+    let request = member(case, "request");
+    if has(request, "observation")
+        && has(member(request, "observation"), "peer_start_may_be_killed")
+        && matches!(
+            member(member(request, "observation"), "peer_start_may_be_killed"),
+            Record::Bool(true)
+        )
+    {
+        // A child killed during startup can leave any prefix of the one expected
+        // invocation. Its status, process trace, and streams are checked separately.
+        let exchanges = items(member(member(request, "process"), "exchanges"));
+        let [exchange] = exchanges else {
+            panic!("a single invocation is expected");
+        };
+        let args = items(member(exchange, "argv"));
+        let mut argv = format!("{}\0", args.len()).into_bytes();
+        for arg in args {
+            argv.extend_from_slice(text_of(arg).as_bytes());
+            argv.push(0);
+        }
+        let seen = std::fs::read(standin.peer.join("argv.bin")).expect("argv log");
+        let counter = std::fs::read(standin.peer.join("counter")).expect("counter");
+        let valid = if got.counter == Some(0) {
+            seen.is_empty()
+        } else {
+            b"00000000000000000001\n".starts_with(&counter) && argv.starts_with(&seen)
+        };
+        if !valid || got.mismatch {
+            problems.push(format!(
+                "unexpected startup trace: counter={counter:?}, argv={seen:?}"
+            ));
+        }
+        return problems;
+    }
     if got.counter != Some(u64::try_from(int_of(member(want, "counter"))).expect("a count")) {
         problems.push(format!("stand-in counter {:?}", got.counter));
     }
@@ -608,7 +641,7 @@ fn serve_lines(
     let output = running.wait_with_output().expect("wait for the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| parse(&PyStr::new(line)).expect("a record"))
+        .map(|line| parse(&Text::from(line.to_string())).expect("a record"))
         .collect();
     (output, records)
 }
@@ -906,9 +939,21 @@ mod reference_cases {
         }
         if control.exists() {
             let got = read_control(&control);
+            // Fixtures now run the Rust launcher. Project only the old fixture's program path.
+            let mut marks = work.marks.clone();
+            marks.insert(
+                0,
+                (
+                    "@CASE@/node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.py",
+                    format!(
+                        "{}/node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.sh",
+                        work.marks[0].1
+                    ),
+                ),
+            );
             let want = positioned(
                 case,
-                rebase_all(member(case, "original"), &work.marks),
+                rebase_all(member(case, "original"), &marks),
                 &work.marks[0].1,
             );
             if !same_record(&want, &got) {
@@ -1013,7 +1058,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match parse(&PyStr::new(text.trim_end())) {
+        match parse(&Text::from(text.trim_end().to_string())) {
             Ok(got) => {
                 let want = positioned(
                     case,
@@ -1320,8 +1365,10 @@ mod contract_cases {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let record = parse(&PyStr::new(
-            String::from_utf8_lossy(&output.stdout).trim_end(),
+        let record = parse(&Text::from(
+            String::from_utf8_lossy(&output.stdout)
+                .trim_end()
+                .to_string(),
         ))
         .expect("a record");
         assert_eq!(keep_of(&record), [BASE_REF]);
@@ -2526,7 +2573,7 @@ fn load_stdio() -> Record {
         .join("cleanup_stdio_reference")
         .join("bundle.json");
     let bytes = std::fs::read(path).expect("saved stdio data");
-    parse(&PyStr::from_surrogateescape(&bytes)).expect("saved stdio JSON")
+    parse(&Text::from_os_bytes(&bytes).into_owned()).expect("saved stdio JSON")
 }
 
 fn all_or_fail(failures: Vec<String>) {
@@ -2848,7 +2895,7 @@ mod events_cases {
     /// What the parent (the caller of the program) saw and did.
     struct Session {
         /// `(sequence, stream, text)` of every write event, in order.
-        writes: Vec<(i64, String, PyStr)>,
+        writes: Vec<(i64, String, Text<'static>)>,
         result: Option<Record>,
         status: Option<i32>,
         stderr: String,
@@ -2936,7 +2983,7 @@ mod events_cases {
         work: &Lab,
         request_line: &str,
         stdin: &[u8],
-        mut ack: impl FnMut(i64, &str, &PyStr) -> Option<String>,
+        mut ack: impl FnMut(i64, &str, &Text<'static>) -> Option<String>,
     ) -> Session {
         let (mut command, mut writer) = over_descriptor(
             env!("CARGO_BIN_EXE_recipe_cleanup_api"),
@@ -2965,9 +3012,10 @@ mod events_cases {
             if lines.read_until(b'\n', &mut raw).expect("an event line") == 0 {
                 break;
             }
-            let text = PyStr::from_surrogateescape(&raw);
-            let event = match parse(&PyStr::from_code_points(
+            let text = Text::from_os_bytes(&raw).into_owned();
+            let event = match parse(&Text::from_code_points(
                 text.code_points()
+                    .collect::<Vec<_>>()
                     .iter()
                     .copied()
                     .filter(|&point| point != u32::from('\n'))
@@ -2986,7 +3034,7 @@ mod events_cases {
                     let Record::String(written) = member(&event, "text") else {
                         panic!("text")
                     };
-                    let written = PyStr::from_code_points(written.code_points().collect());
+                    let written = Text::from_code_points(written.code_points().collect());
                     seen.writes
                         .push((sequence, stream.clone(), written.clone()));
                     match ack(sequence, &stream, &written) {
@@ -3011,7 +3059,7 @@ mod events_cases {
         seen
     }
 
-    fn accept_all(sequence: i64, _stream: &str, _text: &PyStr) -> Option<String> {
+    fn accept_all(sequence: i64, _stream: &str, _text: &Text<'static>) -> Option<String> {
         Some(ok(sequence))
     }
 
@@ -3092,7 +3140,7 @@ mod events_cases {
             assert_eq!(stream, "stdout");
             // text, then its newline, as separate writes
             if at % 2 == 1 {
-                assert_eq!(text.code_points(), [u32::from('\n')]);
+                assert_eq!(text.code_points().collect::<Vec<_>>(), [u32::from('\n')]);
             } else {
                 assert!(!text.is_empty() || at > 0);
             }
@@ -3101,7 +3149,7 @@ mod events_cases {
         let joined: Vec<u8> = seen
             .writes
             .iter()
-            .flat_map(|(_, _, text)| text.to_utf8().expect("text").into_bytes())
+            .flat_map(|(_, _, text)| text.as_str().map(str::to_owned).expect("text").into_bytes())
             .collect();
         let saved = bytes_replace_all(
             &hex_decode(&text_of(member(case, "stdout_hex"))),
@@ -3132,7 +3180,8 @@ mod events_cases {
         let seen = session(&work, &line, b"", |sequence, _stream, text| {
             if at.is_none()
                 && text
-                    .to_utf8()
+                    .as_str()
+                    .map(str::to_owned)
                     .is_some_and(|t| t.starts_with("[cleanup] rmi "))
             {
                 at = Some(sequence);
@@ -3326,11 +3375,12 @@ mod events_cases {
         assert!(seen.writes.iter().all(|(_, stream, _)| stream == "stderr"));
         assert!(seen.writes[0]
             .2
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .expect("text")
             .starts_with("usage: cleanup_docker.sh"));
         assert_eq!(
-            seen.writes[1].2.to_utf8().expect("text"),
+            seen.writes[1].2.as_str().map(str::to_owned).expect("text"),
             "cleanup_docker.sh: error: unrecognized arguments: --bogus\n"
         );
         let (class, message) = exception_of(record_of(&seen));
@@ -3372,7 +3422,7 @@ mod events_cases {
             .writes
             .iter()
             .filter(|(_, stream, _)| stream == "stderr")
-            .map(|(_, _, text)| text.to_utf8().expect("text"))
+            .map(|(_, _, text)| text.as_str().map(str::to_owned).expect("text"))
             .collect();
         assert_eq!(
             stderr_writes,
@@ -3453,7 +3503,7 @@ mod events_cases {
         assert!(seen
             .writes
             .iter()
-            .any(|(_, _, text)| text.code_points().contains(&0xD800)));
+            .any(|(_, _, text)| text.code_points().collect::<Vec<_>>().contains(&0xD800)));
         assert_eq!(text_of(member(record_of(&seen), "kind")), "value");
     }
 
@@ -3500,8 +3550,8 @@ mod events_cases {
 
     /// What a CPython `TextIOWrapper(encoding="ascii")` raises for `text`: the constructor fields and message of the actual
     /// `UnicodeEncodeError` (the first run of characters above 127), from the pinned encoder's rules.
-    fn ascii_failure(sequence: i64, text: &PyStr) -> String {
-        let points = text.code_points();
+    fn ascii_failure(sequence: i64, text: &Text<'static>) -> String {
+        let points = text.code_points().collect::<Vec<_>>();
         let start = points
             .iter()
             .position(|&point| point > 127)
@@ -3522,7 +3572,10 @@ mod events_cases {
                 end - 1
             )
         };
-        let object = render_line(&Record::String(Text::from_code_points(text.code_points().to_vec()))).expect("text");
+        let object = render_line(&Record::String(Text::from_code_points(
+            text.code_points().collect::<Vec<_>>(),
+        )))
+        .expect("text");
         let ctor = format!(
             "{{\"kind\": \"unicode_encode\", \"encoding\": \"ascii\", \"object\": {object}, \"start\": {start}, \"end\": {end}, \"reason\": \"ordinal not in range(128)\"}}"
         );
@@ -3581,7 +3634,8 @@ mod events_cases {
         );
         let text = shown.expect("the help text");
         assert!(text
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .expect("text")
             .starts_with("usage: cleanup_docker.sh"));
         assert_eq!(seen.writes.len(), 1);
@@ -3598,12 +3652,12 @@ mod events_cases {
         let Record::String(object) = member(ctor, "object") else {
             panic!("text")
         };
-        assert_eq!(object.code_points().collect::<Vec<_>>(), text.code_points());
+        assert!(object.code_points().eq(text.code_points()));
         let (start, end) = (
             int_of(member(ctor, "start")) as usize,
             int_of(member(ctor, "end")) as usize,
         );
-        assert!(text.code_points()[start] > 127 && end > start);
+        assert!(text.code_points().collect::<Vec<_>>()[start] > 127 && end > start);
         assert_eq!(rows(record_of(&seen)).len(), 1);
     }
 
@@ -3679,7 +3733,7 @@ mod events_cases {
             &main_request_json(&work, &[r#""--keep""#.to_string()]),
             b"",
             |sequence, _s, text| {
-                Some(if text.code_points().iter().any(|&point| point > 127) {
+                Some(if text.code_points().any(|point| point > 127) {
                     ascii_failure(sequence, text)
                 } else {
                     ok(sequence)

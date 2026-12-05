@@ -4,10 +4,11 @@
 
 use agent_runtime_support::text::CodePointString as PyStr;
 use num_traits::ToPrimitive;
-use recipe_runtime::cliparse::{parse, Outcome, Spec, Value};
+use recipe_runtime::cliparse::{self, Outcome, Spec, Value};
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 pub type Values = BTreeMap<&'static str, Value>;
 
@@ -55,8 +56,8 @@ pub fn parse_args(spec: &Spec, args: &[PyStr]) -> Result<Values, i32> {
             stdout,
             stderr,
         } => {
-            emit(&stdout, false);
-            emit(&stderr, true);
+            write_out(&stdout);
+            emit(&stderr.into(), true);
             Err(status)
         }
     }
@@ -82,9 +83,9 @@ pub fn float(values: &Values, key: &str) -> Option<f64> {
 
 pub fn text(values: &Values, key: &str) -> Option<String> {
     match values.get(key) {
-        Some(Value::Text(text)) => Some(text.to_utf8().unwrap_or_else(|| {
-            String::from_utf8_lossy(&text.to_backslashreplace_bytes()).into_owned()
-        })),
+        Some(Value::Text(text)) => Some(
+            agent_runtime_support::json::wire::Text::from_os_bytes(text.as_bytes()).to_string(),
+        ),
         _ => None,
     }
 }
@@ -119,4 +120,22 @@ pub fn scripts_dir(script: Option<&PyStr>, name: &str) -> std::path::PathBuf {
         dir.pop();
     }
     dir.join("scripts")
+}
+
+/// Feed recipe's native parser from the upstream command's current argv type.
+pub(crate) fn parse(spec: &Spec, arguments: &[PyStr], columns: Option<&str>) -> Outcome {
+    let argv = arguments
+        .iter()
+        .map(|argument| argument.to_surrogateescape_bytes().map(OsString::from_vec))
+        .collect::<Result<Vec<_>, _>>();
+    match argv {
+        Ok(argv) => cliparse::parse(spec, &argv, columns),
+        Err(error) => {
+            cliparse::exit_with(spec, cliparse::terminal_width(columns), &error.message())
+        }
+    }
+}
+
+pub(crate) fn option_text(text: &OsStr) -> PyStr {
+    PyStr::from_surrogateescape(text.as_bytes())
 }

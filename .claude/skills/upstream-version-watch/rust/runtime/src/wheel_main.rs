@@ -28,8 +28,9 @@ use crate::wheel_traceback::{
 };
 use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::Record;
+use crate::gate_cli::parse;
 use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
+    format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
 };
 use std::collections::BTreeMap;
 
@@ -153,7 +154,7 @@ struct Arguments {
 
 fn text_of(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<PyStr> {
     match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     }
 }
@@ -240,6 +241,8 @@ fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
+            let stdout = PyStr::new(&stdout);
+            let stderr = PyStr::from(stderr);
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             let unrecognized = unrecognized_in(&rest);
             let remaining: Vec<PyStr> = world.argv[1..]
@@ -278,7 +281,7 @@ fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Rendered(failure.raised.report()));
+        return Err(Stop::Rendered(PyStr::from(failure.raised.report())));
     }
     Err(Stop::Exit(status))
 }
@@ -373,7 +376,7 @@ fn print_result(world: &mut WheelWorld<'_>, text: &PyStr, script: &PyStr) -> Flo
     written.map_err(|failure| {
         Stop::Rendered(print_report(
             MAIN_PRINT_RESULT,
-            &failure.raised.report(),
+            &PyStr::from(failure.raised.report()),
             script,
         ))
     })
@@ -391,7 +394,13 @@ fn print_error(world: &mut WheelWorld<'_>, text: &PyStr, frame: Frame, script: &
         .host
         .err(text)
         .and_then(|()| world.host.err(&PyStr::new("\n")))
-        .map_err(|failure| Stop::Rendered(print_report(frame, &failure.raised.report(), script)))
+        .map_err(|failure| {
+            Stop::Rendered(print_report(
+                frame,
+                &PyStr::from(failure.raised.report()),
+                script,
+            ))
+        })
 }
 
 fn candidates_report(candidates: &[Candidate]) -> Report {

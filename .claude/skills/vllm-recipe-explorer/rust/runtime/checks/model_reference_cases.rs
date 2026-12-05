@@ -1,5 +1,5 @@
 //! The saved original results of the two model scripts, observed whole: 182 function calls (`data/model_reference/results.json`:
-//! value, exception class and message, streams, and the arguments after the call) and 23 command lines (raw status and bytes).
+//! value, exception class and message, streams, and the arguments after the call) and 19 command lines (raw status and bytes).
 //! Nothing here runs the original; the saved rows were captured once from the unmodified scripts on a small input tree that is
 //! copied into a scratch directory for each run.
 //!
@@ -76,7 +76,7 @@ fn the_182_saved_function_calls_are_reproduced_whole() {
         let line = Record::Object(request)
             .dumps_unicode()
             .expect("a request line");
-        let actual = render(&answer(&line)).expect("every record renders");
+        let actual = render(&answer(&line.to_os_bytes().unwrap())).expect("every record renders");
         let actual = loads(&actual).expect("JSON reply");
         if !same_record(&expected, &actual) {
             failures.push(format!(
@@ -124,14 +124,14 @@ fn replace_bytes(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
 }
 
 #[test]
-fn the_23_saved_command_lines_end_as_the_originals_did() {
+fn the_remaining_cli_reference_cases_preserve_status_and_streams() {
     let scratch = Scratch::new("cli");
     let reference = scratch.root.to_string_lossy().into_owned();
     let cases = load("cli-cases.json");
     let results = load("cli-results.json");
     let rows = items(member(&results, "rows"));
     let cases = items(&cases);
-    assert_eq!((cases.len(), rows.len()), (23, 23));
+    assert_eq!((cases.len(), rows.len()), (19, 19));
     let mut failures: Vec<String> = Vec::new();
     for (case, row) in cases.iter().zip(rows) {
         let id = text_of(member(case, "id"));
@@ -147,6 +147,7 @@ fn the_23_saved_command_lines_end_as_the_originals_did() {
             .args(&args)
             .current_dir(scratch.root.join("input"))
             .env_clear()
+            .env("TMPDIR", &scratch.root)
             .stdin(Stdio::null())
             .output()
             .expect("run the program");
@@ -201,7 +202,7 @@ fn the_23_saved_command_lines_end_as_the_originals_did() {
     }
     assert!(
         failures.is_empty(),
-        "{} of 23 differ:\n{}",
+        "{} of 19 differ:\n{}",
         failures.len(),
         failures.join("\n")
     );
@@ -216,6 +217,73 @@ fn the_23_saved_command_lines_end_as_the_originals_did() {
     )
     .and_then(|mut file| file.read_to_end(&mut buffer))
     .expect("the input is still there");
+}
+
+#[test]
+fn crosscheck_cli_reports_current_verdicts_and_keeps_models_read_only() {
+    let scratch = Scratch::new("crosscheck-verdicts");
+    for (name, code, verdict, precision, mixed, has_layout_error) in [
+        ("Org-Normal", 0, "OK", "INFO", Some(false), false),
+        ("mixed", 2, "MISMATCH", "MISMATCH", Some(true), false),
+        ("mxfp4", 0, "OK", "INFO", Some(true), false),
+        ("bad-mxfp4", 2, "MISMATCH", "INFO", None, true),
+    ] {
+        let directory = scratch.root.join("input").join(name);
+        let config = directory.join("config.json");
+        let before = std::fs::read(&config).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_crosscheck_model_card"))
+            .args(["--json", "--"])
+            .arg(&directory)
+            .env_clear()
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{name}");
+        assert!(output.stderr.is_empty(), "{name}");
+        let report = loads(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
+        let keys: Vec<_> = report
+            .members()
+            .iter()
+            .map(|(key, _)| key.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "model",
+                "model_dir",
+                "sources_read",
+                "dtype_scan",
+                "checks",
+                "recommendations",
+                "verdict",
+                "n_mismatch"
+            ]
+        );
+        assert_eq!(text_of(member(&report, "model")), name);
+        assert_eq!(
+            text_of(member(&report, "model_dir")),
+            directory.to_str().unwrap()
+        );
+        assert_eq!(text_of(member(&report, "verdict")), verdict);
+        let scan = member(&report, "dtype_scan");
+        assert_eq!(
+            scan.get("is_mixed_precision"),
+            mixed.map(Record::Bool).as_ref()
+        );
+        assert_eq!(scan.get("present"), Some(&Record::Bool(mixed.is_some())));
+        let checks = items(member(&report, "checks"));
+        let find = |name| {
+            checks
+                .iter()
+                .find(|check| text_of(member(check, "name")) == name)
+        };
+        assert_eq!(
+            text_of(member(find("precision").unwrap(), "verdict")),
+            precision
+        );
+        assert_eq!(find("mxfp4_layout").is_some(), has_layout_error);
+        assert_eq!(std::fs::read(config).unwrap(), before);
+    }
 }
 
 /// The saved standard error of a case without the part of Python's traceback this program does not write: the header line and

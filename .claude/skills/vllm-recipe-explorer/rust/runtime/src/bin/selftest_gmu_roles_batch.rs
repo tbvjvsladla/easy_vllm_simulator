@@ -5,7 +5,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let skill = match process_skill_root().ok().and_then(|root| root.to_utf8()) {
+    let skill = match process_skill_root()
+        .ok()
+        .and_then(|root| root.into_os_string().into_string().ok())
+    {
         Some(root) => PathBuf::from(root),
         None => {
             eprintln!(

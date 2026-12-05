@@ -19,7 +19,8 @@ use crate::thrown::{Done, Thrown};
 use agent_runtime_support::text::Failure;
 use crate::protocol_record::{points, read_points};
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{integer, string, text};
+use recipe_runtime::operation_record::{integer, string};
+use crate::protocol_record::text;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::escalation::Raised;
@@ -169,7 +170,13 @@ pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, R
     let argv = match case.argv(root) {
         Ok(argv) => argv,
         Err(failure) => {
-            put_outcome(&mut row, true, &Err(Thrown::plain(Raised::from(failure))));
+            put_outcome(
+                &mut row,
+                true,
+                &Err(Thrown::plain(crate::protocol_record::raised_from_failure(
+                    failure,
+                ))),
+            );
             row.set("status", integer(1));
             return (1, row);
         }

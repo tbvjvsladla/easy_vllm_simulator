@@ -3,7 +3,7 @@
 //! record (the HTTP trace, the module constants before and after, the streams, the arguments after) in the original collector's format,
 //! without the Python import routing, to the new file `--control`.
 
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::cleanup_fixture::{run_api_case, Case};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
@@ -37,16 +37,16 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = PyStr::from_surrogateescape(root.as_bytes());
-    let case = match Case::parse(&PyStr::from_surrogateescape(&text)) {
+    let root = Text::from_os_bytes(root.as_bytes()).into_owned();
+    let case = match Case::parse(&Text::from_os_bytes(&text).into_owned()) {
         Ok(case) => case,
-        Err(failure) => return fail(&failure.line().to_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
     };
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());
     let record = run_api_case(&case, &root, Some(&columns));
     let written = recipe_runtime::cleanup_api::render(&record)
-        .map_err(|error| error.message.to_utf8().unwrap_or_default())
+        .map_err(|error| error.wire_message().into_utf8().unwrap_or_default())
         .and_then(|text| {
             let mut file = std::fs::OpenOptions::new()
                 .write(true)

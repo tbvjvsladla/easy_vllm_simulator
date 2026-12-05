@@ -18,24 +18,23 @@
 //! default log path from when no path is given (without it, the root the running binary is deployed in, see
 //! [`crate::anchor`]). Arguments are bound before any body runs, with CPython's order and messages.
 
-use crate::anchor::{default_log_path, process_skill_root};
+use crate::error::{Error, ErrorKind};
+use crate::anchor::{process_skill_root};
 use crate::feedback::{self, Clock, Estimate, ESTIMATED_FIELDS, NULLABLE_FIELDS};
 use crate::operation_record::{bind, object, string, text, Members, ObjectFields};
 use std::borrow::Cow;
 use std::ops::Index;
 use crate::pyexpr::Res;
 use crate::recipe_set::{self, EnvSettings, Request};
-use agent_runtime_support::text::Failure;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
-use crate::api::{read_request, request_bytes, WireRequest};
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::api::{read_request, WireRequest};
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::serde_json::Value;
 
 /// What one call may know beyond its arguments: its clock, and the skill root for the default log path.
 pub struct Context {
     pub clock: Clock,
-    pub skill_root: PyStr,
+    pub skill_root: Text<'static>,
 }
 
 pub enum Output {
@@ -78,7 +77,7 @@ impl Index<usize> for Bound<'_> {
     }
 }
 
-type Body = fn(&Bound<'_>, &Context, &mut PyStr) -> Res<Output>;
+type Body = fn(&Bound<'_>, &Context, &mut Text<'static>) -> Res<Output>;
 
 pub struct Function {
     pub module: &'static str,
@@ -94,11 +93,11 @@ fn false_() -> Value { Value::Bool(false) }
 fn true_() -> Value { Value::Bool(true) }
 fn port_default() -> Value { Value::from(8000) }
 
-fn point_text(value: PyStr) -> Record {
+fn point_text(value: Text<'static>) -> Record {
     Record::String(text(&value))
 }
 
-fn texts(items: Vec<PyStr>) -> Record {
+fn texts(items: Vec<Text<'static>>) -> Record {
     Record::Array(items.into_iter().map(point_text).collect())
 }
 
@@ -295,8 +294,15 @@ pub const FUNCTIONS: &[Function] = &[
         rest: false,
         body: |c, context, _| {
             // The default path is the module's `DEFAULT_LOG_PATH`: it applies only when no path was given at all.
-            let default = point_text(default_log_path(&context.skill_root));
-            let path = if matches!(c.args[1], Cow::Borrowed(_)) { &c[1] } else { &default };
+            let default = point_text(crate::model_files::join(
+                &context.skill_root,
+                &Text::from("feedback/recipe_feedback.jsonl"),
+            ));
+            let path = if matches!(c.args[1], Cow::Borrowed(_)) {
+                &c[1]
+            } else {
+                &default
+            };
             feedback::append(&c[0], path, &context.clock).map(Output::Record)
         },
     },
@@ -306,21 +312,21 @@ pub const FUNCTIONS: &[Function] = &[
 pub const MODULES: [&str; 2] = ["gen_recipe_set", "feedback_log"];
 
 /// Resolves `module.function`; the failure is the `AttributeError`/`ModuleNotFoundError` of the lookup.
-pub fn resolve(operation: &str) -> Result<&'static Function, Failure> {
+pub fn resolve(operation: &str) -> Result<&'static Function, Error> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if !MODULES.contains(&module) {
-        return Err(Failure::new(
-            "ModuleNotFoundError",
-            &format!("No module named '{module}'"),
+        return Err(Error::new(
+            ErrorKind::ModuleNotFound,
+            format!("No module named '{module}'"),
         ));
     }
     FUNCTIONS
         .iter()
         .find(|function| function.module == module && function.name == name)
         .ok_or_else(|| {
-            Failure::new(
-                "AttributeError",
-                &format!("module '{module}' has no attribute '{name}'"),
+            Error::new(
+                ErrorKind::Attribute,
+                format!("module '{module}' has no attribute '{name}'"),
             )
         })
 }
@@ -333,7 +339,7 @@ impl Function {
         args: &[Record],
         kwargs: &Members,
         context: &Context,
-        stderr: &mut PyStr,
+        stderr: &mut Text<'static>,
     ) -> Res<Output> {
         let signature = Signature {
             name: self.name,
@@ -353,7 +359,7 @@ impl Function {
 }
 
 /// The module constants of both scripts as one flat object (tuples and sets as arrays, in declaration order).
-pub fn constants(skill_root: &PyStr) -> Record {
+pub fn constants(skill_root: &Text<'static>) -> Record {
     let names =
         |items: &[&str]| Record::Array(items.iter().map(|item| string(item)).collect());
     let mut all = Members::new();
@@ -375,7 +381,10 @@ pub fn constants(skill_root: &PyStr) -> Record {
     all.set("NULLABLE_FIELDS", names(&NULLABLE_FIELDS));
     all.set(
         "DEFAULT_LOG_PATH",
-        point_text(default_log_path(skill_root)),
+        point_text(crate::model_files::join(
+            skill_root,
+            &Text::from("feedback/recipe_feedback.jsonl"),
+        )),
     );
     Record::Object(all)
 }
@@ -383,8 +392,8 @@ pub fn constants(skill_root: &PyStr) -> Record {
 /// The record of one request; `items` asks for the `dict-items` form of a successful dict result.
 fn record(
     id: Record,
-    outcome: Result<Output, Failure>,
-    stderr: PyStr,
+    outcome: Result<Output, Error>,
+    stderr: Text<'static>,
     args_after: Record,
     kwargs_after: Record,
     items: bool,
@@ -404,8 +413,8 @@ fn record(
         }
         Err(failure) => {
             row.set("kind", string("exception"));
-            row.set("type", string(failure.class));
-            row.set("message", point_text(failure.message));
+            row.set("type", string(failure.class()));
+            row.set("message", Record::String(failure.wire_message()));
         }
     }
     row.set("stdout", string(""));
@@ -418,8 +427,8 @@ fn record(
 fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Failure::new("RequestError", message)),
-        PyStr::default(),
+        Err(Error::new(ErrorKind::Request, message)),
+        Text::default(),
         Record::Array(Vec::new()),
         Record::Object(Members::new()),
         false,
@@ -427,17 +436,13 @@ fn request_record(id: Record, message: &str) -> Record {
 }
 
 /// The skill root a request without `context.skill_root` uses: the running binary's own deployment root.
-pub fn deployed_root() -> PyStr {
-    process_skill_root().unwrap_or_default()
+pub fn deployed_root() -> Text<'static> {
+    crate::model_files::path_text(&process_skill_root().unwrap_or_default())
 }
 
 /// Answers one request line; `default_root` is the root a request without its own `context.skill_root` gets.
-pub fn answer(line: &PyStr, default_root: &PyStr) -> Record {
-    let bytes = match request_bytes(line) {
-        Ok(bytes) => bytes,
-        Err(error) => return request_record(Record::Null, &error),
-    };
-    let document = match read_request(&bytes) {
+pub fn answer(line: &[u8], default_root: &Text<'static>) -> Record {
+    let document = match read_request(line) {
         Ok(document) => document,
         Err(error) => return request_record(Record::Null, &error),
     };
@@ -486,7 +491,7 @@ pub fn answer(line: &PyStr, default_root: &PyStr) -> Record {
         }
         Some(_) => return request_record(id, "result_format must be the string \"dict-items\""),
     };
-    let mut stderr = PyStr::default();
+    let mut stderr = Text::default();
     let outcome = resolve(request.operation)
         .and_then(|function| function.call(&args, &kwargs, &context, &mut stderr));
     record(

@@ -1,6 +1,6 @@
 {
   "state": "ORIGINAL23_CLI_CAPTURED_ONCE",
-  "top_level_original_calls": 23,
+  "top_level_original_calls": 19,
   "rows": [
     {
       "id": "cli-000",
@@ -302,82 +302,6 @@
       "stdout_bytes": 437,
       "stderr_bytes": 0,
       "wall_s": 0.03806760394945741
-    },
-    {
-      "id": "cli-017",
-      "owner": "crosscheck_model_card",
-      "args": [
-        "@REFERENCE@/input/Org-Normal",
-        "--json"
-      ],
-      "argv": [
-        "/usr/bin/python3",
-        "@REFERENCE@/source/crosscheck_model_card.py",
-        "@REFERENCE@/input/Org-Normal",
-        "--json"
-      ],
-      "cwd": "@REFERENCE@/input",
-      "exit_code": 0,
-      "stdout_bytes": 1578,
-      "stderr_bytes": 0,
-      "wall_s": 0.050248204031959176
-    },
-    {
-      "id": "cli-018",
-      "owner": "crosscheck_model_card",
-      "args": [
-        "@REFERENCE@/input/mixed",
-        "--json"
-      ],
-      "argv": [
-        "/usr/bin/python3",
-        "@REFERENCE@/source/crosscheck_model_card.py",
-        "@REFERENCE@/input/mixed",
-        "--json"
-      ],
-      "cwd": "@REFERENCE@/input",
-      "exit_code": 2,
-      "stdout_bytes": 3560,
-      "stderr_bytes": 0,
-      "wall_s": 0.05222541792318225
-    },
-    {
-      "id": "cli-019",
-      "owner": "crosscheck_model_card",
-      "args": [
-        "@REFERENCE@/input/mxfp4",
-        "--json"
-      ],
-      "argv": [
-        "/usr/bin/python3",
-        "@REFERENCE@/source/crosscheck_model_card.py",
-        "@REFERENCE@/input/mxfp4",
-        "--json"
-      ],
-      "cwd": "@REFERENCE@/input",
-      "exit_code": 0,
-      "stdout_bytes": 2228,
-      "stderr_bytes": 0,
-      "wall_s": 0.037319918046705425
-    },
-    {
-      "id": "cli-020",
-      "owner": "crosscheck_model_card",
-      "args": [
-        "@REFERENCE@/input/bad-mxfp4",
-        "--json"
-      ],
-      "argv": [
-        "/usr/bin/python3",
-        "@REFERENCE@/source/crosscheck_model_card.py",
-        "@REFERENCE@/input/bad-mxfp4",
-        "--json"
-      ],
-      "cwd": "@REFERENCE@/input",
-      "exit_code": 2,
-      "stdout_bytes": 1338,
-      "stderr_bytes": 0,
-      "wall_s": 0.03844669403042644
     },
     {
       "id": "cli-021",

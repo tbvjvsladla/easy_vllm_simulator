@@ -8,8 +8,9 @@
 //! import routing and does not exist here (the record has no `python_routing`). The file reads and the child processes are real: the
 //! caller runs the fixture with its own stand-in `docker` as `PATH`.
 
+use crate::error::{Error, ErrorKind};
 use crate::cleanup_api::{call, resolve, trace_event, trace_stderr, Capture, Globals};
-use crate::cleanup_cli::{conclude, exit_status, run, End, LiveConsole};
+use crate::cleanup_cli::{conclude, end, exit_status, End, LiveConsole};
 use crate::cleanup_docker::{dto, CleanupConsole, Done, Thrown, World, MODULE};
 use crate::escalation::Raised;
 use crate::memory_cli::write_real_stderr;
@@ -18,27 +19,26 @@ use crate::model_files::{join, record_path, wire_text};
 use crate::operation_record::{code_text, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
-use agent_runtime_support::text::Failure;
-use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::{self, Record, Text};
 
-fn rebase_text(text: &PyStr, root: &PyStr) -> PyStr {
+fn rebase_text(text: &Text<'static>, root: &Text<'static>) -> Text<'static> {
     let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-    let mut remaining = text.code_points();
+    let points = text.code_points().collect::<Vec<_>>();
+    let mut remaining = points.as_slice();
     let mut out = Vec::with_capacity(remaining.len());
     while let Some((&point, tail)) = remaining.split_first() {
         if let Some(rest) = remaining.strip_prefix(marker.as_slice()) {
-            out.extend_from_slice(root.code_points());
+            out.extend(root.code_points());
             remaining = rest;
         } else {
             out.push(point);
             remaining = tail;
         }
     }
-    PyStr::from_code_points(out)
+    Text::from_code_points(out)
 }
 
-fn rebase(value: &Record, root: &PyStr) -> Record {
+fn rebase(value: &Record, root: &Text<'static>) -> Record {
     match value {
         Record::String(text) => code_text(&rebase_text(&wire_text(text), root)),
         Record::Array(items) => {
@@ -55,14 +55,14 @@ fn rebase(value: &Record, root: &PyStr) -> Record {
     }
 }
 
-fn spec_error(message: &str) -> Failure {
-    Failure::new("SpecError", message)
+fn spec_error(message: &str) -> Error {
+    Error::new(ErrorKind::FixtureSpec, message)
 }
 
 /// A case read from its JSON text.
 pub struct Case {
     pub id: Record,
-    function: Option<PyStr>,
+    function: Option<Text<'static>>,
     args: Vec<Record>,
     kwargs: Members,
     repo: Option<Record>,
@@ -70,8 +70,8 @@ pub struct Case {
 }
 
 impl Case {
-    pub fn parse(text: &PyStr) -> Res<Case> {
-        let Record::Object(members) = wire::from_code_points(text.code_points().iter().copied(), false)
+    pub fn parse(text: &Text<'static>) -> Res<Case> {
+        let Record::Object(members) = wire::from_code_points(text.code_points(), false)
             .map_err(|error| spec_error(&format!("the spec is not JSON: {error}")))?
         else {
             return Err(spec_error("the spec is not an object"));
@@ -119,8 +119,8 @@ impl Case {
     }
 
     /// The globals of the case over `root`: the default `REPO` (`root/node`), the script path as `sys.argv[0]`, then `context.argv`.
-    fn globals(&self, root: &PyStr) -> Res<Globals> {
-        let node = join(root, &PyStr::new("node"));
+    fn globals(&self, root: &Text<'static>) -> Res<Globals> {
+        let node = join(root, &Text::from("node"));
         let mut script = node.clone();
         for part in [
             ".claude",
@@ -129,7 +129,7 @@ impl Case {
             "scripts",
             "cleanup_docker.sh",
         ] {
-            script = join(&script, &PyStr::new(part));
+            script = join(&script, &Text::from(part.to_string()));
         }
         let mut argv = vec![script];
         for item in &self.argv {
@@ -148,7 +148,7 @@ impl Case {
     }
 
     /// The command line's arguments (after the program name), rebased.
-    pub fn cli_arguments(&self, root: &PyStr) -> Res<Vec<PyStr>> {
+    pub fn cli_arguments(&self, root: &Text<'static>) -> Res<Vec<Text<'static>>> {
         self.args
             .iter()
             .map(|argument| match argument {
@@ -166,7 +166,7 @@ fn thrown_fields(row: &mut Members, thrown: &Thrown) {
 }
 
 /// Runs one API case: the control record in the original collector's format (without `python_routing`).
-pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record {
+pub fn run_api_case(case: &Case, root: &Text<'static>, columns: Option<&str>) -> Record {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
@@ -188,7 +188,7 @@ pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record 
     let function = case
         .function
         .as_ref()
-        .and_then(|name| name.to_utf8())
+        .and_then(|name| name.as_str().map(str::to_owned))
         .map(|name| format!("{MODULE}.{name}"))
         .ok_or_else(|| {
             Raised::plain(
@@ -197,7 +197,7 @@ pub fn run_api_case(case: &Case, root: &PyStr, columns: Option<&str>) -> Record 
                     "module '{MODULE}' has no attribute {}",
                     case.function
                         .as_ref()
-                        .map_or_else(|| "None".to_string(), PyStr::repr)
+                        .map_or_else(|| "None".to_string(), Text::repr)
                 ),
             )
         })
@@ -241,7 +241,7 @@ struct Controlled {
     live: LiveConsole,
     start: StdioAtStart,
     trace: Vec<Record>,
-    pending: PyStr,
+    pending: Text<'static>,
 }
 
 impl Controlled {
@@ -250,11 +250,11 @@ impl Controlled {
             live: LiveConsole::new(),
             start: startup_stdio(),
             trace: Vec::new(),
-            pending: PyStr::default(),
+            pending: Text::default(),
         }
     }
 
-    fn write_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn write_stderr(&mut self, text: &Text<'static>) -> Res<()> {
         write_real_stderr(text)?;
         trace_stderr(&mut self.pending, &mut self.trace, text);
         Ok(())
@@ -262,7 +262,7 @@ impl Controlled {
 }
 
 impl CleanupConsole for Controlled {
-    fn out(&mut self, text: &PyStr) -> Done<()> {
+    fn out(&mut self, text: &Text<'static>) -> Done<()> {
         self.live.out(text)
     }
 
@@ -270,7 +270,7 @@ impl CleanupConsole for Controlled {
         self.live.take_parser_failure()
     }
 
-    fn err(&mut self, text: &PyStr) -> Done<()> {
+    fn err(&mut self, text: &Text<'static>) -> Done<()> {
         if self.start.stderr_open {
             self.write_stderr(text)
                 .map_err(|failure| Thrown::plain(Raised::from(failure)))
@@ -281,7 +281,7 @@ impl CleanupConsole for Controlled {
 }
 
 impl Console for Controlled {
-    fn print_stderr(&mut self, text: &PyStr) -> Res<()> {
+    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
         if self.start.stderr_open {
             self.write_stderr(text)
         } else {
@@ -290,11 +290,11 @@ impl Console for Controlled {
         }
     }
 
-    fn write_stdout(&mut self, text: &PyStr) {
+    fn write_stdout(&mut self, text: &Text<'static>) {
         let _ = self.live.out(text);
     }
 
-    fn parser_error(&mut self, usage: &PyStr, message: &PyStr) {
+    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = self.write_stderr(text);
@@ -304,7 +304,7 @@ impl Console for Controlled {
         }
     }
 
-    fn parser_help(&mut self, help: &PyStr) {
+    fn parser_help(&mut self, help: &Text<'static>) {
         if self.start.stdout_open {
             self.live.parser_stdout(help);
         } else if self.start.stderr_open {
@@ -312,7 +312,7 @@ impl Console for Controlled {
         }
     }
 
-    fn write_uncaught(&mut self, text: &PyStr) {
+    fn write_uncaught(&mut self, text: &Text<'static>) {
         self.live.write_uncaught(text);
     }
 
@@ -320,13 +320,13 @@ impl Console for Controlled {
         self.trace.push(trace_event(name, fields));
     }
 
-    fn read_stdin(&mut self) -> Result<PyStr, Raised> {
+    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
         crate::transform_cli::read_process_stdin()
     }
 }
 
 /// Runs one command-line case (the standard streams are the real ones): the exit status and the control record.
-pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, Record) {
+pub fn run_cli_case(case: &Case, root: &Text<'static>, columns: Option<&str>) -> (i32, Record) {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
@@ -346,13 +346,17 @@ pub fn run_cli_case(case: &Case, root: &PyStr, columns: Option<&str>) -> (i32, R
         }
     };
     let mut console = Controlled::new();
-    let end = run(
-        &mut console,
-        record_path(&globals.repo, false).as_ref().map_err(Clone::clone),
+    let repo = record_path(&globals.repo, false);
+    let end = end(crate::cleanup_docker::main_with_repo(
+        &mut crate::cleanup_docker::World {
+            console: &mut console,
+            tracing: true,
+        },
+        repo.as_ref().map_err(Clone::clone),
         &globals.argv,
+        false,
         columns,
-        true,
-    );
+    ));
     let status = match &end {
         End::Returned => {
             row.set("kind", string("return"));

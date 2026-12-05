@@ -29,7 +29,8 @@ use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use crate::protocol_record::{points, read_points};
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use recipe_runtime::operation_record::{self, object, string, text};
+use recipe_runtime::operation_record::{object, string};
+use crate::protocol_record::text;
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::{ArgumentMap, Argument};
 
@@ -644,7 +645,7 @@ pub fn evaluate_with(
     columns: Option<&str>,
     fetch: ReleaseFetcher<'_>,
 ) -> Result<Vec<u8>, Failure> {
-    operation_record::evaluate_jsonl(input, |line| answer_with(line, columns, fetch))
+    crate::protocol_record::evaluate_jsonl(input, |line| answer_with(line, columns, fetch))
 }
 
 #[cfg(test)]

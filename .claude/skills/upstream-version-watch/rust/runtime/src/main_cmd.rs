@@ -6,13 +6,13 @@ use crate::business::{
 use crate::manifest::{is_file, load_manifest_value, World};
 use crate::thrown::{Done, Thrown};
 use agent_runtime_support::{json, json::wire::Record};
-use recipe_runtime::operation_record::{render, text, Layout};
+use recipe_runtime::operation_record::{Layout};
+use crate::protocol_record::{render, text};
 use agent_runtime_support::text::CodePointString as PyStr;
 use crate::tagged::Argument;
 use agent_runtime_support::serde_json::json;
-use recipe_runtime::cliparse::{
-    format_usage, parse, terminal_width, Kind, Opt, Outcome, Spec, Value,
-};
+use crate::gate_cli::parse;
+use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use recipe_runtime::escalation::Raised;
 
 /// The program name of `sys.argv[0]` in the command line (every usage and error text says `resolve_build_track.py`).
@@ -121,15 +121,15 @@ pub(crate) fn argument_error(message: &PyStr) -> Option<Raised> {
     let detail = shown.trim_end_matches('\n').rsplit_once(": error: ")?.1;
     detail
         .starts_with("argument ")
-        .then(|| Raised::new("ArgumentError", "argparse", PyStr::new(detail)))
+        .then(|| crate::protocol_record::raised("ArgumentError", "argparse", PyStr::new(detail)))
 }
 
 fn text_value<'a>(
     values: &'a std::collections::BTreeMap<&'static str, Value>,
     key: &str,
-) -> Option<&'a PyStr> {
+) -> Option<PyStr> {
     match values.get(key) {
-        Some(Value::Text(text)) => Some(text),
+        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
         _ => None,
     }
 }
@@ -148,7 +148,7 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
             status,
             stdout,
             stderr,
-        } => (status, stdout, stderr),
+        } => (status, PyStr::new(&stdout), PyStr::from(stderr)),
     };
     let mut message = None;
     if !stdout.is_empty() {
@@ -291,7 +291,7 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
                 manifest.clone()
             } else if let Some(Value::Text(topology)) = values.get("topology") {
                 let mut path = PyStr::new("output/");
-                path.push_py(topology);
+                path.push_py(&crate::gate_cli::option_text(topology));
                 path.push_str("/manifest.yaml");
                 path
             } else {
@@ -307,7 +307,7 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
                 None => (None, None),
             }
         };
-    let (track, arch) = resolve_text(torch_pin, sm_arch.as_ref())?;
+    let (track, arch) = resolve_text(&torch_pin, sm_arch.as_ref())?;
     let shown = format_proposal(track, arch, sm_arch, sm_source)?;
     print(world, &shown)?;
     Ok(Argument::None)

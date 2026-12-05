@@ -8,6 +8,7 @@
 //! `null` is live HTTP, anything else is a mock. The result is printed as `json.dumps(result, ensure_ascii=False, indent=2)` and the
 //! status is 0 whatever `passed` says.
 
+use agent_runtime_support::json::wire::Text;
 use crate::cliparse::{Kind, Opt, Spec, Value};
 use crate::escalation::Raised;
 use crate::functional_smoke::{smoke_model, Observe, SmokeInputs};
@@ -17,7 +18,6 @@ use crate::memory::open_text_file;
 use crate::model_files::{model_json_from_text, os_failure, ModelJson, ModelValue};
 use crate::transform_cli::{finish, parse_command, Console, Exit, ProcessConsole};
 use crate::model_files::decode_file_text;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::operation_record::{string, Members, ObjectFields};
 use agent_runtime_support::serde_json::{Map, Value as Json};
 use std::io::Read;
@@ -104,7 +104,7 @@ impl Observe for ConsoleObserver<'_> {
 
 /// `open(path, "r", encoding="utf-8")` and `.read()` as the collector observes them: the open (`file_open`, and `file_open_error` with the path), the read
 /// (`file_read`, then `file_read_return` with the text or `file_read_error`).
-fn read_file(console: &mut dyn Console, path: &PyStr) -> Result<PyStr, Raised> {
+fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'static>, Raised> {
     let mut keywords = Members::new();
     keywords.set("encoding", string("utf-8"));
     console.observe_wire(
@@ -115,7 +115,7 @@ fn read_file(console: &mut dyn Console, path: &PyStr) -> Result<PyStr, Raised> {
             ("kwargs", Record::Object(keywords)),
         ],
     );
-    let mut file = match open_text_file(path) {
+    let mut file = match crate::model_files::os_path(path).and_then(|path| open_text_file(&path)) {
         Ok(file) => file,
         Err(failure) => {
             let raised = Raised::from(failure);
@@ -145,11 +145,8 @@ fn read_file(console: &mut dyn Console, path: &PyStr) -> Result<PyStr, Raised> {
         .and_then(|_| decode_file_text(&bytes));
     match decoded {
         Ok(text) => {
-            console.observe_wire(
-                "file_read_return",
-                vec![("text", Record::String(record_text(&text)))],
-            );
-            Ok(text)
+            console.observe_wire("file_read_return", vec![("text", string(&text))]);
+            Ok(text.into())
         }
         Err(failure) => {
             let raised = Raised::from(failure);
@@ -166,12 +163,13 @@ fn read_file(console: &mut dyn Console, path: &PyStr) -> Result<PyStr, Raised> {
 }
 
 /// `json.load(open(path, "r", encoding="utf-8"))`: a decoding failure is the exception of the load (`Expecting value` is raised `from None`).
-fn json_error(failure: agent_runtime_support::text::Failure) -> Raised {
+fn json_error(failure: crate::error::Error) -> Raised {
     let mut raised = Raised::from(failure);
     if raised.class == "JSONDecodeError"
         && raised
             .message
-            .to_utf8()
+            .as_str()
+            .map(str::to_owned)
             .is_some_and(|message| message.starts_with("Expecting value"))
     {
         raised.suppress_context = true;
@@ -179,9 +177,9 @@ fn json_error(failure: agent_runtime_support::text::Failure) -> Raised {
     raised
 }
 
-fn text_option(values: &crate::transform_cli::Values, dest: &str) -> Option<PyStr> {
+fn text_option(values: &crate::transform_cli::Values, dest: &str) -> Option<Text<'static>> {
     match values.get(dest) {
-        Some(Value::Text(text)) => Some(text.clone()),
+        Some(Value::Text(text)) => Some(crate::cliparse::argument_text(text)),
         _ => None,
     }
 }
@@ -189,10 +187,10 @@ fn text_option(values: &crate::transform_cli::Values, dest: &str) -> Option<PySt
 /// `_main(argv)`: how it ends, or the exception it ends with.
 pub fn execute(
     console: &mut dyn Console,
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> Result<Exit, Raised> {
-    let parse = |text: &PyStr| model_json_from_text(text).map_err(json_error);
+    let parse = |text: &Text<'static>| model_json_from_text(text).map_err(json_error);
     execute_with(
         console,
         args,
@@ -202,7 +200,7 @@ pub fn execute(
             let candidate =
                 candidate.unwrap_or_else(|| ModelJson::Native(Json::Object(Map::new())));
             let mock = mock.as_ref().map_or(ModelValue::NULL, ModelJson::value);
-            let model = match model.to_utf8() {
+            let model = match model.as_str().map(str::to_owned) {
                 Some(text) => ModelJson::Native(Json::String(text)),
                 None => ModelJson::Wire(Record::String(record_text(model))),
             };
@@ -220,13 +218,13 @@ pub fn execute(
 
 fn execute_with<V>(
     console: &mut dyn Console,
-    args: &[PyStr],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
-    parse: impl Fn(&PyStr) -> Result<V, Raised>,
+    parse: impl Fn(&Text<'static>) -> Result<V, Raised>,
     smoke_report: impl FnOnce(
         &mut dyn Observe,
-        &PyStr,
-        &PyStr,
+        &Text<'static>,
+        &Text<'static>,
         f64,
         Option<V>,
         Option<V>,
@@ -237,7 +235,7 @@ fn execute_with<V>(
         Err(exit) => return Ok(exit),
     };
     let base_url =
-        text_option(&values, "base_url").unwrap_or_else(|| PyStr::new("http://127.0.0.1:8903"));
+        text_option(&values, "base_url").unwrap_or_else(|| Text::from("http://127.0.0.1:8903"));
     let model = text_option(&values, "model").unwrap_or_default();
     let timeout = match values.get("timeout") {
         Some(Value::Float(seconds)) => *seconds,
@@ -262,8 +260,11 @@ fn execute_with<V>(
         mock,
     )?;
     let shown = operation_record::render(&result, false, Layout::Pretty(2)).map_err(|error| {
-        let class = error.class;
-        let text = error.message.to_utf8().expect("JSON encoder diagnostics are UTF-8");
+        let class = error.class();
+        let text = error
+            .wire_message()
+            .into_utf8()
+            .expect("JSON encoder diagnostics are UTF-8");
         Raised::plain(
             class,
             text.strip_prefix(&format!("{class}: ")).unwrap_or(&text),
@@ -277,7 +278,7 @@ fn execute_with<V>(
 }
 
 /// The program as a process.
-pub fn run_process(args: &[PyStr], columns: Option<&str>) -> i32 {
+pub fn run_process(args: &[std::ffi::OsString], columns: Option<&str>) -> i32 {
     let mut console = ProcessConsole::new();
     let outcome = execute(&mut console, args, columns);
     let status = finish(&mut console, outcome);

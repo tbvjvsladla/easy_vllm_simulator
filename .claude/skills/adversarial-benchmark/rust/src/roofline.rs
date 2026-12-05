@@ -898,7 +898,8 @@ fn nested_text_config(cfg: JsonField<'_>) -> Result<Option<JsonField<'_>>, Failu
             Value::Null
         })))
         .collect();
-    let resolved = text_config_of_value(&shape)?;
+    let resolved = text_config_of_value(&shape)
+        .map_err(|error| Failure::with_message(error.class(), error.wire_message().into()))?;
     Ok(resolved.remapped_from.or(resolved.key).and_then(|key| cfg.get(key)))
 }
 

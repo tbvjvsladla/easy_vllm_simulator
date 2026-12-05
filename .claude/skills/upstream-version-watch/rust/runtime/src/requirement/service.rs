@@ -122,5 +122,5 @@ pub fn answer(line: &PyStr) -> Record {
 
 /// `evaluate-jsonl`: every non-blank line of `input` answered in order, one JSON line each.
 pub fn evaluate_jsonl(input: &[u8]) -> Result<Vec<u8>, Failure> {
-    recipe_runtime::operation_record::evaluate_jsonl(input, answer)
+    crate::protocol_record::evaluate_jsonl(input, answer)
 }

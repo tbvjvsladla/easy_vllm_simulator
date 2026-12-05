@@ -10,12 +10,12 @@
 //! fails before the dependency is touched; a bad kill hit only after it. Every value is handled as Python handles it (truthiness,
 //! `dict`/`list`/`str` membership, `%s` of any value, the exceptions of `.get` on a non-dict and of hashing a container).
 
+use agent_runtime_support::json::wire::Text;
+use crate::error::Error;
 use crate::pyexpr::Res;
-use agent_runtime_support::text::Failure;
 use crate::model_files::wire_text;
 use crate::operation_record::{display, ensure_hashable, equal, items, mapping, string, text, truthy, Members, ObjectFields};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::text::CodePointString as PyStr;
 use num_bigint::BigInt;
 
 /// The module name of the original and of its classifier dependency, as exceptions and traces name them.
@@ -116,7 +116,7 @@ impl Vocabulary {
 pub struct Raised {
     pub class: String,
     pub module: String,
-    pub message: PyStr,
+    pub message: Text<'static>,
     pub cause: Option<Box<Raised>>,
     /// The link to `cause` is the implicit context (`__context__`), not an explicit `raise ... from`.
     pub via_context: bool,
@@ -124,18 +124,18 @@ pub struct Raised {
     pub code: Option<Box<Record>>,
 }
 
-impl From<Failure> for Raised {
-    fn from(failure: Failure) -> Raised {
-        let module = match failure.class {
+impl From<Error> for Raised {
+    fn from(failure: Error) -> Raised {
+        let module = match failure.class() {
             "JSONDecodeError" => "json.decoder",
             _ => "builtins",
         };
-        Raised::new(failure.class, module, failure.message)
+        Raised::new(failure.class(), module, failure.wire_message())
     }
 }
 
 impl Raised {
-    pub fn new(class: &str, module: &str, message: PyStr) -> Raised {
+    pub fn new(class: &str, module: &str, message: Text<'static>) -> Raised {
         Raised {
             class: class.to_string(),
             module: module.to_string(),
@@ -148,11 +148,11 @@ impl Raised {
     }
 
     pub fn plain(class: &str, message: &str) -> Raised {
-        Raised::new(class, "builtins", PyStr::new(message))
+        Raised::new(class, "builtins", Text::from(message.to_string()))
     }
 
     /// `SystemExit(message)`: its code is the message.
-    pub fn system_exit(message: PyStr) -> Raised {
+    pub fn system_exit(message: Text<'static>) -> Raised {
         let mut raised = Raised::new("SystemExit", "builtins", message.clone());
         raised.code = Some(Box::new(Record::String(text(&message))));
         raised
@@ -224,7 +224,7 @@ impl Raised {
                 Some(Record::String(text)) => Some(wire_text(text)),
                 _ => None,
             };
-            let class = text("type")?.to_utf8()?;
+            let class = text("type")?.as_str().map(str::to_owned)?;
             let has_code = class == "SystemExit";
             if map.len() != 5 + usize::from(has_code) || has_code != map.field("code").is_some() {
                 return None;
@@ -246,7 +246,11 @@ impl Raised {
                 }
                 _ => return None,
             };
-            let mut raised = Raised::new(&class, &text("module")?.to_utf8()?, text("message")?);
+            let mut raised = Raised::new(
+                &class,
+                &text("module")?.as_str().map(str::to_owned)?,
+                text("message")?,
+            );
             raised.suppress_context = suppress_context;
             raised.via_context = via_context;
             raised.code = map.field("code").cloned().map(Box::new);
@@ -257,30 +261,30 @@ impl Raised {
     }
 
     /// `Class: message` as an uncaught report names the class (a class of another module is qualified by it).
-    fn final_line(&self) -> PyStr {
+    fn final_line(&self) -> Text<'static> {
         let name = if self.module == "builtins" || self.module == "__main__" {
             self.class.clone()
         } else {
             format!("{}.{}", self.module, self.class)
         };
-        let mut line = PyStr::new(&name);
+        let mut line = Text::from(name.to_string());
         if !self.message.is_empty() {
             line.push_str(": ");
-            line.push_py(&self.message);
+            line.push_text(&self.message);
         }
         line
     }
 
     /// The report of an uncaught exception without the traceback frames: each exception's final `Class: message` block, a cause
     /// before the exception raised from it, with the interpreter's separators.
-    pub fn report(&self) -> PyStr {
+    pub fn report(&self) -> Text<'static> {
         let mut blocks = Vec::new();
         let mut current = Some(self);
         while let Some(link) = current {
             blocks.push(link);
             current = link.cause.as_deref();
         }
-        let mut text = PyStr::default();
+        let mut text = Text::default();
         for (position, link) in blocks.iter().rev().enumerate() {
             if position > 0 {
                 // The link joining this block to the one before it is the relation of the block raised from it (top first).
@@ -291,7 +295,7 @@ impl Raised {
                     "\nThe above exception was the direct cause of the following exception:\n\n"
                 });
             }
-            text.push_py(&link.final_line());
+            text.push_text(&link.final_line());
             text.push_str("\n");
         }
         text
@@ -312,17 +316,17 @@ pub trait Dependency {
     /// `_load_classifier()`: a fresh load every call.
     fn load(&mut self) -> Result<Loaded, Raised>;
     /// `classify._utc(value, field)`: the owner's UTC wire object `{"datetime_utc": ISO}`.
-    fn utc(&mut self, value: &PyStr, field: &str) -> Result<Record, Raised>;
+    fn utc(&mut self, value: &Text<'static>, field: &str) -> Result<Record, Raised>;
     /// `classify.kill_events_in_window(lines, started, ended, tolerance_s)`: the hits (a JSON array).
     fn kill_events(
         &mut self,
-        lines: &[PyStr],
+        lines: &[Text<'static>],
         started: &Record,
         ended: &Record,
         tolerance_s: &BigInt,
     ) -> Result<Record, Raised>;
     /// What the dependency wrote to standard error since the last call (a transport record's own `stderr`).
-    fn take_stderr(&mut self) -> Vec<PyStr> {
+    fn take_stderr(&mut self) -> Vec<Text<'static>> {
         Vec::new()
     }
     /// Records an ordered observation of the caller (a check's control record); nothing in a production run.
@@ -363,33 +367,33 @@ fn attribute_error() -> Raised {
 }
 
 /// `%s` of the description a table holds for a name that is in it.
-fn describe(names: &Members, key: &Record) -> PyStr {
+fn describe(names: &Members, key: &Record) -> Text<'static> {
     match key {
         Record::String(text) => names
             .iter()
             .find(|(name, _)| name == text)
             .map(|(_, value)| display(value))
             .unwrap_or_default(),
-        _ => PyStr::default(),
+        _ => Text::default(),
     }
 }
 
-fn quoted(parts: &[&PyStr]) -> PyStr {
-    let mut text = PyStr::default();
+fn quoted(parts: &[&Text<'static>]) -> Text<'static> {
+    let mut text = Text::default();
     for part in parts {
-        text.push_py(part);
+        text.push_text(part);
     }
     text
 }
 
 pub(crate) struct Judgment<Symptom> {
-    collisions: Vec<PyStr>,
+    collisions: Vec<Text<'static>>,
     model_standing: Vec<Symptom>,
     refuted: Vec<Symptom>,
     host_used: Vec<Symptom>,
     unknown: Vec<Symptom>,
     executed: Vec<Record>,
-    pub reasons: Vec<PyStr>,
+    pub reasons: Vec<Text<'static>>,
 }
 
 impl<Symptom> Judgment<Symptom> {
@@ -399,19 +403,17 @@ impl<Symptom> Judgment<Symptom> {
 
     fn explain(
         &mut self,
-        name: impl Fn(&Symptom) -> PyStr,
-        model_description: impl Fn(&Symptom) -> PyStr,
-        host_description: impl Fn(&Symptom) -> PyStr,
+        name: impl Fn(&Symptom) -> Text<'static>,
+        model_description: impl Fn(&Symptom) -> Text<'static>,
+        host_description: impl Fn(&Symptom) -> Text<'static>,
     ) -> Res<()> {
         for symptom in &self.host_used {
             self.reasons.push(quoted(&[
-                &PyStr::new("호스트 평면 사인 '"),
+                &Text::from("호스트 평면 사인 '"),
                 &name(symptom),
-                &PyStr::new("'("),
+                &Text::from("'("),
                 &host_description(symptom),
-                &PyStr::new(
-                    ")은 술어 ① 을 만들지 못한다 — 그것은 '이 모델을 이 vLLM 이 못 받는다' 가 아니라 '이 호스트가 지금 이만큼의 상주를 감당하지 못한다' 는 진술이다. 처방은 예산·KV 클램프·PLE 모드이지 버전핀·포크가 아니다.",
-                ),
+                &Text::from(")은 술어 ① 을 만들지 못한다 — 그것은 '이 모델을 이 vLLM 이 못 받는다' 가 아니라 '이 호스트가 지금 이만큼의 상주를 감당하지 못한다' 는 진술이다. 처방은 예산·KV 클램프·PLE 모드이지 버전핀·포크가 아니다."),
             ]));
         }
         if !self.refuted.is_empty() {
@@ -420,45 +422,41 @@ impl<Symptom> Judgment<Symptom> {
             let (kind, stamp) = (field("kind"), field("ts"));
             for symptom in &self.refuted {
                 self.reasons.push(quoted(&[
-                    &PyStr::new("'"),
+                    &Text::from("'"),
                     &name(symptom),
-                    &PyStr::new("' 은 구간 안에 집행된 사살("),
+                    &Text::from("' 은 구간 안에 집행된 사살("),
                     &kind,
-                    &PyStr::new(" @ "),
+                    &Text::from(" @ "),
                     &stamp,
-                    &PyStr::new(")이 있어 **반증된다** — 그 죽음은 즉사가 아니라 사살이다."),
+                    &Text::from(")이 있어 **반증된다** — 그 죽음은 즉사가 아니라 사살이다."),
                 ]));
             }
         }
         for symptom in &self.unknown {
             self.reasons.push(quoted(&[
-                &PyStr::new("'"),
+                &Text::from("'"),
                 &name(symptom),
-                &PyStr::new(
-                    "' 은 닫힌 목록 어디에도 없다 — 증상 어휘를 늘리려면 MODEL_PLANE_SYMPTOMS 를 고쳐라(조용히 통과시키지 않는다).",
-                ),
+                &Text::from("' 은 닫힌 목록 어디에도 없다 — 증상 어휘를 늘리려면 MODEL_PLANE_SYMPTOMS 를 고쳐라(조용히 통과시키지 않는다)."),
             ]));
         }
         for symptom in &self.model_standing {
             self.reasons.push(quoted(&[
-                &PyStr::new("모델 평면 증상 '"),
+                &Text::from("모델 평면 증상 '"),
                 &name(symptom),
-                &PyStr::new("'("),
+                &Text::from("'("),
                 &model_description(symptom),
-                &PyStr::new(") 성립."),
+                &Text::from(") 성립."),
             ]));
         }
         for collision in &self.collisions {
             self.reasons.push(quoted(&[
-                &PyStr::new("배선 오류: '"),
+                &Text::from("배선 오류: '"),
                 collision,
-                &PyStr::new(
-                    "' 이 MODEL_PLANE_SYMPTOMS 와 HOST_PLANE_SIGNS 양쪽에 있다 — 판정에서는 호스트 평면이 이긴다(가드는 목록 위생에 의존하지 않는다). 두 목록 중 한쪽에서 지워라.",
-                ),
+                &Text::from("' 이 MODEL_PLANE_SYMPTOMS 와 HOST_PLANE_SIGNS 양쪽에 있다 — 판정에서는 호스트 평면이 이긴다(가드는 목록 위생에 의존하지 않는다). 두 목록 중 한쪽에서 지워라."),
             ]));
         }
         if !self.holds() && self.reasons.is_empty() {
-            self.reasons.push(PyStr::new(
+            self.reasons.push(Text::from(
                 "증상이 하나도 제시되지 않았다 — ① 은 부재로 미충족이다(추측 ✗).",
             ));
         }
@@ -468,8 +466,14 @@ impl<Symptom> Judgment<Symptom> {
     pub fn into_wire(self, source: Record, symptom: impl Fn(Symptom) -> Record) -> Members {
         let mut result = Members::new();
         result.set("predicate_1", Record::Bool(self.holds()));
-        let texts =
-            |values: Vec<PyStr>| Record::Array(values.iter().map(|value| Record::String(text(value))).collect());
+        let texts = |values: Vec<Text<'static>>| {
+            Record::Array(
+                values
+                    .iter()
+                    .map(|value| Record::String(text(value)))
+                    .collect(),
+            )
+        };
         let symptoms =
             |values: Vec<Symptom>| Record::Array(values.into_iter().map(&symptom).collect());
         result.set("vocabulary_collisions", texts(self.collisions));
@@ -509,19 +513,19 @@ fn executed_hits(
     Ok(executed)
 }
 
-fn description<'a>(table: &'a [(&str, &str)], name: &PyStr) -> Option<&'a str> {
+fn description<'a>(table: &'a [(&str, &str)], name: &Text<'static>) -> Option<&'a str> {
     table
         .iter()
-        .find_map(|(key, meaning)| name.equals(key).then_some(*meaning))
+        .find_map(|(key, meaning)| name.as_str().eq(&Some(key)).then_some(*meaning))
 }
 
 /// Judges CLI symptom names against the declared vocabulary. The classifier owns
 /// the hit payload, including arbitrary JSON evidence fields carried into the report.
 pub(crate) fn judge_names(
     dependency: &mut dyn Dependency,
-    symptoms: Vec<PyStr>,
+    symptoms: Vec<Text<'static>>,
     hits: Record,
-) -> Result<Judgment<PyStr>, Raised> {
+) -> Result<Judgment<Text<'static>>, Raised> {
     let hits = match hits {
         Record::Array(hits) => hits,
         other => listed(&other)?,
@@ -530,7 +534,7 @@ pub(crate) fn judge_names(
     let mut collisions: Vec<_> = MODEL_PLANE_SYMPTOMS
         .iter()
         .filter(|(kind, _)| HOST_PLANE_SIGNS.iter().any(|(host, _)| host == kind))
-        .map(|(kind, _)| PyStr::new(kind))
+        .map(|(kind, _)| Text::from(kind.to_string()))
         .collect();
     collisions.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     let mut report = Judgment {
@@ -548,7 +552,9 @@ pub(crate) fn judge_names(
         } else if description(&MODEL_PLANE_SYMPTOMS, &symptom).is_none() {
             report.unknown.push(symptom);
         } else if !report.executed.is_empty()
-            && REFUTED_BY_KILL.iter().any(|kind| symptom.equals(kind))
+            && REFUTED_BY_KILL
+                .iter()
+                .any(|kind| symptom.as_str().eq(&Some(kind)))
         {
             report.refuted.push(symptom);
         } else {
@@ -556,9 +562,11 @@ pub(crate) fn judge_names(
         }
     }
     report.explain(
-        PyStr::clone,
-        |name| PyStr::new(description(&MODEL_PLANE_SYMPTOMS, name).unwrap_or_default()),
-        |name| PyStr::new(description(&HOST_PLANE_SIGNS, name).unwrap_or_default()),
+        Text::clone,
+        |name| {
+            Text::from((description(&MODEL_PLANE_SYMPTOMS, name).unwrap_or_default()).to_string())
+        },
+        |name| Text::from((description(&HOST_PLANE_SIGNS, name).unwrap_or_default()).to_string()),
     )?;
     Ok(report)
 }
@@ -585,7 +593,7 @@ pub(crate) fn judge_record(
     let kill_hits = listed(kill_hits)?;
     let executed = executed_hits(dependency, kill_hits)?;
     let (model, host) = (&vocabulary.model, &vocabulary.host);
-    let mut collisions: Vec<PyStr> = model
+    let mut collisions: Vec<Text<'static>> = model
         .iter()
         .filter(|(name, _)| {
             host.iter()
