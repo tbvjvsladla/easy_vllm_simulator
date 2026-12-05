@@ -20,9 +20,8 @@
 use crate::error::ErrorKind;
 
 use crate::campaign_record::{dump_open, record_encode_failure};
-use crate::cli::os_error_text;
 use crate::guidellm::Failure;
-use crate::pyfs::{os_error_kind, os_string};
+use crate::pyfs::os_error_kind;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use agent_runtime_support::json::wire::{Format, Record};
@@ -264,14 +263,19 @@ fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
 
 /// A file opened as `open(path, "w", encoding="utf-8")` opens it: created or truncated in place (through a symbolic
 /// link, keeping the file's identity) before anything is encoded.
-pub fn open_for_writing(path: &WireText) -> Res<File> {
-    let os = os_string(path).map_err(crate::pyfs::FsFailure::into_failure)?;
+pub fn open_for_writing(path: &Path) -> Res<File> {
+    crate::pyfs::native::check_path(path).map_err(crate::pyfs::FsFailure::into_failure)?;
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
-        .open(Path::new(&os))
-        .map_err(|error| Failure::builtin(os_error_kind(&error), &os_error_text(&error, path)))
+        .open(path)
+        .map_err(|error| {
+            Failure::Builtin(
+                os_error_kind(&error),
+                crate::cli::os_path_error(&error, path),
+            )
+        })
 }
 
 fn encode_failure(failure: &EncodeFailure) -> Failure {
@@ -298,11 +302,9 @@ fn write_failure(error: &std::io::Error) -> Failure {
     Failure::builtin(os_error_kind(error), &message)
 }
 
-/// Writes one text in one `handle.write(text)`: encoded whole first (a lone surrogate fails with nothing written),
-/// then written.
-pub fn write_text_once(file: &mut File, text: &WireText) -> Res<()> {
-    let bytes = crate::pyfs::strict_utf8(text).map_err(|failure| encode_failure(&failure))?;
-    file.write_all(&bytes)
+/// Write one UTF-8 text in a single call.
+pub fn write_text_once(file: &mut File, text: &str) -> Res<()> {
+    file.write_all(text.as_bytes())
         .map_err(|error| write_failure(&error))
 }
 

@@ -9,23 +9,20 @@ use crate::error::ErrorKind;
 use agent_runtime_support::decimal;
 
 use crate::campaign_record::{CampaignField, CampaignRecord};
-use crate::cli::os_error_text;
+use crate::cli::os_path_error;
 use crate::guidellm::Failure;
-use crate::ospath;
-use crate::pyfs;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::ospath::native as ospath;
+use crate::pyfs::native as fs;
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{EncodeError, Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
+use std::path::{Path, PathBuf};
 
 mod float_format;
 use self::float_format::{float_remainder, percent_float};
 
 pub type Res<T> = Result<T, Failure>;
-
-pub fn py(text: &str) -> WireText {
-    wire_text(text)
-}
 
 /// Text used by the existing reports for S1 JSON values. Only nested strings are quoted.
 pub(crate) fn display_json(value: &Value) -> String {
@@ -270,17 +267,17 @@ pub(crate) fn format_numeric(
         Err(error) if error.is_type_or_value_error() => return not_available(),
         Err(error) => return Err(error.into()),
     };
-    if let Some(layout) = fmt.text_points() {
+    if let Some(layout) = fmt.text() {
         let mut head = match percent_float(&layout, number) {
             Ok(text) => text,
             Err(failure) if is_type_or_value(&failure) => return not_available(),
             Err(failure) => return Err(failure),
         };
-        let Some(tail) = suffix.text_points() else {
+        let Some(tail) = suffix.text() else {
             return not_available();
         };
-        head.push_text(&tail);
-        Ok(CampaignRecord::from_text(head))
+        head.push_str(&tail);
+        Ok(CampaignRecord::Native(head.into()))
     } else if let Some(left) = fmt.number() {
         let head = float_remainder(&left, number)?;
         match suffix.number() {
@@ -337,29 +334,20 @@ pub(crate) fn stat_path_argument(kind: &str) -> Res<()> {
     }
 }
 
-fn current_directory() -> WireText {
-    use std::os::unix::ffi::OsStrExt;
-    std::env::current_dir()
-        .map(|dir| os_text(dir.as_os_str().as_bytes()))
-        .unwrap_or_default()
-}
-
-/// `repo_root(start)`: the nearest ancestor of `abspath(start)` holding a `.git` directory, else the working
-/// directory. (The original loops forever on a path whose parent is itself, such as `//x`; this stops and returns
-/// the working directory.)
-pub(crate) fn repo_root(start: &impl ReportValue) -> Res<WireText> {
-    let mut directory = ospath::abspath(&ospath::fspath_field(start.as_record_field())?)?;
-    while !directory.matches_text("/") {
-        if ospath::isdir(&ospath::join_all(&directory, &[".git"])) {
+/// Find the nearest ancestor of `start` containing a Git directory.
+pub(crate) fn repo_root(start: &Path) -> Res<PathBuf> {
+    let mut directory = ospath::abspath(start)?;
+    while directory.as_os_str() != "/" {
+        if ospath::isdir(&directory.join(".git")) {
             return Ok(directory);
         }
         let parent = ospath::dirname(&directory);
-        if parent == directory {
+        if parent.as_os_str() == directory.as_os_str() {
             break;
         }
         directory = parent;
     }
-    Ok(current_directory())
+    Ok(std::env::current_dir().unwrap_or_default())
 }
 
 // ── reading text ──────────────────────────────────────────────────────────────
@@ -401,10 +389,10 @@ pub fn lossy_text_replacing_errors(bytes: &[u8]) -> String {
 /// `_read_text(path)`: the file's text (undecodable bytes replaced), or `""` for anything that is an `OSError` or a
 /// `TypeError` (a missing file, a directory, a path that is not text).
 pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<String> {
-    let Ok(path) = ospath::fspath_field(path.as_record_field()) else {
+    let Ok(path) = path.as_record_field().path() else {
         return Ok(String::new());
     };
-    match pyfs::read_bytes(&path) {
+    match fs::read_bytes(&path) {
         Ok(bytes) => Ok(lossy_text_replacing_errors(&bytes)),
         Err(failure @ Failure::Builtin(ErrorKind::ValueError, _)) => Err(failure),
         Err(_) => Ok(String::new()),
@@ -414,18 +402,11 @@ pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<String> {
 /// `open(path, encoding="utf-8").read()` with strict decoding: `Ok(None)` for an `OSError`, the decoder's failure
 /// otherwise.
 pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<String>> {
-    let path = ospath::fspath_field(path.as_record_field())?;
-    match pyfs::read_bytes(&path) {
+    let path = path.as_record_field().path()?;
+    match fs::read_bytes(&path) {
         Ok(bytes) => crate::captured_process::captured_text(&bytes).map(Some),
         Err(failure @ Failure::Builtin(ErrorKind::ValueError, _)) => Err(failure),
         Err(_) => Ok(None),
-    }
-}
-
-fn read_report_bytes(path: &WireText) -> Res<Vec<u8>> {
-    match path.to_utf8() {
-        Some(path) => pyfs::read_bytes_utf8(&path),
-        None => pyfs::read_bytes(path),
     }
 }
 
@@ -434,12 +415,12 @@ fn parse_report_record(bytes: &[u8]) -> Res<CampaignRecord> {
         .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
 }
 
-pub(crate) fn read_report_record(path: &WireText) -> Res<CampaignRecord> {
-    parse_report_record(&read_report_bytes(path)?)
+pub(crate) fn read_report_record(path: &Path) -> Res<CampaignRecord> {
+    parse_report_record(&fs::read_bytes(path)?)
 }
 
 pub(crate) fn load_report_record_or_exit(
-    path: &WireText,
+    path: &Path,
     tag: &str,
     label: &str,
     diagnostics: &mut Diagnostics,
@@ -447,7 +428,7 @@ pub(crate) fn load_report_record_or_exit(
     report_load_outcome(
         load_report_file(path, parse_report_record),
         tag,
-        || py(label),
+        || label.to_owned(),
         diagnostics,
     )
 }
@@ -460,21 +441,19 @@ pub(crate) fn load_json_or_exit(
     label: &Record,
     diagnostics: &mut Diagnostics,
 ) -> Res<Record> {
-    let result = ospath::fspath_field(CampaignField::Open(path))
+    let result = CampaignField::Open(path)
+        .path()
         .and_then(|path| load_report_file(&path, parse_report_record))
         .map(CampaignRecord::into_open);
-    report_load_outcome(result, tag, || label.display().into(), diagnostics)
+    report_load_outcome(result, tag, || label.display(), diagnostics)
 }
 
-fn load_report_file<T>(path: &WireText, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
-    let bytes = read_report_bytes(path).map_err(|failure| {
+fn load_report_file<T>(path: &Path, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
+    let bytes = fs::read_bytes(path).map_err(|failure| {
         if !matches!(failure, Failure::Builtin(ErrorKind::ValueError, _)) {
             // Keep the historical second read for the str(OSError) diagnostic.
-            if let Some(error) = pyfs::os_string(path)
-                .ok()
-                .and_then(|os| std::fs::read(os).err())
-            {
-                return failure.with_diagnostic(os_error_text(&error, path));
+            if let Err(error) = std::fs::read(path) {
+                return failure.with_diagnostic(os_path_error(&error, path));
             }
         }
         failure
@@ -485,20 +464,14 @@ fn load_report_file<T>(path: &WireText, decode: impl FnOnce(&[u8]) -> Res<T>) ->
 fn report_load_outcome<T>(
     result: Res<T>,
     tag: &str,
-    label: impl FnOnce() -> WireText,
+    label: impl FnOnce() -> String,
     diagnostics: &mut Diagnostics,
 ) -> Res<T> {
     let failure = match result {
         Ok(document) => return Ok(document),
         Err(failure) => failure,
     };
-    let mut line = py(tag);
-    line.push_str(" ERROR ");
-    line.push_text(&label());
-    line.push_str(": ");
-    line.push_text(&crate::wire_text::wire_text(&failure.message()));
-    line.push_str("\n");
-    diagnostics.write(&line);
+    diagnostics.write_str(&format!("{tag} ERROR {}: {}\n", label(), failure.message()));
     Err(system_exit(2))
 }
 
@@ -599,14 +572,12 @@ pub fn grep_env(text: &str, key: &str) -> Option<String> {
 /// `manifest_path_labels(manifest_path)`: for each top-level `<name>_path: /absolute/value` of a manifest, the
 /// pair `(value without trailing slashes, "<manifest.<name>>")`, longest value first. A manifest that cannot be
 /// opened gives no labels; one that is not UTF-8 is the decoder's failure.
-pub(crate) fn manifest_path_labels(
-    manifest_path: &impl ReportValue,
-) -> Res<Vec<(WireText, WireText)>> {
+pub(crate) fn manifest_path_labels(manifest_path: &impl ReportValue) -> Res<Vec<(String, String)>> {
     let Some(text) = read_text_strict_or_none(manifest_path)? else {
         return Ok(Vec::new());
     };
     let text = text.chars().map(u32::from).collect::<Vec<_>>();
-    let mut found: Vec<(WireText, WireText)> = Vec::new();
+    let mut found = Vec::new();
     let mut position = 0;
     while position <= text.len() {
         if !at_line_start(&text, position) {
@@ -615,20 +586,20 @@ pub(crate) fn manifest_path_labels(
         }
         match label_match_at(&text, position) {
             Some((name, value, end)) => {
-                let mut prefix = value.to_vec();
-                while prefix.last() == Some(&u32::from('/')) {
-                    prefix.pop();
-                }
-                let mut label = WireText::from("<manifest.");
-                label.push_text(&WireText::from_code_points(name.to_vec()));
-                label.push_str(">");
-                found.push((WireText::from_code_points(prefix), label));
+                let string = |points: &[u32]| {
+                    points
+                        .iter()
+                        .map(|&point| char::from_u32(point).expect("UTF-8 manifest"))
+                        .collect::<String>()
+                };
+                let prefix = string(value).trim_end_matches('/').to_owned();
+                found.push((prefix, format!("<manifest.{}>", string(name))));
                 position = end;
             }
             None => position += 1,
         }
     }
-    found.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.code_point_len()));
+    found.sort_by_key(|(prefix, _)| std::cmp::Reverse(prefix.chars().count()));
     Ok(found)
 }
 

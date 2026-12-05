@@ -550,7 +550,7 @@ pub fn merge_record(path: &Record, res: &Record, digest: &Record) -> Result<Reco
 
     // `with open(path, "w", encoding="utf-8")`: the file is truncated first, the document is dumped chunk by chunk, a
     // newline follows, and closing flushes what was accepted whether or not the dump failed.
-    let mut sink = FileSink::new(open_for_writing(&record_path)?);
+    let mut sink = FileSink::new(open_for_writing(&crate::pyfs::native_path(&record_path)?)?);
     let dumped = dump_indented(&document, 2, MERGE_TOP_FRAME, &mut sink)
         .and_then(|()| sink.write(&wire_text("\n")));
     let closed = sink.close();

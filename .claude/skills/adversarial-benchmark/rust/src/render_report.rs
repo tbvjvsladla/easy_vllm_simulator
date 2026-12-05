@@ -1482,7 +1482,7 @@ pub(crate) fn manifest_path_labels_value(manifest_path: &Record) -> Res<Record> 
         crate::report_support::manifest_path_labels(manifest_path)?
             .into_iter()
             .map(|(prefix, label)| {
-                Record::Array(vec![Record::from_text(prefix), Record::from_text(label)])
+                Record::Array(vec![Record::string(&prefix), Record::string(&label)])
             })
             .collect(),
     ))

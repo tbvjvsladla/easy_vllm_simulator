@@ -1450,7 +1450,7 @@ pub(crate) fn write_pretty_document(
     final_newline: bool,
 ) -> Result<(), Failure> {
     use std::io::Write;
-    let mut file = crate::json_stream::open_for_writing(path)?;
+    let mut file = crate::json_stream::open_for_writing(&crate::pyfs::native_path(path)?)?;
     let dumped = record.dumps_cli_pretty().map_err(dump_failure)?;
     let write_failure = |error: std::io::Error| {
         Failure::builtin(

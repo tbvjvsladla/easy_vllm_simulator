@@ -14,8 +14,8 @@ use crate::campaign_record::{record_int, record_text};
 use crate::guidellm::Failure;
 use crate::render_sweep_map::{assert_no_ranking, build, render_markdown, FORBIDDEN_HEADERS};
 use crate::report_support::Res;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
 
 /// What `render_sweep_map --self-test` printed and how it ended.
 pub struct SweepMapReport {
@@ -67,16 +67,9 @@ fn cell_at(doc: &mut Record, index: usize, key: &str, new: Record) {
     map.set("cells", Record::Array(cells));
 }
 
-fn text_of(value: &WireText) -> String {
-    value.to_utf8().unwrap_or_default()
-}
-
 fn rank_error_has(result: Res<()>, needle: &str) -> bool {
     match result {
-        Err(failure) => {
-            matches!(failure, Failure::Render(_))
-                && text_of(&crate::wire_text::wire_text(&failure.message())).contains(needle)
-        }
+        Err(failure) => matches!(failure, Failure::Render(_)) && failure.message().contains(needle),
         Ok(()) => false,
     }
 }
@@ -324,7 +317,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
             exit_code: 0,
         }
     } else {
-        let shown: Vec<String> = failures.iter().map(|name| wire_text(name).repr()).collect();
+        let shown: Vec<String> = failures.iter().map(|name| repr_str(name)).collect();
         SweepMapReport {
             stdout,
             stderr: format!(
@@ -415,7 +408,7 @@ fn write_file(path: &std::path::Path, text: &str) -> Res<()> {
     std::fs::write(path, text).map_err(|error| {
         Failure::builtin(
             crate::pyfs::os_error_kind(&error),
-            &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
+            &crate::cli::os_path_error(&error, &path),
         )
     })
 }
@@ -463,7 +456,7 @@ fn naming_self_test(stdout: &mut String) -> Res<()> {
         let actual = gpu_key(&given);
         require(
             actual == expected,
-            &format!("gpu_key {} -> {}", given.repr(), wire_text(&actual).repr()),
+            &format!("gpu_key {} -> {}", given.repr(), repr_str(&actual)),
         )?;
     }
 

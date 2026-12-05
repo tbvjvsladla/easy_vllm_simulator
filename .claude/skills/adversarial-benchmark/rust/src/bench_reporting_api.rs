@@ -224,7 +224,8 @@ fn dispatch(
         }
         ("render_report" | "render_max_report" | "publish_benchmark_record", "repo_root") => {
             let call = owner_signature!("repo_root"; ["start"], []).bind_records(arguments)?;
-            Ok(str_result(repo_root(&call.get("start"))?))
+            let start = CampaignField::Open(&call.get("start")).path()?;
+            Ok(crate::campaign_record::record_path(&repo_root(&start)?))
         }
         ("render_report", "_grep_yaml") | ("render_report", "_grep_env") => {
             let is_yaml = function == "_grep_yaml";

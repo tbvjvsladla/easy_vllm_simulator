@@ -95,7 +95,7 @@ fn a_file_dump_is_byte_for_byte_the_whole_document_encoding() {
     let folder =
         std::env::temp_dir().join(format!("guidellm-write-path-{}-whole", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
-    let path = wire_text(folder.join("out.json").to_str().expect("path"));
+    let path = folder.join("out.json");
     let mut sink = FileSink::new(open_for_writing(&path).expect("open"));
     dump_indented(&document, 2, 6, &mut sink).expect("dump");
     sink.write(&wire_text("\n")).expect("newline");
@@ -127,7 +127,7 @@ fn a_document_larger_than_the_write_buffer_and_a_very_long_string_are_written_wh
     let folder =
         std::env::temp_dir().join(format!("guidellm-write-path-{}-large", std::process::id()));
     std::fs::create_dir_all(&folder).expect("folder");
-    let path = wire_text(folder.join("big.json").to_str().expect("path"));
+    let path = folder.join("big.json");
     let mut sink = FileSink::new(open_for_writing(&path).expect("open"));
     dump_indented(&document, 2, 6, &mut sink).expect("dump");
     sink.close().expect("close");
@@ -151,7 +151,7 @@ fn a_lone_surrogate_stops_the_file_after_the_chunks_before_it_whichever_entry_po
         std::process::id()
     ));
     std::fs::create_dir_all(&folder).expect("folder");
-    let path = wire_text(folder.join("partial.json").to_str().expect("path"));
+    let path = folder.join("partial.json");
     let mut map = Record::Object(Vec::new());
     map.set("before", parse("[1, 2, {\"deep\": \"é\"}]"));
     map.set(
@@ -183,9 +183,9 @@ fn a_lone_surrogate_stops_the_file_after_the_chunks_before_it_whichever_entry_po
 #[test]
 fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_original_reports_it() {
     // `/dev/full` accepts the open and fails every write with `ENOSPC`.
-    let path = wire_text("/dev/full");
+    let path = std::path::Path::new("/dev/full");
     // small document: nothing reaches the device before the close, so the dump succeeds and the close fails
-    let mut sink = FileSink::new(open_for_writing(&path).expect("open /dev/full"));
+    let mut sink = FileSink::new(open_for_writing(path).expect("open /dev/full"));
     assert!(dump_indented(&parse("{\"a\": [1, 2]}"), 2, 6, &mut sink).is_ok());
     let closed = sink.close().expect_err("the flush at close fails");
     assert_eq!(closed.class(), "OSError");
@@ -193,12 +193,12 @@ fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_origin
     // large document: the buffer is flushed during the dump, so the dump itself fails - and so does the close
     let mut map = Record::Object(Vec::new());
     map.set("long", string(&"x".repeat(50_000)));
-    let mut sink = FileSink::new(open_for_writing(&path).expect("open /dev/full"));
+    let mut sink = FileSink::new(open_for_writing(path).expect("open /dev/full"));
     let dumped = dump_indented(&map, 2, 6, &mut sink);
     assert_eq!(dumped.expect_err("mid-dump flush").class(), "OSError");
     let _ = sink.close();
     // a failing text chunk still wins over nothing written: the encode error is reported, not a write error
-    let mut sink = FileSink::new(open_for_writing(&path).expect("open /dev/full"));
+    let mut sink = FileSink::new(open_for_writing(path).expect("open /dev/full"));
     let surrogate = WireText::from_code_points(vec![0xDC80]);
     assert_eq!(
         sink.write(&surrogate).expect_err("encode").class(),

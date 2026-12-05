@@ -11,15 +11,17 @@ use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::report_support::Diagnostics;
 use crate::terminal;
-use crate::wire_text::WireText;
 use std::ffi::OsString;
+use std::path::Path;
 
 /// One write to `sys.stdout`.
 pub enum StdoutWrite {
     /// `sys.stdout.write(text)`.
-    Plain(WireText),
+    Plain(String),
     /// `print(text)`.
-    Line(WireText),
+    Line(String),
+    /// A line containing a filesystem path, encoded as OS bytes.
+    PathLine(Vec<u8>),
 }
 
 /// The output of one run, filled in as the program proceeds.
@@ -30,12 +32,20 @@ pub struct Run {
 }
 
 impl Run {
-    pub fn print(&mut self, text: WireText) {
+    pub fn print(&mut self, text: String) {
         self.stdout.push(StdoutWrite::Line(text));
     }
 
-    pub fn write_plain(&mut self, text: WireText) {
+    pub fn write_plain(&mut self, text: String) {
         self.stdout.push(StdoutWrite::Plain(text));
+    }
+
+    pub fn print_path(&mut self, path: &Path) {
+        self.print_path_line(path.as_os_str().as_encoded_bytes().to_vec());
+    }
+
+    pub fn print_path_line(&mut self, line: Vec<u8>) {
+        self.stdout.push(StdoutWrite::PathLine(line));
     }
 
     pub fn warn(&mut self, text: &str) {
@@ -77,8 +87,9 @@ pub fn finish(run: Run, outcome: Result<i32, Failure>, io: &mut Streams<'_>) -> 
     };
     for write in &run.stdout {
         let result = match write {
-            StdoutWrite::Plain(text) => io.write_wire(text),
-            StdoutWrite::Line(text) => io.print_wire(text),
+            StdoutWrite::Plain(text) => io.write_plain(text),
+            StdoutWrite::Line(text) => io.print(text),
+            StdoutWrite::PathLine(line) => io.print_encoded(line),
         };
         if let Err(failure) = result {
             let so_far = run.diagnostics.text();

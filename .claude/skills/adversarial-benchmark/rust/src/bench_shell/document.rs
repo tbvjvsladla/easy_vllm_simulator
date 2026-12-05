@@ -80,7 +80,7 @@ pub(crate) fn write_pretty_record(
     if !matches!(record, CampaignRecord::Native(_)) {
         return write_pretty(path, record, final_newline);
     }
-    let mut file = crate::json_stream::open_for_writing(path)?;
+    let mut file = crate::json_stream::open_for_writing(&crate::pyfs::native_path(path)?)?;
     let text = record
         .dumps_pretty()
         .map_err(crate::dataset_prep::dump_failure)?;
@@ -99,7 +99,7 @@ pub(crate) fn write_pretty_record(
 /// are not, and the error names the position inside that chunk. A string that is a list item shares its chunk with
 /// the separator in front of it (`[` or `, `); a key or a member value is a chunk of its own.
 pub(crate) fn write_compact(path: &WireText, value: CampaignField<'_>) -> Result<(), Failure> {
-    let mut file = crate::json_stream::open_for_writing(path)?;
+    let mut file = crate::json_stream::open_for_writing(&crate::pyfs::native_path(path)?)?;
     let dumped = value
         .dumps_compact()
         .map_err(crate::dataset_prep::dump_failure)?;

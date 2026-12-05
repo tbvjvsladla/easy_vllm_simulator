@@ -4,7 +4,6 @@ use crate::error::ErrorKind;
 
 use crate::campaign_record::RecordNumber;
 use crate::guidellm::Failure;
-use crate::wire_text::WireText;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::repr_text::{
     format_exponent_decimal, format_fixed_decimal, format_general_decimal,
@@ -31,8 +30,8 @@ fn type_error(message: &str) -> Failure {
 }
 
 /// `fmt % value` where `fmt` is a string and `value` one float.
-pub(super) fn percent_float(layout: &WireText, value: f64) -> Result<WireText, Failure> {
-    let fmt = layout.code_points().collect::<Vec<_>>();
+pub(super) fn percent_float(layout: &str, value: f64) -> Result<String, Failure> {
+    let fmt = layout.chars().map(u32::from).collect::<Vec<_>>();
     let mut out: Vec<u32> = Vec::with_capacity(fmt.len() + 8);
     let mut index = 0;
     let mut consumed = false;
@@ -170,7 +169,10 @@ pub(super) fn percent_float(layout: &WireText, value: f64) -> Result<WireText, F
             "not all arguments converted during string formatting",
         ));
     }
-    Ok(WireText::from_code_points(out))
+    Ok(out
+        .into_iter()
+        .map(|point| char::from_u32(point).expect("format scalar"))
+        .collect())
 }
 
 fn digit_value(code_point: u32) -> Option<usize> {

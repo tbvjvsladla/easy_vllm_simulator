@@ -259,10 +259,6 @@ pub fn read_bytes(path: &WireText) -> Result<Vec<u8>, Failure> {
     native::read_bytes(&native_path(path)?)
 }
 
-pub(crate) fn read_bytes_utf8(path: &str) -> Result<Vec<u8>, Failure> {
-    native::read_bytes(Path::new(path))
-}
-
 fn read_bytes_at(path: &Path) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     // open, then read until the end: the same errors at the same steps as `std::fs::read`, but without the size query

@@ -23,61 +23,58 @@ use crate::argv::{
     RENDER_MAX_REPORT, RENDER_REPORT, RENDER_SWEEP_MAP,
 };
 use crate::bench_naming::{filename_for_measurement, scan_bench_dir};
-use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::campaign_record::{record_path, CampaignField, CampaignRecord};
 use crate::classify_cell::{read_bench_mode_record_for, BenchModeRead};
+use crate::cli::path_display;
 use crate::cli::{on_large_stack, Streams};
 use crate::guidellm::Failure;
 use crate::json_stream::{dump_indented, open_for_writing, write_text_once, FileSink};
 use crate::lite_metrics::{build_reading, read_lite_verdict_record, LiteVerdict};
-use crate::ospath;
-use crate::pyfs;
+use crate::ospath::native as ospath;
+use crate::pyfs::native as fs;
 use crate::render_max_report;
 use crate::render_report::{build_lite_md, build_md, lite_identity_with_environment};
 use crate::render_sweep_map::{assert_no_ranking_at, build, render_markdown};
 use crate::report_cli::{finish, parse_or_finish, parser_error, Run};
 use crate::report_support::{
-    load_report_record_or_exit, manifest_path_labels, py, read_report_record, repo_root,
-    ReportValue, Res,
+    load_report_record_or_exit, manifest_path_labels, read_report_record, repo_root, ReportValue,
+    Res,
 };
 use crate::reporting_selftest::{run_naming_self_test, run_sweep_map_self_test};
-use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 type Matches = crate::argv::Matches;
 
 /// A command-line value, with Python's truthiness: an empty string is "not given".
-fn option_text(matches: &Matches, action: usize) -> Option<WireText> {
+fn option_path(matches: &Matches, action: usize) -> Option<PathBuf> {
     matches
         .path(action)
         .filter(|path| !path.as_os_str().is_empty())
-        .map(crate::wire_text::path_text)
+        .map(Path::to_path_buf)
 }
 
-fn as_value(text: &WireText) -> Record {
-    Record::from_text(text.clone())
-}
-
-fn none_or(text: &Option<WireText>) -> Record {
-    text.as_ref().map_or(Record::Null, as_value)
+fn none_or(text: &Option<PathBuf>) -> Record {
+    text.as_deref().map_or(Record::Null, record_path)
 }
 
 /// `out_dir or os.path.join(repo_root(anchor), "docs", "benchmark")`.
-fn output_directory(out_dir: &Option<WireText>, anchor: &WireText) -> Res<WireText> {
+fn output_directory(out_dir: &Option<PathBuf>, anchor: &Path) -> Res<PathBuf> {
     match out_dir {
         Some(directory) => Ok(directory.clone()),
         None => Ok(ospath::join_all(
-            &repo_root(&as_value(anchor))?,
+            &repo_root(anchor)?,
             &["docs", "benchmark"],
         )),
     }
 }
 
 /// `os.makedirs(outdir, exist_ok=True)`, then write `text` to `outdir/name` (opened before it is encoded).
-fn write_document(directory: &WireText, name: &WireText, text: &WireText) -> Res<WireText> {
-    pyfs::mkdir_parents_exist_ok(directory)?;
-    let path = ospath::join(directory, &[name]);
-    pyfs::write_text(&path, text)?;
+fn write_document(directory: &Path, name: &str, text: &str) -> Res<PathBuf> {
+    fs::mkdir_parents_exist_ok(directory)?;
+    let path = directory.join(name);
+    fs::write_text(&path, text)?;
     Ok(path)
 }
 
@@ -106,12 +103,12 @@ pub fn run_render_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 
 fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     use render_report_args as a;
-    let sweep_index = option_text(matches, a::SWEEP_INDEX);
-    let verdict_json = option_text(matches, a::VERDICT_JSON);
-    let lite_raw = option_text(matches, a::LITE_RAW_JSON);
-    let roofline_json = option_text(matches, a::ROOFLINE_JSON);
-    let bench_mode_json = option_text(matches, a::BENCH_MODE_JSON);
-    let out_dir = option_text(matches, a::OUT_DIR);
+    let sweep_index = option_path(matches, a::SWEEP_INDEX);
+    let verdict_json = option_path(matches, a::VERDICT_JSON);
+    let lite_raw = option_path(matches, a::LITE_RAW_JSON);
+    let roofline_json = option_path(matches, a::ROOFLINE_JSON);
+    let bench_mode_json = option_path(matches, a::BENCH_MODE_JSON);
+    let out_dir = option_path(matches, a::OUT_DIR);
     let to_stdout = matches.flag(a::STDOUT);
     if matches.flag(a::LITE_ONLY) {
         if sweep_index.is_some()
@@ -145,13 +142,13 @@ fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         None => CampaignRecord::NULL,
     };
     let record = read_bench_mode_record_for(
-        CampaignField::Open(&as_value(sweep_index)),
+        CampaignField::Open(&record_path(sweep_index)),
         CampaignField::Open(&none_or(&bench_mode_json)),
         index.value(),
     )?;
     if bench_mode_json.is_some() && record.record.is_none() {
-        let mut message = py("[render_report] ERROR --bench-mode-json 을 쓸 수 없다: ");
-        message.push_text(&record.status);
+        let mut message = "[render_report] ERROR --bench-mode-json 을 쓸 수 없다: ".to_owned();
+        message.push_str(&record.status.to_string());
         message.push_str("\n");
         run.diagnostics.write(&message);
         return Ok(2);
@@ -179,8 +176,8 @@ fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
 }
 
 struct ReportOutput<'a> {
-    anchor: &'a WireText,
-    out_dir: &'a Option<WireText>,
+    anchor: &'a Path,
+    out_dir: &'a Option<PathBuf>,
     to_stdout: bool,
 }
 
@@ -199,17 +196,14 @@ fn publish_full_report<V: ReportValue>(
     let topology_text = if topology.truthy() {
         topology.display()
     } else {
-        WireText::default().to_string()
+        String::new()
     };
-    let root = repo_root(&as_value(output.anchor))?;
-    let manifest = ospath::join(
-        &root,
-        &[&py("output"), &py(&topology_text), &py("manifest.yaml")],
-    );
+    let root = repo_root(output.anchor)?;
+    let manifest = ospath::join_all(&root, &["output", &topology_text, "manifest.yaml"]);
     let labels = V::array(
-        manifest_path_labels(&as_value(&manifest))?
+        manifest_path_labels(&record_path(&manifest))?
             .into_iter()
-            .map(|(prefix, label)| V::array(vec![V::from_text(prefix), V::from_text(label)]))
+            .map(|(prefix, label)| V::array(vec![V::string(&prefix), V::string(&label)]))
             .collect(),
     );
     let markdown = build_md(index, verdict, roofline, record, status, &labels)?;
@@ -227,24 +221,24 @@ fn publish_full_report<V: ReportValue>(
         output.to_stdout,
     )?;
     if output.to_stdout {
-        run.write_plain(markdown.into());
+        run.write_plain(markdown);
         return Ok(0);
     }
-    let path = write_document(&directory, &name, &crate::wire_text::wire_text(&markdown))?;
+    let path = write_document(&directory, &name, &markdown)?;
     let verdict_name = verdict.get_or_null("verdict")?;
-    let mut message = py("[render_report] 발행(항상): ");
-    message.push_text(&path);
+    let mut message = "[render_report] 발행(항상): ".to_owned();
+    message.push_str(&path_display(&path));
     message.push_str(" (verdict=");
-    message.push_text(&crate::wire_text::wire_text(&verdict_name.display()));
+    message.push_str(&verdict_name.display());
     message.push_str(")\n");
     run.diagnostics.write(&message);
-    run.print(path);
+    run.print_path(&path);
     Ok(0)
 }
 
 /// `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$` as a whole-string match (`\d` is any Unicode decimal digit).
-fn is_utc_second_text(text: &WireText) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
+fn is_utc_second_text(text: &str) -> bool {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     if points.len() != 20 {
         return false;
     }
@@ -261,25 +255,25 @@ fn is_utc_second_text(text: &WireText) -> bool {
 }
 
 fn report_output_name<V: ReportValue>(
-    directory: &WireText,
+    directory: &Path,
     kind: &str,
     extension: &str,
     meta: &V,
     measured: &V,
     to_stdout: bool,
-) -> Res<WireText> {
+) -> Res<String> {
     let existing = if to_stdout {
         Record::Null
     } else {
-        scan_bench_dir(&Record::from_text(directory.clone()), &Record::Null)?
+        scan_bench_dir(&record_path(directory), &Record::Null)?
     };
-    filename_for_measurement(kind, meta, measured, &existing, extension).map(Into::into)
+    filename_for_measurement(kind, meta, measured, &existing, extension)
 }
 
 fn render_lite_report(
     run: &mut Run,
-    lite_raw: &WireText,
-    out_dir: &Option<WireText>,
+    lite_raw: &Path,
+    out_dir: &Option<PathBuf>,
     to_stdout: bool,
 ) -> Res<i32> {
     let raw =
@@ -291,8 +285,8 @@ fn render_lite_report(
     let measured_utc = raw
         .value()
         .get("measured_utc")
-        .and_then(CampaignField::text_points);
-    if !measured_utc.as_ref().is_some_and(is_utc_second_text) {
+        .and_then(CampaignField::text);
+    if !measured_utc.as_deref().is_some_and(is_utc_second_text) {
         run.warn("[render_report] ERROR lite raw 에 measured_utc(UTC 초) 가 없다 — 측정시각을 날조하지 않는다\n");
         return Ok(2);
     }
@@ -307,8 +301,8 @@ fn render_lite_report(
             if matches!(failure, Failure::LiteIdentity(_))
                 || matches!(failure, Failure::Exit(_) | Failure::ExitReason(_)) =>
         {
-            let mut message = py("[render_report] ERROR 경량 리포트를 세울 수 없다: ");
-            message.push_text(&crate::wire_text::wire_text(&failure.message()));
+            let mut message = "[render_report] ERROR 경량 리포트를 세울 수 없다: ".to_owned();
+            message.push_str(&failure.message());
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(2);
@@ -348,8 +342,9 @@ fn publish_lite_report<V: ReportValue>(
                 || matches!(failure, Failure::NamingSourceUnreadable(_)) =>
         {
             let mut message =
-                py("[render_report] ERROR 명명 충돌 — 덮어쓰지도 새 접미를 발명하지도 않는다: ");
-            message.push_text(&crate::wire_text::wire_text(&failure.message()));
+                "[render_report] ERROR 명명 충돌 — 덮어쓰지도 새 접미를 발명하지도 않는다: "
+                    .to_owned();
+            message.push_str(&failure.message());
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(2);
@@ -357,15 +352,15 @@ fn publish_lite_report<V: ReportValue>(
         Err(failure) => return Err(failure),
     };
     if output.to_stdout {
-        run.write_plain(markdown.into());
+        run.write_plain(markdown);
         return Ok(0);
     }
-    let path = write_document(&directory, &name, &crate::wire_text::wire_text(&markdown))?;
-    let mut message = py("[render_report] 경량 리포트 발행(lite): ");
-    message.push_text(&path);
+    let path = write_document(&directory, &name, &markdown)?;
+    let mut message = "[render_report] 경량 리포트 발행(lite): ".to_owned();
+    message.push_str(&path_display(&path));
     message.push_str("\n");
     run.diagnostics.write(&message);
-    run.print(path);
+    run.print_path(&path);
     Ok(0)
 }
 
@@ -382,7 +377,7 @@ pub fn run_render_sweep_map(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         let mut run = Run::default();
         run.diagnostics.write_str(&report.stderr);
         for line in report.stdout.lines() {
-            run.print(py(line));
+            run.print(line.to_owned());
         }
         return runs_to_status(run, Ok(report.exit_code), io);
     }
@@ -430,16 +425,16 @@ fn is_os_error(failure: &Failure) -> bool {
 
 fn sweep_map_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let (state_path, stop_path, md_path) = (
-        option_text(matches, sweep_map_args::STATE),
-        option_text(matches, sweep_map_args::STOP_JSON),
-        option_text(matches, sweep_map_args::OUT_MD),
+        option_path(matches, sweep_map_args::STATE),
+        option_path(matches, sweep_map_args::STOP_JSON),
+        option_path(matches, sweep_map_args::OUT_MD),
     );
     let (Some(state_path), Some(stop_path), Some(md_path)) = (state_path, stop_path, md_path)
     else {
         run.warn("[render_sweep_map] ERROR --state · --stop-json · --out-md 는 필수다\n");
         return Ok(2);
     };
-    let json_path = option_text(matches, sweep_map_args::OUT_JSON);
+    let json_path = option_path(matches, sweep_map_args::OUT_JSON);
     let inputs = read_report_record(&state_path)
         .and_then(|state| read_report_record(&stop_path).map(|stop| (state, stop)));
     let (state, stop) = match inputs {
@@ -450,7 +445,7 @@ fn sweep_map_body(matches: &Matches, run: &mut Run) -> Res<i32> {
         &state.into_open(),
         &stop.into_open(),
         &md_path,
-        json_path.as_ref(),
+        json_path.as_deref(),
         run,
     )
 }
@@ -459,8 +454,8 @@ fn sweep_input_failure(run: &mut Run, failure: Failure) -> Res<i32> {
     if !is_input_error(&failure) {
         return Err(failure);
     }
-    let mut message = py("[render_sweep_map] ERROR ");
-    message.push_text(&crate::wire_text::wire_text(&failure.message()));
+    let mut message = "[render_sweep_map] ERROR ".to_owned();
+    message.push_str(&failure.message());
     message.push_str("\n");
     run.diagnostics.write(&message);
     Ok(2)
@@ -469,8 +464,8 @@ fn sweep_input_failure(run: &mut Run, failure: Failure) -> Res<i32> {
 fn build_sweep_map(
     state: &Record,
     stop: &Record,
-    md_path: &WireText,
-    json_path: Option<&WireText>,
+    md_path: &Path,
+    json_path: Option<&Path>,
     run: &mut Run,
 ) -> Res<i32> {
     match build(state, stop) {
@@ -481,8 +476,8 @@ fn build_sweep_map(
 
 fn write_sweep_map(
     document: &Record,
-    md_path: &WireText,
-    json_path: Option<&WireText>,
+    md_path: &Path,
+    json_path: Option<&Path>,
     run: &mut Run,
 ) -> Res<i32> {
     // From `main()`: module, `main` and `assert_no_ranking` are the first three interpreter frames. Only the ranking
@@ -490,8 +485,8 @@ fn write_sweep_map(
     match assert_no_ranking_at(document, "$", 3) {
         Ok(()) => {}
         Err(failure @ Failure::Render(_)) => {
-            let mut message = py("[render_sweep_map] ERROR ");
-            message.push_text(&crate::wire_text::wire_text(&failure.message()));
+            let mut message = "[render_sweep_map] ERROR ".to_owned();
+            message.push_str(&failure.message());
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(3);
@@ -502,7 +497,7 @@ fn write_sweep_map(
     // rendered, and is closed before the JSON file is opened.
     let mut markdown_file = open_for_writing(md_path)?;
     let markdown = render_markdown(document)?;
-    write_text_once(&mut markdown_file, &markdown.into())?;
+    write_text_once(&mut markdown_file, &markdown)?;
     drop(markdown_file);
     if let Some(json_path) = json_path {
         // `json.dump(doc, handle, ensure_ascii=False, indent=2)`: chunk by chunk, the file closed (and what was
@@ -514,13 +509,13 @@ fn write_sweep_map(
         closed?;
         dumped?;
     }
-    let mut line = py("[render_sweep_map] MAP=");
-    line.push_text(md_path);
+    let mut line = b"[render_sweep_map] MAP=".to_vec();
+    line.extend_from_slice(md_path.as_os_str().as_encoded_bytes());
     if let Some(json_path) = json_path {
-        line.push_str(" JSON=");
-        line.push_text(json_path);
+        line.extend_from_slice(b" JSON=");
+        line.extend_from_slice(json_path.as_os_str().as_encoded_bytes());
     }
-    run.print(line);
+    run.print_path_line(line);
     Ok(0)
 }
 
@@ -545,32 +540,31 @@ pub fn run_render_max_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 fn max_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let max_index = matches
         .path(max_report_args::MAX_INDEX)
-        .map(crate::wire_text::path_text)
         .expect("argparse enforces --max-index");
-    let out_dir = option_text(matches, max_report_args::OUT_DIR);
+    let out_dir = option_path(matches, max_report_args::OUT_DIR);
     let to_stdout = matches.flag(max_report_args::STDOUT);
-    let index = load_report_record_or_exit(&max_index, TAG_MAX, "max-index", &mut run.diagnostics)?;
+    let index = load_report_record_or_exit(max_index, TAG_MAX, "max-index", &mut run.diagnostics)?;
     let markdown = render_max_report::render(index.value())?;
     let index = index.into_open();
     let meta = index
         .checked_field("meta")?
         .unwrap_or_else(|| Record::empty_object());
-    let directory = output_directory(&out_dir, &max_index)?;
+    let directory = output_directory(&out_dir, max_index)?;
     let generated = index.get_or_null("generated_utc")?;
     let name = report_output_name(&directory, "max_envelope", "md", meta, generated, to_stdout)?;
     if to_stdout {
-        run.write_plain(markdown.into());
+        run.write_plain(markdown);
         return Ok(0);
     }
-    let path = write_document(&directory, &name, &crate::wire_text::wire_text(&markdown))?;
+    let path = write_document(&directory, &name, &markdown)?;
     let ceiling = index.get_or_null("safe_ceiling_max_model_len")?;
-    let mut message = py("[render_max] 발행: ");
-    message.push_text(&path);
+    let mut message = "[render_max] 발행: ".to_owned();
+    message.push_str(&path_display(&path));
     message.push_str(" (안전상한=");
-    message.push_text(&crate::wire_text::wire_text(&ceiling.display()));
+    message.push_str(&ceiling.display());
     message.push_str(")\n");
     run.diagnostics.write(&message);
-    run.print(path);
+    run.print_path(&path);
     Ok(0)
 }
 
@@ -603,19 +597,19 @@ pub fn run_publish_benchmark_record(args: &[OsString], io: &mut Streams<'_>) -> 
 }
 
 struct PublishOptions {
-    sweep_index: Option<WireText>,
-    verdict_json: Option<WireText>,
-    lite_raw_json: Option<WireText>,
-    out_dir: Option<WireText>,
+    sweep_index: Option<PathBuf>,
+    verdict_json: Option<PathBuf>,
+    lite_raw_json: Option<PathBuf>,
+    out_dir: Option<PathBuf>,
     to_stdout: bool,
 }
 
 fn publish_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let options = PublishOptions {
-        sweep_index: option_text(matches, publish_args::SWEEP_INDEX),
-        verdict_json: option_text(matches, publish_args::VERDICT_JSON),
-        lite_raw_json: option_text(matches, publish_args::LITE_RAW_JSON),
-        out_dir: option_text(matches, publish_args::OUT_DIR),
+        sweep_index: option_path(matches, publish_args::SWEEP_INDEX),
+        verdict_json: option_path(matches, publish_args::VERDICT_JSON),
+        lite_raw_json: option_path(matches, publish_args::LITE_RAW_JSON),
+        out_dir: option_path(matches, publish_args::OUT_DIR),
         to_stdout: matches.flag(publish_args::STDOUT),
     };
     if let Some(lite_raw) = &options.lite_raw_json {
@@ -659,7 +653,7 @@ fn publish_full_certificate<V: ReportValue>(
     run: &mut Run,
     index: &V,
     verdict: &V,
-    sweep_index: &WireText,
+    sweep_index: &Path,
     options: &PublishOptions,
 ) -> Res<i32> {
     if publish_demoted_lite(run, index, sweep_index, options)?.is_some() {
@@ -667,15 +661,15 @@ fn publish_full_certificate<V: ReportValue>(
     }
     let verdict_name = verdict.get_or_null("verdict")?;
     if !verdict_name.text_is("PASS") {
-        let mut message = py("[publish_record] verdict=");
-        message.push_text(&crate::wire_text::wire_text(&verdict_name.display()));
+        let mut message = "[publish_record] verdict=".to_owned();
+        message.push_str(&verdict_name.display());
         message.push_str(" ≠ PASS → 인증서 미발행(report 는 render_report 가 항상 발행)\n");
         run.diagnostics.write(&message);
         return Ok(0);
     }
     if let Some(unmet) = full_definition_unmet(index, sweep_index)? {
-        let mut message = py("[publish_record] ");
-        message.push_text(&unmet);
+        let mut message = "[publish_record] ".to_owned();
+        message.push_str(&unmet);
         message.push_str(" → 인증서(benchmark_mode: full) 미발행 — bench_mode·강등 사유 확정은 classify_cell, 강등 셀의 발행 통로는 lite(plan_26091407 §4.5)\n");
         run.diagnostics.write(&message);
         return Ok(0);
@@ -686,18 +680,18 @@ fn publish_full_certificate<V: ReportValue>(
         .unwrap_or_else(|| V::empty_object());
     let generated = index.get_or_null("generated_utc")?;
     if let Some(path) = write_certificate(run, &yaml, meta, generated, options, sweep_index)? {
-        let mut message = py("[publish_record] 인증서 발행(PASS): ");
-        message.push_text(&path);
+        let mut message = "[publish_record] 인증서 발행(PASS): ".to_owned();
+        message.push_str(&path_display(&path));
         message.push_str("\n");
         run.diagnostics.write(&message);
         register_campaign_evidence(run, sweep_index, &path, meta, None)?;
-        run.print(path);
+        run.print_path(&path);
     }
     Ok(0)
 }
 
 /// β: a lite-only cell's raw reading becomes a lite certificate when its own verdict is `pass`.
-fn publish_lite_only(run: &mut Run, lite_raw: &WireText, options: &PublishOptions) -> Res<i32> {
+fn publish_lite_only(run: &mut Run, lite_raw: &Path, options: &PublishOptions) -> Res<i32> {
     let raw =
         load_report_record_or_exit(lite_raw, TAG_PUBLISH, "lite-raw-json", &mut run.diagnostics)?;
     let reading = raw.value();
@@ -714,8 +708,9 @@ fn publish_lite_only(run: &mut Run, lite_raw: &WireText, options: &PublishOption
     let meta = match lite_identity_with_environment(&raw, None) {
         Ok(meta) => meta,
         Err(failure @ Failure::LiteIdentity(_)) => {
-            let mut message = py("[publish_record] ERROR lite 인증서 강한 키를 세우지 못했다: ");
-            message.push_text(&crate::wire_text::wire_text(&failure.message()));
+            let mut message =
+                "[publish_record] ERROR lite 인증서 강한 키를 세우지 못했다: ".to_owned();
+            message.push_str(&failure.message());
             message.push_str("\n");
             run.diagnostics.write(&message);
             return Ok(2);
@@ -739,7 +734,7 @@ fn publish_lite_only_certificate<V: ReportValue>(
     lite: &V,
     meta: &V,
     options: &PublishOptions,
-    anchor: &WireText,
+    anchor: &Path,
 ) -> Res<i32> {
     let measured = raw.get_or_null("measured_utc")?;
     let source = raw.get_or_null("lite_verdict_source")?;
@@ -751,8 +746,8 @@ fn publish_lite_only_certificate<V: ReportValue>(
         source,
     )?;
     if let Some(path) = write_certificate(run, &yaml, meta, measured, options, anchor)? {
-        let mut message = py("[publish_record] lite 등급 인증서 발행(β): ");
-        message.push_text(&path);
+        let mut message = "[publish_record] lite 등급 인증서 발행(β): ".to_owned();
+        message.push_str(&path_display(&path));
         message.push_str("\n");
         run.diagnostics.write(&message);
         register_campaign_evidence(
@@ -762,7 +757,7 @@ fn publish_lite_only_certificate<V: ReportValue>(
             meta,
             Some(raw.get_or_null("config_name")?),
         )?;
-        run.print(path);
+        run.print_path(&path);
     }
     Ok(0)
 }
@@ -770,12 +765,12 @@ fn publish_lite_only_certificate<V: ReportValue>(
 /// `_write_certificate`: name by the naming owner, then write (or, with `--stdout`, print). `None` for stdout.
 fn write_certificate<V: ReportValue>(
     run: &mut Run,
-    yaml: &WireText,
+    yaml: &str,
     meta: &V,
     measured: &V,
     options: &PublishOptions,
-    anchor: &WireText,
-) -> Res<Option<WireText>> {
+    anchor: &Path,
+) -> Res<Option<PathBuf>> {
     let directory = output_directory(&options.out_dir, anchor)?;
     let name = report_output_name(
         &directory,
@@ -786,7 +781,7 @@ fn write_certificate<V: ReportValue>(
         options.to_stdout,
     )?;
     if options.to_stdout {
-        run.write_plain(yaml.clone());
+        run.write_plain(yaml.to_owned());
         return Ok(None);
     }
     write_document(&directory, &name, yaml).map(Some)
@@ -797,9 +792,9 @@ fn write_certificate<V: ReportValue>(
 fn publish_demoted_lite<V: ReportValue>(
     run: &mut Run,
     index: &V,
-    sweep_index: &WireText,
+    sweep_index: &Path,
     options: &PublishOptions,
-) -> Res<Option<WireText>> {
+) -> Res<Option<PathBuf>> {
     let Some(_) = requested_repeats(index)? else {
         return Ok(None);
     };
@@ -829,31 +824,29 @@ fn publish_demoted_lite<V: ReportValue>(
         .checked_field("meta")?
         .unwrap_or_else(|| V::empty_object());
     let generated = index.get_or_null("generated_utc")?;
-    let mut source = py("sweep_index.lite.lite_verdict ← ");
-    source.push_text(&crate::wire_text::wire_text(
-        &lite.get_or_null("raw_json")?.display(),
-    ));
+    let mut source = "sweep_index.lite.lite_verdict ← ".to_owned();
+    source.push_str(&lite.get_or_null("raw_json")?.display());
     let yaml = crate::publish_record::build_lite_yaml(
         meta,
         lite,
         generated,
         &V::string(crate::publish_record::ENTRY_DEMOTED),
-        &V::from_text(source),
+        &V::string(&source),
     )?;
     let written = write_certificate(run, &yaml, meta, generated, options, sweep_index)?;
     match written {
-        None => Ok(Some(py("-"))),
+        None => Ok(Some(PathBuf::from("-"))),
         Some(path) => {
             let reason = record.get_or_null("downgrade_reason")?;
             let mut message =
-                py("[publish_record] lite 등급 인증서 발행(γ 강등 · downgrade_reason=");
-            message.push_text(&crate::wire_text::wire_text(&reason.display()));
+                "[publish_record] lite 등급 인증서 발행(γ 강등 · downgrade_reason=".to_owned();
+            message.push_str(&reason.display());
             message.push_str("): ");
-            message.push_text(&path);
+            message.push_str(&path_display(&path));
             message.push_str("\n");
             run.diagnostics.write(&message);
             register_campaign_evidence(run, sweep_index, &path, meta, None)?;
-            run.print(path.clone());
+            run.print_path(&path);
             Ok(Some(path))
         }
     }
@@ -866,9 +859,9 @@ fn requested_repeats<V: ReportValue>(index: &V) -> Res<Option<&V>> {
         .filter(|count| count.type_name() == "int"))
 }
 
-fn publisher_bench_mode(sweep_index: &WireText, index: &impl ReportValue) -> Res<BenchModeRead> {
+fn publisher_bench_mode(sweep_index: &Path, index: &impl ReportValue) -> Res<BenchModeRead> {
     read_bench_mode_record_for(
-        CampaignField::Open(&as_value(sweep_index)),
+        CampaignField::Open(&record_path(sweep_index)),
         CampaignField::NULL,
         index.as_record_field(),
     )
@@ -876,19 +869,16 @@ fn publisher_bench_mode(sweep_index: &WireText, index: &impl ReportValue) -> Res
 
 /// The reason a full certificate cannot be claimed, or `None`: for a sweep with a repetition axis the bench-mode
 /// decision record must exist and say `full`. The decision is the classification owner's; it is only read.
-fn full_definition_unmet(
-    index: &impl ReportValue,
-    sweep_index: &WireText,
-) -> Res<Option<WireText>> {
+fn full_definition_unmet(index: &impl ReportValue, sweep_index: &Path) -> Res<Option<String>> {
     let Some(requested_count) = requested_repeats(index)? else {
         return Ok(None);
     };
     let decision = publisher_bench_mode(sweep_index, index)?;
     let Some(record) = decision.record else {
-        let mut text = py("반복 축 산출물(요청 반복 ");
-        text.push_text(&crate::wire_text::wire_text(&requested_count.display()));
+        let mut text = "반복 축 산출물(요청 반복 ".to_owned();
+        text.push_str(&requested_count.display());
         text.push_str(")인데 bench_mode 판정 기록을 쓸 수 없다 — ");
-        text.push_text(&decision.status);
+        text.push_str(&decision.status.to_string());
         text.push_str(" · full 정의 충족을 확인하지 못했다");
         return Ok(Some(text));
     };
@@ -898,22 +888,22 @@ fn full_definition_unmet(
         return Ok(None);
     }
     let field = |key| record.get(key).unwrap_or_else(|| Record::null()).display();
-    let mut text = py(&format!("bench_mode 판정 기록 = {kind}(bench_mode="));
-    text.push_text(&crate::wire_text::wire_text(&field("bench_mode")));
+    let mut text = format!("bench_mode 판정 기록 = {kind}(bench_mode=");
+    text.push_str(&field("bench_mode"));
     text.push_str(" · downgrade_reason=");
-    text.push_text(&crate::wire_text::wire_text(&field("downgrade_reason")));
+    text.push_str(&field("downgrade_reason"));
     text.push_str(" · 출처 ");
-    text.push_text(&crate::wire_text::wire_text(&field("bench_mode_source")));
+    text.push_str(&field("bench_mode_source"));
     text.push_str(")");
     Ok(Some(text))
 }
 
 /// `str(value or "").strip()`.
-fn stripped_text(value: &impl ReportValue) -> WireText {
+fn stripped_text(value: &impl ReportValue) -> String {
     if value.truthy() {
-        value.display().trim().to_owned().into()
+        value.display().trim().to_owned()
     } else {
-        WireText::default()
+        String::new()
     }
 }
 
@@ -923,17 +913,17 @@ fn stripped_text(value: &impl ReportValue) -> WireText {
 /// the certificate that already exists.
 fn register_campaign_evidence<V: ReportValue>(
     run: &mut Run,
-    anchor: &WireText,
-    certificate: &WireText,
+    anchor: &Path,
+    certificate: &Path,
     meta: &V,
     config_name: Option<&V>,
 ) -> Res<()> {
-    let root = repo_root(&as_value(anchor))?;
+    let root = repo_root(anchor)?;
     let mut writer = ospath::join_all(&root, &CAMPAIGN_WRITER_REL);
     writer = ospath::join_all(&writer, &[CAMPAIGN_WRITER_LAUNCHER]);
     if !ospath::isfile(&writer) {
-        let mut message = py("[publish_record] campaigns writer 부재(");
-        message.push_text(&writer);
+        let mut message = "[publish_record] campaigns writer 부재(".to_owned();
+        message.push_str(&path_display(&writer));
         message.push_str(") — 인증서는 발행됐지만 증거 포인터를 아무도 적지 않았다\n");
         run.diagnostics.write(&message);
         return Ok(());
@@ -951,31 +941,27 @@ fn register_campaign_evidence<V: ReportValue>(
         Some(config_name) => config_name,
         None => meta.get_or_null("config_name")?,
     });
-    let os_text = |text: &WireText| -> std::ffi::OsString {
-        use std::os::unix::ffi::OsStringExt;
-        std::ffi::OsString::from_vec(text.os_bytes().unwrap_or_default())
-    };
     let mut command = Command::new("bash");
     command
-        .arg(os_text(&writer))
+        .arg(&writer)
         .args(["--evidence-add", "--kind", "certificate", "--path"])
-        .arg(os_text(&relative));
+        .arg(&relative);
     if !node.is_empty() {
-        command.arg("--node").arg(os_text(&node));
+        command.arg("--node").arg(&node);
     }
     if !cell.is_empty() {
-        command.arg("--cell").arg(os_text(&cell));
+        command.arg("--cell").arg(&cell);
     }
-    command.current_dir(os_text(&root)).stdin(Stdio::inherit());
+    command.current_dir(&root).stdin(Stdio::inherit());
     let output = command.output().map_err(|error| {
         Failure::builtin(
             crate::pyfs::os_error_kind(&error),
-            &crate::cli::os_error_text(&error, &py("bash")),
+            &crate::cli::os_path_error(&error, Path::new("bash")),
         )
     })?;
     if !output.status.success() {
         let stderr = crate::captured_process::captured_text(&output.stderr)?;
-        let mut message = py("[publish_record] ⚠ 캠페인 증거 포인터 등재 실패 — ");
+        let mut message = "[publish_record] ⚠ 캠페인 증거 포인터 등재 실패 — ".to_owned();
         message.push_str(stderr.trim());
         message.push_str("\n");
         run.diagnostics.write(&message);
@@ -990,7 +976,7 @@ pub fn run_bench_doc_naming(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let report = on_large_stack(run_naming_self_test);
     let mut run = Run::default();
     for line in report.stdout.lines() {
-        run.print(py(line));
+        run.print(line.to_owned());
     }
     let outcome = match report.failure {
         Some(failure) => Err(failure),
@@ -1001,12 +987,8 @@ pub fn run_bench_doc_naming(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
 
 /// True when campaign_init.active_campaign_id() would return `_bootstrap`: no readable ACTIVE pointer, an empty name, a
 /// name without an instance directory, or the explicit reserved id. An unreadable (non-UTF-8) pointer is not decided here.
-fn active_campaign_is_bootstrap(root: &WireText) -> bool {
-    use std::os::unix::ffi::OsStringExt;
-    let campaigns = std::path::PathBuf::from(std::ffi::OsString::from_vec(
-        root.os_bytes().unwrap_or_default(),
-    ))
-    .join("campaigns");
+fn active_campaign_is_bootstrap(root: &Path) -> bool {
+    let campaigns = root.join("campaigns");
     let pointer = campaigns.join("ACTIVE");
     if !pointer.is_file() {
         return true;
