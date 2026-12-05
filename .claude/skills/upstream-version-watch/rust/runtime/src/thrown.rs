@@ -62,10 +62,6 @@ pub(crate) fn from_failure(failure: OperationError) -> Box<Thrown> {
 }
 
 impl Thrown {
-    pub(crate) fn code(&self) -> Option<Record> {
-        self.raised.code()
-    }
-
     pub fn plain(raised: Raised) -> Box<Thrown> {
         Box::new(Thrown {
             raised,
