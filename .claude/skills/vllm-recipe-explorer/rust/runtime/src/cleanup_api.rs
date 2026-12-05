@@ -16,7 +16,7 @@ use crate::cleanup_docker::{
 use crate::cleanup_process::run_text;
 use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
-use crate::model_files::{record_path, wire_text};
+use crate::model_files::record_path;
 use crate::operation_record::{self, bind, code_text, object, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
@@ -107,7 +107,7 @@ impl Globals {
             if !matches!(key.as_str(), Some("REPO" | "argv")) {
                 return Err(format!(
                     "globals holds REPO and argv only: {}",
-                    wire_text(key).repr()
+                    (key).clone().into_owned().repr()
                 ));
             }
         }
@@ -123,7 +123,7 @@ impl Globals {
                 let Record::String(text) = item else {
                     return Err("argv must be an array of strings".to_string());
                 };
-                strings.push(wire_text(text));
+                strings.push((text).clone().into_owned());
             }
             self.argv = strings;
         }

@@ -13,7 +13,6 @@ use crate::cleanup_docker::{parser_write_failure, CleanupConsole, Ctor, Done, Th
 use crate::error::ErrorKind;
 use crate::escalation::Raised;
 use crate::model_dyn::is_os_error;
-use crate::model_files::wire_text;
 use crate::operation_record::{object, render_line, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
@@ -108,7 +107,7 @@ fn int_member(map: &Members, key: &str) -> Option<i64> {
 
 fn text_member(map: &Members, key: &str) -> Option<Text<'static>> {
     match map.field(key) {
-        Some(Record::String(text)) => Some(wire_text(text)),
+        Some(Record::String(text)) => Some((text).clone().into_owned()),
         _ => None,
     }
 }

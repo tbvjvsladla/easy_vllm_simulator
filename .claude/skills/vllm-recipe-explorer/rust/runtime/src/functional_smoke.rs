@@ -17,7 +17,7 @@ use crate::escalation::Raised;
 use crate::functional_http::{open, parse_url, OpenError};
 use crate::model_dyn::{json_text, json_truthy};
 use crate::model_files::decode_utf8;
-use crate::model_files::{wire_text, ModelJson, ModelValue};
+use crate::model_files::{ModelJson, ModelValue};
 use crate::operation_record::ObjectFields;
 use crate::operation_record::{
     self, bind, integer, object, string, text as record_text, truthy, Layout, Members,
@@ -213,7 +213,7 @@ pub fn post_chat(
             ),
         ));
     };
-    exchange(observer, &wire_text(base), payload, timeout)
+    exchange(observer, &(base).clone().into_owned(), payload, timeout)
 }
 
 fn exchange<V: SmokeValue, R: SmokeValue>(

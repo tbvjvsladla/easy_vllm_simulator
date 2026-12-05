@@ -15,7 +15,6 @@
 
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
-use crate::model_files::wire_text;
 use crate::operation_record::{display, integer, string, text};
 use agent_runtime_support::decimal::float_from_int;
 use agent_runtime_support::encoding::EncodeError;
@@ -103,14 +102,13 @@ impl CommandLine<'_> {
 pub(crate) enum CommandArg<'a> {
     Utf8(&'a str),
     Text(&'a Text<'static>),
-    WireText(&'a Text<'static>),
     NonPath(&'a Record),
 }
 
 impl<'a> CommandArg<'a> {
     fn from_external(value: &'a Record) -> Self {
         match value {
-            Record::String(text) => Self::WireText(text),
+            Record::String(text) => Self::Text(text),
             other => Self::NonPath(other),
         }
     }
@@ -123,11 +121,6 @@ impl<'a> CommandArg<'a> {
                 .map(std::borrow::Cow::into_owned)
                 .map(OsString::from_vec)
                 .map_err(ArgumentError::Encoding),
-            Self::WireText(text) => wire_text(text)
-                .to_os_bytes()
-                .map(std::borrow::Cow::into_owned)
-                .map(OsString::from_vec)
-                .map_err(ArgumentError::Encoding),
             Self::NonPath(value) => Err(ArgumentError::Type(value.type_name())),
         }
     }
@@ -136,7 +129,6 @@ impl<'a> CommandArg<'a> {
         match self {
             Self::Utf8(text) => Text::from(text.to_string()).repr(),
             Self::Text(text) => text.repr(),
-            Self::WireText(text) => wire_text(text).repr(),
             Self::NonPath(value) => value.repr(),
         }
     }
@@ -145,7 +137,6 @@ impl<'a> CommandArg<'a> {
         match self {
             Self::Utf8(text) => string(text),
             Self::Text(value) => Record::String(text(value)),
-            Self::WireText(value) => Record::String(value.clone()),
             Self::NonPath(value) => value.clone(),
         }
     }
@@ -154,7 +145,6 @@ impl<'a> CommandArg<'a> {
         match self {
             Self::Utf8(text) => Text::from(text.to_string()),
             Self::Text(text) => text.clone(),
-            Self::WireText(text) => wire_text(text),
             Self::NonPath(value) => display(value),
         }
     }
@@ -598,7 +588,7 @@ pub fn run(
         Record::Array(items) => items
             .iter()
             .map(|item| match item {
-                Record::String(text) => Some(CommandArg::WireText(text)),
+                Record::String(text) => Some(CommandArg::Text(text)),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>(),

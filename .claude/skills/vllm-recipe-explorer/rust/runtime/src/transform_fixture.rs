@@ -13,7 +13,6 @@ use crate::escalation::Raised;
 use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
-use crate::model_files::wire_text;
 use crate::operation_record::{
     self, exception_fields, integer, string, text as record_text, Members, ObjectFields,
 };
@@ -90,7 +89,7 @@ impl Case {
             _ => Members::new(),
         };
         let text_member = |key: &str| match members.field(key) {
-            Some(Record::String(text)) => wire_text(text),
+            Some(Record::String(text)) => (text).clone().into_owned(),
             _ => Text::default(),
         };
         let owner = text_member("owner");
@@ -144,7 +143,7 @@ impl Case {
         self.args
             .iter()
             .map(|argument| match rebase(argument, root) {
-                Record::String(text) => Ok(wire_text(&text)),
+                Record::String(text) => Ok(text.clone().into_owned()),
                 _ => Err(spec_error("a command-line argument is not text")),
             })
             .collect()

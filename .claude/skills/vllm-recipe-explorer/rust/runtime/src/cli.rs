@@ -247,7 +247,7 @@ fn quant_table_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<R
     if let Record::Object(map) = &out {
         for (key, value) in map.iter() {
             let mut line = Text::default();
-            line.push_text(&crate::model_files::wire_text(key));
+            line.push_text(&(key).clone().into_owned());
             line.push_str(": ");
             line.push_text(&display(value));
             lines.push(line);

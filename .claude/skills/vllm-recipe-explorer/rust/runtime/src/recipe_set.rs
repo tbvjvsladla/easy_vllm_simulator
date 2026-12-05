@@ -611,7 +611,7 @@ pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(Text<'static>
     if let Some(map) = value.object() {
         let mut pairs: Vec<_> = map
             .iter()
-            .map(|(key, value)| (key.to_wire_text(), value.display_text()))
+            .map(|(key, value)| (Text::from(key), value.display_text()))
             .collect();
         pairs.sort_by(|a, b| crate::model_dyn::compare_text(&a.0, &b.0));
         return pairs;
@@ -914,7 +914,7 @@ impl Image {
             display: value.display_text(),
             tag: value
                 .text()
-                .and_then(|text| text.to_wire_text().as_str().map(str::to_owned)),
+                .and_then(|text| text.as_str().map(str::to_owned)),
         })
     }
 }

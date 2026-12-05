@@ -15,7 +15,7 @@ use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::memory_cli::write_real_stderr;
 use crate::memory_system::{startup_stdio, StdioAtStart};
-use crate::model_files::{join, record_path, wire_text};
+use crate::model_files::{join, record_path};
 use crate::operation_record::{code_text, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
@@ -40,7 +40,7 @@ fn rebase_text(text: &Text<'static>, root: &Text<'static>) -> Text<'static> {
 
 fn rebase(value: &Record, root: &Text<'static>) -> Record {
     match value {
-        Record::String(text) => code_text(&rebase_text(&wire_text(text), root)),
+        Record::String(text) => code_text(&rebase_text(&(text).clone().into_owned(), root)),
         Record::Array(items) => {
             Record::Array(items.iter().map(|item| rebase(item, root)).collect())
         }
@@ -106,7 +106,7 @@ impl Case {
             _ => Members::new(),
         };
         let function = match members.field("function") {
-            Some(Record::String(name)) => Some(wire_text(name)),
+            Some(Record::String(name)) => Some((name).clone().into_owned()),
             _ => None,
         };
         Ok(Case {
@@ -135,7 +135,7 @@ impl Case {
         let mut argv = vec![script];
         for item in &self.argv {
             match item {
-                Record::String(text) => argv.push(rebase_text(&wire_text(text), root)),
+                Record::String(text) => argv.push(rebase_text(&(text).clone().into_owned(), root)),
                 _ => return Err(spec_error("context.argv holds text only")),
             }
         }
@@ -153,7 +153,7 @@ impl Case {
         self.args
             .iter()
             .map(|argument| match argument {
-                Record::String(text) => Ok(rebase_text(&wire_text(text), root)),
+                Record::String(text) => Ok(rebase_text(&(text).clone().into_owned(), root)),
                 _ => Err(spec_error("a command-line argument is not text")),
             })
             .collect()

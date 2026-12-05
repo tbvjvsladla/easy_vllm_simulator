@@ -21,7 +21,7 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
-use crate::model_files::{exists, is_dir, join, os_failure, wire_text, ModelValue};
+use crate::model_files::{exists, is_dir, join, os_failure, ModelValue};
 use crate::operation_record::{self, bind, int_of, string, text, Layout, Members, ObjectFields};
 use crate::recipe_set::split_path;
 use agent_runtime_support::encoding::EncodeError;
@@ -208,7 +208,7 @@ fn makedirs(host: &mut dyn Host, path: &Record) -> Done<()> {
         );
     }
     let outcome = match path {
-        Record::String(path) => makedirs_text(&wire_text(path)),
+        Record::String(path) => makedirs_text(&(path).clone().into_owned()),
         other => Err(type_error(format!(
             "expected str, bytes or os.PathLike object, not {}",
             other.type_name()
@@ -230,7 +230,7 @@ fn makedirs(host: &mut dyn Host, path: &Record) -> Done<()> {
 
 fn directory_text(run_dir: &Record) -> Text<'static> {
     match run_dir {
-        Record::String(dir) => wire_text(dir),
+        Record::String(dir) => (dir).clone().into_owned(),
         _ => unreachable!("a run directory that is not text failed in makedirs"),
     }
 }
@@ -475,7 +475,7 @@ impl TextFile {
     /// `fh.write(value)` for a value of any type: only text is accepted.
     pub fn write_value(&mut self, host: &mut dyn Host, value: &Record) -> Done<()> {
         match value {
-            Record::String(value) => self.write_text(host, &wire_text(value)),
+            Record::String(value) => self.write_text(host, &(value).clone().into_owned()),
             other => {
                 let failure = type_error(format!(
                     "write() argument must be str, not {}",
@@ -680,7 +680,10 @@ fn join_run(repo_root: &Record, run_id: &Record) -> Done<Text<'static>> {
             return Err(thrown(failure));
         }
     };
-    Ok(run_path(&wire_text(root), &wire_text(id)))
+    Ok(run_path(
+        &(root).clone().into_owned(),
+        &(id).clone().into_owned(),
+    ))
 }
 
 fn run_path(root: &Text<'static>, id: &Text<'static>) -> Text<'static> {

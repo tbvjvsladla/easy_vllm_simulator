@@ -417,7 +417,7 @@ impl ModelKey {
         use ModelKeyIdentity::*;
         let identity = if let Some(text) = value.text() {
             return Ok(Self {
-                identity: Text(text.to_wire_text()),
+                identity: Text(agent_runtime_support::json::wire::Text::from(text)),
                 repr: String::new(),
             });
         } else if value.is_null() {

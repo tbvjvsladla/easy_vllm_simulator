@@ -13,7 +13,7 @@ use crate::model_dyn::{
 };
 use crate::model_files::{
     basename, entries_ending_with, exists, is_dir, is_file, join, lower, model_json_from_utf8,
-    model_path, read_model_json, read_text_replacing, read_unbounded_header, wire_text, ModelJson,
+    model_path, read_model_json, read_text_replacing, read_unbounded_header, ModelJson,
     ModelObject, ModelText, ModelValue,
 };
 use crate::operation_record::trim_wire;
@@ -310,7 +310,7 @@ fn attribute_error(value: &Record, name: &str) -> Error {
 
 fn text_arg(value: &Record, method: &str) -> Res<Text<'static>> {
     match value {
-        Record::String(text) => Ok(wire_text(text)),
+        Record::String(text) => Ok((text).clone().into_owned()),
         other => Err(attribute_error(other, method)),
     }
 }
@@ -318,7 +318,7 @@ fn text_arg(value: &Record, method: &str) -> Res<Text<'static>> {
 /// `os.path.isdir(x)` / `isfile(x)` of a value: a non-path is the `TypeError` of `os.stat`.
 fn stat_path(value: &Record) -> Res<Text<'static>> {
     match value {
-        Record::String(text) => Ok(wire_text(text)),
+        Record::String(text) => Ok((text).clone().into_owned()),
         other => Err(Error::new(
             ErrorKind::Type,
             format!(
@@ -668,7 +668,7 @@ fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> 
     let display = |value: ModelValue<'_>| {
         value
             .text()
-            .map_or_else(|| value.display_text(), |text| text.to_wire_text())
+            .map_or_else(|| value.display_text(), |text| Text::from(text))
     };
     let Some(quant) = quant else {
         return Ok(map.get("torch_dtype").map_or_else(|| s("?"), display));
@@ -688,7 +688,7 @@ fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> 
             ));
         };
         text.push_str("/");
-        text.push_text(&suffix.to_wire_text());
+        text.push_text(&Text::from(suffix));
     }
     Ok(text)
 }
@@ -1169,7 +1169,7 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
         for (dtype, count) in parameters.value().mapping("items")?.iter() {
             let (bpw, _) = quant_table::dtype_bpw_field(crate::model_files::ModelValue::Wire(
                 &agent_runtime_support::json::wire::Record::String(crate::operation_record::text(
-                    &dtype.to_wire_text(),
+                    &Text::from(dtype),
                 )),
             ))?;
             sum += crate::pyexpr::float_of_int(&count.int()?)? * bpw;
@@ -1939,7 +1939,7 @@ pub fn human(report: &Record) -> Res<Text<'static>> {
     let mut read: Vec<Text<'static>> = Vec::new();
     for (key, value) in sources.iter() {
         if truthy(&value) {
-            read.push(wire_text(key));
+            read.push((key).clone().into_owned());
         }
     }
     let mut joined = Text::default();

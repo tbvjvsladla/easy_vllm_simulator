@@ -234,7 +234,7 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
             if key.as_str() == Some("warnings") {
                 continue;
             }
-            let mut line = crate::model_files::wire_text(key);
+            let mut line = (key).clone().into_owned();
             while line.code_points().count() < 28 {
                 line.push_str(" ");
             }

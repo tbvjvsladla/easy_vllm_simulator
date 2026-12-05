@@ -18,18 +18,18 @@
 //! default log path from when no path is given (without it, the root the running binary is deployed in, see
 //! [`crate::anchor`]). Arguments are bound before any body runs, with CPython's order and messages.
 
+use crate::anchor::process_skill_root;
+use crate::api::{read_request, WireRequest};
 use crate::error::{Error, ErrorKind};
-use crate::anchor::{process_skill_root};
 use crate::feedback::{self, Clock, Estimate, ESTIMATED_FIELDS, NULLABLE_FIELDS};
 use crate::operation_record::{bind, object, string, text, Members, ObjectFields};
-use std::borrow::Cow;
-use std::ops::Index;
 use crate::pyexpr::Res;
 use crate::recipe_set::{self, EnvSettings, Request};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
-use crate::api::{read_request, WireRequest};
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::serde_json::Value;
+use std::borrow::Cow;
+use std::ops::Index;
 
 /// What one call may know beyond its arguments: its clock, and the skill root for the default log path.
 pub struct Context {
@@ -87,11 +87,21 @@ pub struct Function {
     body: Body,
 }
 
-fn none() -> Value { Value::Null }
-fn single() -> Value { Value::from("single") }
-fn false_() -> Value { Value::Bool(false) }
-fn true_() -> Value { Value::Bool(true) }
-fn port_default() -> Value { Value::from(8000) }
+fn none() -> Value {
+    Value::Null
+}
+fn single() -> Value {
+    Value::from("single")
+}
+fn false_() -> Value {
+    Value::Bool(false)
+}
+fn true_() -> Value {
+    Value::Bool(true)
+}
+fn port_default() -> Value {
+    Value::from(8000)
+}
 
 fn point_text(value: Text<'static>) -> Record {
     Record::String(text(&value))
@@ -107,14 +117,22 @@ pub const FUNCTIONS: &[Function] = &[
         name: "_is_native_or_none",
         params: &[required("quant")],
         rest: false,
-        body: |c, _, _| recipe_set::is_native_or_none(&c[0]).map(Record::Bool).map(Output::Record),
+        body: |c, _, _| {
+            recipe_set::is_native_or_none(&c[0])
+                .map(Record::Bool)
+                .map(Output::Record)
+        },
     },
     Function {
         module: "gen_recipe_set",
         name: "_build_vram_breakdown_block",
         params: &[required("breakdown")],
         rest: false,
-        body: |c, _, _| recipe_set::build_vram_breakdown_block(&c[0]).map(texts).map(Output::Record),
+        body: |c, _, _| {
+            recipe_set::build_vram_breakdown_block(&c[0])
+                .map(texts)
+                .map(Output::Record)
+        },
     },
     Function {
         module: "gen_recipe_set",
@@ -126,14 +144,22 @@ pub const FUNCTIONS: &[Function] = &[
             optional("port", port_default),
         ],
         rest: false,
-        body: |c, _, _| recipe_set::build_yaml(&c[0], &c[1], &c[3]).map(point_text).map(Output::Record),
+        body: |c, _, _| {
+            recipe_set::build_yaml(&c[0], &c[1], &c[3])
+                .map(point_text)
+                .map(Output::Record)
+        },
     },
     Function {
         module: "gen_recipe_set",
         name: "recipe_from_candidate",
         params: &[required("candidate")],
         rest: true,
-        body: |c, _, _| recipe_set::recipe_from_candidate(&c[0], &c.rest).map(Record::Object).map(Output::Record),
+        body: |c, _, _| {
+            recipe_set::recipe_from_candidate(&c[0], &c.rest)
+                .map(Record::Object)
+                .map(Output::Record)
+        },
     },
     Function {
         module: "gen_recipe_set",
@@ -146,7 +172,10 @@ pub const FUNCTIONS: &[Function] = &[
                     pairs
                         .into_iter()
                         .map(|(name, value)| {
-                            object([("__tuple__", Record::Array(vec![point_text(name), point_text(value)]))])
+                            object([(
+                                "__tuple__",
+                                Record::Array(vec![point_text(name), point_text(value)]),
+                            )])
                         })
                         .collect(),
                 ))
@@ -161,7 +190,11 @@ pub const FUNCTIONS: &[Function] = &[
             optional("raise_on_gap", true_),
         ],
         rest: false,
-        body: |c, _, _| recipe_set::assert_serve_knob_parity(&c[0], &c[1]).map(texts).map(Output::Record),
+        body: |c, _, _| {
+            recipe_set::assert_serve_knob_parity(&c[0], &c[1])
+                .map(texts)
+                .map(Output::Record)
+        },
     },
     Function {
         module: "gen_recipe_set",
@@ -172,7 +205,11 @@ pub const FUNCTIONS: &[Function] = &[
             optional("recipe", none),
         ],
         rest: false,
-        body: |c, _, _| recipe_set::build_sh(&c[0], &c[2]).map(point_text).map(Output::Record),
+        body: |c, _, _| {
+            recipe_set::build_sh(&c[0], &c[2])
+                .map(point_text)
+                .map(Output::Record)
+        },
     },
     Function {
         module: "gen_recipe_set",
@@ -200,7 +237,9 @@ pub const FUNCTIONS: &[Function] = &[
                 build_dockerfile: &c[6],
                 vllm_ref: &c[7],
             };
-            recipe_set::build_env(&settings, stderr).map(point_text).map(Output::Record)
+            recipe_set::build_env(&settings, stderr)
+                .map(point_text)
+                .map(Output::Record)
         },
     },
     Function {
@@ -237,7 +276,9 @@ pub const FUNCTIONS: &[Function] = &[
                 image: &c[10],
                 vllm_ref: &c[11],
             };
-            recipe_set::generate(&request, stderr).map(texts).map(Output::Record)
+            recipe_set::generate(&request, stderr)
+                .map(texts)
+                .map(Output::Record)
         },
     },
     Function {
@@ -348,9 +389,16 @@ impl Function {
         };
         let args = bind(&signature, args, kwargs)?;
         let rest = if self.rest {
-            kwargs.iter().filter(|(key, _)| {
-                !self.params.iter().any(|param| key.as_str() == Some(param.name))
-            }).map(|(key, value)| (key, value)).collect()
+            kwargs
+                .iter()
+                .filter(|(key, _)| {
+                    !self
+                        .params
+                        .iter()
+                        .any(|param| key.as_str() == Some(param.name))
+                })
+                .map(|(key, value)| (key, value))
+                .collect()
         } else {
             Vec::new()
         };
@@ -360,8 +408,7 @@ impl Function {
 
 /// The module constants of both scripts as one flat object (tuples and sets as arrays, in declaration order).
 pub fn constants(skill_root: &Text<'static>) -> Record {
-    let names =
-        |items: &[&str]| Record::Array(items.iter().map(|item| string(item)).collect());
+    let names = |items: &[&str]| Record::Array(items.iter().map(|item| string(item)).collect());
     let mut all = Members::new();
     all.set("SERVE_KNOB_KEYS", names(&recipe_set::SERVE_KNOB_KEYS));
     let mut native = vec![Record::Null];
@@ -448,13 +495,17 @@ pub fn answer(line: &[u8], default_root: &Text<'static>) -> Record {
     };
     let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err((id, message)) => return request_record(id.map_or(Record::Null, Record::decode), &message),
+        Err((id, message)) => {
+            return request_record(id.map_or(Record::Null, Record::decode), &message)
+        }
     };
     let id = Record::decode(request.id);
     let args = request.args.iter().map(Record::decode).collect::<Vec<_>>();
-    let kwargs = request.kwargs.iter().map(|(key, value)| {
-        (key.clone().into_owned(), Record::decode(value))
-    }).collect();
+    let kwargs = request
+        .kwargs
+        .iter()
+        .map(|(key, value)| (key.clone().into_owned(), Record::decode(value)))
+        .collect();
     let members = request.members;
     use agent_runtime_support::json::wire::Kind;
     let mut context = Context {
@@ -466,12 +517,14 @@ pub fn answer(line: &[u8], default_root: &Text<'static>) -> Record {
         Some(Kind::Object(given)) => {
             match given.get("now_iso").map(|value| value.kind()) {
                 None | Some(Kind::Null) => {}
-                Some(Kind::String(text)) => context.clock = Clock::Fixed(crate::model_files::wire_text(text)),
+                Some(Kind::String(text)) => {
+                    context.clock = Clock::Fixed((text).clone().into_owned())
+                }
                 Some(_) => return request_record(id, "context.now_iso must be a string"),
             }
             match given.get("skill_root").map(|value| value.kind()) {
                 None | Some(Kind::Null) => {}
-                Some(Kind::String(text)) => context.skill_root = crate::model_files::wire_text(text),
+                Some(Kind::String(text)) => context.skill_root = (text).clone().into_owned(),
                 Some(_) => return request_record(id, "context.skill_root must be a string"),
             }
         }

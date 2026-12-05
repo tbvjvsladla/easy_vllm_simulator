@@ -8,7 +8,6 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
-use crate::model_files::wire_text;
 use crate::operation_record::{self, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::simlog::{call, profile_value, Function, Host, MODULE};
@@ -71,7 +70,8 @@ impl Case {
         else {
             return Err(spec_error("the spec is not an object"));
         };
-        if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE)) {
+        if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE))
+        {
             return Err(spec_error("the owner is simlog_writer"));
         }
         let list = |key: &str| match members.field(key) {
@@ -94,7 +94,7 @@ impl Case {
         Ok(Case {
             id: members.field("id").cloned().unwrap_or(Record::Null),
             function: match members.field("function") {
-                Some(Record::String(name)) => wire_text(name),
+                Some(Record::String(name)) => (name).clone().into_owned(),
                 _ => return Err(spec_error("the spec names no function")),
             },
             args: list("args"),

@@ -13,8 +13,8 @@
 //! that the case did not describe, or that ran out of figures, is never answered from the real machine: it is a boundary
 //! violation, the call is recorded as a collector error, and the program ends with status 77.
 
-use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
+use crate::error::{Error, ErrorKind};
 use crate::memory::{
     DropSystem, HelperRequest, HelperRun, Host, LogChoice, MeminfoSource, Provider, DROP_HELPER,
     DROP_REQUEST, MEMINFO_PATH,
@@ -22,9 +22,8 @@ use crate::memory::{
 use crate::memory_api::{Environment, Function};
 use crate::memory_cli::{execute, print_to_stream, uncaught_block, write_real_stderr, CliHost};
 use crate::memory_system::{startup_stdio, FileMeminfo, StdioAtStart};
-use crate::model_files::wire_text;
-use crate::operation_record::{self, integer, string, text as record_text, Members, ObjectFields};
 use crate::model_cli::Streams;
+use crate::operation_record::{self, integer, string, text as record_text, Members, ObjectFields};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::{Record, Text};
 use std::io::Read;
@@ -114,11 +113,12 @@ impl Controlled {
                     .iter()
                     .find(|known| class.as_str() == Some(*known))
                     .ok_or_else(|| boundary_failure("unknown callback exception type"))?;
-                let at = at.parse::<u64>()
+                let at = at
+                    .parse::<u64>()
                     .map_err(|_| boundary_failure("invalid callback behaviour"))?;
                 Callback::Callable {
                     shown: shown.clone(),
-                    raise_on: Some((at, class, wire_text(message))),
+                    raise_on: Some((at, class, (message).clone().into_owned())),
                 }
             }
             Some(_) => return Err(boundary_failure("invalid callback behaviour")),
@@ -307,9 +307,9 @@ impl DropSystem for Controlled {
             return HelperRun::Failed;
         }
         match outcome.field("returncode") {
-            Some(Record::Integer(code)) => {
-                code.parse::<i64>().map_or(HelperRun::Failed, HelperRun::Exited)
-            }
+            Some(Record::Integer(code)) => code
+                .parse::<i64>()
+                .map_or(HelperRun::Failed, HelperRun::Exited),
             _ => HelperRun::Failed,
         }
     }
@@ -513,7 +513,7 @@ impl Case {
         self.args
             .iter()
             .map(|argument| match rebase(argument, root) {
-                Record::String(text) => Ok(wire_text(&text)),
+                Record::String(text) => Ok(text.clone().into_owned()),
                 _ => Err(spec_error("a command-line argument is not text")),
             })
             .collect()

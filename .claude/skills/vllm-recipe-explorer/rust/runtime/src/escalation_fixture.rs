@@ -16,7 +16,6 @@ use crate::escalation_cli::{execute, CliHost};
 use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
-use crate::model_files::wire_text;
 use crate::operation_record::text;
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
@@ -28,7 +27,7 @@ fn rebase(value: &Record, root: &Text<'static>) -> Record {
     match value {
         Record::String(text) => {
             let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-            let decoded = wire_text(text);
+            let decoded = (text).clone().into_owned();
             let points = decoded.code_points().collect::<Vec<_>>();
             let mut out = Vec::with_capacity(points.len());
             let mut at = 0;
@@ -131,7 +130,7 @@ impl Case {
         self.args
             .iter()
             .map(|argument| match rebase(argument, root) {
-                Record::String(text) => Ok(wire_text(&text)),
+                Record::String(text) => Ok(text.clone().into_owned()),
                 _ => Err(spec_error("a command-line argument is not text")),
             })
             .collect()

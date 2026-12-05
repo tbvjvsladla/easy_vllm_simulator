@@ -929,7 +929,7 @@ pub fn cmd_simulate_engine(
     let quant = fields
         .field("kv_cache_quant")
         .text()
-        .and_then(|text| text.to_wire_text().as_str().map(str::to_owned));
+        .and_then(|text| text.as_str().map(str::to_owned));
     let kv_dtype_bytes = sm::kv_dtype_bytes(quant.as_deref());
     let plan = batch_plan(&mut candidate, &cfg, &vocab)?;
     let mut kv_origin: Option<&str> = if !candidate
@@ -1292,7 +1292,7 @@ pub fn cmd_simulate_engine(
             .field("log_path")
             .text()
             .and_then(|path| {
-                let path = path.to_wire_text();
+                let path = Text::from(path);
                 is_file(&path).then(|| read_bytes(&path).ok()).flatten()
             })
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
@@ -1920,7 +1920,7 @@ fn build_lockset(
         .and_then(|source| {
             ModelValue::Wire(source)
                 .text()
-                .and_then(|text| text.to_wire_text().as_str().map(str::to_owned))
+                .and_then(|text| text.as_str().map(str::to_owned))
         });
     let batch_source = if ctx.hand {
         Some("hand-lever")

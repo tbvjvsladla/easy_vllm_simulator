@@ -16,12 +16,13 @@
 //! The two module globals the declared profile may change are values given to each call ([`Profile`]); an alias or identity of a
 //! caller's tuple is not modelled.
 
-use agent_runtime_support::json::wire::Text;
-use crate::model_files::wire_text;
-use crate::operation_record::{float_of, int_of, integer, string, text, truthy, Members, ObjectFields};
+use crate::operation_record::{
+    float_of, int_of, integer, string, text, truthy, Members, ObjectFields,
+};
 use crate::pyexpr::{exception, Res};
-use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::decimal::{float_from_int, int_from_float, int_true_divide};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::repr_text::format_general_decimal;
 use num_bigint::BigInt;
 
@@ -51,11 +52,7 @@ impl Profile {
                 .iter()
                 .map(|path| path.iter().map(|key| Text::from(key.to_string())).collect())
                 .collect(),
-            extendable: vec![
-                string("default"),
-                string("linear"),
-                Record::Null,
-            ],
+            extendable: vec![string("default"), string("linear"), Record::Null],
         }
     }
 
@@ -67,7 +64,14 @@ impl Profile {
             Record::Array(
                 self.containers
                     .iter()
-                    .map(|path| Record::Array(path.iter().cloned().map(|value| Record::String(text(&value))).collect()))
+                    .map(|path| {
+                        Record::Array(
+                            path.iter()
+                                .cloned()
+                                .map(|value| Record::String(text(&value)))
+                                .collect(),
+                        )
+                    })
                     .collect(),
             ),
         );
@@ -95,7 +99,7 @@ impl Profile {
                         let mut one = Vec::new();
                         for key in keys {
                             match key {
-                                Record::String(text) => one.push(wire_text(text)),
+                                Record::String(text) => one.push((text).clone().into_owned()),
                                 _ => {
                                     return Err(
                                         "ROPE_CONTAINERS holds arrays of strings".to_string()
@@ -136,7 +140,7 @@ fn repr(text: &agent_runtime_support::json::wire::Text<'_>) -> String {
 
 fn display(value: &Record) -> Text<'static> {
     match value {
-        Record::String(text) => wire_text(text),
+        Record::String(text) => (text).clone().into_owned(),
         _ => Text::from(value.repr()),
     }
 }
@@ -157,10 +161,12 @@ fn rope_type_matches(left: &Record, right: &Record) -> bool {
 
     match (left, right) {
         (Record::Float(a), Record::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
-        (Record::Bool(_) | Record::Integer(_) | Record::Float(_),
-         Record::Bool(_) | Record::Integer(_) | Record::Float(_)) => {
-            integral(left).zip(integral(right)).is_some_and(|(a, b)| a == b)
-        }
+        (
+            Record::Bool(_) | Record::Integer(_) | Record::Float(_),
+            Record::Bool(_) | Record::Integer(_) | Record::Float(_),
+        ) => integral(left)
+            .zip(integral(right))
+            .is_some_and(|(a, b)| a == b),
         _ => left == right,
     }
 }
@@ -301,16 +307,27 @@ impl Translation {
         );
         out.set(
             "container_path",
-            self.container_path.map_or(Record::Null, |value| Record::String(text(&value))),
+            self.container_path
+                .map_or(Record::Null, |value| Record::String(text(&value))),
         );
         out.set("factor", self.factor.map_or(Record::Null, factor_record));
         out.set(
             "unknowns",
-            Record::Array(self.unknowns.into_iter().map(|value| Record::String(text(&value))).collect()),
+            Record::Array(
+                self.unknowns
+                    .into_iter()
+                    .map(|value| Record::String(text(&value)))
+                    .collect(),
+            ),
         );
         out.set(
             "reasons",
-            Record::Array(self.reasons.into_iter().map(|value| Record::String(text(&value))).collect()),
+            Record::Array(
+                self.reasons
+                    .into_iter()
+                    .map(|value| Record::String(text(&value)))
+                    .collect(),
+            ),
         );
         out
     }
@@ -479,17 +496,17 @@ fn decide(
     let mut merged = container.clone();
     merged.set("rope_type", string("yarn"));
     merged.set("factor", factor_record(factor.clone()));
-    merged.set(
-        "original_max_position_embeddings",
-        integer(native),
-    );
+    merged.set("original_max_position_embeddings", integer(native));
     for key in path.iter().rev() {
         let mut wrapper = Vec::new();
         wrapper.push((text(key), Record::Object(merged)));
         merged = wrapper;
     }
     out.overrides = Some(merged);
-    let mut names: Vec<Text<'static>> = container.iter().map(|(name, _)| wire_text(name)).collect();
+    let mut names: Vec<Text<'static>> = container
+        .iter()
+        .map(|(name, _)| (name).clone().into_owned())
+        .collect();
     names.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     let mut listed = Text::default();
     for (position, name) in names.iter().enumerate() {

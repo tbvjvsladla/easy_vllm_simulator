@@ -6,16 +6,18 @@
 //! The runtime works on ordered JSON values. The JSONL v1 API uses the same
 //! decision order with wide wire records.
 use crate::error::{Error, ErrorKind};
-use std::borrow::Cow;
 use crate::model_dyn::{int_floor_div, json_int, json_member, json_text, json_truthy, Message};
 use crate::model_files::ModelValue;
-use crate::operation_record::{ensure_hashable, float_gt, float_of, mapping, multiply, truthy, Members};
+use crate::operation_record::{
+    ensure_hashable, float_gt, float_of, mapping, multiply, truthy, Members,
+};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::serde_json::{Map, Value};
 use fancy_regex::Regex;
 use num_bigint::BigInt;
 use num_traits::One;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 /// The unit of the VRAM figures: GiB = 1024 ** 3.
 pub const GIB: u64 = 1 << 30;
@@ -34,7 +36,10 @@ pub fn profile_gib(profile: &Record, key: &Record) -> Res<Option<f64>> {
     let fields = mapping(profile)?;
     ensure_hashable(key)?;
     let found = key.text().and_then(|name| {
-        fields.iter().find(|(key, _)| key == name).map(|(_, value)| value)
+        fields
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value)
     });
     match found {
         Some(value) if !matches!(value, Record::Null) => float_of(value).map(Some),
@@ -270,8 +275,7 @@ fn searchable(value: ModelValue<'_>) -> Res<Cow<'_, str>> {
     if let Some(text) = text.as_str() {
         return Ok(Cow::Borrowed(text));
     }
-    let decoded = text
-        .to_wire_text()
+    let decoded = agent_runtime_support::json::wire::Text::from(text)
         .code_points()
         .map(|point| char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER))
         .collect();
@@ -320,14 +324,8 @@ fn waited_seconds(waited: ModelValue<'_>) -> Res<String> {
 }
 
 enum TrialBudget<'a> {
-    Native {
-        gib: f64,
-        margin: f64,
-    },
-    Wire {
-        gib: &'a Record,
-        margin: &'a Record,
-    },
+    Native { gib: f64, margin: f64 },
+    Wire { gib: &'a Record, margin: &'a Record },
 }
 
 impl TrialBudget<'_> {
@@ -558,10 +556,17 @@ pub(crate) fn classify_model_decision(
 }
 
 pub(crate) fn classify_wire(
-    trial: &Record, gib: f64, margin: f64, typical: &Record,
+    trial: &Record,
+    gib: f64,
+    margin: f64,
+    typical: &Record,
 ) -> Res<Record> {
-    classification_fields(classify_trial(trial, TrialBudget::Native { gib, margin }, typical)?)
-        .map(Record::Object)
+    classification_fields(classify_trial(
+        trial,
+        TrialBudget::Native { gib, margin },
+        typical,
+    )?)
+    .map(Record::Object)
 }
 
 pub(crate) fn classify_request(

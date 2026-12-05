@@ -447,7 +447,7 @@ impl Bridge {
             ));
         }
         if let Some(text) = record.field("stderr").text() {
-            let text = text.to_wire_text();
+            let text = Text::from(text);
             if !text.is_empty() {
                 self.stderr.push(text);
             }
@@ -457,7 +457,7 @@ impl Bridge {
                 .field("value_json")
                 .text()
                 .ok_or_else(|| Raised::plain("KeyError", "'value_json'"))?;
-            return model_json_from_text(&text.to_wire_text()).map_err(Raised::from);
+            return model_json_from_text(&Text::from(text)).map_err(Raised::from);
         }
         if is_text("kind", "exception") {
             return Err(reported(record));
@@ -482,7 +482,7 @@ fn reported(record: ModelObject<'_>) -> Raised {
         record
             .field(key)
             .text()
-            .map(|text| text.to_wire_text())
+            .map(|text| Text::from(text))
             .unwrap_or_default()
     };
     let (name, message) = (

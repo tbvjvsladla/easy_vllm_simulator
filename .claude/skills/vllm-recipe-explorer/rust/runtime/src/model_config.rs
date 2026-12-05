@@ -279,9 +279,9 @@ fn resolve_kv_layers_for(
     for item in types {
         let key = match item.text() {
             Some(name) if remap_legacy_names => {
-                remapped_layer_name(name).map_or_else(|| name.to_wire_text(), s)
+                remapped_layer_name(name).map_or_else(|| Text::from(name), s)
             }
-            Some(name) => name.to_wire_text(),
+            Some(name) => Text::from(name),
             None => item.display_text(),
         };
         match counts.iter_mut().find(|(name, _)| *name == key) {
@@ -396,7 +396,7 @@ fn resolve_kv_layers_for(
 fn text_of(value: &Record, method: &str) -> Res<Text<'static>> {
     value
         .text()
-        .map(crate::model_files::wire_text)
+        .map(|text| text.clone().into_owned())
         .ok_or_else(|| {
             Error::new(
                 ErrorKind::Attribute,
@@ -617,7 +617,7 @@ fn distinct_shard_names(weight_map: ModelObject<'_>) -> Res<Vec<Text<'static>>> 
 
 fn model_key_less(left: ModelValue<'_>, right: ModelValue<'_>) -> Res<bool> {
     if let (Some(left), Some(right)) = (left.text(), right.text()) {
-        return Ok(compare_text(&left.to_wire_text(), &right.to_wire_text()).is_lt());
+        return Ok(compare_text(&Text::from(left), &Text::from(right)).is_lt());
     }
     match (
         left.integer(),
@@ -668,7 +668,7 @@ pub(crate) fn indexed_shard_paths(
     let mut paths = Vec::new();
     for (_, shard) in map.iter() {
         let path = match shard.text() {
-            Some(text) => join(dir, &text.to_wire_text()),
+            Some(text) => join(dir, &Text::from(text)),
             None => join(dir, &model_path(shard, true)?),
         };
         if !paths.contains(&path) {
@@ -924,7 +924,7 @@ pub fn offloadable_weight_bytes(
     };
     let mut by_shard = KeyMap::new();
     for (name, shard) in map.iter() {
-        let name = name.to_wire_text();
+        let name = Text::from(name);
         if matches_offload_pattern(known, &name) {
             let key = ModelKey::from_open_json(shard)?;
             by_shard
@@ -1094,7 +1094,7 @@ pub(crate) fn is_expert_tensor(name: ModelText<'_>) -> bool {
             lower.contains("expert") && !lower.contains("shared")
         }
         _ => {
-            let lower = lower(&name.to_wire_text());
+            let lower = lower(&Text::from(name));
             contains(&lower, "expert") && !contains(&lower, "shared")
         }
     }
@@ -1175,7 +1175,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
         for (key, value) in map.iter() {
             let shard = value
                 .text()
-                .map(ModelText::to_wire_text)
+                .map(Text::from)
                 .filter(|name| basename(name) == *name && ends_with(name, ".safetensors"));
             let Some(shard) = shard.filter(|_| !key.as_str().eq(&Some(""))) else {
                 return Err(mxfp4_failure(&s("index 텐서/샤드 이름 부정합")));
@@ -1247,7 +1247,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
             if name.as_str().eq(&Some("__metadata__")) {
                 continue;
             }
-            let name = name.to_wire_text();
+            let name = Text::from(name);
             let Some(meta) = meta
                 .object()
                 .filter(|_| !positions.contains_key(&name.code_points().collect::<Vec<_>>()))
@@ -1263,7 +1263,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
                 if !weight_map
                     .get_text(&name)
                     .and_then(ModelValue::text)
-                    .is_some_and(|held| held.to_wire_text() == *shard)
+                    .is_some_and(|held| Text::from(held) == *shard)
                 {
                     return Err(mxfp4_failure(
                         &Message::new()
@@ -1373,7 +1373,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
     if let Some(map) = weight_map {
         let declared_all_present = map.len() == tensors.len()
             && map.iter().all(|(key, _)| {
-                positions.contains_key(&key.to_wire_text().code_points().collect::<Vec<_>>())
+                positions.contains_key(&Text::from(key).code_points().collect::<Vec<_>>())
             });
         if !declared_all_present {
             return Err(mxfp4_failure(&s("index가 선언한 텐서 누락")));
@@ -1601,8 +1601,8 @@ pub(crate) fn parse_for_serving(
         nas_host_root.text(),
         nas_container_root.text(),
     ) {
-        let path = path.to_wire_text();
-        let model = parse_at(&path, &host.to_wire_text(), &container.to_wire_text())?;
+        let path = Text::from(path);
+        let model = parse_at(&path, &Text::from(host), &Text::from(container))?;
         return Ok((path, model));
     }
 

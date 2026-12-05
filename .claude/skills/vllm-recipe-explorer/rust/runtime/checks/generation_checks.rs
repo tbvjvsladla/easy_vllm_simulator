@@ -14,14 +14,14 @@
 //!   end for their shell callers, the deployed-root anchoring, the production clock's text, and the directory making.
 
 use agent_runtime_support::json::wire::{Record, Text};
-fn wire_text(value: &Text<'static>) -> Record {
+fn record_string(value: &Text<'static>) -> Record {
     Record::String(Text::from_code_points(
         value.code_points().collect::<Vec<_>>(),
     ))
 }
+use recipe_runtime::operation_record::integer;
 use recipe_runtime::operation_record::parse as loads_text;
 use recipe_runtime::operation_record::Members;
-use recipe_runtime::operation_record::integer;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
@@ -137,7 +137,7 @@ mod support {
     /// Every string of the value with `@CASE@` replaced by `root`.
     pub fn rebased(value: &Record, root: &Text<'static>) -> Record {
         match value {
-            Record::String(text) => wire_text(&replace_token(
+            Record::String(text) => record_string(&replace_token(
                 &Text::from_code_points(text.code_points().collect()),
                 "@CASE@",
                 root,
@@ -612,7 +612,7 @@ mod reference_cases {
         let mut operation = text_of(member(case, "owner"));
         operation.push_str(".");
         operation.push_text(&text_of(member(case, "function")));
-        request.set("operation", wire_text(&operation));
+        request.set("operation", record_string(&operation));
         request.set("args", member(case, "args").clone());
         request.set("kwargs", member(case, "kwargs").clone());
         if has(case, "context") {
@@ -1013,7 +1013,10 @@ mod parser_cases {
         let mut bad_port = REQUIRED.to_vec();
         bad_port[9] = "eighty";
         assert_eq!(exits_with(&generator, &bad_port), 2);
-        assert_eq!(exits_with(&generator, &[REQUIRED.as_slice(), &["--bogus"]].concat()), 2);
+        assert_eq!(
+            exits_with(&generator, &[REQUIRED.as_slice(), &["--bogus"]].concat()),
+            2
+        );
 
         let feedback = feedback_spec();
         assert_eq!(exits_with(&feedback, &["-h"]), 0);
@@ -1141,7 +1144,10 @@ mod companion_cases {
         let consumed = rust_trial_consumed_fields(&live);
         for field in SERVE_KNOB_KEYS {
             // The generator uses these two knobs in Compose without the trial reading them directly.
-            if matches!(field, "tensor_parallel_size" | "distributed_executor_backend") {
+            if matches!(
+                field,
+                "tensor_parallel_size" | "distributed_executor_backend"
+            ) {
                 continue;
             }
             assert!(consumed.iter().any(|name| name == field), "{field}");
@@ -1245,9 +1251,7 @@ mod anchor_cases {
                 r#"{{"id":"d","operation":"feedback_log.append","args":[{{"timestamp":"t","selection_timestamp":"s"}}],"kwargs":{{}},"context":{{"now_iso":"2026-11-06T01:02:03","skill_root":{extra}}}}}"#
             )
         };
-        let root_json = wire_text(&area.root_text)
-            .dumps_ascii()
-            .expect("JSON");
+        let root_json = record_string(&area.root_text).dumps_ascii().expect("JSON");
         let mut command = Command::new(env!("CARGO_BIN_EXE_recipe_generation_api"));
         command
             .arg("evaluate-jsonl")
@@ -1437,6 +1441,4 @@ mod parity_cases {
             wrong.join("\n")
         );
     }
-
-
 }

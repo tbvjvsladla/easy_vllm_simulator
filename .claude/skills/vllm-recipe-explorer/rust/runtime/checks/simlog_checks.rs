@@ -1,4 +1,3 @@
-use crate::error::ErrorKind;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::Text;
 

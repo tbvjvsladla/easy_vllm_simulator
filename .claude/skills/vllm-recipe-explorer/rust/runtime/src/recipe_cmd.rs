@@ -1260,7 +1260,7 @@ fn find_recipe<'a>(
         };
         for candidate in candidates {
             let matches = match candidate.get("id")?.text() {
-                Some(id) => id.to_wire_text() == *recipe_id,
+                Some(id) => Text::from(id) == *recipe_id,
                 None => false,
             };
             if matches {

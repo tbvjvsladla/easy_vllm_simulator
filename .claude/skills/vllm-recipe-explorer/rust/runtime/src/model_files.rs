@@ -4,10 +4,10 @@
 //! Nothing here decides a rule of the model scripts.
 
 use crate::error::{Error, ErrorKind};
-use agent_runtime_support::json::wire::{self, Record, Text};
-use agent_runtime_support::repr_text::exact::repr_value;
 use crate::pyexpr::Res;
 use agent_runtime_support::json;
+use agent_runtime_support::json::wire::{self, Record, Text};
+use agent_runtime_support::repr_text::exact::repr_value;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use num_bigint::BigInt;
 use std::io::Read;
@@ -79,7 +79,7 @@ pub(crate) fn os_path(path: &Text<'_>) -> Res<PathBuf> {
 /// `os.fspath(value)` for the places that take a path: only `str` is a path here (JSON has no `bytes` or path objects).
 pub fn record_path(value: &Record, joining: bool) -> Res<Text<'static>> {
     match value {
-        Record::String(text) => Ok(wire_text(text)),
+        Record::String(text) => Ok((text).clone().into_owned()),
         other => Err(path_type_failure(other.type_name(), joining)),
     }
 }
@@ -96,7 +96,7 @@ fn path_type_failure(kind: &str, joining: bool) -> Error {
 pub(crate) fn model_path(value: ModelValue<'_>, joining: bool) -> Res<Text<'static>> {
     value
         .text()
-        .map(ModelText::to_wire_text)
+        .map(Text::from)
         .ok_or_else(|| path_type_failure(value.type_name(), joining))
 }
 
@@ -271,7 +271,9 @@ impl ModelJson {
             Self::Native(Value::Object(fields)) => {
                 fields.insert(key.into(), value);
             }
-            Self::Wire(Record::Object(fields)) => set_record_field(fields, key, Record::from(value)),
+            Self::Wire(Record::Object(fields)) => {
+                set_record_field(fields, key, Record::from(value))
+            }
             _ => unreachable!("field updates require a JSON object"),
         }
     }
@@ -289,8 +291,6 @@ impl ModelJson {
             Self::Wire(value) => value,
         }
     }
-
-
 }
 
 pub(crate) fn set_record_field(
@@ -298,15 +298,14 @@ pub(crate) fn set_record_field(
     key: &str,
     value: Record,
 ) {
-    if let Some((_, field)) = fields.iter_mut().find(|(name, _)| name.as_str() == Some(key)) {
+    if let Some((_, field)) = fields
+        .iter_mut()
+        .find(|(name, _)| name.as_str() == Some(key))
+    {
         *field = value;
     } else {
         fields.push((key.to_owned().into(), value));
     }
-}
-
-pub(crate) fn wire_text(text: &Text<'_>) -> Text<'static> {
-    Text::from_code_points(text.code_points().collect())
 }
 
 fn is_nonfinite_token(token: &str) -> bool {
@@ -361,15 +360,13 @@ impl<'a> ModelValue<'a> {
             _ => return None,
         };
         // Only one of the slices has elements.
-        Some(
-            (0..native.len() + wire.len()).map(move |index| {
-                if let Some(item) = native.get(index) {
-                    Self::Native(item)
-                } else {
-                    Self::Wire(&wire[index])
-                }
-            }),
-        )
+        Some((0..native.len() + wire.len()).map(move |index| {
+            if let Some(item) = native.get(index) {
+                Self::Native(item)
+            } else {
+                Self::Wire(&wire[index])
+            }
+        }))
     }
 
     pub(crate) fn is_null(self) -> bool {
@@ -442,7 +439,7 @@ impl<'a> ModelValue<'a> {
             return int_from_float(number).map_err(Into::into);
         }
         if let Some(text) = self.text() {
-            return int_from_points(&text.to_wire_text().code_points().collect::<Vec<_>>())
+            return int_from_points(&Text::from(text).code_points().collect::<Vec<_>>())
                 .map_err(Into::into);
         }
         Err(Error::new(
@@ -466,10 +463,8 @@ impl<'a> ModelValue<'a> {
                     return float_from_int(&integer).map_err(Into::into);
                 }
                 if let Some(text) = self.text() {
-                    return float_from_points(
-                        &text.to_wire_text().code_points().collect::<Vec<_>>(),
-                    )
-                    .map_err(Into::into);
+                    return float_from_points(&Text::from(text).code_points().collect::<Vec<_>>())
+                        .map_err(Into::into);
                 }
                 Err(Error::new(
                     ErrorKind::Type,
@@ -484,7 +479,7 @@ impl<'a> ModelValue<'a> {
 
     pub(crate) fn display_text(self) -> Text<'static> {
         if let Some(text) = self.text() {
-            return text.to_wire_text();
+            return Text::from(text);
         }
         match self {
             Self::Native(value) => Text::from(repr_value(value).to_string()),
@@ -505,14 +500,21 @@ impl<'a> ModelValue<'a> {
             Self::Wire(value) => value.clone(),
         }
     }
-
-
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum ModelText<'a> {
     Native(&'a str),
     Wire(&'a Text<'static>),
+}
+
+impl From<ModelText<'_>> for Text<'static> {
+    fn from(value: ModelText<'_>) -> Self {
+        match value {
+            ModelText::Native(text) => Text::from(text.to_owned()),
+            ModelText::Wire(text) => text.clone(),
+        }
+    }
 }
 
 impl<'a> ModelText<'a> {
@@ -523,17 +525,10 @@ impl<'a> ModelText<'a> {
         }
     }
 
-    pub(crate) fn to_wire_text(self) -> Text<'static> {
-        match self {
-            Self::Native(text) => Text::from(text.to_string()),
-            Self::Wire(text) => wire_text(text),
-        }
-    }
-
     pub(crate) fn contains_lower(self, needle: &str) -> bool {
         match self {
             Self::Native(text) if text.is_ascii() => text.to_ascii_lowercase().contains(needle),
-            _ => crate::model_dyn::contains(&lower(&self.to_wire_text()), needle),
+            _ => crate::model_dyn::contains(&lower(&Text::from(self)), needle),
         }
     }
 }
@@ -552,7 +547,8 @@ impl<'a> ModelObject<'a> {
     pub(crate) fn get(self, key: &str) -> Option<ModelValue<'a>> {
         match self {
             Self::Native(map) => map.get(key).map(ModelValue::Native),
-            Self::Wire(fields) => fields.iter()
+            Self::Wire(fields) => fields
+                .iter()
                 .find(|(name, _)| name.as_str() == Some(key))
                 .map(|(_, field)| ModelValue::Wire(field)),
         }
@@ -590,7 +586,10 @@ impl<'a> ModelObject<'a> {
             .into_iter()
             .flat_map(Map::iter)
             .map(|(key, value)| (ModelText::Native(key), ModelValue::Native(value)))
-            .chain(wire.iter().map(|(key, value)| (ModelText::Wire(key), ModelValue::Wire(value))))
+            .chain(
+                wire.iter()
+                    .map(|(key, value)| (ModelText::Wire(key), ModelValue::Wire(value))),
+            )
     }
 }
 
@@ -674,7 +673,8 @@ impl ModelJsonKind {
         let document = match self {
             Self::Open => wire::from_str(text),
             Self::Unique => wire::from_str_unique(text),
-        }.map_err(wire_failure)?;
+        }
+        .map_err(wire_failure)?;
         Ok(ModelJson::Wire(Record::decode(document.root())))
     }
 
@@ -683,7 +683,6 @@ impl ModelJsonKind {
             .map(ModelJson::Wire)
             .map_err(wire_failure)
     }
-
 }
 
 pub(crate) fn read_model_json(path: &Text<'static>) -> Res<ModelJson> {
@@ -760,7 +759,7 @@ pub(crate) fn wire_failure(error: wire::Error) -> Error {
     match error {
         wire::Error::DuplicateKey(key) => {
             let mut message = Text::from(DUPLICATE_KEY_PREFIX);
-            message.push_text(&wire_text(&key));
+            message.push_text(&key.clone().into_owned());
             Error::from_wire(ErrorKind::Value, message)
         }
         wire::Error::Encoding(error) => Error::new(ErrorKind::TextDecode, error.to_string()),

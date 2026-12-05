@@ -11,7 +11,6 @@
 //! `dict`/`list`/`str` membership, `%s` of any value, the exceptions of `.get` on a non-dict and of hashing a container).
 
 use crate::error::{Error, ErrorKind};
-use crate::model_files::wire_text;
 use crate::operation_record::{
     display, ensure_hashable, equal, items, mapping, string, text, truthy, Members, ObjectFields,
 };
@@ -103,7 +102,7 @@ impl Vocabulary {
                 _ => {
                     return Err(format!(
                         "globals member {} is not usable",
-                        wire_text(name).repr()
+                        (name).clone().into_owned().repr()
                     ))
                 }
             }
@@ -294,7 +293,7 @@ impl Raised {
                 return None;
             };
             let text = |key: &str| match map.field(key) {
-                Some(Record::String(text)) => Some(wire_text(text)),
+                Some(Record::String(text)) => Some((text).clone().into_owned()),
                 _ => None,
             };
             let mut kind = RaisedKind::from_class(text("type")?.as_str()?);
@@ -677,7 +676,7 @@ pub(crate) fn judge_record(
     let mut collisions: Vec<Text<'static>> = model
         .iter()
         .filter(|(name, _)| host.iter().any(|(other, _)| other == name))
-        .map(|(name, _)| wire_text(name))
+        .map(|(name, _)| (name).clone().into_owned())
         .collect();
     collisions.sort_by(|a, b| a.code_points().cmp(b.code_points()));
     let mut unknown = Vec::new();

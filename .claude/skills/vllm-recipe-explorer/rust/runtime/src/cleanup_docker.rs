@@ -20,7 +20,7 @@ use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
 use crate::memory::open_text_file;
-use crate::model_files::{join, os_failure, splitlines, wire_failure, wire_text};
+use crate::model_files::{join, os_failure, splitlines, wire_failure};
 use crate::operation_record::trim_wire;
 use crate::operation_record::{
     code_text, display, get, integer, object, optional_field, string, text as field_text, Members,
@@ -711,7 +711,7 @@ fn read_resolution(world: &mut World<'_>, repo: &Text<'static>, keep: &mut Keep)
         for (name, track) in tracks.members() {
             if matches!(track, Record::Object(_)) {
                 sources.push((
-                    with("tracks.", &wire_text(name), ""),
+                    with("tracks.", &(name).clone().into_owned(), ""),
                     get(track, "ngc_base").map_err(from_failure)?,
                 ));
             }
@@ -1216,7 +1216,7 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         let target = if dangling {
             let id = get(&image, "ID").map_err(from_failure)?;
             match id {
-                Record::String(text) => RemovalTarget::Text(wire_text(text)),
+                Record::String(text) => RemovalTarget::Text((text).clone().into_owned()),
                 other => RemovalTarget::External(other.clone()),
             }
         } else {

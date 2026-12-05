@@ -1,7 +1,6 @@
 //! Ordered JSON at the recipe operation and fixture boundaries.
 
 use crate::error::{Error, ErrorKind};
-use crate::model_files::wire_text;
 use crate::pyexpr::{exception, Res};
 use agent_runtime_support::decimal::{float_from_int, int_from_float};
 use agent_runtime_support::json::call::{Signature, Source};
@@ -558,7 +557,7 @@ pub(crate) fn items(value: &Record) -> Res<Cow<'_, [Record]>> {
 
 pub(crate) fn display(value: &Record) -> Text<'static> {
     match value {
-        Record::String(text) => wire_text(text),
+        Record::String(text) => (text).clone().into_owned(),
         other => Text::from(other.repr()),
     }
 }
