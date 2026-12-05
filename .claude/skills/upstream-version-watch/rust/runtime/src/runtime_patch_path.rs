@@ -1,5 +1,5 @@
 //! The path semantics `validate_runtime_patch.py` gets from CPython 3.12.3's `pathlib` and `posixpath`, and the file-system calls it makes
-//! through them. Paths are raw bytes (the interpreter's `surrogateescape` text maps one-to-one onto them; the only separator is `/`).
+//! through them. The POSIX lexical operations inspect the bytes of native paths so components and root spelling are preserved.
 //!
 //! What is modelled, with the line ranges of the pinned standard library it follows:
 //! - `PurePosixPath` text (`str(Path(raw))`): the root (`/` or exactly two slashes), empty and `.` components dropped, `..` kept;
@@ -14,11 +14,11 @@
 
 use recipe_runtime::stdio::os_failure;
 use std::collections::HashMap;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `errno` values `Path.is_file` / `is_dir` treat as "not there": `ENOENT`, `ENOTDIR`, `EBADF`, `ELOOP`.
 const IGNORED_ERRNOS: [i32; 4] = [2, 20, 9, 40];
@@ -27,24 +27,22 @@ const ELOOP: i32 = 40;
 /// How many link targets one `realpath` follows through nested calls before the port stops deciding (the interpreter's bound is its stack).
 pub const MAX_LINK_DEPTH: usize = 400;
 
-pub type PathBytes = Vec<u8>;
-
-fn os_path(bytes: &[u8]) -> &Path {
-    Path::new(OsStr::from_bytes(bytes))
+fn path_buf(bytes: Vec<u8>) -> PathBuf {
+    PathBuf::from(OsString::from_vec(bytes))
 }
 
 /// An `OSError` with the file names the failing call was given (`[Errno N] reason: 'a' -> 'b'`).
 #[derive(Debug)]
 pub struct OsFault {
     pub error: io::Error,
-    pub files: Vec<PathBytes>,
+    pub files: Vec<PathBuf>,
 }
 
 impl OsFault {
-    pub fn on(error: io::Error, files: &[&[u8]]) -> OsFault {
+    pub fn on(error: io::Error, files: &[&Path]) -> OsFault {
         OsFault {
             error,
-            files: files.iter().map(|file| file.to_vec()).collect(),
+            files: files.iter().map(|file| file.to_path_buf()).collect(),
         }
     }
 
@@ -57,7 +55,7 @@ impl OsFault {
         let mut text = os_failure(&self.error).message().into_owned();
         for (index, file) in self.files.iter().enumerate() {
             text.push_str(if index == 0 { ": " } else { " -> " });
-            text.push_str(&crate::py_errors::path_repr(os_path(file)));
+            text.push_str(&crate::py_errors::path_repr(file));
         }
         text
     }
@@ -69,7 +67,7 @@ pub enum PathFailure {
     /// An `OSError` the caller reports (its `str`).
     Os(OsFault),
     /// `Path.resolve` raised `RuntimeError("Symlink loop from <filename>")`.
-    SymlinkLoop { filename: PathBytes },
+    SymlinkLoop { filename: PathBuf },
     /// A chain of link targets deeper than [`MAX_LINK_DEPTH`].
     TooDeep,
 }
@@ -91,7 +89,8 @@ fn root_length(raw: &[u8]) -> usize {
 }
 
 /// `str(PurePosixPath(raw))`.
-pub fn path_text(raw: &[u8]) -> PathBytes {
+pub fn lexical_path(path: &Path) -> PathBuf {
+    let raw = path.as_os_str().as_bytes();
     let root = root_length(raw);
     let mut text = vec![b'/'; root];
     let parts: Vec<&[u8]> = raw[root..]
@@ -102,80 +101,81 @@ pub fn path_text(raw: &[u8]) -> PathBytes {
     if text.is_empty() {
         text.push(b'.');
     }
-    text
+    path_buf(text)
 }
 
-/// `str(Path(base) / name)` for a base already in [`path_text`] form and a single component.
-pub fn child_text(base: &[u8], name: &[u8]) -> PathBytes {
-    if base == b"." {
-        return path_text(name);
+/// `Path(base) / name` for a base already in [`lexical_path`] form and a single component.
+pub fn child(base: &Path, name: &OsStr) -> PathBuf {
+    if base.as_os_str() == "." {
+        return lexical_path(Path::new(name));
     }
-    let mut joined = base.to_vec();
-    if !joined.ends_with(b"/") {
-        joined.push(b'/');
-    }
-    joined.extend_from_slice(name);
-    path_text(&joined)
+    lexical_path(&base.join(name))
 }
 
-/// `str(Path(text).parent)` for a text in [`path_text`] form.
-pub fn parent_text(text: &[u8]) -> PathBytes {
+/// `Path(path).parent` for a path in [`lexical_path`] form.
+pub fn parent(path: &Path) -> PathBuf {
+    let text = path.as_os_str().as_bytes();
     let root = root_length(text);
     let rest = &text[root..];
-    match rest.iter().rposition(|byte| *byte == b'/') {
-        Some(at) => [&text[..root], &rest[..at]].concat(),
-        None if root > 0 => text[..root].to_vec(),
-        None => b".".to_vec(),
+    let parent = rest
+        .iter()
+        .rposition(|byte| *byte == b'/')
+        .map_or(&text[..root], |at| &text[..root + at]);
+    if parent.is_empty() {
+        PathBuf::from(".")
+    } else {
+        PathBuf::from(OsStr::from_bytes(parent))
     }
 }
 
-/// The components of a text in [`path_text`] form, root first when there is one (`PurePath.parts`).
-pub fn components(text: &[u8]) -> Vec<PathBytes> {
+/// The components of a path in [`lexical_path`] form, root first when there is one (`PurePath.parts`).
+fn components(path: &Path) -> Vec<&OsStr> {
+    let text = path.as_os_str().as_bytes();
     let root = root_length(text);
     let mut parts = Vec::new();
     if root > 0 {
-        parts.push(vec![b'/'; root]);
+        parts.push(OsStr::from_bytes(&text[..root]));
     }
     if text != b"." {
         parts.extend(
             text[root..]
                 .split(|byte| *byte == b'/')
                 .filter(|part| !part.is_empty())
-                .map(<[u8]>::to_vec),
+                .map(OsStr::from_bytes),
         );
     }
     parts
 }
 
 /// `Path.name`: the last component (empty for a root and for `.`).
-pub fn name_of(text: &[u8]) -> PathBytes {
-    match components(text).pop() {
-        Some(last) if last.first() != Some(&b'/') => last,
-        _ => Vec::new(),
+pub fn name_of(path: &Path) -> &OsStr {
+    match components(path).pop() {
+        Some(last) if !last.as_bytes().starts_with(b"/") => last,
+        _ => OsStr::new(""),
     }
 }
 
-/// `PurePath.is_relative_to(base)` for two texts in [`path_text`] form: `base` is `path` or one of its parents.
-pub fn is_relative_to(path: &[u8], base: &[u8]) -> bool {
+/// `PurePath.is_relative_to(base)` for two paths in [`lexical_path`] form: `base` is `path` or one of its parents.
+pub fn is_relative_to(path: &Path, base: &Path) -> bool {
     let (path, base) = (components(path), components(base));
     path.starts_with(&base)
 }
 
 /// `posixpath.join(a, b)`.
-fn join(first: &[u8], second: &[u8]) -> PathBytes {
+fn join(first: &Path, second: &[u8]) -> PathBuf {
     if second.starts_with(b"/") {
-        return second.to_vec();
+        return PathBuf::from(OsStr::from_bytes(second));
     }
-    let mut joined = first.to_vec();
+    let mut joined = first.as_os_str().as_bytes().to_vec();
     if !joined.is_empty() && !joined.ends_with(b"/") {
         joined.push(b'/');
     }
     joined.extend_from_slice(second);
-    joined
+    path_buf(joined)
 }
 
 /// `posixpath.split(path)`.
-fn split(path: &[u8]) -> (PathBytes, PathBytes) {
+fn split(path: &[u8]) -> (Vec<u8>, &[u8]) {
     let at = path
         .iter()
         .rposition(|byte| *byte == b'/')
@@ -187,13 +187,14 @@ fn split(path: &[u8]) -> (PathBytes, PathBytes) {
             head.pop();
         }
     }
-    (head, tail.to_vec())
+    (head, tail)
 }
 
 /// `posixpath.normpath(path)`.
-fn normpath(path: &[u8]) -> PathBytes {
+fn normpath(path: &Path) -> PathBuf {
+    let path = path.as_os_str().as_bytes();
     if path.is_empty() {
-        return b".".to_vec();
+        return PathBuf::from(".");
     }
     let root = root_length(path);
     let mut kept: Vec<&[u8]> = Vec::new();
@@ -215,40 +216,34 @@ fn normpath(path: &[u8]) -> PathBytes {
     if text.is_empty() {
         text.push(b'.');
     }
-    text
-}
-
-/// `os.getcwd()`.
-fn current_directory() -> Result<PathBytes, OsFault> {
-    std::env::current_dir()
-        .map(|dir| dir.into_os_string().into_vec())
-        .map_err(|error| OsFault::on(error, &[]))
+    path_buf(text)
 }
 
 /// `posixpath.abspath(path)`.
-pub fn abspath(path: &[u8]) -> Result<PathBytes, OsFault> {
-    if path.starts_with(b"/") {
+pub fn abspath(path: &Path) -> Result<PathBuf, OsFault> {
+    if path.is_absolute() {
         return Ok(normpath(path));
     }
-    Ok(normpath(&join(&current_directory()?, path)))
+    let dir = std::env::current_dir().map_err(|error| OsFault::on(error, &[]))?;
+    Ok(normpath(&join(&dir, path.as_os_str().as_bytes())))
 }
 
-type Seen = HashMap<PathBytes, Option<PathBytes>>;
+type Seen = HashMap<OsString, Option<PathBuf>>;
 
 /// `posixpath._joinrealpath(path, rest, strict=False, seen)`: the path and whether every link was resolved.
 fn join_realpath(
-    mut path: PathBytes,
+    mut path: PathBuf,
     rest: &[u8],
     seen: &mut Seen,
     depth: usize,
-) -> Result<(PathBytes, bool), PathFailure> {
+) -> Result<(PathBuf, bool), PathFailure> {
     if depth > MAX_LINK_DEPTH {
         return Err(PathFailure::TooDeep);
     }
     let mut rest: &[u8] = rest;
     if rest.starts_with(b"/") {
         rest = &rest[1..];
-        path = b"/".to_vec();
+        path = PathBuf::from("/");
     }
     while !rest.is_empty() {
         let (name, after) = match rest.iter().position(|byte| *byte == b'/') {
@@ -260,12 +255,13 @@ fn join_realpath(
             continue;
         }
         if name == b".." {
-            if path.is_empty() {
-                path = b"..".to_vec();
+            if path.as_os_str().is_empty() {
+                path = PathBuf::from("..");
             } else {
-                let (head, tail) = split(&path);
-                path = head;
-                if tail == b".." {
+                let (head, tail) = split(path.as_os_str().as_bytes());
+                let parent_relative = tail == b"..";
+                path = path_buf(head);
+                if parent_relative {
                     path = join(&join(&path, b".."), b"..");
                 }
             }
@@ -273,14 +269,14 @@ fn join_realpath(
         }
         let newpath = join(&path, name);
         // `os.lstat` failing is "not a link" (the error is ignored in non-strict mode)
-        let is_link = std::fs::symlink_metadata(os_path(&newpath))
+        let is_link = std::fs::symlink_metadata(&newpath)
             .map(|metadata| metadata.file_type().is_symlink())
             .unwrap_or(false);
         if !is_link {
             path = newpath;
             continue;
         }
-        if let Some(known) = seen.get(&newpath) {
+        if let Some(known) = seen.get(newpath.as_os_str()) {
             match known {
                 Some(resolved) => {
                     path = resolved.clone();
@@ -289,31 +285,35 @@ fn join_realpath(
                 None => return Ok((join(&newpath, rest), false)),
             }
         }
-        seen.insert(newpath.clone(), None);
-        let target = std::fs::read_link(os_path(&newpath))
-            .map(|target| target.into_os_string().into_vec())
-            .map_err(|error| OsFault::on(error, &[&newpath]))?;
-        let (resolved, ok) = join_realpath(path, &target, seen, depth + 1)?;
+        seen.insert(newpath.as_os_str().to_owned(), None);
+        let target =
+            std::fs::read_link(&newpath).map_err(|error| OsFault::on(error, &[&newpath]))?;
+        let (resolved, ok) = join_realpath(path, target.as_os_str().as_bytes(), seen, depth + 1)?;
         path = resolved;
         if !ok {
             return Ok((join(&path, rest), false));
         }
-        seen.insert(newpath, Some(path.clone()));
+        seen.insert(newpath.into_os_string(), Some(path.clone()));
     }
     Ok((path, true))
 }
 
 /// `posixpath.realpath(filename)` (non-strict).
-fn realpath(filename: &[u8]) -> Result<PathBytes, PathFailure> {
-    let (path, _) = join_realpath(Vec::new(), filename, &mut Seen::new(), 0)?;
+fn realpath(filename: &Path) -> Result<PathBuf, PathFailure> {
+    let (path, _) = join_realpath(
+        PathBuf::new(),
+        filename.as_os_str().as_bytes(),
+        &mut Seen::new(),
+        0,
+    )?;
     Ok(abspath(&path)?)
 }
 
-/// `Path(text).resolve()` for a text in [`path_text`] form; the result is again in [`path_text`] form.
-pub fn resolve(text: &[u8]) -> Result<PathBytes, PathFailure> {
-    let resolved = path_text(&realpath(text)?);
+/// `Path(path).resolve()` for a path in [`lexical_path`] form; the result is again in that form.
+pub fn resolve(path: &Path) -> Result<PathBuf, PathFailure> {
+    let resolved = lexical_path(&realpath(path)?);
     // non-strict `realpath` returns on a loop; the `stat` is what turns it into an exception
-    if let Err(error) = std::fs::metadata(os_path(&resolved)) {
+    if let Err(error) = std::fs::metadata(&resolved) {
         if error.raw_os_error() == Some(ELOOP) {
             return Err(PathFailure::SymlinkLoop { filename: resolved });
         }
@@ -321,8 +321,8 @@ pub fn resolve(text: &[u8]) -> Result<PathBytes, PathFailure> {
     Ok(resolved)
 }
 
-fn stat_kind(text: &[u8], wants: fn(&std::fs::Metadata) -> bool) -> Result<bool, OsFault> {
-    match std::fs::metadata(os_path(text)) {
+fn stat_kind(path: &Path, wants: fn(&std::fs::Metadata) -> bool) -> Result<bool, OsFault> {
+    match std::fs::metadata(path) {
         Ok(metadata) => Ok(wants(&metadata)),
         Err(error)
             if error
@@ -331,50 +331,50 @@ fn stat_kind(text: &[u8], wants: fn(&std::fs::Metadata) -> bool) -> Result<bool,
         {
             Ok(false)
         }
-        Err(error) => Err(OsFault::on(error, &[text])),
+        Err(error) => Err(OsFault::on(error, &[path])),
     }
 }
 
 /// `Path.is_file()`.
-pub fn is_file(text: &[u8]) -> Result<bool, OsFault> {
-    stat_kind(text, std::fs::Metadata::is_file)
+pub fn is_file(path: &Path) -> Result<bool, OsFault> {
+    stat_kind(path, std::fs::Metadata::is_file)
 }
 
 /// `Path.is_dir()`.
-pub fn is_dir(text: &[u8]) -> Result<bool, OsFault> {
-    stat_kind(text, std::fs::Metadata::is_dir)
+fn is_dir(path: &Path) -> Result<bool, OsFault> {
+    stat_kind(path, std::fs::Metadata::is_dir)
 }
 
 /// `os.path.exists(path)`: any failure to `stat` is "no".
-pub fn exists(text: &[u8]) -> bool {
-    std::fs::metadata(os_path(text)).is_ok()
+pub fn exists(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok()
 }
 
 /// `Path.read_bytes()`.
-pub fn read_bytes(text: &[u8]) -> Result<Vec<u8>, OsFault> {
-    std::fs::read(os_path(text)).map_err(|error| OsFault::on(error, &[text]))
+pub fn read_bytes(path: &Path) -> Result<Vec<u8>, OsFault> {
+    std::fs::read(path).map_err(|error| OsFault::on(error, &[path]))
 }
 
 /// `Path(text).mkdir(parents=True, exist_ok=True)`: the recursion through the parent on `FileNotFoundError`, and the `is_dir` test of any other
 /// failure (the parent chain is the text's own, `..` components included).
-pub fn make_directories(text: &[u8]) -> Result<(), OsFault> {
-    make_directory(text, true, true)
+pub fn make_directories(path: &Path) -> Result<(), OsFault> {
+    make_directory(path, true, true)
 }
 
-fn make_directory(text: &[u8], parents: bool, exist_ok: bool) -> Result<(), OsFault> {
-    match std::fs::DirBuilder::new().mode(0o777).create(os_path(text)) {
+fn make_directory(path: &Path, parents: bool, exist_ok: bool) -> Result<(), OsFault> {
+    match std::fs::DirBuilder::new().mode(0o777).create(path) {
         Ok(()) => Ok(()),
         Err(error) if error.raw_os_error() == Some(ENOENT) => {
-            let parent = parent_text(text);
-            if !parents || parent == text {
-                return Err(OsFault::on(error, &[text]));
+            let parent = parent(path);
+            if !parents || parent.as_os_str() == path.as_os_str() {
+                return Err(OsFault::on(error, &[path]));
             }
             make_directory(&parent, true, true)?;
-            make_directory(text, false, exist_ok)
+            make_directory(path, false, exist_ok)
         }
         Err(error) => {
-            if !exist_ok || !is_dir(text)? {
-                return Err(OsFault::on(error, &[text]));
+            if !exist_ok || !is_dir(path)? {
+                return Err(OsFault::on(error, &[path]));
             }
             Ok(())
         }
@@ -387,53 +387,68 @@ mod tests {
 
     #[test]
     fn path_text_drops_empty_and_dot_components_keeps_dotdot_and_two_leading_slashes() {
-        assert_eq!(path_text(b"a//b/./c/"), b"a/b/c");
-        assert_eq!(path_text(b""), b".");
-        assert_eq!(path_text(b"./"), b".");
-        assert_eq!(path_text(b"configs/../configs"), b"configs/../configs");
-        assert_eq!(path_text(b"//a"), b"//a");
-        assert_eq!(path_text(b"///a"), b"/a");
-        assert_eq!(path_text(b"/"), b"/");
+        for (raw, expected) in [
+            ("a//b/./c/", "a/b/c"),
+            ("", "."),
+            ("./", "."),
+            ("configs/../configs", "configs/../configs"),
+            ("//a", "//a"),
+            ("///a", "/a"),
+            ("/", "/"),
+        ] {
+            assert_eq!(lexical_path(Path::new(raw)).as_os_str(), expected);
+        }
     }
 
     #[test]
     fn child_and_parent_follow_the_path_class() {
-        assert_eq!(child_text(b".", b"x"), b"x");
-        assert_eq!(child_text(b"/", b"x"), b"/x");
-        assert_eq!(child_text(b"a/b", b"x"), b"a/b/x");
-        assert_eq!(parent_text(b"a/b"), b"a");
-        assert_eq!(parent_text(b"a"), b".");
-        assert_eq!(parent_text(b"/a"), b"/");
-        assert_eq!(parent_text(b"//a"), b"//");
-        assert_eq!(parent_text(b"/"), b"/");
-        assert_eq!(parent_text(b"."), b".");
-        assert_eq!(name_of(b"/a/b.py"), b"b.py");
-        assert_eq!(name_of(b"/"), b"");
+        for (base, expected) in [(".", "x"), ("/", "/x"), ("a/b", "a/b/x")] {
+            assert_eq!(
+                child(Path::new(base), OsStr::new("x")).as_os_str(),
+                expected
+            );
+        }
+        for (raw, expected) in [
+            ("a/b", "a"),
+            ("a", "."),
+            ("/a", "/"),
+            ("//a", "//"),
+            ("/", "/"),
+            (".", "."),
+        ] {
+            assert_eq!(parent(Path::new(raw)).as_os_str(), expected);
+        }
+        assert_eq!(name_of(Path::new("/a/b.py")), "b.py");
+        assert_eq!(name_of(Path::new("/")), "");
     }
 
     #[test]
     fn normpath_collapses_dotdot_lexically_and_keeps_leading_ones_of_a_relative_path() {
-        assert_eq!(normpath(b"/a/b/../c"), b"/a/c");
-        assert_eq!(normpath(b"../../a"), b"../../a");
-        assert_eq!(normpath(b"/.."), b"/");
-        assert_eq!(normpath(b"//a/.."), b"//");
-        assert_eq!(normpath(b"///a"), b"/a");
-        assert_eq!(normpath(b""), b".");
+        for (raw, expected) in [
+            ("/a/b/../c", "/a/c"),
+            ("../../a", "../../a"),
+            ("/..", "/"),
+            ("//a/..", "//"),
+            ("///a", "/a"),
+            ("", "."),
+        ] {
+            assert_eq!(normpath(Path::new(raw)).as_os_str(), expected);
+        }
     }
 
     #[test]
     fn relative_to_compares_components_not_text_prefixes() {
-        assert!(is_relative_to(b"/a/bc/d", b"/a/bc"));
-        assert!(!is_relative_to(b"/a/bcd", b"/a/bc"));
-        assert!(is_relative_to(b"/a", b"/a"));
-        assert!(is_relative_to(b"/a", b"/"));
+        assert!(is_relative_to(Path::new("/a/bc/d"), Path::new("/a/bc")));
+        assert!(!is_relative_to(Path::new("/a/bcd"), Path::new("/a/bc")));
+        assert!(is_relative_to(Path::new("/a"), Path::new("/a")));
+        assert!(is_relative_to(Path::new("/a"), Path::new("/")));
     }
 
     #[test]
     fn split_keeps_a_root_head() {
-        assert_eq!(split(b"/a"), (b"/".to_vec(), b"a".to_vec()));
-        assert_eq!(split(b"a/b"), (b"a".to_vec(), b"b".to_vec()));
-        assert_eq!(split(b"a"), (Vec::new(), b"a".to_vec()));
-        assert_eq!(split(b"/"), (b"/".to_vec(), Vec::new()));
+        assert_eq!(split(b"/a"), (b"/".to_vec(), b"a".as_slice()));
+        assert_eq!(split(b"a/b"), (b"a".to_vec(), b"b".as_slice()));
+        assert_eq!(split(b"a"), (Vec::new(), b"a".as_slice()));
+        assert_eq!(split(b"/"), (b"/".to_vec(), b"".as_slice()));
     }
 }

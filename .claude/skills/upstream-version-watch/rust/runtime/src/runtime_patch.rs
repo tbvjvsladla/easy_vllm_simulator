@@ -24,8 +24,8 @@ use recipe_runtime::error::ErrorKind;
 use crate::host::Sink;
 use crate::runtime_patch_args::{parse_arguments, Arguments, Exit};
 use crate::runtime_patch_path::{
-    abspath, child_text, exists, is_file, is_relative_to, make_directories, name_of, parent_text,
-    path_text, read_bytes, resolve, OsFault, PathBytes, PathFailure,
+    abspath, child, exists, is_file, is_relative_to, lexical_path, make_directories, name_of,
+    parent, read_bytes, resolve, OsFault, PathFailure,
 };
 use crate::runtime_patch_traceback::{symlink_loop_report, Action, ResolveCall};
 use crate::shell_json::{Field, LoadError, ShellJson};
@@ -35,9 +35,11 @@ use agent_runtime_support::{json, serde_json::json};
 use recipe_runtime::escalation::Raised;
 use ring::digest::{digest, SHA256};
 use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 
 pub const PROGRAM: &str = "validate_runtime_patch.sh";
 pub const SCHEMA_VERSION: i64 = 1;
@@ -98,7 +100,7 @@ enum Failure {
     Caught(String),
     /// `Path.resolve` raised `RuntimeError("Symlink loop ...")`.
     Loop {
-        filename: PathBytes,
+        filename: PathBuf,
         call: ResolveCall,
     },
     Refused(Refusal),
@@ -221,13 +223,13 @@ fn hex_digest(bytes: &[u8]) -> String {
 }
 
 /// `_sha(path)`.
-fn sha(path: &[u8]) -> Result<String, Failure> {
+fn sha(path: &Path) -> Result<String, Failure> {
     Ok(hex_digest(&read_bytes(path)?))
 }
 
 /// What `_context` returns that the actions use: the sidecar's lexical path and the record.
 struct Context {
-    sidecar: PathBytes,
+    sidecar: PathBuf,
     record: Binding,
 }
 
@@ -280,18 +282,14 @@ impl Binding {
     }
 }
 
-fn model_input_name(stem: &[u8], suffix: &str) -> PathBytes {
-    [stem, suffix.as_bytes()].concat()
-}
-
 /// `_inside(path, parent)`: the resolved patch, which must lie under the resolved directory.
-fn inside(patch: &[u8], directory: &[u8]) -> Result<PathBytes, Failure> {
+fn inside(patch: &Path, directory: &Path) -> Result<PathBuf, Failure> {
     let resolved = resolve(patch).map_err(|failure| failure_of(failure, ResolveCall::Patch))?;
     let root = resolve(directory).map_err(|failure| failure_of(failure, ResolveCall::Parent))?;
     if !is_relative_to(&resolved, &root) {
         return Err(Failure::Caught(format!(
             "path escapes authoritative directory: {}",
-            crate::gate_cli::display_path(std::path::Path::new(std::ffi::OsStr::from_bytes(patch))),
+            crate::gate_cli::display_path(patch),
         )));
     }
     Ok(resolved)
@@ -303,10 +301,10 @@ fn valid_stem(stem: &[u8]) -> bool {
 
 /// `_context(args)`.
 fn context(arguments: &Arguments) -> Result<Context, Failure> {
-    let patch_argument = path_text(arguments.patch.as_os_str().as_bytes());
-    let config_dir = path_text(arguments.config_dir.as_os_str().as_bytes());
+    let patch_argument = lexical_path(&arguments.patch);
+    let config_dir = lexical_path(&arguments.config_dir);
     let patch = inside(&patch_argument, &config_dir)?;
-    let name = name_of(&patch);
+    let name = name_of(&patch).as_bytes();
     if !is_file(&patch)? || !name.ends_with(PATCH_SUFFIX) {
         return Err(caught(
             "patch must be an existing configs/<model>_patch.py file",
@@ -316,16 +314,14 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
     if !valid_stem(stem) {
         return Err(caught("invalid model stem"));
     }
-    let env_dir = path_text(arguments.env_dir.as_os_str().as_bytes());
+    let stem = std::str::from_utf8(stem).expect("validated model stem uses ASCII");
+    let env_dir = lexical_path(&arguments.env_dir);
     let mut inputs = BTreeMap::new();
     for suffix in [".sh", ".yaml"] {
-        let file = model_input_name(stem, suffix);
-        let candidate = child_text(&config_dir, &file);
+        let file = format!("{stem}{suffix}");
+        let candidate = child(&config_dir, OsStr::new(&file));
         if is_file(&candidate)? {
-            inputs.insert(
-                String::from_utf8_lossy(&file).into_owned(),
-                sha(&candidate)?,
-            );
+            inputs.insert(file, sha(&candidate)?);
         }
     }
     if inputs.is_empty() {
@@ -333,15 +329,12 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
             "runtime patch requires a current model .sh or .yaml input",
         ));
     }
-    let env_name = [b".env.".as_slice(), stem].concat();
-    let env = child_text(&env_dir, &env_name);
+    let env_name = format!(".env.{stem}");
+    let env = child(&env_dir, OsStr::new(&env_name));
     if is_file(&env)? {
-        inputs.insert(
-            format!("envs/{}", String::from_utf8_lossy(&env_name)),
-            sha(&env)?,
-        );
+        inputs.insert(format!("envs/{env_name}"), sha(&env)?);
     }
-    let resolution = path_text(arguments.resolution.as_os_str().as_bytes());
+    let resolution = lexical_path(&arguments.resolution);
     if !is_file(&resolution)? {
         return Err(caught("canonical production resolution missing"));
     }
@@ -351,9 +344,9 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
             "canonical production resolution must be a non-empty object",
         ));
     }
-    let sidecar = child_text(
+    let sidecar = child(
         &config_dir,
-        &model_input_name(stem, "_patch.provenance.json"),
+        OsStr::new(&format!("{stem}_patch.provenance.json")),
     );
     let patch_sha256 = sha(&patch)?;
     let canonical_resolution_sha256 = sha(&resolution)?;
@@ -362,7 +355,7 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
         record: Binding {
             canonical_resolution_sha256,
             model_inputs_sha256: inputs,
-            model_stem: String::from_utf8_lossy(stem).into_owned(),
+            model_stem: stem.to_owned(),
             patch_sha256,
             topology: arguments.topology.clone(),
         },
@@ -370,7 +363,7 @@ fn context(arguments: &Arguments) -> Result<Context, Failure> {
 }
 
 /// `json.loads(resolution.read_text(encoding="utf-8"))`.
-fn parse_resolution(resolution: &[u8]) -> Result<ShellJson, Failure> {
+fn parse_resolution(resolution: &Path) -> Result<ShellJson, Failure> {
     ShellJson::file(&read_bytes(resolution)?).map_err(load_failure)
 }
 
@@ -402,22 +395,18 @@ fn random_name() -> Result<String, OsFault> {
 }
 
 /// `tempfile.mkstemp(prefix=prefix, dir=directory)`: the open file and its absolute path.
-fn make_temporary(prefix: &[u8], directory: &[u8]) -> Result<(std::fs::File, PathBytes), OsFault> {
+fn make_temporary(prefix: &OsStr, directory: &Path) -> Result<(std::fs::File, PathBuf), OsFault> {
     let directory = abspath(directory)?;
     for _ in 0..TEMPORARY_ATTEMPTS {
-        let name = [prefix, random_name()?.as_bytes()].concat();
-        let file = [directory.as_slice(), b"/", &name].concat();
-        let file = if directory.ends_with(b"/") {
-            [directory.as_slice(), &name].concat()
-        } else {
-            file
-        };
+        let mut name = OsString::from(prefix);
+        name.push(random_name()?);
+        let file = directory.join(name);
         let opened = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(std::ffi::OsStr::from_bytes(&file));
+            .open(&file);
         match opened {
             Ok(handle) => return Ok((handle, file)),
             Err(error) if error.raw_os_error() == Some(EEXIST) => continue,
@@ -432,37 +421,32 @@ fn make_temporary(prefix: &[u8], directory: &[u8]) -> Result<(std::fs::File, Pat
 
 fn write_and_replace(
     temporary: std::fs::File,
-    tmp: &[u8],
-    sidecar: &[u8],
+    tmp: &Path,
+    sidecar: &Path,
     bytes: &[u8],
 ) -> Result<(), Failure> {
     let mut file = temporary;
     file.write_all(bytes)
         .map_err(|error| OsFault::on(error, &[]))?;
     drop(file);
-    std::fs::rename(
-        std::ffi::OsStr::from_bytes(tmp),
-        std::ffi::OsStr::from_bytes(sidecar),
-    )
-    .map_err(|error| OsFault::on(error, &[tmp, sidecar]).into())
+    std::fs::rename(tmp, sidecar).map_err(|error| OsFault::on(error, &[tmp, sidecar]).into())
 }
 
 /// `stamp(args)`.
 fn stamp(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
     let Context { sidecar, record } = context(arguments)?;
-    make_directories(&parent_text(&sidecar))?;
-    let (temporary, tmp) = make_temporary(
-        &[name_of(&sidecar).as_slice(), b"."].concat(),
-        &parent_text(&sidecar),
-    )?;
+    let parent = parent(&sidecar);
+    make_directories(&parent)?;
+    let mut prefix = name_of(&sidecar).to_os_string();
+    prefix.push(".");
+    let (temporary, tmp) = make_temporary(&prefix, &parent)?;
     let written = write_and_replace(temporary, &tmp, &sidecar, &record.sidecar_bytes());
     // `finally: if os.path.exists(tmp): os.unlink(tmp)`; its own failure replaces the pending one
     if exists(&tmp) {
-        std::fs::remove_file(std::ffi::OsStr::from_bytes(&tmp))
-            .map_err(|error| OsFault::on(error, &[&tmp]))?;
+        std::fs::remove_file(&tmp).map_err(|error| OsFault::on(error, &[&tmp]))?;
     }
     written?;
-    print(world, &sidecar)
+    print(world, sidecar.as_os_str().as_bytes())
 }
 
 /// `verify(args)`.
@@ -470,9 +454,7 @@ fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
     let Context { sidecar, record } = context(arguments)?;
     if !is_file(&sidecar)? {
         let mut message = ("runtime patch provenance missing: ").to_owned();
-        message.push_str(&crate::gate_cli::display_path(std::path::Path::new(
-            std::ffi::OsStr::from_bytes(&sidecar),
-        )));
+        message.push_str(&crate::gate_cli::display_path(&sidecar));
         return Err(Failure::Caught(message));
     }
     let actual = parse_resolution(&sidecar)?;
@@ -481,7 +463,7 @@ fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
             "runtime patch provenance is stale or does not bind current topology/model inputs",
         ));
     }
-    let line = [b"PASS ".as_slice(), &sidecar].concat();
+    let line = [b"PASS ".as_slice(), sidecar.as_os_str().as_bytes()].concat();
     print(world, &line)
 }
 
@@ -536,7 +518,7 @@ pub fn main(world: &mut World<'_>) -> Result<(), Stop> {
                 &script,
                 arguments.action,
                 call,
-                std::path::Path::new(std::ffi::OsStr::from_bytes(&filename)),
+                &filename,
             )))
         }
     }

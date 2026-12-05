@@ -13,8 +13,9 @@
 //! The replay needs `UPSTREAM_R36_REFERENCE` (the capture directory) and `UPSTREAM_R36_REPLAY_OUT` (an empty directory for the fresh roots);
 //! both are required. Each replay must own its output directory.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -145,6 +146,32 @@ fn arguments(root: &Path, action: &str, topology: &str) -> Vec<OsString> {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn fresh_stamp_and_verify_keep_the_bytes_of_a_non_utf8_configuration_directory() {
+    let root = base_root("non_utf8_config_dir");
+    let configs = root.join(OsStr::from_bytes(b"config-\xff"));
+    fs::rename(root.join("configs"), &configs).unwrap();
+    let sidecar = configs.join("m1_patch.provenance.json");
+    let mut expected = sidecar.as_os_str().as_bytes().to_vec();
+    expected.push(b'\n');
+    let mut args = arguments(&root, "stamp", "multi");
+    args[2] = configs.join("m1_patch.py").into_os_string();
+    args[6] = configs.into_os_string();
+
+    let stamped = run_in(&root, &args, &[], false);
+    assert_eq!((stamped.exit, stamped.stdout), (0, expected.clone()));
+    assert!(stamped.stderr.is_empty());
+    assert!(sidecar.is_file());
+
+    args[0] = "verify".into();
+    let verified = run_in(&root, &args, &[], false);
+    assert_eq!(
+        (verified.exit, verified.stdout),
+        (0, [b"PASS ".as_slice(), &expected].concat())
+    );
+    assert!(verified.stderr.is_empty());
 }
 
 #[test]
