@@ -148,7 +148,7 @@ fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     )?;
     if bench_mode_json.is_some() && record.record.is_none() {
         let mut message = "[render_report] ERROR --bench-mode-json 을 쓸 수 없다: ".to_owned();
-        message.push_str(&record.status.to_string());
+        message.push_str(&record.status);
         message.push_str("\n");
         run.diagnostics.write(&message);
         return Ok(2);
@@ -161,7 +161,7 @@ fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let bench_record = record
         .record
         .map_or(Record::Null, CampaignRecord::into_open);
-    let bench_status = Record::from_text(record.status);
+    let bench_status = crate::campaign_record::record_text(&record.status);
     publish_full_report(
         run,
         [

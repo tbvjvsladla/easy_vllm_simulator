@@ -12,22 +12,22 @@
 //! Names follow the original wire (`generated_by="classify_cell.py"`, the Korean notes, key order).
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::campaign_record::{record_path, record_text, CampaignField, CampaignRecord};
 use crate::classify_cell_owner::{Descriptor, Owners};
 use crate::guidellm::{Failure, BENCH_TOOL};
 use crate::lite_metrics::{open_target, read_descriptor, read_lite_verdict_record, OpenTarget};
-use crate::ospath;
-use crate::pyfs::{os_error_kind, os_string};
+use crate::ospath::native as ospath;
+use crate::pyfs::os_error_kind;
 use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_axis::{repetition_field, summarize_record, SummarizeRequest};
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
 use crate::report_support::ReportValue;
 use crate::typed_wire::Argument;
 use crate::utc::{parse_instant_field, InstantFailure, UtcInstant};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
-use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::json::wire::{self, Record, Text};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
+use std::path::{Path, PathBuf};
 
 pub const OUTCOME_SERVE_FAILED: &str = "serve_failed";
 pub const OUTCOME_MEASUREMENT_VOID: &str = "measurement_void";
@@ -89,17 +89,17 @@ pub const LITE_VOID_REASONS: [(&str, &str); 2] = [
 /// What the program writes to stderr while it works (`sys.stderr.write` of the original), in order.
 #[derive(Debug, Default)]
 pub struct Diagnostics {
-    pub stderr: WireText,
+    pub stderr: String,
 }
 
 impl Diagnostics {
-    pub fn write(&mut self, text: &WireText) {
-        self.stderr.push_text(text);
+    pub fn write(&mut self, text: &str) {
+        self.stderr.push_str(text);
     }
 }
 
-fn text_value(text: WireText) -> Record {
-    Record::from_text(text)
+fn text_value(text: impl AsRef<str>) -> Record {
+    record_text(text.as_ref())
 }
 
 fn dict_from(entries: Vec<(&str, Record)>) -> Record {
@@ -122,22 +122,22 @@ fn iterate(value: &Record) -> Result<Vec<Record>, Failure> {
     Ok(ReportValue::items(value)?.into_owned())
 }
 
-fn join_values(separator: &str, values: &[Record]) -> Result<WireText, Failure> {
-    let mut text = WireText::default();
+fn join_values(separator: &str, values: &[Record]) -> Result<String, Failure> {
+    let mut text = String::default();
     for (index, value) in values.iter().enumerate() {
-        let value = value.as_text().ok_or_else(|| {
-            Failure::builtin(
+        if !matches!(value, Record::String(_)) {
+            return Err(Failure::Builtin(
                 ErrorKind::TypeError,
-                &format!(
+                format!(
                     "sequence item {index}: expected str instance, {} found",
                     value.type_name()
                 ),
-            )
-        })?;
+            ));
+        }
         if index != 0 {
             text.push_str(separator);
         }
-        text.push_text(&crate::wire_text::wire_text(&value));
+        text.push_str(&value.display());
     }
     Ok(text)
 }
@@ -168,28 +168,19 @@ fn type_error(message: &str) -> Failure {
     Failure::builtin(ErrorKind::TypeError, message)
 }
 
-fn fspath(value: &Record) -> Result<WireText, Failure> {
-    ospath::fspath_field(CampaignField::Open(value))
-}
-
 fn str_list(items: &[&str]) -> Record {
     Record::Array(items.iter().map(|item| Record::string(item)).collect())
 }
 
 /// `_path_segment(value)`: a name usable as one path component (`..` and separators are refused; a leading `.` too).
 pub fn path_segment(value: &Record) -> bool {
-    value
-        .as_text()
-        .is_some_and(|text| segment_text(&text.into()))
+    CampaignField::Open(value)
+        .text()
+        .is_some_and(|text| segment_text(&text))
 }
 
-pub(crate) fn segment_text(text: &WireText) -> bool {
-    !text.is_empty()
-        && !text
-            .code_points()
-            .collect::<Vec<_>>()
-            .contains(&u32::from('/'))
-        && text.code_points().collect::<Vec<_>>().first() != Some(&u32::from('.'))
+pub(crate) fn segment_text(text: &str) -> bool {
+    !text.is_empty() && !text.contains('/') && !text.starts_with('.')
 }
 
 fn timedelta_seconds_micros(seconds: &Record) -> Result<i128, Failure> {
@@ -275,7 +266,7 @@ pub(crate) fn parse_event_utc(
             .to_string(),
         ),
         InstantFailure::NoTimezone => {
-            Failure::Classify(cat!(field, " 에 타임존이 없다(", &value.repr(), ")").to_string())
+            Failure::Classify(cat!(field, " 에 타임존이 없다(", &value.repr(), ")"))
         }
         InstantFailure::OutOfRange => {
             Failure::builtin(ErrorKind::OverflowError, "date value out of range")
@@ -350,7 +341,7 @@ impl EventKind {
 }
 
 struct WindowEvent {
-    timestamp: WireText,
+    timestamp: String,
     kind: EventKind,
     source: CampaignRecord,
     mode: CampaignRecord,
@@ -361,7 +352,7 @@ struct WindowEvent {
 impl WindowEvent {
     fn into_record(self) -> Record {
         let mut row = Record::object([
-            ("ts", Record::from_text(self.timestamp)),
+            ("ts", text_value(self.timestamp)),
             ("kind", Record::string(self.kind.name())),
             ("source", self.source.into_open()),
             ("mode", self.mode.into_open()),
@@ -376,11 +367,7 @@ impl WindowEvent {
 
 fn order_events(events: &mut [WindowEvent]) {
     // The evidence is ordered by the original timestamp spelling. Stable ties keep scan and line order.
-    events.sort_by(|left, right| {
-        left.timestamp
-            .code_points()
-            .cmp(right.timestamp.code_points())
-    });
+    events.sort_by(|left, right| left.timestamp.cmp(&right.timestamp));
 }
 
 /// `json.loads(text)` as the original's callers see it: `ValueError`s (undecodable text, an oversized integer) are
@@ -455,13 +442,13 @@ fn events_in_window_fields(
     let (lo, hi) = window_bounds(started, ended, tolerance_s)?;
     let mut hits = Vec::new();
     lines.visit_items(|line| {
-        let text = line.text_points().ok_or_else(|| {
+        let parsed = parse_event_line(line, true).ok_or_else(|| {
             Failure::builtin(
                 ErrorKind::AttributeError,
                 &format!("'{}' object has no attribute 'strip'", line.type_name()),
             )
         })?;
-        let Some(event) = readable_event(CampaignRecord::parse_text(&text.strip()))? else {
+        let Some(event) = readable_event(parsed)? else {
             return Ok(());
         };
         let event = event.value();
@@ -482,8 +469,9 @@ fn events_in_window_fields(
         if lo <= instant && instant <= hi {
             hits.push(WindowEvent {
                 timestamp: timestamp
-                    .text_points()
-                    .expect("an accepted timestamp is text"),
+                    .text()
+                    .expect("an accepted timestamp is text")
+                    .into_owned(),
                 kind,
                 source: field("source").to_record(),
                 mode: field("mode").to_record(),
@@ -505,13 +493,13 @@ pub fn newest_event_ts(lines: &Record) -> Result<Option<UtcInstant>, Failure> {
 pub(crate) fn newest_event_field(lines: CampaignField<'_>) -> Result<Option<UtcInstant>, Failure> {
     let mut newest = None;
     lines.visit_items(|line| {
-        let text = line.text_points().ok_or_else(|| {
+        let parsed = parse_event_line(line, false).ok_or_else(|| {
             type_error(&format!(
                 "the JSON object must be str, bytes or bytearray, not {}",
                 line.type_name()
             ))
         })?;
-        if let Some(event) = readable_event(CampaignRecord::parse_text(&text))? {
+        if let Some(event) = readable_event(parsed)? {
             if let Some(timestamp) = event.value().get("ts") {
                 newest = newest.max(event_instant(timestamp)?);
             }
@@ -519,6 +507,23 @@ pub(crate) fn newest_event_field(lines: CampaignField<'_>) -> Result<Option<UtcI
         Ok(())
     })?;
     Ok(newest)
+}
+
+fn parse_event_line(
+    line: CampaignField<'_>,
+    trim: bool,
+) -> Option<Result<CampaignRecord, wire::Error>> {
+    if let Some(text) = line.text() {
+        return Some(CampaignRecord::parse(if trim {
+            text.trim()
+        } else {
+            &text
+        }));
+    }
+    let CampaignField::Open(Record::String(text)) = line else {
+        return None;
+    };
+    Some(CampaignRecord::parse_open_line(text, trim))
 }
 
 fn event_instant(timestamp: CampaignField<'_>) -> Result<Option<UtcInstant>, Failure> {
@@ -585,27 +590,27 @@ fn correlate_node_events(
         };
         let repo = or_none(scan.get("repo"));
         let unidentified = truthy(scan.get("unidentified"));
-        let tol_source: WireText = if unidentified {
-            wire_text("n/a(대조 대상 미정 — 판독하지 않았다)")
+        let tol_source: String = if unidentified {
+            String::from("n/a(대조 대상 미정 — 판독하지 않았다)")
         } else if remote {
             if declared {
                 cat!("declared(", (cross_node_tolerance_source).display(), ")")
             } else {
-                wire_text(
+                String::from(
                     "undeclared(노드 간 시계 허용오차 미선언 — 창을 넓히지 않고 미스를 결론내지 않는다)",
                 )
             }
         } else {
-            wire_text("same-node-clock(--tolerance-s)")
+            String::from("same-node-clock(--tolerance-s)")
         };
         let files_value = or_none(scan.get("files"));
         let mut relative: Vec<Record> = Vec::new();
         if files_value.is_truthy() {
             for path in iterate(&files_value)? {
                 relative.push(if repo.is_truthy() {
-                    let path_text = fspath(&path)?;
-                    let start = fspath(&repo)?;
-                    Record::from_text(ospath::relpath(&path_text, &start)?)
+                    let path = CampaignField::Open(&path).path()?;
+                    let start = CampaignField::Open(&repo).path()?;
+                    record_path(&ospath::relpath(&path, &start)?)
                 } else {
                     path
                 });
@@ -662,7 +667,7 @@ fn correlate_node_events(
                         text_value(if declared {
                             cat!("허용오차 ", (&tol).display(), "s declared")
                         } else {
-                            wire_text("허용오차 미선언 — 0s · 창 안 매치만 인정")
+                            String::from("허용오차 미선언 — 0s · 창 안 매치만 인정")
                         }),
                     );
                 }
@@ -720,10 +725,10 @@ fn correlate_node_events(
 /// `events_scan_summary(scan_doc)`: one line describing a record's `events_scan` (`None` when there is nothing to say).
 pub fn events_scan_summary(scan_doc: &Record) -> Result<Record, Failure> {
     summarize_events_scan(CampaignField::Open(scan_doc))
-        .map(|summary| summary.map_or(Record::Null, Record::from_text))
+        .map(|summary| summary.map_or(Record::Null, text_value))
 }
 
-pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<WireText>, Failure> {
+pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<String>, Failure> {
     let plan = scan.get("plan").unwrap_or(CampaignField::NULL);
     let head = plan
         .get("undeterminable")
@@ -746,25 +751,25 @@ pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<Wi
 
     let mut entries = nodes.items().filter(|entry| entry.is_object()).peekable();
     let body = if entries.peek().is_none() {
-        wire_text("대조 노드 0")
+        String::from("대조 노드 0")
     } else {
-        let mut body = wire_text("대조 노드[");
+        let mut body = String::from("대조 노드[");
         for (index, entry) in entries.enumerate() {
             let field = |key| entry.get(key).unwrap_or(CampaignField::NULL);
             let status = field("status");
             if index > 0 {
                 body.push_str(" · ");
             }
-            body.push_text(&crate::wire_text::wire_text(&field("node").display_text()));
+            body.push_str(&field("node").display_text());
             if field("remote").truthy() {
                 body.push_str("(원격)");
             }
             body.push_str("=");
-            body.push_text(&crate::wire_text::wire_text(&status.display_text()));
+            body.push_str(&status.display_text());
             let detail = field("detail");
             if !status.text_is(NODE_SCAN_MISS) && detail.truthy() {
                 body.push_str("(");
-                body.push_text(&crate::wire_text::wire_text(&detail.display_text()));
+                body.push_str(&detail.display_text());
                 body.push_str(")");
             }
         }
@@ -780,20 +785,17 @@ pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<Wi
 // ── bench_mode records ──────────────────────────────────────────────────────────
 
 /// `bench_mode_record_path(sweep_index_path)`: the sidecar next to the sweep index.
-pub fn bench_mode_record_path(sweep_index_path: &Record) -> Result<WireText, Failure> {
-    bench_mode_path_for(CampaignField::Open(sweep_index_path))
+pub fn bench_mode_record_path(sweep_index_path: &Record) -> Result<PathBuf, Failure> {
+    bench_mode_path(CampaignField::Open(sweep_index_path).path()?.as_path())
 }
 
-fn bench_mode_path_for(sweep_index_path: CampaignField<'_>) -> Result<WireText, Failure> {
-    let absolute = ospath::abspath(&ospath::fspath_field(sweep_index_path)?)?;
-    Ok(ospath::join_all(
-        &ospath::dirname(&absolute),
-        &[BENCH_MODE_RECORD_NAME],
-    ))
+pub(crate) fn bench_mode_path(sweep_index_path: &Path) -> Result<PathBuf, Failure> {
+    let absolute = ospath::abspath(sweep_index_path)?;
+    Ok(ospath::dirname(&absolute).join(BENCH_MODE_RECORD_NAME))
 }
 
 /// Why a stored record could not be read or is not for this sweep (`status` of [`read_bench_mode_record`]).
-fn unreadable(name: &WireText, why: WireText) -> WireText {
+fn unreadable(name: &str, why: &str) -> String {
     cat!("unreadable(", name, " 판독 실패: ", &why, ")")
 }
 
@@ -817,7 +819,7 @@ pub fn read_bench_mode_record(
 
 pub(crate) struct BenchModeRead {
     pub(crate) record: Option<CampaignRecord>,
-    pub(crate) status: WireText,
+    pub(crate) status: String,
 }
 
 pub(crate) fn read_bench_mode_record_for(
@@ -826,11 +828,11 @@ pub(crate) fn read_bench_mode_record_for(
     index: CampaignField<'_>,
 ) -> Result<BenchModeRead, Failure> {
     let path = if record_path.truthy() {
-        ospath::fspath_field(record_path)?
+        record_path.path()?
     } else {
-        bench_mode_path_for(sweep_index_path)?
+        bench_mode_path(&sweep_index_path.path()?)?
     };
-    let name = ospath::basename(&path);
+    let name = crate::cli::path_display(Path::new(&ospath::basename(&path)));
     let pair = |record, status| BenchModeRead { record, status };
     if !ospath::isfile(&path) {
         return Ok(pair(
@@ -838,23 +840,19 @@ pub(crate) fn read_bench_mode_record_for(
             cat!("absent(", &name, " 부재 — 이 스윕을 분류한 기록이 없다)"),
         ));
     }
-    let os = match os_string(&path) {
-        Ok(os) => os,
-        Err(error) => return Err(error.into_failure()),
-    };
-    let bytes = match std::fs::read(std::path::Path::new(&os)) {
+    let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) => {
             return Ok(pair(
                 None,
-                unreadable(&name, wire_text(&crate::cli::os_error_text(&error, &path))),
+                unreadable(&name, &crate::cli::os_path_error(&error, &path)),
             ))
         }
     };
     let record = match CampaignRecord::parse_file(&bytes) {
         Ok(record) => record,
         Err(error @ wire::Error::TooDeep { .. }) => return Err(wire_load_failure(&error)),
-        Err(error) => return Ok(pair(None, unreadable(&name, wire_text(&error.to_string())))),
+        Err(error) => return Ok(pair(None, unreadable(&name, &error.to_string()))),
     };
     if !record.value().is_object() {
         return Ok(pair(None, cat!("unreadable(", &name, " 가 객체가 아니다)")));
@@ -878,7 +876,7 @@ pub(crate) fn read_bench_mode_record_for(
             ),
         ));
     }
-    Ok(pair(Some(record), wire_text("ok")))
+    Ok(pair(Some(record), String::from("ok")))
 }
 
 /// The pieces `json.dump(value, handle, ensure_ascii=False, indent=2)` hands the file, one by one (`_make_iterencode`):
@@ -887,57 +885,61 @@ pub(crate) fn read_bench_mode_record_for(
 fn dump_chunks(
     value: &Record,
     depth: usize,
-    emit: &mut dyn FnMut(WireText) -> Result<(), Failure>,
+    emit: &mut dyn FnMut(Text<'static>) -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     const MAX_DEPTH: usize = 995;
     let scalar = |value: &Record| crate::json_stream::render_indented(value, 2);
-    let indent_of = |level: usize| wire_text(&format!("\n{}", "  ".repeat(level)));
+    let indent_of = |level: usize| format!("\n{}", "  ".repeat(level));
     let too_deep = || crate::json_stream::recursion_error();
     match value {
         Record::Array(items) => {
             if items.is_empty() {
-                return emit(wire_text("[]"));
+                return emit("[]".into());
             }
             if depth + 1 > MAX_DEPTH {
                 return Err(too_deep());
             }
             let level = depth + 1;
-            let mut buffer = cat!("[", indent_of(level));
+            let mut buffer = format!("[{}", indent_of(level));
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    buffer = cat!(",", indent_of(level));
+                    buffer = format!(",{}", indent_of(level));
                 }
                 match item {
                     Record::Array(_) | Record::Object(_) => {
-                        emit(buffer.clone())?;
+                        emit(buffer.clone().into())?;
                         dump_chunks(item, level, emit)?;
                     }
-                    scalar_item => emit(cat!(buffer, scalar(scalar_item)?))?,
+                    scalar_item => {
+                        let mut chunk = Text::from(buffer.as_str()).into_owned();
+                        chunk.push_text(&scalar(scalar_item)?);
+                        emit(chunk)?;
+                    }
                 }
             }
-            emit(indent_of(depth))?;
-            emit(wire_text("]"))
+            emit(indent_of(depth).into())?;
+            emit("]".into())
         }
         Record::Object(fields) => {
             if fields.is_empty() {
-                return emit(wire_text("{}"));
+                return emit("{}".into());
             }
             if depth + 1 > MAX_DEPTH {
                 return Err(too_deep());
             }
             let level = depth + 1;
-            emit(wire_text("{"))?;
-            emit(indent_of(level))?;
+            emit("{".into())?;
+            emit(indent_of(level).into())?;
             for (index, (key, item)) in fields.iter().enumerate() {
                 if index > 0 {
-                    emit(cat!(",", indent_of(level)))?;
+                    emit(format!(",{}", indent_of(level)).into())?;
                 }
                 emit(scalar(&Record::String(key.clone()))?)?;
-                emit(wire_text(": "))?;
+                emit(": ".into())?;
                 dump_chunks(item, level, emit)?;
             }
-            emit(indent_of(depth))?;
-            emit(wire_text("}"))
+            emit(indent_of(depth).into())?;
+            emit("}".into())
         }
         other => emit(scalar(other)?),
     }
@@ -948,7 +950,7 @@ fn dump_chunks(
 /// encoded (a lone surrogate) or cannot be produced ends the write; its error is the result.
 pub fn encode_record_file(record: &Record) -> Result<Vec<u8>, Failure> {
     let mut bytes: Vec<u8> = Vec::new();
-    let mut emit = |chunk: WireText| -> Result<(), Failure> {
+    let mut emit = |chunk: Text<'static>| -> Result<(), Failure> {
         let encoded = crate::pyfs::strict_utf8(&chunk)
             .map_err(|error| Failure::builtin(ErrorKind::UnicodeEncodeError, &error.to_string()))?;
         bytes.extend_from_slice(&encoded);
@@ -964,8 +966,15 @@ pub fn encode_record_file(record: &Record) -> Result<Vec<u8>, Failure> {
 pub fn write_bench_mode_record(
     sweep_index_path: &Record,
     record: &Record,
-) -> Result<WireText, Failure> {
-    let out = bench_mode_record_path(sweep_index_path)?;
+) -> Result<PathBuf, Failure> {
+    write_bench_mode_path(&CampaignField::Open(sweep_index_path).path()?, record)
+}
+
+pub(crate) fn write_bench_mode_path(
+    sweep_index_path: &Path,
+    record: &Record,
+) -> Result<PathBuf, Failure> {
+    let out = bench_mode_path(sweep_index_path)?;
     let directory = ospath::dirname(&out);
     let prefix = format!(".{BENCH_MODE_RECORD_NAME}.");
     let (mut file, temporary) = create_temporary(&directory, &prefix)?;
@@ -982,16 +991,14 @@ pub fn write_bench_mode_record(
         written.map_err(|error| {
             Failure::builtin(
                 os_error_kind(&error),
-                &crate::cli::os_error_text(&error, &temporary),
+                &crate::cli::os_path_error(&error, &temporary),
             )
         })?;
         replace(&temporary, &out)
     })();
     if let Err(error) = outcome {
         if ospath::lexists(&temporary) {
-            if let Ok(os) = os_string(&temporary) {
-                let _ = std::fs::remove_file(std::path::Path::new(&os));
-            }
+            let _ = std::fs::remove_file(&temporary);
         }
         return Err(error);
     }
@@ -999,26 +1006,19 @@ pub fn write_bench_mode_record(
 }
 
 /// `os.replace(source, destination)`.
-fn replace(source: &WireText, destination: &WireText) -> Result<(), Failure> {
-    let source_os = os_string(source).map_err(|error| error.into_failure())?;
-    let destination_os = os_string(destination).map_err(|error| error.into_failure())?;
-    std::fs::rename(
-        std::path::Path::new(&source_os),
-        std::path::Path::new(&destination_os),
-    )
-    .map_err(|error| {
-        let mut message = wire_text(&crate::cli::os_error_text(&error, source));
-        message.push_str(" -> ");
-        message.push_str(&destination.repr());
-        Failure::Builtin(os_error_kind(&error), message.to_string())
+fn replace(source: &Path, destination: &Path) -> Result<(), Failure> {
+    std::fs::rename(source, destination).map_err(|error| {
+        let message = format!(
+            "{} -> {}",
+            crate::cli::os_path_error(&error, source),
+            crate::cli::path_repr(destination)
+        );
+        Failure::Builtin(os_error_kind(&error), message)
     })
 }
 
 /// `tempfile.mkstemp(prefix=prefix, dir=directory)`: an exclusively created, owner-only file with a random name.
-fn create_temporary(
-    directory: &WireText,
-    prefix: &str,
-) -> Result<(std::fs::File, WireText), Failure> {
+fn create_temporary(directory: &Path, prefix: &str) -> Result<(std::fs::File, PathBuf), Failure> {
     use std::os::unix::fs::OpenOptionsExt;
     const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_";
     for _ in 0..10_000 {
@@ -1028,20 +1028,19 @@ fn create_temporary(
             .iter()
             .map(|byte| char::from(ALPHABET[usize::from(*byte) % ALPHABET.len()]))
             .collect();
-        let name = ospath::join_all(directory, &[&format!("{prefix}{suffix}")]);
-        let os = os_string(&name).map_err(|error| error.into_failure())?;
+        let name = directory.join(format!("{prefix}{suffix}"));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(std::path::Path::new(&os))
+            .open(&name)
         {
             Ok(file) => return Ok((file, name)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => {
                 return Err(Failure::builtin(
                     os_error_kind(&error),
-                    &crate::cli::os_error_text(&error, &name),
+                    &crate::cli::os_path_error(&error, &name),
                 ))
             }
         }
@@ -1088,19 +1087,10 @@ pub(crate) fn bench_mode_kind_field(record: CampaignField<'_>) -> &'static str {
         reason_text.as_deref(),
         reason.is_none_or(CampaignField::is_null),
         || {
-            let prefix: Vec<_> = BENCH_MODE_SOURCE_DECLARED_PREFIX
-                .chars()
-                .map(u32::from)
-                .collect();
             record
                 .get("bench_mode_source")
-                .and_then(CampaignField::text_points)
-                .is_some_and(|source| {
-                    source
-                        .code_points()
-                        .collect::<Vec<_>>()
-                        .starts_with(&prefix)
-                })
+                .and_then(CampaignField::text)
+                .is_some_and(|source| source.starts_with(BENCH_MODE_SOURCE_DECLARED_PREFIX))
         },
     )
 }
@@ -1200,20 +1190,16 @@ pub fn declared_lite_record(detail: &Record) -> Result<Record, Failure> {
 
 /// `_miss_source(correlation, events_scanned)`: how a missing cause is described; looked up by hash, so an unhashable
 /// `correlation` is a `TypeError`.
-pub fn miss_source(correlation: &Record, events_scanned: &Record) -> Result<WireText, Failure> {
+pub fn miss_source(correlation: &Record, events_scanned: &Record) -> Result<String, Failure> {
     ensure_hashable(correlation)?;
     let prefix = if is_text(correlation, CORRELATION_NOT_SCANNED) {
-        WireText::from("not-scanned(")
+        "not-scanned("
     } else if is_text(correlation, CORRELATION_UNAVAILABLE) {
-        WireText::from("correlation-unavailable(")
+        "correlation-unavailable("
     } else {
-        WireText::from("correlation-miss(")
+        "correlation-miss("
     };
-    Ok(cat!(
-        &prefix,
-        (events_scanned).display(),
-        &WireText::from(")")
-    ))
+    Ok(cat!(&prefix, (events_scanned).display(), ")"))
 }
 
 /// `read_cell_lite(raw_path, started)`: the lite raw of this cell as `{lite_verdict, lite_verdict_source,
@@ -1344,74 +1330,68 @@ pub fn classify(
     }
     let unseen = is_text(correlation, CORRELATION_NOT_SCANNED)
         || is_text(correlation, CORRELATION_UNAVAILABLE);
-    let events_source = || {
-        text_value(cat!(
-            &WireText::from("events("),
-            (events_scanned).display(),
-            &WireText::from(")")
-        ))
-    };
+    let events_source = || text_value(cat!("events(", (events_scanned).display(), ")"));
     if !equals_zero(serve_rc) {
         if !executed.is_empty() {
             let (kind, ts) = first_kill(&executed)?;
             return Ok(cell_result(
-                Record::from_text(WireText::from(OUTCOME_SERVE_FAILED)),
+                text_value(OUTCOME_SERVE_FAILED),
                 kind.clone(),
                 events_source(),
                 kill_hits.clone(),
                 cat!(
-                    &WireText::from("서빙이 성립하지 않았다(rc="),
+                    "서빙이 성립하지 않았다(rc=",
                     (serve_rc).display(),
-                    &WireText::from("). 구간 안에서 "),
+                    "). 구간 안에서 ",
                     (kind).display(),
-                    &WireText::from(" 가 "),
+                    " 가 ",
                     (ts).display(),
-                    &WireText::from(" 에 **집행**됐다 — 이 죽음은 모델·빌드 평면의 구동불가가 아니라 호스트 평면의 사살이다."),
+                    " 에 **집행**됐다 — 이 죽음은 모델·빌드 평면의 구동불가가 아니라 호스트 평면의 사살이다.",
                 ),
             ));
         }
         let source = miss_source(correlation, events_scanned)?;
         return Ok(cell_result(
-            Record::from_text(WireText::from(OUTCOME_SERVE_FAILED)),
+            text_value(OUTCOME_SERVE_FAILED),
             Record::Null,
             text_value(source),
             kill_hits.clone(),
             cat!(
-                &WireText::from("서빙이 성립하지 않아 측정 단계에 도달하지 않았다(rc="),
+                "서빙이 성립하지 않아 측정 단계에 도달하지 않았다(rc=",
                 (serve_rc).display(),
-                &WireText::from("). "),
+                "). ",
                 &if unseen {
-                    WireText::from("대조 대상 노드 중 구간을 보지 못한 노드가 있다")
+                    String::from("대조 대상 노드 중 구간을 보지 못한 노드가 있다")
                 } else {
-                    WireText::from("구간 안에 집행된 사살 이벤트는 없다")
+                    String::from("구간 안에 집행된 사살 이벤트는 없다")
                 },
-                &WireText::from(" — 사인을 추측하지 않는다."),
+                " — 사인을 추측하지 않는다.",
             ),
         ));
     }
     if matches!(measure_rc, Record::Null) {
         return Ok(cell_result(
-            Record::from_text(WireText::from(OUTCOME_NOT_MEASURED)),
+            text_value(OUTCOME_NOT_MEASURED),
             Record::Null,
             Record::Null,
             kill_hits.clone(),
-            WireText::from("서빙은 성립했으나 측정 단계에 들어가지 않았다(rc 부재) — 성공으로 집계하지 않는다."),
+            String::from("서빙은 성립했으나 측정 단계에 들어가지 않았다(rc 부재) — 성공으로 집계하지 않는다."),
         ));
     }
     if !equals_zero(measure_rc) {
         if !executed.is_empty() {
             let (kind, ts) = first_kill(&executed)?;
             return Ok(cell_result(
-                Record::from_text(WireText::from(OUTCOME_MEASUREMENT_VOID)),
+                text_value(OUTCOME_MEASUREMENT_VOID),
                 kind.clone(),
                 events_source(),
                 kill_hits.clone(),
                 cat!(
-                    &WireText::from("서빙은 성립했으나 "),
+                    "서빙은 성립했으나 ",
                     (kind).display(),
-                    &WireText::from(" 가 "),
+                    " 가 ",
                     (ts).display(),
-                    &WireText::from(" 에 집행되어 측정이 파괴됐다."),
+                    " 에 집행되어 측정이 파괴됐다.",
                 ),
             ));
         }
@@ -1424,55 +1404,55 @@ pub fn classify(
         {
             let source = lite_value.required("lite_verdict_source")?.clone();
             let explanation = if is_text(lite_verdict, "server_failed") {
-                WireText::from("서버가 응답했지만 실패했다(실사용 불가 · 재발동 제안 대상)")
+                String::from("서버가 응답했지만 실패했다(실사용 불가 · 재발동 제안 대상)")
             } else {
-                WireText::from("요청이 서버에 닿지 못했다(하네스 결함 · cap 차감 ✗)")
+                String::from("요청이 서버에 닿지 못했다(하네스 결함 · cap 차감 ✗)")
             };
             return Ok(cell_result(
-                Record::from_text(WireText::from(OUTCOME_MEASUREMENT_VOID)),
+                text_value(OUTCOME_MEASUREMENT_VOID),
                 Record::string(void_reason),
                 source,
                 kill_hits.clone(),
                 cat!(
-                    &WireText::from("서빙은 성립했으나 lite 게이트가 불통과였다(rc="),
+                    "서빙은 성립했으나 lite 게이트가 불통과였다(rc=",
                     (measure_rc).display(),
-                    &WireText::from(" · lite_verdict="),
+                    " · lite_verdict=",
                     (lite_verdict).display(),
-                    &WireText::from(") — "),
+                    ") — ",
                     &explanation,
-                    &WireText::from(". 구간 안에 집행된 사살은 없다."),
+                    ". 구간 안에 집행된 사살은 없다.",
                 ),
             ));
         }
         let source = miss_source(correlation, events_scanned)?;
         return Ok(cell_result(
-            Record::from_text(WireText::from(OUTCOME_MEASUREMENT_VOID)),
-            Record::from_text(WireText::from("unknown")),
+            text_value(OUTCOME_MEASUREMENT_VOID),
+            text_value("unknown"),
             text_value(source),
             kill_hits.clone(),
             cat!(
-                &WireText::from("서빙은 성립했으나 측정이 실패했고(rc="),
+                "서빙은 성립했으나 측정이 실패했고(rc=",
                 (measure_rc).display(),
-                &WireText::from(") "),
+                ") ",
                 &if unseen {
-                    WireText::from("대조 대상 노드 중 구간을 보지 못한 노드가 있다")
+                    String::from("대조 대상 노드 중 구간을 보지 못한 노드가 있다")
                 } else {
-                    WireText::from("구간 안에 집행된 사살 이벤트가 없다")
+                    String::from("구간 안에 집행된 사살 이벤트가 없다")
                 },
-                &WireText::from(" — 사인을 추측하지 않는다."),
+                " — 사인을 추측하지 않는다.",
             ),
         ));
     }
     let note = if executed.is_empty() {
-        WireText::from("측정 성립.")
+        String::from("측정 성립.")
     } else {
-        wire_text(&format!(
+        String::from(format!(
             "측정 성립. 다만 같은 구간에 집행된 사살 이벤트가 {}건 있다 — 대상이 이 셀이 아니었을 수 있으나 기록으로 남긴다.",
             executed.len()
         ))
     };
     Ok(cell_result(
-        Record::from_text(WireText::from(OUTCOME_MEASURED)),
+        text_value(OUTCOME_MEASURED),
         Record::Null,
         Record::Null,
         kill_hits.clone(),
@@ -1492,7 +1472,7 @@ fn cell_result(
     void_reason: Record,
     void_reason_source: Record,
     kill_events: Record,
-    note: WireText,
+    note: String,
 ) -> Record {
     Record::object([
         ("cell_outcome", outcome),
@@ -1521,12 +1501,35 @@ pub fn read_events(
     paths: &[Record],
     diagnostics: &mut Diagnostics,
 ) -> Result<(Vec<Record>, Vec<Record>), Failure> {
-    let mut lines: Vec<Record> = Vec::new();
-    let mut scanned: Vec<Record> = Vec::new();
-    for path in paths {
-        // `open(path, encoding="utf-8", errors="replace")`: a string is a path, an integer a descriptor. A failure is
-        // kept as the `str(OSError)` the warning prints.
-        let read: Result<Vec<u8>, String> = match open_target(CampaignField::Open(path))? {
+    read_event_sources(
+        paths.iter().map(|path| {
+            open_target(CampaignField::Open(path)).map(|target| (target, path.clone()))
+        }),
+        diagnostics,
+    )
+}
+
+pub(crate) fn read_event_paths(
+    paths: &[PathBuf],
+    diagnostics: &mut Diagnostics,
+) -> Result<(Vec<Record>, Vec<Record>), Failure> {
+    read_event_sources(
+        paths
+            .iter()
+            .map(|path| Ok((OpenTarget::Path(path.clone()), record_path(path)))),
+        diagnostics,
+    )
+}
+
+fn read_event_sources(
+    sources: impl IntoIterator<Item = Result<(OpenTarget, Record), Failure>>,
+    diagnostics: &mut Diagnostics,
+) -> Result<(Vec<Record>, Vec<Record>), Failure> {
+    let mut lines = Vec::new();
+    let mut scanned = Vec::new();
+    for source in sources {
+        let (target, path_field) = source?;
+        let read = match target {
             OpenTarget::Path(path) => {
                 crate::pyfs::native::check_path(&path)
                     .map_err(crate::pyfs::FsFailure::into_failure)?;
@@ -1538,19 +1541,18 @@ pub fn read_events(
         };
         match read {
             Ok(bytes) => {
-                let text = decode_replacing_with_newlines(&bytes);
-                lines.extend(split_lines_keeping_newlines(&text));
-                scanned.push(path.clone());
-            }
-            Err(why) => {
-                diagnostics.write(&cat!(
-                    "[classify_cell] WARN events 판독 실패(",
-                    (path).display(),
-                    "): ",
-                    &why,
-                    "\n",
+                lines.extend(split_lines_keeping_newlines(
+                    &decode_replacing_with_newlines(&bytes),
                 ));
+                scanned.push(path_field);
             }
+            Err(why) => diagnostics.write(&cat!(
+                "[classify_cell] WARN events 판독 실패(",
+                path_field.display(),
+                "): ",
+                why,
+                "\n",
+            )),
         }
     }
     Ok((lines, scanned))
@@ -1566,43 +1568,15 @@ fn descriptor_error_text(error: &std::io::Error) -> String {
     }
 }
 
-/// `bytes.decode("utf-8", errors="replace")` with universal newlines (`\r\n` and `\r` become `\n`).
-fn decode_replacing_with_newlines(bytes: &[u8]) -> WireText {
-    let decoded = String::from_utf8_lossy(bytes);
-    let mut points: Vec<u32> = Vec::with_capacity(decoded.len());
-    let mut chars = decoded.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\r' {
-            if chars.peek() == Some(&'\n') {
-                chars.next();
-            }
-            points.push(u32::from('\n'));
-        } else {
-            points.push(u32::from(c));
-        }
-    }
-    WireText::from_code_points(points)
+/// Read event text with UTF-8 replacement and universal newlines.
+fn decode_replacing_with_newlines(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
 }
 
-/// `file.readlines()`: lines end at `\n` and keep it.
-fn split_lines_keeping_newlines(text: &WireText) -> Vec<Record> {
-    let points = text.code_points().collect::<Vec<_>>();
-    let mut lines = Vec::new();
-    let mut start = 0;
-    for (index, &point) in points.iter().enumerate() {
-        if point == '\n' as u32 {
-            lines.push(Record::from_text(WireText::from_code_points(
-                points[start..=index].to_vec(),
-            )));
-            start = index + 1;
-        }
-    }
-    if start < points.len() {
-        lines.push(Record::from_text(WireText::from_code_points(
-            points[start..].to_vec(),
-        )));
-    }
-    lines
+fn split_lines_keeping_newlines(text: &str) -> impl Iterator<Item = Record> + '_ {
+    text.split_inclusive('\n').map(record_text)
 }
 
 /// The `TypeError` of `os.path.join(repo, *parts, node, ...)` for a non-string argument: the first argument is checked by
@@ -1627,35 +1601,31 @@ fn read_node(
     remote: bool,
     diagnostics: &mut Diagnostics,
 ) -> Result<Record, Failure> {
-    let (Some(repo_text), Some(node_text)) = (repo.as_text(), node.as_text()) else {
+    if !matches!(repo, Record::String(_)) || !matches!(node, Record::String(_)) {
         return Err(join_parts_error(repo, node));
-    };
+    }
+    let repo_path = CampaignField::Open(repo).path()?;
+    let node_path = CampaignField::Open(node).path()?;
     let locations: Vec<&[&str]> = if remote {
         vec![&EVENTS_RECOVERED_PARTS[..], &EVENTS_LOCAL_PARTS[..]]
     } else {
         vec![&EVENTS_LOCAL_PARTS[..]]
     };
-    let mut paths: Vec<WireText> = Vec::new();
+    let mut paths = Vec::new();
     for parts in locations {
-        let mut found: Vec<WireText> = Vec::new();
-        let mut tail: Vec<&WireText> = Vec::new();
-        let owned: Vec<WireText> = parts.iter().map(|part| wire_text(part)).collect();
-        tail.extend(owned.iter());
-        let events = wire_text("events");
-        let node_part = wire_text(&node_text);
-        tail.push(&node_part);
-        tail.push(&events);
-        let directory = ospath::join(&crate::wire_text::wire_text(&repo_text), &tail);
-        for candidate in ospath::entries_ending_with(&directory, ".jsonl") {
-            if ospath::isfile(&candidate) {
-                found.push(candidate);
-            }
-        }
-        found.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+        let directory = parts
+            .iter()
+            .fold(repo_path.clone(), |path, part| path.join(part))
+            .join(&node_path)
+            .join("events");
+        let mut found: Vec<_> = ospath::entries_ending_with(&directory, ".jsonl")
+            .into_iter()
+            .filter(|candidate| ospath::isfile(candidate))
+            .collect();
+        found.sort_by(|a, b| ospath::compare_os_names(a.as_os_str(), b.as_os_str()));
         paths.extend(found);
     }
-    let path_values: Vec<Record> = paths.into_iter().map(Record::from_text).collect();
-    let (lines, got) = read_events(&path_values, diagnostics)?;
+    let (lines, got) = read_event_paths(&paths, diagnostics)?;
     let mut scan = Record::Object(Vec::with_capacity(6));
     scan.set("node", node.clone());
     scan.set("remote", Record::Bool(remote));
@@ -1729,11 +1699,11 @@ impl Plan {
 struct SelfIdentity<'a> {
     owners: &'a Owners,
     repo: &'a Record,
-    answer: Option<(Option<WireText>, WireText)>,
+    answer: Option<(Option<String>, String)>,
 }
 
 impl SelfIdentity<'_> {
-    fn get(&mut self) -> Result<(Option<WireText>, WireText), Failure> {
+    fn get(&mut self) -> Result<(Option<String>, String), Failure> {
         if self.answer.is_none() {
             self.answer = Some(self.owners.resolve_self_node(self.repo)?);
         }
@@ -1758,7 +1728,7 @@ pub fn events_node_plan(
         repo,
         answer: None,
     };
-    let node_value = |node: &Option<WireText>| node.clone().map_or(Record::Null, Record::from_text);
+    let node_value = |node: &Option<String>| node.clone().map_or(Record::Null, text_value);
 
     // `bad(reason)`
     macro_rules! bad {
@@ -1781,7 +1751,7 @@ pub fn events_node_plan(
 
     if is_text(topology, "single") {
         let given = !matches!(measured_node, Record::Null);
-        let (node, source): (Record, WireText) = if given {
+        let (node, source): (Record, String) = if given {
             let note = if measured_node_source.is_truthy() {
                 measured_node_source.clone()
             } else {
@@ -1835,7 +1805,7 @@ pub fn events_node_plan(
             ));
         }
         let Some(mut contract) = owners.open_role_contract()? else {
-            bad!(wire_text(
+            bad!(String::from(
                 "node_role_contract 부재 — multi 참여 노드를 판정할 소유자가 없다"
             ));
         };
@@ -1847,8 +1817,8 @@ pub fn events_node_plan(
                 ") — 참여 노드를 읽을 사실이 없다"
             ));
         }
-        let manifest_text = fspath(manifest_path)?;
-        let doc = match contract.load_yaml(&manifest_text)? {
+        let path = CampaignField::Open(manifest_path).path()?;
+        let doc = match contract.load_yaml(&path)? {
             Ok(doc) => doc,
             Err(raised) => bad!(cat!(
                 "manifest 판독 실패(",
@@ -1889,7 +1859,7 @@ pub fn events_node_plan(
                     None => Argument::Text(vec![u32::from('?')]),
                 });
             }
-            let mut joined = WireText::default();
+            let mut joined = String::default();
             for (index, code) in codes.iter().enumerate() {
                 let Argument::Text(points) = code.deref() else {
                     return Err(Failure::builtin(
@@ -1903,7 +1873,14 @@ pub fn events_node_plan(
                 if index > 0 {
                     joined.push_str("; ");
                 }
-                joined.push_text(&WireText::from_code_points(points.clone()));
+                for &point in points {
+                    joined.push(char::from_u32(point).ok_or_else(|| {
+                        Failure::Builtin(
+                            ErrorKind::UnicodeError,
+                            "role violation code is not valid UTF-8".into(),
+                        )
+                    })?);
+                }
             }
             bad!(cat!("node_role_contract 위반: ", joined));
         }
@@ -1936,9 +1913,12 @@ pub fn events_node_plan(
                 let Argument::Text(points) = role.deref() else {
                     return None;
                 };
-                let text = WireText::from_code_points(points.clone());
-                (segment_text(&text) && seen.insert(points.as_slice()))
-                    .then(|| Record::from_text(text))
+                let text: String = points
+                    .iter()
+                    .copied()
+                    .map(char::from_u32)
+                    .collect::<Option<_>>()?;
+                (segment_text(&text) && seen.insert(points.as_slice())).then(|| record_text(&text))
             })
             .collect::<Option<Vec<_>>>();
         let Some(roles) = slugs.filter(|roles| !roles.is_empty()) else {
@@ -1984,8 +1964,8 @@ pub fn events_node_plan(
 
 /// `os.path.isfile(value)` for a value of any type: a string is a path, an integer is a descriptor, others raise.
 fn isfile_value(value: &Record) -> Result<bool, Failure> {
-    if let Some(path) = value.as_text() {
-        return Ok(ospath::isfile(&crate::wire_text::wire_text(&path)));
+    if matches!(value, Record::String(_)) {
+        return Ok(ospath::isfile(&CampaignField::Open(value).path()?));
     }
     if let Some(crate::campaign_record::RecordNumber::Int(number)) =
         CampaignField::Open(value).number()
@@ -2051,7 +2031,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
         CampaignField::Open(&summary),
         CampaignField::Open(or_none_ref(map.get("verdict_point_level"))),
     )?;
-    let why: WireText = verdict.reason.into();
+    let why = verdict.reason;
     let Some(established) = verdict.established else {
         return Ok(BenchModeFields {
             repetition: summary,
@@ -2085,7 +2065,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             Record::Array(Vec::new())
         } else {
             match scanned_txt.as_text() {
-                Some(text) => Record::Array(split_on_comma(&crate::wire_text::wire_text(&text))),
+                Some(text) => Record::Array(split_on_comma(&text)),
                 None => {
                     return Err(Failure::builtin(
                         ErrorKind::AttributeError,
@@ -2098,7 +2078,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             }
         };
         Record::Array(vec![Record::object([
-            ("node", Record::from_text(WireText::from("explicit"))),
+            ("node", text_value("explicit")),
             ("remote", Record::Bool(false)),
             ("lines", lines),
             ("files", files),
@@ -2110,9 +2090,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
     } else {
         Record::object([(
             "source",
-            Record::from_text(WireText::from(
-                "explicit(호출자가 대상 events 를 선언했다 — 노드 계획 없음)",
-            )),
+            text_value("explicit(호출자가 대상 events 를 선언했다 — 노드 계획 없음)"),
         )])
     };
     let mut scan_doc = Record::object([
@@ -2131,29 +2109,29 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
     let stop = or_none_ref(dict_of(&summary).and_then(|map| map.get("stop")));
     let mut hits = Vec::new();
     let mut correlation = CORRELATION_NOT_APPLICABLE;
-    let mut window: Option<WireText> = None;
-    let mut signal: Option<WireText> = None;
+    let mut window: Option<String> = None;
+    let mut signal: Option<String> = None;
     if let Some(stop_map) = dict_of(stop) {
         let part = |name: &str| or_none_ref(stop_map.get(name));
         signal = Some(cat!(
-            &WireText::from("stop["),
+            "stop[",
             (part("kind")).display(),
-            &WireText::from(" · level="),
+            " · level=",
             (part("level")).display(),
-            &WireText::from(" · run="),
+            " · run=",
             (part("run")).display(),
-            &WireText::from("]("),
+            "](",
             (part("detail")).display(),
-            &WireText::from(")"),
+            ")",
         ));
         window = Some(cat!(
-            &WireText::from("["),
+            "[",
             (part("window_start_utc")).display(),
-            &WireText::from(", "),
+            ", ",
             (part("window_end_utc")).display(),
-            &WireText::from("] tol="),
+            "] tol=",
             (request.tolerance_s).display(),
-            &WireText::from("s"),
+            "s",
         ));
         let bounds = parse_utc(part("window_start_utc"), "stop.window_start_utc").and_then(|lo| {
             parse_utc(part("window_end_utc"), "stop.window_end_utc").map(|hi| (lo, hi))
@@ -2179,25 +2157,25 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             }
         }
     }
-    let scope: Option<WireText> = if plan_is_dict {
+    let scope: Option<String> = if plan_is_dict {
         summarize_events_scan(CampaignField::Open(&scan_doc))?
     } else {
         None
     };
-    let scope_tail = |scope: &Option<WireText>| -> WireText {
+    let scope_tail = |scope: &Option<String>| -> String {
         match scope {
             Some(text) if !text.is_empty() => cat!(" · ", text),
-            _ => WireText::default(),
+            _ => String::default(),
         }
     };
-    let window_text = window.unwrap_or_else(|| WireText::from("None"));
-    let signal_text = signal.unwrap_or_else(|| WireText::from("None"));
+    let window_text = window.unwrap_or_else(|| String::from("None"));
+    let signal_text = signal.unwrap_or_else(|| String::from("None"));
     let first_executed = hits.iter().find(|event| event.kind.executed());
     // The text that names the first carried-out kill, built while the hit is still borrowed from `hits`.
-    let kill_source: Option<WireText> = first_executed.map(|first| {
+    let kill_source: Option<String> = first_executed.map(|first| {
         let node_part = if plan_is_dict {
             cat!(
-                &WireText::from(" · node="),
+                " · node=",
                 &first
                     .node
                     .as_ref()
@@ -2205,19 +2183,19 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
                     .display_text(),
             )
         } else {
-            WireText::default()
+            String::default()
         };
         cat!(
-            &WireText::from("events("),
+            "events(",
             (&scanned_txt).display(),
-            &WireText::from(") · "),
+            ") · ",
             first.kind.name(),
-            &WireText::from(" @ "),
+            " @ ",
             &first.timestamp,
             &node_part,
-            &WireText::from(" ∈ "),
+            " ∈ ",
             &window_text,
-            &WireText::from(" · "),
+            " · ",
             &signal_text,
             &scope_tail(&scope),
         )
@@ -2226,33 +2204,33 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
     let hits_value = Record::Array(hits.into_iter().map(WindowEvent::into_record).collect());
     if let Some(reason_source) = kill_source {
         return Ok(BenchModeFields {
-            reason: Record::from_text(WireText::from(DOWNGRADE_BLACKBOX_KILL)),
+            reason: text_value(DOWNGRADE_BLACKBOX_KILL),
             reason_source: text_value(reason_source),
             repetition: summary,
             kill_hits: hits_value,
             correlation: correlation_value(correlation),
             events_scan: scan_doc,
             ..BenchModeFields::new(
-                Record::from_text(WireText::from(BENCH_MODE_LITE)),
+                text_value(BENCH_MODE_LITE),
                 text_value(
-                    cat!(&why, &WireText::from(" · 멈춘 자리 창 안에 집행된 사살 — kill 이벤트는 레벨·run 순번과 무관한 강등 트리거")),
+                    cat!(&why, " · 멈춘 자리 창 안에 집행된 사살 — kill 이벤트는 레벨·run 순번과 무관한 강등 트리거"),
                 ),
             )
         }
         .into_record());
     }
     let tail = scope_tail(&scope);
-    let note: WireText = if correlation == CORRELATION_MISS {
+    let note: String = if correlation == CORRELATION_MISS {
         let mut text = cat!(
-            WireText::from("correlation-miss("),
+            String::from("correlation-miss("),
             scanned_txt.display(),
-            WireText::from(" · 창 "),
+            String::from(" · 창 "),
             window_text
         );
         if trips > 0 {
             text.push_str(&format!(" · 트립 {trips}건은 집행이 아니라 사인 불충분"));
         }
-        cat!(text, tail, WireText::from(")"))
+        cat!(text, tail, String::from(")"))
     } else if correlation == CORRELATION_NOT_SCANNED {
         if plan_is_dict {
             cat!(
@@ -2283,7 +2261,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             cat!("correlation-unavailable(", &window_text, ")")
         }
     } else {
-        WireText::default()
+        String::default()
     };
 
     // `full` is `lite ∪ GuideLLM × repeats >= 3`: an index that names a measurement tool other than the bound one is
@@ -2326,46 +2304,35 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             kill_hits: hits_value,
             correlation: correlation_value(correlation),
             events_scan: scan_doc,
-            ..BenchModeFields::new(
-                Record::from_text(WireText::from(BENCH_MODE_FULL)),
-                text_value(source),
-            )
+            ..BenchModeFields::new(text_value(BENCH_MODE_FULL), text_value(source))
         }
         .into_record());
     }
     Ok(BenchModeFields {
-        reason: Record::from_text(WireText::from(DOWNGRADE_RUN_FAILED)),
-        reason_source: text_value(cat!(&signal_text, &WireText::from(" · "), &note)),
+        reason: text_value(DOWNGRADE_RUN_FAILED),
+        reason_source: text_value(cat!(&signal_text, " · ", &note)),
         repetition: summary,
         kill_hits: hits_value,
         correlation: correlation_value(correlation),
         events_scan: scan_doc,
-        ..BenchModeFields::new(
-            Record::from_text(WireText::from(BENCH_MODE_LITE)),
-            text_value(why),
-        )
+        ..BenchModeFields::new(text_value(BENCH_MODE_LITE), text_value(why))
     }
     .into_record())
 }
 
 /// The value of one of the correlation vocabulary words.
 fn correlation_value(word: &str) -> Record {
-    Record::from_text(match word {
-        CORRELATION_MATCHED => WireText::from(CORRELATION_MATCHED),
-        CORRELATION_MISS => WireText::from(CORRELATION_MISS),
-        CORRELATION_NOT_SCANNED => WireText::from(CORRELATION_NOT_SCANNED),
-        CORRELATION_UNAVAILABLE => WireText::from(CORRELATION_UNAVAILABLE),
-        _ => WireText::from(CORRELATION_NOT_APPLICABLE),
+    record_text(match word {
+        CORRELATION_MATCHED
+        | CORRELATION_MISS
+        | CORRELATION_NOT_SCANNED
+        | CORRELATION_UNAVAILABLE => word,
+        _ => CORRELATION_NOT_APPLICABLE,
     })
 }
 
-/// `text.split(",")`.
-fn split_on_comma(text: &WireText) -> Vec<Record> {
-    text.code_points()
-        .collect::<Vec<_>>()
-        .split(|&point| point == ',' as u32)
-        .map(|piece| Record::from_text(WireText::from_code_points(piece.to_vec())))
-        .collect()
+fn split_on_comma(text: &str) -> Vec<Record> {
+    text.split(',').map(record_text).collect()
 }
 
 /// `generated_by` of every record this program writes.

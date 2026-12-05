@@ -13,58 +13,57 @@
 //! come before whatever follows them, as in the original.
 
 use crate::argv::{self, classify_args as arg, Outcome, CLASSIFY_CELL};
-use crate::campaign_record::{CampaignField, CampaignRecord};
+use crate::campaign_record::{record_path, record_text, CampaignField, CampaignRecord};
 use crate::classify_cell::{
-    bench_mode_record_path, classify, classify_bench_mode, correlate_nodes, events_node_plan,
-    parse_utc, path_segment, read_cell_lite, read_events, scan_node_events, summarize_events_scan,
-    write_bench_mode_record, BenchModeRequest, Diagnostics, Moment, GENERATED_BY,
+    bench_mode_path, classify, classify_bench_mode, correlate_nodes, events_node_plan, parse_utc,
+    path_segment, read_cell_lite, read_event_paths, scan_node_events, summarize_events_scan,
+    write_bench_mode_path, BenchModeRequest, Diagnostics, Moment, GENERATED_BY,
 };
 use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, print_failed, write_stderr, Streams, TRACEBACK_HEADER};
 use crate::error::{ErrorKind, Failure};
-use crate::ospath;
-use crate::pyfs::os_string;
+use crate::ospath::native as ospath;
 use crate::repeat_api_cli::wire_load_failure;
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
 use crate::report_support::ReportValue;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::int_from_code_points;
-use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::json::wire::{self, Record, Text};
 use num_bigint::BigInt;
 use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 /// What the heavy part of a run hands back to the thread that owns the streams: the lines `print` is called with, in
 /// order, then the stderr text and the status.
 struct Finished {
-    prints: Vec<WireText>,
-    stderr: WireText,
+    prints: Vec<Text<'static>>,
+    stderr: String,
     exit_code: i32,
 }
 
 /// The parsed command line, as plain values (the worker thread owns them).
 struct CliArgs {
     serve_rc: Option<BigInt>,
-    measure_rc: Option<WireText>,
-    started_utc: Option<WireText>,
-    ended_utc: Option<WireText>,
-    events: Vec<WireText>,
-    events_from_repo: Option<WireText>,
-    topology: Option<WireText>,
-    manifest: Option<WireText>,
+    measure_rc: Option<String>,
+    started_utc: Option<String>,
+    ended_utc: Option<String>,
+    events: Vec<PathBuf>,
+    events_from_repo: Option<PathBuf>,
+    topology: Option<String>,
+    manifest: Option<PathBuf>,
     tolerance_s: BigInt,
     cross_node_tolerance_s: Option<BigInt>,
-    cross_node_tolerance_source: Option<WireText>,
-    sweep_index: Option<WireText>,
+    cross_node_tolerance_source: Option<String>,
+    sweep_index: Option<PathBuf>,
     write_bench_mode: bool,
-    lite_raw: Option<WireText>,
+    lite_raw: Option<PathBuf>,
 }
 
 impl CliArgs {
     fn from_matches(matches: &argv::Matches) -> Self {
-        let text = |action: usize| matches.value(action).map(wire_text);
-        let path = |action| matches.path(action).map(crate::wire_text::path_text);
+        let text = |action: usize| matches.value(action).map(str::to_owned);
+        let path = |action| matches.path(action).map(Path::to_path_buf);
         CliArgs {
             serve_rc: matches.int(arg::SERVE_RC).cloned(),
             measure_rc: text(arg::MEASURE_RC),
@@ -72,7 +71,7 @@ impl CliArgs {
             ended_utc: text(arg::ENDED_UTC),
             events: matches
                 .paths_of(arg::EVENTS)
-                .map(crate::wire_text::path_text)
+                .map(Path::to_path_buf)
                 .collect(),
             events_from_repo: path(arg::EVENTS_FROM_REPO),
             topology: text(arg::TOPOLOGY),
@@ -130,11 +129,10 @@ fn run_legacy(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let finished = on_large_stack(move || process(&parsed, &owners_for_worker));
     for line in &finished.prints {
         if let Err(failure) = io.print_wire(line) {
-            let so_far = finished.stderr.to_utf8().unwrap_or_default();
-            return print_failed(io, &failure, &so_far);
+            return print_failed(io, &failure, &finished.stderr);
         }
     }
-    crate::cli::write_stderr_wire(io, &finished.stderr);
+    write_stderr(io, &finished.stderr);
     finished.exit_code
 }
 
@@ -150,7 +148,7 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
         Err(failure) => {
             let mut stderr = diagnostics.stderr;
             stderr.push_str(TRACEBACK_HEADER);
-            stderr.push_text(&crate::wire_text::wire_text(&failure.line()));
+            stderr.push_str(&failure.line());
             stderr.push_str("\n");
             Finished {
                 prints: Vec::new(),
@@ -164,29 +162,22 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
 fn error_line(
     diagnostics: &mut Diagnostics,
     message: &str,
-) -> Result<(Vec<WireText>, i32), Failure> {
-    error_text(diagnostics, &wire_text(message))
-}
-
-/// `sys.stderr.write("[classify_cell] ERROR %s\n" % message)` and exit 2.
-fn error_text(
-    diagnostics: &mut Diagnostics,
-    message: &WireText,
-) -> Result<(Vec<WireText>, i32), Failure> {
+) -> Result<(Vec<Text<'static>>, i32), Failure> {
     diagnostics.write(&cat!("[classify_cell] ERROR ", message, "\n"));
     Ok((Vec::new(), 2))
 }
 
-fn truthy_text(text: &Option<WireText>) -> bool {
-    text.as_ref().is_some_and(|value| !value.is_empty())
+fn nonempty_path(path: &Option<PathBuf>) -> bool {
+    path.as_ref()
+        .is_some_and(|path| !path.as_os_str().is_empty())
 }
 
-fn text_or_none(text: &Option<WireText>) -> Record {
-    text.clone().map_or(Record::Null, Record::from_text)
+fn path_or_none(path: &Option<PathBuf>) -> Record {
+    path.as_deref().map_or(Record::Null, record_path)
 }
 
 /// `print(json.dumps(value, ensure_ascii=False, indent=2))`.
-fn json_print(value: &Record) -> Result<WireText, Failure> {
+fn json_print(value: &Record) -> Result<Text<'static>, Failure> {
     crate::json_stream::render_indented(value, 2)
 }
 
@@ -202,8 +193,8 @@ fn program(
     args: &CliArgs,
     owners: &Owners,
     diagnostics: &mut Diagnostics,
-) -> Result<(Vec<WireText>, i32), Failure> {
-    let sweep_index = truthy_text(&args.sweep_index);
+) -> Result<(Vec<Text<'static>>, i32), Failure> {
+    let sweep_index = nonempty_path(&args.sweep_index);
     let cell_args: Vec<&str> = [
         ("--serve-rc", args.serve_rc.is_some()),
         ("--measure-rc", args.measure_rc.is_some()),
@@ -223,7 +214,7 @@ fn program(
     let source_given = args
         .cross_node_tolerance_source
         .as_ref()
-        .is_some_and(|source| !source.strip().is_empty());
+        .is_some_and(|source| !source.trim().is_empty());
     if args.cross_node_tolerance_s.is_none() == source_given {
         return error_line(
             diagnostics,
@@ -241,12 +232,8 @@ fn program(
         .cross_node_tolerance_s
         .clone()
         .map_or(Record::Null, |number| Record::Integer(number.to_string()));
-    let cross_source = match args
-        .cross_node_tolerance_source
-        .as_ref()
-        .map(WireText::strip)
-    {
-        Some(stripped) if !stripped.is_empty() => Record::from_text(stripped),
+    let cross_source = match args.cross_node_tolerance_source.as_deref().map(str::trim) {
+        Some(stripped) if !stripped.is_empty() => record_text(stripped),
         _ => Record::Null,
     };
     let tolerance = Record::Integer(args.tolerance_s.to_string());
@@ -256,15 +243,13 @@ fn program(
         let mut scans = if matches!(plan, Record::Null) {
             Vec::new()
         } else {
-            match scan_node_events(&text_or_none(&args.events_from_repo), plan, diagnostics)? {
+            match scan_node_events(&path_or_none(&args.events_from_repo), plan, diagnostics)? {
                 Record::Array(items) => items,
                 _ => Vec::new(),
             }
         };
         if !args.events.is_empty() {
-            let event_paths: Vec<Record> =
-                args.events.iter().cloned().map(Record::from_text).collect();
-            let (lines, read) = read_events(&event_paths, diagnostics)?;
+            let (lines, read) = read_event_paths(&args.events, diagnostics)?;
             let mut scan = Record::Object(Vec::new());
             scan.set("node", Record::string("explicit"));
             scan.set("remote", Record::Bool(false));
@@ -276,7 +261,7 @@ fn program(
         Ok(scans)
     };
     // `_scan_desc(scans, plan)`
-    let scan_desc = |scans: &[Record]| -> (Vec<Record>, WireText) {
+    let scan_desc = |scans: &[Record]| -> (Vec<Record>, String) {
         let files: Vec<Record> = scans
             .iter()
             .filter_map(|scan| dict_of(scan).and_then(|map| map.get("files")))
@@ -285,15 +270,15 @@ fn program(
                 _ => Vec::new(),
             })
             .collect();
-        let mut text = WireText::default();
+        let mut text = String::new();
         for (index, file) in files.iter().enumerate() {
             if index > 0 {
                 text.push_str(",");
             }
-            text.push_text(&crate::wire_text::wire_text(&file.display()));
+            text.push_str(&file.display());
         }
         if files.is_empty() {
-            text = wire_text("none");
+            text = String::from("none");
         }
         (files, text)
     };
@@ -320,34 +305,43 @@ fn program(
         let index_doc = match read_json_file(&index_path) {
             Ok(doc) => doc,
             Err(ReadFailure::Unreadable(why)) => {
-                return error_text(
+                return error_line(
                     diagnostics,
-                    &cat!("sweep-index 판독 실패(", &index_path, "): ", &why),
+                    &cat!(
+                        "sweep-index 판독 실패(",
+                        crate::cli::path_display(&index_path),
+                        "): ",
+                        &why
+                    ),
                 );
             }
             Err(ReadFailure::Raised(failure)) => return Err(failure),
         };
         if dict_of(&index_doc).is_none() {
-            return error_text(
+            return error_line(
                 diagnostics,
-                &cat!("sweep-index 가 객체가 아니다(", &index_path, ")"),
+                &cat!(
+                    "sweep-index 가 객체가 아니다(",
+                    crate::cli::path_display(&index_path),
+                    ")"
+                ),
             );
         }
         let index_map = dict_of(&index_doc).expect("checked");
         let mut plan = Record::Null;
-        if truthy_text(&args.events_from_repo) {
+        if nonempty_path(&args.events_from_repo) {
             let meta_value = or_none(index_map.get("meta"));
             let empty = Record::Object(Vec::new());
             let meta = dict_of(&meta_value).unwrap_or(&empty);
             let topology = or_none(meta.get("topology"));
             let repo = args.events_from_repo.clone().expect("checked");
             let manifest = match &args.manifest {
-                Some(manifest) if !manifest.is_empty() => Record::from_text(manifest.clone()),
+                Some(manifest) if !manifest.as_os_str().is_empty() => record_path(manifest),
                 _ if path_segment(&topology) => {
                     let Some(topology_text) = topology.as_text() else {
                         unreachable!("a path segment is a string")
                     };
-                    Record::from_text(ospath::join_all(
+                    record_path(&ospath::join_all(
                         &repo,
                         &["output", &topology_text, "manifest.yaml"],
                     ))
@@ -359,7 +353,7 @@ fn program(
                 &or_none(meta.get("measured_node")),
                 &or_none(meta.get("measured_node_source")),
                 &manifest,
-                &Record::from_text(repo),
+                &record_path(&repo),
                 owners,
             )?;
             if let Some(reason) = dict_of(&made).and_then(|map| map.get("undeterminable")) {
@@ -409,7 +403,7 @@ fn program(
         record.set("schema_version", Record::int(1));
         record.set("kind", Record::string("bench_mode_record"));
         record.set("generated_by", Record::string(GENERATED_BY));
-        record.set("sweep_index", Record::from_text(index_path.clone()));
+        record.set("sweep_index", record_path(&index_path));
         record.set(
             "sweep_index_generated_utc",
             or_none(index_map.get("generated_utc")),
@@ -417,15 +411,15 @@ fn program(
         record.set("events_scanned", events_scanned);
         record.set("tolerance_s", tolerance);
         if args.write_bench_mode {
-            match write_bench_mode_record(&Record::from_text(index_path.clone()), &record) {
+            match write_bench_mode_path(&index_path, &record) {
                 Ok(path) => {
-                    record.set("record_path", Record::from_text(path));
+                    record.set("record_path", record_path(&path));
                 }
                 Err(failure) if is_os_error(&failure) => {
-                    let target = bench_mode_record_path(&Record::from_text(index_path.clone()))?;
+                    let target = bench_mode_path(&index_path)?;
                     diagnostics.write(&cat!(
                         "[classify_cell] ERROR bench_mode 기록 실패(",
-                        &target,
+                        crate::cli::path_display(&target),
                         "): ",
                         &failure.message(),
                         "\n",
@@ -440,8 +434,8 @@ fn program(
 
     // ── cell-closing mode ────────────────────────────────────────────────────────
     let measure_rc: Record = match &args.measure_rc {
-        Some(text) if text.matches_text("absent") || text.is_empty() => Record::Null,
-        Some(text) => match int_from_code_points(text.code_points()) {
+        Some(text) if text == "absent" || text.is_empty() => Record::Null,
+        Some(text) => match int_from_code_points(text.chars().map(u32::from)) {
             Ok(number) => Record::Integer(number.to_string()),
             Err(_) => {
                 return error_line(diagnostics, "--measure-rc 는 정수 또는 `absent`");
@@ -470,7 +464,7 @@ fn program(
         );
     }
     let mut plan = Record::Null;
-    if truthy_text(&args.events_from_repo) {
+    if nonempty_path(&args.events_from_repo) {
         let Some(topology) = &args.topology else {
             return error_line(
                 diagnostics,
@@ -479,22 +473,15 @@ fn program(
         };
         let repo = args.events_from_repo.clone().expect("checked");
         let manifest = match &args.manifest {
-            Some(manifest) if !manifest.is_empty() => manifest.clone(),
-            _ => ospath::join_all(
-                &repo,
-                &[
-                    "output",
-                    &topology.to_utf8().unwrap_or_default(),
-                    "manifest.yaml",
-                ],
-            ),
+            Some(manifest) if !manifest.as_os_str().is_empty() => manifest.clone(),
+            _ => ospath::join_all(&repo, &["output", topology, "manifest.yaml"]),
         };
         let made = events_node_plan(
-            &Record::from_text(topology.clone()),
+            &record_text(topology),
             &Record::Null,
             &Record::Null,
-            &Record::from_text(manifest),
-            &Record::from_text(repo),
+            &record_path(&manifest),
+            &record_path(&repo),
             owners,
         )?;
         if let Some(map) = dict_of(&made) {
@@ -519,17 +506,14 @@ fn program(
     }
     let scans = gather(&plan, diagnostics)?;
     let (files, scanned_text) = scan_desc(&scans);
-    let started_text = Record::from_text(args.started_utc.clone().expect("checked"));
-    let ended_text = Record::from_text(args.ended_utc.clone().expect("checked"));
+    let started_text = record_text(args.started_utc.as_deref().expect("checked"));
+    let ended_text = record_text(args.ended_utc.as_deref().expect("checked"));
     let bounds = parse_utc(&started_text, "--started-utc")
         .and_then(|started| parse_utc(&ended_text, "--ended-utc").map(|ended| (started, ended)));
     let (started, ended) = match bounds {
         Ok(bounds) => bounds,
         Err(failure @ Failure::Classify(_)) => {
-            return error_text(
-                diagnostics,
-                &crate::wire_text::wire_text(&failure.message()),
-            );
+            return error_line(diagnostics, &failure.message());
         }
         Err(failure) => return Err(failure),
     };
@@ -562,15 +546,15 @@ fn program(
             &scanned_text,
             " · ",
             &summarize_events_scan(CampaignField::Open(&scan_doc))?
-                .unwrap_or_else(|| wire_text("None")),
+                .unwrap_or_else(|| String::from("None")),
         );
     }
-    let lite = read_cell_lite(&text_or_none(&args.lite_raw), Some(Moment::At(started)))?;
+    let lite = read_cell_lite(&path_or_none(&args.lite_raw), Some(Moment::At(started)))?;
     let out = classify(
         &Record::Integer(args.serve_rc.as_ref().expect("checked").to_string()),
         &measure_rc,
         &Record::Array(hits),
-        &Record::from_text(scanned_text),
+        &record_text(&scanned_text),
         &Record::string(correlation),
         &lite,
     )?;
@@ -608,28 +592,20 @@ fn is_os_error(failure: &Failure) -> bool {
 
 enum ReadFailure {
     /// `OSError` or `ValueError` (the original's `except (OSError, ValueError)`): the text of `str(exception)`.
-    Unreadable(WireText),
+    Unreadable(String),
     /// An exception the original does not catch.
     Raised(Failure),
 }
 
 /// `with open(path, encoding="utf-8") as handle: json.load(handle)`.
-fn read_json_file(path: &WireText) -> Result<Record, ReadFailure> {
-    let os = match os_string(path) {
-        Ok(os) => os,
-        Err(error) => {
-            let failure = error.into_failure();
-            return Err(ReadFailure::Unreadable(failure.message().into()));
-        }
-    };
-    let bytes = std::fs::read(std::path::Path::new(&os)).map_err(|error| {
-        ReadFailure::Unreadable(wire_text(&crate::cli::os_error_text(&error, path)))
-    })?;
+fn read_json_file(path: &Path) -> Result<Record, ReadFailure> {
+    let bytes = std::fs::read(path)
+        .map_err(|error| ReadFailure::Unreadable(crate::cli::os_path_error(&error, path)))?;
     match CampaignRecord::parse_file(&bytes) {
         Ok(value) => Ok(value.into_open()),
         Err(error @ wire::Error::TooDeep { .. }) => {
             Err(ReadFailure::Raised(wire_load_failure(&error)))
         }
-        Err(error) => Err(ReadFailure::Unreadable(wire_text(&error.to_string()))),
+        Err(error) => Err(ReadFailure::Unreadable(error.to_string())),
     }
 }

@@ -95,6 +95,22 @@ impl CampaignRecord {
         }
     }
 
+    pub(crate) fn parse_open_line(text: &Text<'_>, trim: bool) -> Result<Self, wire::Error> {
+        if !trim {
+            return wire::from_code_points(text.code_points(), false).map(Self::Open);
+        }
+        let space = |point| char::from_u32(point).is_some_and(char::is_whitespace);
+        let points: Vec<_> = text
+            .code_points()
+            .skip_while(|&point| space(point))
+            .collect();
+        let end = points
+            .iter()
+            .rposition(|&point| !space(point))
+            .map_or(0, |at| at + 1);
+        wire::from_code_points(points[..end].iter().copied(), false).map(Self::Open)
+    }
+
     pub(crate) fn parse_stdin(bytes: &[u8]) -> Result<Self, wire::Error> {
         match std::str::from_utf8(bytes) {
             Ok(text) => Self::parse(text).map(Self::into_native_if_lossless),

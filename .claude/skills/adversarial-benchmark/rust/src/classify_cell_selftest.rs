@@ -32,16 +32,16 @@ use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest_names::CHECK_NAMES;
 use crate::cli::Streams;
 use crate::guidellm::Failure;
-use crate::ospath;
+use crate::ospath::native as ospath;
 use crate::repeat_api_cli::ascii_record;
 use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
 use crate::stdout::StdoutProfile;
 use crate::utc::UtcInstant;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record};
-use std::path::{Path, PathBuf};
+use agent_runtime_support::repr_text::exact::repr_str;
+use std::path::PathBuf;
 
 // ── recorder ─────────────────────────────────────────────────────────────────────
 
@@ -90,8 +90,8 @@ fn dict_of(record: &Record) -> Option<&Record> {
     record.is_object().then_some(record)
 }
 
-fn loads_text(text: &WireText) -> Result<Record, wire::Error> {
-    wire::from_code_points(text.code_points(), false)
+fn loads_text(text: &str) -> Result<Record, wire::Error> {
+    wire::from_str(text).map(|doc| Record::decode(doc.root()))
 }
 
 fn arr(items: Vec<Record>) -> Record {
@@ -370,10 +370,9 @@ fn cli(owners: &Owners, argv: &[&str]) -> (i32, Record) {
         ),
     );
     let parsed = decode_file_utf8(&output)
-        .map(|text| wire_text(&text))
         .ok()
         .and_then(|text| {
-            if text.is_blank() {
+            if text.trim().is_empty() {
                 None
             } else {
                 loads_text(&text).ok()
@@ -424,7 +423,7 @@ fn io_failure(error: &std::io::Error) -> Failure {
 // ── `K-mirror`: the fetch script's default destination ───────────────────────────
 
 fn is_py_space(point: u32) -> bool {
-    WireText::from_code_points(vec![point]).is_blank()
+    char::from_u32(point).is_some_and(char::is_whitespace)
 }
 
 /// `re.findall(r'^DEST="\$\{DEST:-\$\{SRC%/\}/([^}"]+)\}"\s*$', source, re.MULTILINE)`.
@@ -508,7 +507,7 @@ pub fn run_self_test(owners: &Owners) -> SelfTestReport {
         let listed: Vec<String> = recorder
             .failures
             .iter()
-            .map(|name| wire_text(name).repr())
+            .map(|name| repr_str(name))
             .collect();
         return SelfTestReport {
             stdout: recorder.stdout,
@@ -1240,11 +1239,7 @@ fn record_checks(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         || shown(&status_of(&pair)),
     );
     let record_file = bench_mode_record_path(&path_value)?;
-    std::fs::write(
-        Path::new(&record_file.to_utf8().unwrap_or_default()),
-        "{\"bench_mode\": \"fu",
-    )
-    .map_err(|error| io_failure(&error))?;
+    std::fs::write(&record_file, "{\"bench_mode\": \"fu").map_err(|error| io_failure(&error))?;
     let pair = read(&doc)?;
     rec.check(
         "E5",
@@ -1980,12 +1975,9 @@ fn k_mirror(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         rec.note("[SKIP] K-mirror fetch_sub_docs.sh 부재(서브 배달 트리 — 메인 전용 스크립트다)");
         return Ok(());
     }
-    let bytes = crate::pyfs::read_bytes(&fetch)?;
+    let bytes = crate::pyfs::native::read_bytes(&fetch)?;
     let source = decode_file_utf8(&bytes)
-        .map(|text| wire_text(&text))
-        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))?
-        .to_utf8()
-        .unwrap_or_default();
+        .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))?;
     let chars: Vec<char> = source.chars().collect();
     let dest = dest_defaults(&chars);
     let copies = copies_docs(&source);

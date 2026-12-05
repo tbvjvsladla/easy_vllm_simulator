@@ -494,7 +494,7 @@ pub(super) fn bench_mode_log(context: &Context<'_>, console: &mut Console) -> Do
     let source = record.get_or_null("bench_mode_source")?;
     let scan = record.get_or_null("events_scan")?;
     let summary = crate::classify_cell::summarize_events_scan(scan)?
-        .unwrap_or_else(|| wire_text("대조 노드 기록 없음"));
+        .unwrap_or_else(|| String::from("대조 노드 기록 없음"));
     console.print(cat!(
         "[sweep_bench] bench_mode=",
         mode.display_text(),

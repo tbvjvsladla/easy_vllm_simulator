@@ -22,20 +22,6 @@ fn from_points(points: &[u32]) -> WireText {
     WireText::from_code_points(points.to_vec())
 }
 
-pub(crate) fn fspath_field(
-    value: crate::campaign_record::CampaignField<'_>,
-) -> Result<WireText, Failure> {
-    value.text_points().ok_or_else(|| {
-        Failure::builtin(
-            ErrorKind::TypeError,
-            &format!(
-                "expected str, bytes or os.PathLike object, not {}",
-                value.type_name()
-            ),
-        )
-    })
-}
-
 /// `posixpath.join(a, *parts)`.
 pub fn join(first: &WireText, rest: &[&WireText]) -> WireText {
     let mut path: Vec<u32> = points(first).to_vec();

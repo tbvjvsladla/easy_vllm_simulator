@@ -29,6 +29,7 @@
 use crate::error::ErrorKind;
 
 use crate::campaign_record::CampaignField;
+use crate::campaign_record::{record_path, record_text};
 use crate::classify_cell::{
     bench_mode_kind_field, bench_mode_record_path, classify, classify_bench_mode, constants,
     correlate_nodes, declared_lite_record, events_node_plan, events_scan_summary,
@@ -47,9 +48,9 @@ use crate::repeat_api_cli::{
 };
 use crate::report_support::ReportValue;
 use crate::utc::UtcInstant;
-use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
 
 const NATIVE_HELP: &str = "classify_cell_api Rust-only commands:\n  classify_cell_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  classify_cell_api constants        the module constants as one JSON object\n  classify_cell_api self-test        the original's own checks, run against the installed owners (CLASSIFY_CELL_SCRIPTS_DIR)\n  classify_cell_api native-help      this text\n";
 
@@ -212,7 +213,7 @@ fn dispatch(
         }
         "bench_mode_record_path" => {
             let call = BENCH_MODE_RECORD_PATH.bind_records(arguments)?;
-            Ok(Record::from_text(bench_mode_record_path(
+            Ok(record_path(&bench_mode_record_path(
                 &call.get("sweep_index_path"),
             )?))
         }
@@ -226,7 +227,7 @@ fn dispatch(
         }
         "write_bench_mode_record" => {
             let call = WRITE_BENCH_MODE_RECORD.bind_records(arguments)?;
-            Ok(Record::from_text(write_bench_mode_record(
+            Ok(record_path(&write_bench_mode_record(
                 &call.get("sweep_index_path"),
                 &call.get("record"),
             )?))
@@ -284,8 +285,8 @@ fn dispatch(
             let call = RESOLVE_SELF_NODE.bind_records(arguments)?;
             let (node, source) = owners.resolve_self_node(&call.get("repo"))?;
             Ok(pair(
-                node.map_or(Record::Null, Record::from_text),
-                Record::from_text(source),
+                node.as_deref().map_or(Record::Null, record_text),
+                record_text(&source),
             ))
         }
         "_path_segment" => {
@@ -323,7 +324,7 @@ fn dispatch(
         "_miss_source" => {
             let call = MISS_SOURCE.bind_records(arguments)?;
             let miss = classify_miss_source(&call.get("correlation"), &call.get("events_scanned"))?;
-            Ok(Record::from_text(miss))
+            Ok(record_text(&miss))
         }
         "_read_events" => {
             let call = READ_EVENTS.bind_records(arguments)?;
@@ -367,7 +368,8 @@ fn dispatch(
             NODE_IDENTITY_RESOLVER.bind_records(arguments)?;
             Ok(owners
                 .node_identity_resolver()?
-                .map_or(Record::Null, Record::from_text))
+                .as_deref()
+                .map_or(Record::Null, record_path))
         }
         "_node_role_contract" => {
             // The module itself cannot cross a JSON boundary: the answer is whether the original would have one.
@@ -380,17 +382,14 @@ fn dispatch(
         }
         other => Err(Failure::builtin(
             ErrorKind::ValueError,
-            &format!("unknown operation {}", wire_text(other).repr()),
+            &format!("unknown operation {}", repr_str(other)),
         )),
     }
 }
 
 /// `_miss_source` is private to the original module; the operation exposes it through the cell classification's own
 /// use (not-scanned / correlation-unavailable / correlation-miss).
-fn classify_miss_source(
-    correlation: &Record,
-    events_scanned: &Record,
-) -> Result<WireText, Failure> {
+fn classify_miss_source(correlation: &Record, events_scanned: &Record) -> Result<String, Failure> {
     crate::classify_cell::miss_source(correlation, events_scanned)
 }
 
@@ -415,7 +414,7 @@ fn evaluate_row(row: RequestRow<'_>, owners: &Owners) -> Record {
         Err(failure) => record_exception(id, &failure, wire),
     };
     if !diagnostics.stderr.is_empty() {
-        record.set("stderr", Record::from_text(diagnostics.stderr));
+        record.set("stderr", record_text(&diagnostics.stderr));
     }
     record
 }

@@ -21,7 +21,6 @@ use sweep_stop::classify_cell_owner::Owners;
 use sweep_stop::error::ErrorKind;
 use sweep_stop::role_bridge::{RoleFailure, RoleSource};
 use sweep_stop::typed_wire::{Argument as Q, Container, EntryKey};
-use sweep_stop::wire_text::{wire_text, WireText, WireTextExt as _};
 
 fn scratch(label: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -356,7 +355,7 @@ fn an_unreadable_event_file_is_warned_about_and_left_out() {
         assert!(diagnostics.stderr.is_empty());
         return;
     }
-    let warning = diagnostics.stderr.to_utf8().expect("text");
+    let warning = diagnostics.stderr;
     assert!(
         warning.starts_with("[classify_cell] WARN events 판독 실패("),
         "{warning}"
@@ -386,13 +385,9 @@ impl Layout {
         Layout { root }
     }
 
-    fn scripts(&self) -> WireText {
-        wire_text(
-            self.root
-                .join(".claude/skills/adversarial-benchmark/scripts")
-                .to_str()
-                .expect("UTF-8"),
-        )
+    fn scripts(&self) -> PathBuf {
+        self.root
+            .join(".claude/skills/adversarial-benchmark/scripts")
     }
 
     /// The stand-in resolver seam: the throwaway Bash scripts below model any resolver behavior (exit codes, stderr,
@@ -423,10 +418,7 @@ fn resolve(owners: &Owners, repo: &Path) -> (Option<String>, String) {
     let (node, source) = owners
         .resolve_self_node(&s(repo.to_str().expect("UTF-8")))
         .expect("resolve");
-    (
-        node.map(|n| n.to_utf8().expect("text")),
-        source.to_utf8().expect("text"),
-    )
+    (node, source)
 }
 
 #[test]
@@ -442,7 +434,7 @@ fn a_missing_resolver_is_reported_with_the_originals_text_and_never_guessed() {
         .owners()
         .resolve_self_node(&Record::Null)
         .expect("resolve");
-    assert_eq!(repo_missing.1.to_utf8().expect("text"), "repo 미지정");
+    assert_eq!(repo_missing.1, "repo 미지정");
 }
 
 #[test]
@@ -550,7 +542,7 @@ impl std::fmt::Debug for StandIn {
 }
 
 impl RoleSource for StandIn {
-    fn load_yaml(&self, _path: &WireText) -> Result<Q, RoleFailure> {
+    fn load_yaml(&self, _path: &Path) -> Result<Q, RoleFailure> {
         self.load.clone()
     }
 

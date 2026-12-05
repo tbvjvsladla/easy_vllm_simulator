@@ -9,7 +9,6 @@ use agent_runtime_support::json::wire::{self, Record};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use sweep_stop::classify_cell_owner::Owners;
-use sweep_stop::wire_text::{wire_text, WireTextExt as _};
 
 const HELPER: &str = env!("CARGO_BIN_EXE_node_identity_resolve");
 
@@ -42,18 +41,14 @@ fn owners_layout(label: &str) -> (PathBuf, Owners) {
         b"# presence only: the native resolver does not execute this file\n",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");
-    let owners = Owners::new(Some(wire_text(scripts.to_str().expect("UTF-8"))))
-        .with_identity_helper(PathBuf::from(HELPER));
+    let owners = Owners::new(Some(scripts.clone())).with_identity_helper(PathBuf::from(HELPER));
     (root, owners)
 }
 
 fn resolve(owners: &Owners, repo: &Path) -> (Option<String>, String) {
     let repo = string(repo.to_str().expect("UTF-8"));
     let (node, source) = owners.resolve_self_node(&repo).expect("resolve");
-    (
-        node.map(|n| n.to_utf8().expect("text")),
-        source.to_utf8().expect("text"),
-    )
+    (node, source)
 }
 
 #[test]
@@ -112,14 +107,11 @@ fn a_falsy_repo_returns_before_the_resolver_and_needs_no_helper() {
         b"",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");
-    let owners = Owners::new(Some(wire_text(scripts.to_str().expect("UTF-8"))))
-        .with_identity_helper(root.join("no_such_helper"));
+    let owners =
+        Owners::new(Some(scripts.clone())).with_identity_helper(root.join("no_such_helper"));
     for repo in [Record::Null, string("")] {
         let (node, source) = owners.resolve_self_node(&repo).expect("resolve");
-        assert_eq!(
-            (node, source.to_utf8().expect("text").as_str()),
-            (None, "repo 미지정")
-        );
+        assert_eq!((node, source.as_str()), (None, "repo 미지정"));
     }
 }
 
@@ -137,8 +129,8 @@ fn a_missing_helper_is_a_named_configuration_error_never_a_bash_or_python_fallba
         b"#!/bin/bash\necho SHOULD_NOT_RUN\n",
     );
     let scripts = root.join(".claude/skills/adversarial-benchmark/scripts");
-    let owners = Owners::new(Some(wire_text(scripts.to_str().expect("UTF-8"))))
-        .with_identity_helper(root.join("no_such_helper"));
+    let owners =
+        Owners::new(Some(scripts.clone())).with_identity_helper(root.join("no_such_helper"));
     let failure = owners
         .resolve_self_node(&string(root.to_str().expect("UTF-8")))
         .expect_err("a named configuration error");

@@ -7,7 +7,6 @@ mod fixture_inputs;
 use common::command;
 use std::path::{Path, PathBuf};
 use sweep_stop::classify_cell_owner::{Owners, SCRIPTS_DIR_ENV};
-use sweep_stop::wire_text::os_text;
 
 fn scripts_dir() -> PathBuf {
     fixture_inputs::required_path(
@@ -21,7 +20,7 @@ fn scripts_dir() -> PathBuf {
 /// Check that the deployed classifier can find its node-identity owner.
 fn installed_owners() -> Owners {
     let scripts = scripts_dir();
-    let owners = Owners::new(Some(os_text(scripts.as_os_str().as_encoded_bytes())));
+    let owners = Owners::new(Some(scripts.clone()));
     assert!(
         owners
             .node_identity_resolver()

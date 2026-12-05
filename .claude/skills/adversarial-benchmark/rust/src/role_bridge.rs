@@ -16,12 +16,9 @@
 use crate::classify_cell_owner::{Descriptor, Raised};
 use crate::error::{ErrorKind, Failure};
 use crate::typed_wire::Argument;
-use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::serde_json::Value;
 use role_contract::load::LoadFailure;
-use std::ffi::OsStr;
 use std::fmt::Debug;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -31,7 +28,7 @@ pub type RoleFailure = Failure;
 /// The two operations of the owner the classifier asks for. `load_yaml` answers the document, `evaluate_manifest` the
 /// result for a document and a topology (with the owner's default `role`).
 pub trait RoleSource: Send + Sync + Debug {
-    fn load_yaml(&self, path: &WireText) -> Result<Argument, RoleFailure>;
+    fn load_yaml(&self, path: &Path) -> Result<Argument, RoleFailure>;
     fn evaluate_manifest(
         &self,
         document: &Argument,
@@ -57,24 +54,20 @@ fn errno_kind(errno: i32) -> ErrorKind {
     }
 }
 
-fn failure_of(failure: LoadFailure, path: &WireText) -> RoleFailure {
+fn failure_of(failure: LoadFailure, path: &Path) -> RoleFailure {
     match failure {
         LoadFailure::EmbeddedNull => Failure::builtin(ErrorKind::ValueError, "embedded null byte"),
         LoadFailure::Os { error, .. } => Failure::builtin(
             errno_kind(error.raw_os_error().unwrap_or(0)),
-            &crate::cli::os_error_text(&error, path),
+            &crate::cli::os_path_error(&error, path),
         ),
         LoadFailure::Yaml(error) => Failure::builtin(ErrorKind::YamlError, &error.to_string()),
     }
 }
 
 impl FixedRoleContract {
-    fn load(path: &WireText) -> Result<Value, RoleFailure> {
-        let bytes = path.os_bytes().map_err(|_| {
-            bridge("outside the role-contract profile (path_encoding): the path cannot be encoded for the file system")
-        })?;
-        role_contract::load::load_yaml_at(Path::new(OsStr::from_bytes(&bytes)))
-            .map_err(|failure| failure_of(failure, path))
+    fn load(path: &Path) -> Result<Value, RoleFailure> {
+        role_contract::load::load_yaml_at(path).map_err(|failure| failure_of(failure, path))
     }
 
     fn evaluate(document: &Value, topology: &str) -> Value {
@@ -253,7 +246,7 @@ impl NativeRole {
     }
 
     /// `contract.load_yaml(manifest_path)`: the document, held as one shared value.
-    pub fn load_yaml(&mut self, manifest_path: &WireText) -> Result<Raised<Descriptor>, Failure> {
+    pub fn load_yaml(&mut self, manifest_path: &Path) -> Result<Raised<Descriptor>, Failure> {
         let loaded = match &self.source {
             Some(source) => source.load_yaml(manifest_path).map(RoleDocument::Fixture),
             None => FixedRoleContract::load(manifest_path).map(RoleDocument::Native),
