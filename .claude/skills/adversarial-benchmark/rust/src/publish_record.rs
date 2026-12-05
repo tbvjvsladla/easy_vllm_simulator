@@ -11,9 +11,8 @@
 //! minimal scenario; it carries no performance verdict and is the ground for publishing a hint, never for claiming
 //! performance. Nothing here judges: every verdict and mode is read from the owners that decide them.
 
-
-use crate::wire_text::WireText;
 use crate::report_support::{join_report_items, join_text, py, ReportValue, Res};
+use crate::wire_text::WireText;
 
 pub const ENTRY_LITE_ONLY: &str = "beta_lite_only_cell";
 pub const ENTRY_DEMOTED: &str = "gamma_demoted_lite";
@@ -87,7 +86,7 @@ impl Record {
     fn field(&mut self, key: &str, value: &impl ReportValue) {
         let mut text = py(key);
         text.push_str(": ");
-        text.push_text(&value.yaml_scalar());
+        text.push_text(&crate::wire_text::wire_text(&value.yaml_scalar()));
         self.0.push(text);
     }
 
@@ -99,9 +98,9 @@ impl Record {
     }
 
     fn into_text(self) -> WireText {
-        let mut text = join_text("\n", self.0);
-        text.push_str("\n");
-        text
+        let mut text = join_text("\n", self.0.into_iter().map(|line| line.to_string()));
+        text.push('\n');
+        text.into()
     }
 }
 
@@ -147,7 +146,7 @@ pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<WireText
     let mut out = Record(Vec::new());
     out.add(WireText::from("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
     out.add(WireText::from(
-        "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효."
+        "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효.",
     ));
     out.add(WireText::from("#   model = 체크포인트에서 파생한 **모델 축**(소문자). 운영 조합명은 serving_config 축에 따로 산다."));
     out.add(WireText::from("#   소프트 지문(driver/cuda/image/max-len/kv-bytes/gmu/moe): 불일치 시 stale — 재측정 권고."));
@@ -190,11 +189,11 @@ pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<WireText
     let levels_text = if completed.is_empty() {
         V::null().clone()
     } else {
-        V::from_text(join_text(",", completed))
+        V::from_text(join_text(",", completed).into())
     };
     out.field("sweep_levels", &levels_text);
     let truncated_text = if truncated.truthy() {
-        V::from_text(join_report_items("; ", truncated)?)
+        V::from_text(join_report_items("; ", truncated)?.into())
     } else {
         V::null().clone()
     };
@@ -250,12 +249,12 @@ pub(crate) fn build_lite_yaml<V: ReportValue>(
     let mut out = Record(Vec::new());
     out.add(WireText::from("# ⚠ CARRY-FORWARD 재검증 필수 — 이건 '그때-그 환경' 한정 측정이다(지도≠정답). 소비 전 재확인하라."));
     out.add(WireText::from(
-        "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효."
+        "#   강한 일치 키(model/gpu/vllm/quant/topology/tp): 정확일치 실패 시 이 인증서 무효.",
     ));
     out.add(WireText::from("#   ★ lite 등급 인증서 — 서빙이 실사용 최소 시나리오(cold 1 + warm burst · 동시성 1)에서 **성립**했다는 기록이다."));
     out.add(WireText::from("#     성능 판정(verdict)이 아니다 · 성능 완료 선언의 근거가 될 수 없다(benchmark_mode=full 만). hint 발행 자격의 근거다."));
     out.add(WireText::from(
-        "#   발행 = lite_verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record)."
+        "#   발행 = lite_verdict==PASS 시만(결정론 publish_benchmark_record.sh · inform-record).",
     ));
     out.add(WireText::from("schema_version: 1"));
     out.add(WireText::from("record_type: benchmark_certificate"));
@@ -274,7 +273,7 @@ pub(crate) fn build_lite_yaml<V: ReportValue>(
     out.field("quantization_source", get(meta, "quantization_source")?);
     out.add(WireText::from(""));
     out.add(WireText::from(
-        "# --- 소프트 지문 (불일치 시 stale 경고 · 결측 N/A) ---"
+        "# --- 소프트 지문 (불일치 시 stale 경고 · 결측 N/A) ---",
     ));
     for key in LITE_CERT_SOFT_KEYS {
         out.field(key, get(meta, key)?);
@@ -286,7 +285,7 @@ pub(crate) fn build_lite_yaml<V: ReportValue>(
     out.add(WireText::from("lite_verdict: PASS"));
     out.field("lite_verdict_source", verdict_source);
     let mut entry = WireText::from("entry_path: ");
-    entry.push_text(&entry_path.display());
+    entry.push_text(&crate::wire_text::wire_text(&entry_path.display()));
     out.0.push(entry);
     let capacity = main_capacity(lite)?;
     out.add(WireText::from("lite_included: true"));

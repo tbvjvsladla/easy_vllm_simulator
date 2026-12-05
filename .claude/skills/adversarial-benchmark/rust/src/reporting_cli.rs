@@ -199,12 +199,12 @@ fn publish_full_report<V: ReportValue>(
     let topology_text = if topology.truthy() {
         topology.display()
     } else {
-        WireText::default()
+        WireText::default().to_string()
     };
     let root = repo_root(&as_value(output.anchor))?;
     let manifest = ospath::join(
         &root,
-        &[&py("output"), &topology_text, &py("manifest.yaml")],
+        &[&py("output"), &py(&topology_text), &py("manifest.yaml")],
     );
     let labels = V::array(
         manifest_path_labels(&as_value(&manifest))?
@@ -227,15 +227,15 @@ fn publish_full_report<V: ReportValue>(
         output.to_stdout,
     )?;
     if output.to_stdout {
-        run.write_plain(markdown);
+        run.write_plain(markdown.into());
         return Ok(0);
     }
-    let path = write_document(&directory, &name, &markdown)?;
+    let path = write_document(&directory, &name, &crate::wire_text::wire_text(&markdown))?;
     let verdict_name = verdict.get_or_null("verdict")?;
     let mut message = py("[render_report] 발행(항상): ");
     message.push_text(&path);
     message.push_str(" (verdict=");
-    message.push_text(&verdict_name.display());
+    message.push_text(&crate::wire_text::wire_text(&verdict_name.display()));
     message.push_str(")\n");
     run.diagnostics.write(&message);
     run.print(path);
@@ -357,10 +357,10 @@ fn publish_lite_report<V: ReportValue>(
         Err(failure) => return Err(failure),
     };
     if output.to_stdout {
-        run.write_plain(markdown);
+        run.write_plain(markdown.into());
         return Ok(0);
     }
-    let path = write_document(&directory, &name, &markdown)?;
+    let path = write_document(&directory, &name, &crate::wire_text::wire_text(&markdown))?;
     let mut message = py("[render_report] 경량 리포트 발행(lite): ");
     message.push_text(&path);
     message.push_str("\n");
@@ -502,7 +502,7 @@ fn write_sweep_map(
     // rendered, and is closed before the JSON file is opened.
     let mut markdown_file = open_for_writing(md_path)?;
     let markdown = render_markdown(document)?;
-    write_text_once(&mut markdown_file, &markdown)?;
+    write_text_once(&mut markdown_file, &markdown.into())?;
     drop(markdown_file);
     if let Some(json_path) = json_path {
         // `json.dump(doc, handle, ensure_ascii=False, indent=2)`: chunk by chunk, the file closed (and what was
@@ -559,15 +559,15 @@ fn max_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let generated = index.get_or_null("generated_utc")?;
     let name = report_output_name(&directory, "max_envelope", "md", meta, generated, to_stdout)?;
     if to_stdout {
-        run.write_plain(markdown);
+        run.write_plain(markdown.into());
         return Ok(0);
     }
-    let path = write_document(&directory, &name, &markdown)?;
+    let path = write_document(&directory, &name, &crate::wire_text::wire_text(&markdown))?;
     let ceiling = index.get_or_null("safe_ceiling_max_model_len")?;
     let mut message = py("[render_max] 발행: ");
     message.push_text(&path);
     message.push_str(" (안전상한=");
-    message.push_text(&ceiling.display());
+    message.push_text(&crate::wire_text::wire_text(&ceiling.display()));
     message.push_str(")\n");
     run.diagnostics.write(&message);
     run.print(path);
@@ -668,7 +668,7 @@ fn publish_full_certificate<V: ReportValue>(
     let verdict_name = verdict.get_or_null("verdict")?;
     if !verdict_name.text_is("PASS") {
         let mut message = py("[publish_record] verdict=");
-        message.push_text(&verdict_name.display());
+        message.push_text(&crate::wire_text::wire_text(&verdict_name.display()));
         message.push_str(" ≠ PASS → 인증서 미발행(report 는 render_report 가 항상 발행)\n");
         run.diagnostics.write(&message);
         return Ok(0);
@@ -830,7 +830,9 @@ fn publish_demoted_lite<V: ReportValue>(
         .unwrap_or_else(|| V::empty_object());
     let generated = index.get_or_null("generated_utc")?;
     let mut source = py("sweep_index.lite.lite_verdict ← ");
-    source.push_text(&lite.get_or_null("raw_json")?.display());
+    source.push_text(&crate::wire_text::wire_text(
+        &lite.get_or_null("raw_json")?.display(),
+    ));
     let yaml = crate::publish_record::build_lite_yaml(
         meta,
         lite,
@@ -845,7 +847,7 @@ fn publish_demoted_lite<V: ReportValue>(
             let reason = record.get_or_null("downgrade_reason")?;
             let mut message =
                 py("[publish_record] lite 등급 인증서 발행(γ 강등 · downgrade_reason=");
-            message.push_text(&reason.display());
+            message.push_text(&crate::wire_text::wire_text(&reason.display()));
             message.push_str("): ");
             message.push_text(&path);
             message.push_str("\n");
@@ -884,7 +886,7 @@ fn full_definition_unmet(
     let decision = publisher_bench_mode(sweep_index, index)?;
     let Some(record) = decision.record else {
         let mut text = py("반복 축 산출물(요청 반복 ");
-        text.push_text(&requested_count.display());
+        text.push_text(&crate::wire_text::wire_text(&requested_count.display()));
         text.push_str(")인데 bench_mode 판정 기록을 쓸 수 없다 — ");
         text.push_text(&decision.status);
         text.push_str(" · full 정의 충족을 확인하지 못했다");
@@ -897,11 +899,11 @@ fn full_definition_unmet(
     }
     let field = |key| record.get(key).unwrap_or_else(|| Record::null()).display();
     let mut text = py(&format!("bench_mode 판정 기록 = {kind}(bench_mode="));
-    text.push_text(&field("bench_mode"));
+    text.push_text(&crate::wire_text::wire_text(&field("bench_mode")));
     text.push_str(" · downgrade_reason=");
-    text.push_text(&field("downgrade_reason"));
+    text.push_text(&crate::wire_text::wire_text(&field("downgrade_reason")));
     text.push_str(" · 출처 ");
-    text.push_text(&field("bench_mode_source"));
+    text.push_text(&crate::wire_text::wire_text(&field("bench_mode_source")));
     text.push_str(")");
     Ok(Some(text))
 }
@@ -909,7 +911,7 @@ fn full_definition_unmet(
 /// `str(value or "").strip()`.
 fn stripped_text(value: &impl ReportValue) -> WireText {
     if value.truthy() {
-        value.display().strip()
+        value.display().trim().to_owned().into()
     } else {
         WireText::default()
     }

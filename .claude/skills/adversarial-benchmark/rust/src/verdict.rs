@@ -663,7 +663,7 @@ impl VerdictValue for Record {
     }
 
     fn display_text(&self) -> WireText {
-        self.as_field().display_text()
+        self.as_field().display_text().into()
     }
 
     fn as_field(&self) -> JsonField<'_> {

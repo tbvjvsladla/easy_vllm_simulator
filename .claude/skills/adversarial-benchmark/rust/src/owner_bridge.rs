@@ -22,7 +22,7 @@ use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::conformance::Raised;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
-use crate::wire_text::{wire_text, WireTextExt as _};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use hintlib::core::HintError;
 use hintlib::render_bench_section as rbs;
@@ -37,10 +37,7 @@ pub struct SweepReportParse {
 }
 
 fn py_text_of(value: &Record) -> String {
-    CampaignField::Open(value)
-        .display_text()
-        .to_utf8()
-        .unwrap_or_default()
+    CampaignField::Open(value).display_text()
 }
 
 fn bridge_error(message: &str) -> Raised {

@@ -339,8 +339,8 @@ pub fn load_pin(path: &Record, tool: &Record, version: &Record) -> Result<Record
     row.set("version", wanted.to_record().into_open());
     pin_fields(
         CampaignField::Open(&row),
-        &tool.display_text(),
-        &wanted.display_text(),
+        &tool.display_text().into(),
+        &wanted.display_text().into(),
     )?;
     Ok(row)
 }
@@ -373,14 +373,14 @@ pub(crate) fn load_installed_pin(
         CampaignField::Open(&coerced)
     };
     let version = wanted.display_text();
-    let (image_ref, index_digest) = pin_fields(row, tool, &version)?;
+    let (image_ref, index_digest) = pin_fields(row, tool, &crate::wire_text::wire_text(&version))?;
     let mut digests = AcceptedDigests::default();
     if let Some(index) = &index_digest {
         digests.insert_text(index);
     }
     digests.add_platforms(row.get("platform_digests"));
     Ok(Pin {
-        version,
+        version: version.into(),
         image_ref,
         index_digest,
         version_source: row
@@ -635,7 +635,10 @@ fn decode_inspection(document: &WireText) -> Result<Option<Vec<Record>>, Failure
 pub fn inspect(image_ref: &Record) -> Result<Option<Vec<Record>>, Failure> {
     let image = CampaignField::Open(image_ref);
     let reference = exec_argument(image)?;
-    match inspect_document(&image.display_text(), reference)? {
+    match inspect_document(
+        &crate::wire_text::wire_text(&image.display_text()),
+        reference,
+    )? {
         Some(document) => decode_inspection(&document),
         None => Ok(None),
     }

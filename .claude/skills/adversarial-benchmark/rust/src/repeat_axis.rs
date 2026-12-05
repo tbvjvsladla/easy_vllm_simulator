@@ -94,7 +94,7 @@ fn floor_value() -> BigInt {
 /// `where_` names the source in the message.
 pub fn parse_repeats(raw: &Record, where_: &Record) -> Result<BigInt, Failure> {
     parse_repeat_count(CampaignField::Open(raw), || {
-        CampaignField::Open(where_).display_text()
+        CampaignField::Open(where_).display_text().into()
     })
 }
 
@@ -452,7 +452,7 @@ impl SummaryValue for Value {
                 ))
             }
             // Compound diagnostics retain the frozen spelling of nested strings and numbers.
-            Value::Array(_) | Value::Object(_) => CampaignField::Native(self).display_text(),
+            Value::Array(_) | Value::Object(_) => CampaignField::Native(self).display_text().into(),
         }
     }
     fn type_name(&self) -> &'static str {
@@ -604,7 +604,7 @@ impl SummaryValue for Record {
     }
 
     fn display(&self) -> WireText {
-        CampaignField::Open(self).display_text()
+        CampaignField::Open(self).display_text().into()
     }
 
     fn type_name(&self) -> &'static str {

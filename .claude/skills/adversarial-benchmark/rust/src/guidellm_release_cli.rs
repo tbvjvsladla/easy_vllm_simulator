@@ -145,7 +145,9 @@ pub fn main_with(
             ("\n  ", "pull_command"),
         ] {
             summary.push_str(prefix);
-            summary.push_text(&res.get_or_null(field)?.display());
+            summary.push_text(&crate::wire_text::wire_text(
+                &res.get_or_null(field)?.display(),
+            ));
         }
         console.print(&summary)?;
     }
@@ -162,7 +164,7 @@ pub fn latest_resolution(
     let tag = release.get_or_null("tag_name")?;
     let version = version_from_tag(tag)?;
     let mut source = wire_text("measured(GitHub Releases latest · ");
-    source.push_text(&repo.display());
+    source.push_text(&crate::wire_text::wire_text(&repo.display()));
     source.push_str(")");
     let published = release.get_or_null("published_at")?;
     Ok(resolution(

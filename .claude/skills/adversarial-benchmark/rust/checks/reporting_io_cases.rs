@@ -44,8 +44,7 @@ fn readers_identity_and_scan_match_the_original_with_whole_trees() {
                 reported_class == expected_class
                     && failure.message()
                         == text(&rebase(field(want, "message"), "@ROOT@", &scratch.text()))
-                    && diagnostics.text().as_str().unwrap_or_default()
-                        == expected_stderr.unwrap_or_default()
+                    && diagnostics.text() == expected_stderr.unwrap_or_default()
             }
             _ => false,
         };

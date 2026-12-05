@@ -2,17 +2,17 @@
 //! (`broad-cell`), and recording the cell a standalone `sweep_bench.sh --campaign-cell` measured
 //! (`campaign-cell-record` · plan_26111708 B L12) with the same record builder.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
-use super::document::{load_record, load_failure, write_pretty_record};
+use super::document::{load_failure, load_record, write_pretty_record};
 use super::{Console, Context, Done, Stop};
 use crate::assemble_sweep_meta::is_digit_text;
 use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
+use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::ospath;
-use agent_runtime_support::decimal::int_from_code_points;
 use crate::repeat_text::cat;
-use crate::dataset_prep::dump_failure;
 use crate::report_support::ReportValue;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal::int_from_code_points;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 
@@ -104,7 +104,11 @@ pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
     );
     state.set("cells", Value::Array(Vec::new()));
     write_pretty_record(context.argument(0)?, &state, false)?;
-    let shown = state.value().required("declared_budget")?.dumps_compact().map_err(dump_failure)?;
+    let shown = state
+        .value()
+        .required("declared_budget")?
+        .dumps_compact()
+        .map_err(dump_failure)?;
     console.print(cat!(
         "[broad_search] init — sweep=",
         sweep_id,
@@ -395,7 +399,7 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
     visit_present_items(index.get_or_null("levels")?, |level| {
         let measured = get_or_empty_object(level, "measured")?;
         let key = level.get_or_null("level")?.display_text();
-        vector.set_text_key(key, measured.get_or_null("decode_tps")?.to_record());
+        vector.set_text_key(key.into(), measured.get_or_null("decode_tps")?.to_record());
         has_levels = true;
         Ok(())
     })?;
@@ -542,7 +546,7 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
         let earlier = if note.truthy() {
             note.display_text()
         } else {
-            WireText::default()
+            WireText::default().to_string()
         };
         cell.set_record("note", Record::from_text(cat!(earlier, " / ", reason)));
     }

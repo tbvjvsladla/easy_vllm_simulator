@@ -20,7 +20,7 @@ use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_REL};
 use crate::repeat_text::cat;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{os_text, wire_text, WireText};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
@@ -572,7 +572,7 @@ pub(crate) fn resolve_repeat_inputs(
     repo_root: &RepoRoot,
     owner: &dyn CampaignOwner,
 ) -> Result<ResolvedRepeats, Failure> {
-    if !request.argv_value.is_null() && !request.argv_value.display_text().strip().is_empty() {
+    if !request.argv_value.is_null() && !request.argv_value.display_text().trim().is_empty() {
         let count = parse_repeat_count(request.argv_value, || wire_text("--repeats"))?;
         let suffix = if request.argv_source.truthy() {
             cat!(" · ", request.argv_source.display_text())

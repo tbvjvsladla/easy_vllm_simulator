@@ -290,7 +290,7 @@ fn program(
             if index > 0 {
                 text.push_str(",");
             }
-            text.push_text(&file.display());
+            text.push_text(&crate::wire_text::wire_text(&file.display()));
         }
         if files.is_empty() {
             text = wire_text("none");
@@ -349,11 +349,7 @@ fn program(
                     };
                     Record::from_text(ospath::join_all(
                         &repo,
-                        &[
-                            "output",
-                            &topology_text.to_utf8().unwrap_or_default(),
-                            "manifest.yaml",
-                        ],
+                        &["output", &topology_text, "manifest.yaml"],
                     ))
                 }
                 _ => Record::Null,
@@ -371,11 +367,7 @@ fn program(
                     let map = dict_of(&made).expect("a dict");
                     let node = match map.get("self_node") {
                         Some(node) if node.is_truthy() => node.display(),
-                        _ => cat!(
-                            "미해소(",
-                            (&or_none(map.get("self_node_source"))).display(),
-                            ")"
-                        ),
+                        _ => format!("미해소({})", or_none(map.get("self_node_source")).display()),
                     };
                     diagnostics.write(
                         &cat!(
@@ -512,11 +504,7 @@ fn program(
             {
                 let node = match map.get("self_node") {
                     Some(node) if node.is_truthy() => node.display(),
-                    _ => cat!(
-                        "미해소(",
-                        (&or_none(map.get("self_node_source"))).display(),
-                        ")"
-                    ),
+                    _ => format!("미해소({})", or_none(map.get("self_node_source")).display()),
                 };
                 diagnostics.write(&cat!(
                     "[classify_cell] WARN 대조 대상 노드를 정하지 못했다 — ",

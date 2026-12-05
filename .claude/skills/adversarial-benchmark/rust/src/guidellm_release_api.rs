@@ -161,7 +161,7 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
     }
     match (fixture.get("response_hex"), fixture.get("failure")) {
         (Some(hex), None) if hex.text().is_some() => Ok(FixtureTransport::new(Ok(hex_bytes(
-            &hex.as_text().expect("checked text"),
+            &crate::wire_text::wire_text(&hex.as_text().expect("checked text")),
         )?))),
         (None, Some(failure)) if failure.is_object() => {
             let (Some(class), Some(message)) = (
@@ -170,14 +170,9 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
             ) else {
                 return Err(fixture_error("failure needs string type and message"));
             };
-            let class = class
-                .to_utf8()
-                .and_then(|name| os_error_class_named(&name))
-                .ok_or_else(|| {
-                    fixture_error(
-                        "failure.type must be an OSError class (URLError, TimeoutError, ...)",
-                    )
-                })?;
+            let class = os_error_class_named(&class).ok_or_else(|| {
+                fixture_error("failure.type must be an OSError class (URLError, TimeoutError, ...)")
+            })?;
             Ok(FixtureTransport::new(Err(Failure::Builtin(
                 class,
                 message.to_string(),

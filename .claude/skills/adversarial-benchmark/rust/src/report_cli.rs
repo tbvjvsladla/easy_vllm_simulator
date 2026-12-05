@@ -11,7 +11,7 @@ use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::report_support::Diagnostics;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use std::ffi::OsString;
 
 /// One write to `sys.stdout`.
@@ -49,7 +49,7 @@ fn status_of(run: &mut Run, failure: &Failure) -> i32 {
     match failure {
         Failure::Exit(status) => return *status,
         Failure::ExitReason(reason) => {
-            run.diagnostics.write(&crate::wire_text::wire_text(reason));
+            run.diagnostics.write(crate::wire_text::wire_text(reason));
             run.diagnostics.write_str("\n");
             return 1;
         }
@@ -64,7 +64,7 @@ fn status_of(run: &mut Run, failure: &Failure) -> i32 {
         run.diagnostics.write_str("doc_naming.");
     }
     run.diagnostics
-        .write(&crate::wire_text::wire_text(&failure.line()));
+        .write(crate::wire_text::wire_text(&failure.line()));
     run.diagnostics.write_str("\n");
     1
 }
@@ -82,11 +82,11 @@ pub fn finish(run: Run, outcome: Result<i32, Failure>, io: &mut Streams<'_>) -> 
             StdoutWrite::Line(text) => io.print(text),
         };
         if let Err(failure) = result {
-            let so_far = run.diagnostics.text().to_utf8().unwrap_or_default();
-            return crate::cli::print_failed(io, &failure, &so_far);
+            let so_far = run.diagnostics.text();
+            return crate::cli::print_failed(io, &failure, so_far);
         }
     }
-    write_stderr(io, run.diagnostics.text());
+    let _ = std::io::Write::write_all(io.stderr, run.diagnostics.text().as_bytes());
     status
 }
 

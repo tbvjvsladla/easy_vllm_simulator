@@ -25,6 +25,7 @@ use crate::bench_preset_selftest::run_self_test;
 use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::campaign_record::{record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
+use crate::error::ErrorKind;
 use crate::guidellm::Failure;
 use crate::pyfs;
 use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
@@ -235,8 +236,11 @@ fn traceback_line(failure: &Failure) -> WireText {
         return text;
     }
     if !matches!(
-        failure.class(),
-        "SyntaxError" | "IndentationError" | "TabError"
+        failure,
+        Failure::Builtin(
+            ErrorKind::SyntaxError | ErrorKind::IndentationError | ErrorKind::TabError,
+            _
+        )
     ) {
         return failure.line().into();
     }
@@ -318,7 +322,7 @@ fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<WireText>, F
     let name = if preset.is_truthy() {
         CampaignField::Open(&preset).display_text()
     } else {
-        wire_text(DEFAULT_PRESET)
+        wire_text(DEFAULT_PRESET).to_string()
     };
     Ok(vec![cat!(shown, "\u{1f}", name)])
 }

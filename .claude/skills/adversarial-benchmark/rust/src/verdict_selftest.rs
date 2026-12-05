@@ -3,13 +3,13 @@
 //! The scenario ids and output lines match the original so transcripts can be compared; failure details are
 //! shortened to the scenario's own message.
 
-use agent_runtime_support::json::wire::{self, Record};
 use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
 use crate::verdict::{
     build_verdict, validate_cli, CliArguments, AUTHORITIES, REASON_SPEC_ACCEPT_LEN_MISSING, SRC_C,
     SRC_E, SRC_EXPECTED,
 };
+use agent_runtime_support::json::wire::{self, Record};
 
 fn json(text: &str) -> Record {
     Record::decode(wire::from_str(text).expect("fixture JSON").root())
@@ -508,12 +508,12 @@ pub fn run_self_test() -> SelfTestReport {
     let basis = v
         .as_ref()
         .and_then(|v| at(v, &["rubric", "spec_axis", "basis"]))
-        .map(|b| b.display().into_utf8().unwrap_or_default())
+        .map(|b| b.display())
         .unwrap_or_default();
     let mismatch = v
         .as_ref()
         .and_then(|v| at(v, &["rubric", "spec_axis", "mismatch"]))
-        .map(|b| b.display().into_utf8().unwrap_or_default())
+        .map(|b| b.display())
         .unwrap_or_default();
     rec.check(
         "T19c",

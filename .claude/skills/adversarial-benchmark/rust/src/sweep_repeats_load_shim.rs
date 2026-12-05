@@ -13,7 +13,6 @@
 //! `SHIM_OUT`, `SHIM_PLAN`); the files keep their names, keys and order.
 
 use crate::campaign_record::{field_mut, record_int, record_text, CampaignField};
-use crate::wire_text::WireTextExt as _;
 use agent_runtime_support::json::wire::Record;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -44,10 +43,7 @@ fn section<'a>(plan: &'a Record, name: &str) -> Option<&'a Record> {
 }
 
 fn printed(value: &Record) -> String {
-    CampaignField::Open(value)
-        .display_text()
-        .to_utf8()
-        .unwrap_or_default()
+    CampaignField::Open(value).display_text()
 }
 
 fn loads(text: &str) -> Result<Record, agent_runtime_support::json::wire::Error> {

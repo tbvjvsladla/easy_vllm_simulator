@@ -309,15 +309,6 @@ fn errored_records<'a>(run: JsonField<'a>, index: JsonField<'_>) -> Option<JsonF
 }
 
 /// Rejection patterns are ASCII. A surrogate separates them just like any non-ASCII character.
-fn lowercase_for_patterns(text: &WireText) -> String {
-    if let Some(text) = text.as_str() {
-        return text.to_lowercase();
-    }
-    text.code_points()
-        .flat_map(|point| char::from_u32(point).unwrap_or('\u{fffd}').to_lowercase())
-        .collect()
-}
-
 /// `classify_errors`: splits `requests.errored[]` into tool-boundary rejections and server faults.
 ///
 /// A rejection is the tool's only when its message matches the closed pattern list **and** the request produced
@@ -367,7 +358,7 @@ fn split_errors(
         let info = dict_get_or_empty(Some(record), "info")?;
         let message = match dict_get(info, "error")? {
             Some(value) if value.truthy() => value.display_text(),
-            _ => WireText::default(),
+            _ => WireText::default().to_string(),
         };
         let produced = if truthy(dict_get(Some(record), "output_tokens")?) {
             true
@@ -375,7 +366,7 @@ fn split_errors(
             let metrics = dict_get_or_empty(Some(record), "output_metrics")?;
             truthy(dict_get(metrics, "text_tokens")?)
         };
-        let lowered = lowercase_for_patterns(&message);
+        let lowered = message.to_lowercase();
         let hit = TOOL_BOUNDARY_ERROR_PATTERNS
             .iter()
             .any(|pattern| lowered.contains(pattern));
@@ -385,7 +376,7 @@ fn split_errors(
             counts.server += 1;
             if !message.is_empty() && counts.samples.len() < 3 {
                 counts.samples.push(WireText::from_code_points(
-                    message.code_points().take(200).collect(),
+                    message.chars().take(200).map(u32::from).collect(),
                 ));
             }
         }
@@ -504,7 +495,10 @@ fn spec_enabled(accept_len: JsonField<'_>) -> Outcome<bool> {
 /// (for example a lite raw pointer document) is refused, because inheriting `None` from it silently was the root
 /// of every spec-declared sweep being recorded as missing.
 pub fn inherit_accept_len(src: &Record, path: &Record) -> Outcome<SpecAxis> {
-    inherit_result(JsonField::Open(src), &path.display())
+    inherit_result(
+        JsonField::Open(src),
+        &crate::wire_text::wire_text(&path.display()),
+    )
 }
 
 pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<SpecAxis> {

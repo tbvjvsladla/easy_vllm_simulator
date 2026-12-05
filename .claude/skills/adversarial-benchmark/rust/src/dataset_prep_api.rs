@@ -184,15 +184,18 @@ fn evaluate_arguments(
             let code = call.get("rc");
             let failure = match code {
                 Record::Integer(number) => match number.parse::<i32>() {
-                    Ok(code) => die(streams, code, &message),
+                    Ok(code) => die(streams, code, &crate::wire_text::wire_text(&message)),
                     Err(_) => {
-                        streams.error(&wire_text(&format!("[dataset_prep] {}\n", message.repr())));
+                        streams.error(&wire_text(&format!(
+                            "[dataset_prep] {}\n",
+                            agent_runtime_support::repr_text::exact::repr_str(&message)
+                        )));
                         Failure::ExitReason(number.to_string())
                     }
                 },
                 other => {
                     let mut text = wire_text("[dataset_prep] ");
-                    text.push_text(&message);
+                    text.push_text(&crate::wire_text::wire_text(&message));
                     text.push_str("\n");
                     streams.error(&text);
                     Failure::ExitReason(other.display().to_string())

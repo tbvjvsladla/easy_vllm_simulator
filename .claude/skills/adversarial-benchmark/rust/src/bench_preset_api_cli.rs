@@ -36,7 +36,7 @@ use crate::repeat_api_cli::{
     record_result, record_strings, BoundRecords, RecordArguments, RequestRow, Signature,
 };
 use crate::repeat_owner::RepoRoot;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{Record, Text};
 
@@ -270,10 +270,7 @@ fn evaluate_arguments(
                     ))
                 }
             };
-            let key = CampaignField::Open(&call.get("key"))
-                .display_text()
-                .to_utf8()
-                .unwrap_or_default();
+            let key = CampaignField::Open(&call.get("key")).display_text();
             grep_yaml_int(&text, &key)
         }
         "resolve" => {

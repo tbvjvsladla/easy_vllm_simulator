@@ -196,9 +196,9 @@ pub(crate) fn version_from_field(tag: CampaignField<'_>) -> Result<WireText, Fai
 pub fn image_ref(version: &Record, repo: &Record) -> WireText {
     let mut reference = wire_text(IMAGE_HOST);
     reference.push_str("/");
-    reference.push_text(&repo.display());
+    reference.push_text(&crate::wire_text::wire_text(&repo.display()));
     reference.push_str(":v");
-    reference.push_text(&version.display());
+    reference.push_text(&crate::wire_text::wire_text(&version.display()));
     reference
 }
 
@@ -302,7 +302,7 @@ fn check_selector(selector: &[u32]) -> Result<(), Failure> {
 pub fn latest_request(repo: &Record) -> Result<ReleaseRequest, Failure> {
     let mut full_url = wire_text(API_ORIGIN);
     full_url.push_str("/repos/");
-    full_url.push_text(&repo.display());
+    full_url.push_text(&crate::wire_text::wire_text(&repo.display()));
     full_url.push_str("/releases/latest");
     let points = full_url.code_points().collect::<Vec<_>>();
     // `Request.full_url` splits the fragment off at the last `#`; it is not sent.
@@ -414,7 +414,7 @@ fn read_document(response: &mut dyn Read) -> Result<Record, Failure> {
 // ── merging into the record ─────────────────────────────────────────────────────
 
 fn text_path(path: &Record) -> Result<WireText, Failure> {
-    path.as_text().ok_or_else(|| {
+    path.as_text().map(Into::into).ok_or_else(|| {
         Failure::builtin(
             ErrorKind::TypeError,
             &format!(

@@ -173,7 +173,7 @@ impl<'a> LiteInput<'a> {
 
     fn display(self) -> WireText {
         match self {
-            Self::Record(value) => value.display_text(),
+            Self::Record(value) => value.display_text().into(),
             Self::Float(_) => wire_text(&self.repr()),
         }
     }

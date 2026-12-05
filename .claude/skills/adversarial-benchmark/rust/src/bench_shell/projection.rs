@@ -23,7 +23,7 @@ fn empty_text() -> WireText {
 
 fn display_or_empty(field: JsonField<'_>) -> WireText {
     if field.truthy() {
-        field.display_text()
+        field.display_text().into()
     } else {
         empty_text()
     }
@@ -127,7 +127,7 @@ pub(super) fn file_member(context: &Context<'_>, console: &mut Console, key: &st
 /// `print(json.load(sys.stdin)[key])`.
 pub(super) fn stdin_required(context: &Context<'_>, console: &mut Console, key: &str) -> Done {
     let document = JsonRecord::parse_text(&context.stdin).map_err(load_failure)?;
-    console.print(document.value().required(key)?.display_text());
+    console.print(document.value().required(key)?.display_text().into());
     Ok(())
 }
 
@@ -164,7 +164,7 @@ pub(super) fn judge_model_tp(context: &Context<'_>, console: &mut Console) -> Do
     let model_path = if model_path.truthy() {
         model_path.display_text()
     } else {
-        wire_text("NA")
+        wire_text("NA").to_string()
     };
     let size = match size {
         Some(number) if number.is_positive() => number.to_string(),
@@ -221,14 +221,20 @@ pub(super) fn json_escape_stdin(context: &Context<'_>, console: &mut Console) ->
 pub(super) fn lite_verdict(context: &Context<'_>, console: &mut Console) -> Done {
     let document = load_record(context.argument(0)?)?;
     let stored = document.value().checked_get("lite_verdict")?;
-    console.print(stored.map_or_else(empty_text, JsonField::display_text));
+    console.print(stored.map_or_else(empty_text, |value| value.display_text().into()));
     Ok(())
 }
 
 /// `print(json.load(open(path))["dataset_kind"])`.
 pub(super) fn dataset_kind(context: &Context<'_>, console: &mut Console) -> Done {
     let document = load_record(context.argument(0)?)?;
-    console.print(document.value().required("dataset_kind")?.display_text());
+    console.print(
+        document
+            .value()
+            .required("dataset_kind")?
+            .display_text()
+            .into(),
+    );
     Ok(())
 }
 
@@ -443,9 +449,9 @@ fn dry_knob_line<V: ReportValue>(name: WireText, knob: &V) -> Result<WireText, F
         "  ",
         left_justified(name, 16),
         " = ",
-        left_justified(value.display(), 18),
+        left_justified(value.display().into(), 18),
         " source=",
-        left_justified(source.display(), 8),
+        left_justified(source.display().into(), 8),
         " grade=",
         grade.display(),
         " reason=",

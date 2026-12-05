@@ -1078,7 +1078,7 @@ fn observe_image(
         let inherited = |value_key, source_key| -> Flow<JsonRecord> {
             let source = recorded.value().checked_get(source_key)?;
             if source
-                .and_then(|field| field.display_text().to_utf8())
+                .map(JsonField::display_text)
                 .is_some_and(|value| value.starts_with("measured"))
             {
                 Ok(get_or(recorded.value(), value_key, na)?)
@@ -1158,7 +1158,7 @@ fn native_image_source(path: &WireText) -> Flow<Option<String>> {
     if tag.type_name() != "str" {
         return Err(attribute_error(tag, "strip").into());
     }
-    let stripped = tag.display_text().strip().to_utf8().unwrap_or_default();
+    let stripped = tag.display_text().trim().to_owned();
     Ok((!stripped.is_empty()).then_some(stripped))
 }
 

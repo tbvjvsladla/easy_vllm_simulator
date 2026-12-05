@@ -367,7 +367,7 @@ pub(crate) trait CampaignValue {
 
 impl CampaignValue for Record {
     fn display_text(&self) -> WireText {
-        CampaignField::Open(self).display_text()
+        CampaignField::Open(self).display_text().into()
     }
 
     fn compact_text(&self) -> Result<WireText, EncodeError> {
@@ -2332,14 +2332,10 @@ fn sweep_image(ctx: &Ctx, sweep: &Path, cell: &str) -> (Option<Fields>, String) 
             .and_then(|coord| coord.get("image_tag"))
             .filter(|v| v.truthy());
         let mut out = Fields::new();
-        out.set(
-            "digest",
-            py(&digest.display_text().to_utf8().unwrap_or_default()),
-        );
+        out.set("digest", py(&digest.display_text()));
         out.set(
             "tag",
-            tag.map(|t| py(&t.display_text().to_utf8().unwrap_or_default()))
-                .unwrap_or(Record::Null),
+            tag.map(|t| py(&t.display_text())).unwrap_or(Record::Null),
         );
         out.set(
             "source",
@@ -5604,12 +5600,7 @@ fn grounding_terms_for(decl: CampaignField<'_>) -> Vec<String> {
             continue;
         }
         if matches!(field.type_name(), "str" | "int" | "float") {
-            let text = field
-                .display_text()
-                .to_utf8()
-                .unwrap_or_default()
-                .trim()
-                .to_string();
+            let text = field.display_text().trim().to_string();
             if !text.is_empty() && !text.contains(FILL) && text.chars().count() <= 80 {
                 out.push(text);
             }

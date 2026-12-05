@@ -44,7 +44,7 @@ use crate::report_support::{
     format_numeric, grep_env, grep_yaml, load_json_or_exit, read_text_or_empty, repo_root,
     Diagnostics, ReportValue,
 };
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact;
@@ -123,12 +123,17 @@ fn strings(values: &[&str]) -> Record {
     Record::Array(values.iter().map(|value| Record::string(value)).collect())
 }
 
-fn str_result(value: WireText) -> Record {
-    Record::from_text(value)
+fn str_result(value: impl Into<WireText>) -> Record {
+    Record::from_text(value.into())
 }
 
-fn lines_value(lines: Vec<WireText>) -> Record {
-    Record::Array(lines.into_iter().map(Record::from_text).collect())
+fn lines_value(lines: Vec<String>) -> Record {
+    Record::Array(
+        lines
+            .into_iter()
+            .map(|line| Record::String(line.into()))
+            .collect(),
+    )
 }
 
 macro_rules! reporting_call {
@@ -181,7 +186,7 @@ fn dispatch(
                 return Ok(Record::string("N/A"));
             }
             let mut text = value.display();
-            text.push_text(&suffix.display());
+            text.push_str(&suffix.display());
             Ok(str_result(text))
         }
         ("render_max_report", "na") => {
@@ -250,7 +255,7 @@ fn dispatch(
             } else {
                 grep_env(&body_text, &key_text)
             };
-            Ok(found.map_or(Record::Null, Record::from_text))
+            Ok(found.map_or(Record::Null, str_result))
         }
         ("render_report", "_read_text") => {
             let call = owner_signature!("_read_text"; ["path"], []).bind_records(arguments)?;
@@ -346,7 +351,6 @@ fn dispatch(
                     "path must be a string",
                 ));
             };
-            let path = path.to_utf8().unwrap_or_default();
             let payload = call.get("payload");
             assert_no_ranking(&payload, &path)?;
             Ok(Record::Null)
@@ -465,7 +469,7 @@ fn evaluate_row(row: RequestRow<'_>) -> Record {
         Err(failure) => record_exception(id, &failure, wire),
     };
     if !diagnostics.text().is_empty() {
-        record.set("stderr", Record::from_text(diagnostics.text().clone()));
+        record.set("stderr", Record::string(diagnostics.text()));
     }
     record
 }

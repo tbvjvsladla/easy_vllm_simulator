@@ -515,8 +515,8 @@ fn shard_names(weight_map: JsonField<'_>) -> Result<Vec<WireText>, NumberError> 
         match value.type_name() {
             "str" => {
                 let name = value.display_text();
-                if !names.contains(&name) {
-                    names.push(name);
+                if !names.contains(&crate::wire_text::wire_text(&name)) {
+                    names.push(name.into());
                 }
             }
             "list" | "dict" => {
@@ -1322,7 +1322,7 @@ fn bandwidth(gpu_model: JsonField<'_>, override_value: Option<f64>) -> Result<(f
     }
     Err(die(lit(&format!(
         "gpu_model '{}' 대역폭 미상 — --bandwidth-gbps 로 명시(추측 금지)",
-        gpu_model.display_text().to_utf8().unwrap_or_default()
+        gpu_model.display_text()
     ))))
 }
 

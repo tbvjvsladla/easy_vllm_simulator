@@ -12,9 +12,8 @@
 use crate::error::ErrorKind;
 
 use crate::guidellm::Failure;
-use crate::wire_text::WireText;
 
-use crate::report_support::{join_report_items, join_text, py, ReportValue, Res};
+use crate::report_support::{join_report_items, join_text, ReportValue, Res};
 
 /// Keys no output may carry (a closed tripwire list; keys are compared lower-cased, values are not looked at).
 pub const FORBIDDEN_KEYS: [&str; 12] = [
@@ -191,17 +190,17 @@ pub(crate) fn build<V: ReportValue>(state: &V, stop: &V) -> Res<V> {
     Ok(V::object(doc))
 }
 
-fn fallback(value: &impl ReportValue, replacement: &str) -> WireText {
+fn fallback(value: &impl ReportValue, replacement: &str) -> String {
     if value.truthy() {
         value.display()
     } else {
-        py(replacement)
+        str::to_owned(replacement)
     }
 }
 
-fn na(value: &impl ReportValue) -> WireText {
+fn na(value: &impl ReportValue) -> String {
     if value.is_null() {
-        WireText::from("N/A")
+        String::from("N/A")
     } else {
         value.display()
     }
@@ -216,48 +215,48 @@ fn length(value: &impl ReportValue) -> Res<usize> {
     })
 }
 
-fn display(value: &impl ReportValue) -> WireText {
+fn display(value: &impl ReportValue) -> String {
     value.display()
 }
 
-fn dumps(value: &impl ReportValue) -> Res<WireText> {
+fn dumps(value: &impl ReportValue) -> Res<String> {
     value.dumps()
 }
 
-struct Doc(Vec<WireText>);
+struct Doc(Vec<String>);
 
 impl Doc {
-    fn add(&mut self, line: WireText) {
+    fn add(&mut self, line: String) {
         self.0.push(line);
     }
 
-    fn join_each<V: ReportValue>(items: &V, wrap: impl Fn(&V) -> WireText) -> Res<WireText> {
+    fn join_each<V: ReportValue>(items: &V, wrap: impl Fn(&V) -> String) -> Res<String> {
         Ok(join_text(", ", items.items()?.iter().map(wrap)))
     }
 }
 
-fn cat(parts: &[&WireText]) -> WireText {
-    let mut out = WireText::default();
+fn cat(parts: &[&str]) -> String {
+    let mut out = String::default();
     for part in parts {
-        out.push_text(part);
+        out.push_str(part);
     }
     out
 }
 
-fn tick(value: &impl ReportValue) -> WireText {
-    let mut out = WireText::from("`");
-    out.push_text(&display(value));
-    out.push_str("`");
+fn tick(value: &impl ReportValue) -> String {
+    let mut out = String::from("`");
+    out.push_str(&display(value));
+    out.push('`');
     out
 }
 
-fn line(head: &str, value: &WireText, tail: &str) -> WireText {
-    cat(&[&py(head), value, &py(tail)])
+fn line(head: &str, value: &str, tail: &str) -> String {
+    cat(&[&str::to_owned(head), value, &str::to_owned(tail)])
 }
 
 /// One line about the repetition axis of a cell: stops, missing records and undetermined modes each in their own
 /// words (an empty cell would hide them).
-fn repetition_line<V: ReportValue>(row: &V) -> Res<WireText> {
+fn repetition_line<V: ReportValue>(row: &V) -> Res<String> {
     let repetition = get_checked(row, "repetition")?;
     let mode = get_checked(row, "bench_mode")?;
     let reason = get_checked(row, "downgrade_reason")?;
@@ -269,32 +268,32 @@ fn repetition_line<V: ReportValue>(row: &V) -> Res<WireText> {
         )
     } else if reason.truthy() {
         cat(&[
-            &WireText::from("bench_mode=`"),
+            &String::from("bench_mode=`"),
             &display(mode),
-            &WireText::from("` · **강등** 사유 `"),
+            &String::from("` · **강등** 사유 `"),
             &display(reason),
-            &WireText::from("` · 사살 대조 `"),
+            &String::from("` · 사살 대조 `"),
             &display(get_checked(row, "downgrade_correlation")?),
-            &WireText::from("` (출처 `"),
+            &String::from("` (출처 `"),
             &display(get_checked(row, "downgrade_reason_source")?),
-            &WireText::from("`)"),
+            &String::from("`)"),
         ])
     } else {
         cat(&[
-            &WireText::from("bench_mode=`"),
+            &String::from("bench_mode=`"),
             &display(mode),
-            &WireText::from("` · 사살 대조 `"),
+            &String::from("` · 사살 대조 `"),
             &display(get_checked(row, "downgrade_correlation")?),
-            &WireText::from("` (출처 `"),
+            &String::from("` (출처 `"),
             &display(get_checked(row, "bench_mode_source")?),
-            &WireText::from("`)"),
+            &String::from("`)"),
         ])
     };
     if !repetition.is_object() {
         return Ok(line("반복 축: 기록 없음 · ", &mode_text, ""));
     }
     let stop = get_checked(repetition, "stop")?;
-    let mut stop_text = WireText::default();
+    let mut stop_text = String::default();
     if stop.is_object() {
         let kind = get_checked(stop, "kind")?;
         let what = if kind.text_is("repeat-break") {
@@ -303,56 +302,56 @@ fn repetition_line<V: ReportValue>(row: &V) -> Res<WireText> {
             "적응 상한 클램프"
         };
         stop_text = cat(&[
-            &WireText::from(" · **스윕이 멈춘 자리 — "),
-            &py(what),
-            &WireText::from("**(level "),
+            &String::from(" · **스윕이 멈춘 자리 — "),
+            &str::to_owned(what),
+            &String::from("**(level "),
             &display(get_checked(stop, "level")?),
-            &WireText::from(" run "),
+            &String::from(" run "),
             &display(get_checked(stop, "run")?),
-            &WireText::from(" — 남은 반복·상위 레벨 미측정)"),
+            &String::from(" — 남은 반복·상위 레벨 미측정)"),
         ]);
     }
     Ok(cat(&[
-        &WireText::from("반복 축(요청 "),
+        &String::from("반복 축(요청 "),
         &na(get_checked(repetition, "requested")?),
-        &WireText::from(" · "),
+        &String::from(" · "),
         &fallback(get_checked(repetition, "requested_source")?, "출처 N/A"),
-        &WireText::from(" · "),
+        &String::from(" · "),
         &fallback(get_checked(repetition, "kind")?, "종류 N/A"),
-        &WireText::from("): 레벨별 완주 `"),
+        &String::from("): 레벨별 완주 `"),
         &dumps(get_checked(repetition, "completed_by_level")?)?,
-        &WireText::from("` · 재현 밴드 %("),
+        &String::from("` · 재현 밴드 %("),
         &fallback(get_checked(repetition, "band_formula")?, "N/A"),
-        &WireText::from(") `"),
+        &String::from(") `"),
         &dumps(get_checked(repetition, "band_pct_by_level")?)?,
-        &WireText::from("`"),
+        &String::from("`"),
         &stop_text,
-        &WireText::from(" · "),
+        &String::from(" · "),
         &mode_text,
     ]))
 }
 
 /// The map as markdown (deterministic text; it ends with a newline).
-pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
+pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<String> {
     let mut out = Doc(Vec::new());
     out.add(line(
         "# 광의의 탐색 지도 — ",
         &fallback(get_checked(doc, "sweep_id")?, "N/A"),
         "",
     ));
-    out.add(WireText::from(""));
-    out.add(WireText::from(
+    out.add(String::from(""));
+    out.add(String::from(
         "> **이 문서는 순위를 만들지 않는다.** 셀은 **실행 순서**로 나열되며 성능 순서가 아니다.",
     ));
-    out.add(WireText::from(
+    out.add(String::from(
         "> 평가축이 여러 개이므로 상황에 맞는 레시피 선택과 의사결정은 사람이 한다 —",
     ));
-    out.add(WireText::from(
+    out.add(String::from(
         "> 여기 실린 것은 레시피별 **진실된 측정 결과**뿐이다.",
     ));
-    out.add(WireText::from(""));
-    out.add(WireText::from("| 항목 | 값 |"));
-    out.add(WireText::from("|---|---|"));
+    out.add(String::from(""));
+    out.add(String::from("| 항목 | 값 |"));
+    out.add(String::from("|---|---|"));
     out.add(line(
         "| 상태 | `",
         &display(get_checked(doc, "sweep_status")?),
@@ -363,7 +362,7 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
     out.add(line(
         "| 정지 사유 | ",
         &if reasons.is_empty() {
-            WireText::from("—")
+            String::from("—")
         } else {
             reasons
         },
@@ -371,13 +370,13 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
     ));
     let remaining = or_else_list(get_checked(doc, "cells_remaining")?);
     out.add(cat(&[
-        &WireText::from("| 셀 계획/시도/남음 | "),
+        &String::from("| 셀 계획/시도/남음 | "),
         &display(get_checked(doc, "cells_planned")?),
-        &WireText::from(" / "),
+        &String::from(" / "),
         &display(get_checked(doc, "cells_attempted")?),
-        &WireText::from(" / "),
-        &py(&length(remaining)?.to_string()),
-        &WireText::from(" |"),
+        &String::from(" / "),
+        &str::to_owned(&length(remaining)?.to_string()),
+        &String::from(" |"),
     ]));
     out.add(line(
         "| 연속 실패 | ",
@@ -424,18 +423,18 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
         &na(get_checked(doc, "runs_attempted")?),
         " |",
     ));
-    out.add(WireText::from(""));
+    out.add(String::from(""));
     let mismatch = get_checked(doc, "repeats_mismatch")?;
     if mismatch.truthy() {
         let joined = Doc::join_each(doc.required("repeats_mismatch")?, |entry| {
             cat(&[
-                &WireText::from("`"),
+                &String::from("`"),
                 &display(&get(entry, "cell_key")),
-                &WireText::from("`(요청 "),
+                &String::from("`(요청 "),
                 &display(&get(entry, "requested")),
-                &WireText::from(" · 선언 "),
+                &String::from(" · 선언 "),
                 &display(&get(entry, "declared_budget_repeats")),
-                &WireText::from(")"),
+                &String::from(")"),
             ])
         });
         // The original reads `m.get` on every entry: a non-dict entry is an AttributeError.
@@ -447,8 +446,8 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
             &joined?,
             "",
         ));
-        out.add(WireText::from("> 예산 근거(벽시계 = 셀 × 레벨 × 반복)가 그 셀에서 달라졌다 — 정지 조건은 아니고 기재다."));
-        out.add(WireText::from(""));
+        out.add(String::from("> 예산 근거(벽시계 = 셀 × 레벨 × 반복)가 그 셀에서 달라졌다 — 정지 조건은 아니고 기재다."));
+        out.add(String::from(""));
     }
     let declared = get_checked(doc, "declared_budget")?;
     let declared = if declared.truthy() {
@@ -457,43 +456,43 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
         V::empty_object()
     };
     if declared.checked_field("repeats")?.is_some_and(V::is_null) {
-        out.add(WireText::from("⚠ **예산 선언에 반복 수가 없다**(반복 축 신설 전 상태) — 벽시계 예산 근거에 반복 배수가 없고, 새 셀 진입은 거부된다."));
-        out.add(WireText::from(""));
+        out.add(String::from("⚠ **예산 선언에 반복 수가 없다**(반복 축 신설 전 상태) — 벽시계 예산 근거에 반복 배수가 없고, 새 셀 진입은 거부된다."));
+        out.add(String::from(""));
     }
     let unrecorded = get_checked(doc, "repeats_unrecorded")?;
     if unrecorded.truthy() {
         let joined = Doc::join_each(unrecorded, tick)?;
         out.add(cat(&[
-            &WireText::from("⚠ **반복 기록이 없는 측정 셀**: "),
+            &String::from("⚠ **반복 기록이 없는 측정 셀**: "),
             &joined,
-            &WireText::from(" — 반복 축 신설 전 산출물이거나 집계가 실패했다(0 회로 읽지 말 것)."),
+            &String::from(" — 반복 축 신설 전 산출물이거나 집계가 실패했다(0 회로 읽지 말 것)."),
         ]));
-        out.add(WireText::from(""));
+        out.add(String::from(""));
     }
     if get_checked(doc, "cells_remaining")?.truthy() {
         let joined = Doc::join_each(doc.required("cells_remaining")?, tick)?;
         out.add(line("**미완이다.** 남은 셀: ", &joined, ""));
-        out.add(WireText::from(""));
+        out.add(String::from(""));
     }
     if get_checked(doc, "axis_citation_missing")?.truthy() {
         let joined = Doc::join_each(doc.required("axis_citation_missing")?, tick)?;
         out.add(line("⚠ **도서관 인용 누락 셀**: ", &joined, ""));
-        out.add(WireText::from("> 인용 없는 축 판단은 거짓이 아니라 **누락**이다(헌법 불변식 B). 지도에 남겨 보이게 한다."));
-        out.add(WireText::from(""));
+        out.add(String::from("> 인용 없는 축 판단은 거짓이 아니라 **누락**이다(헌법 불변식 B). 지도에 남겨 보이게 한다."));
+        out.add(String::from(""));
     }
-    out.add(WireText::from("## 셀 (실행 순서)"));
-    out.add(WireText::from(""));
+    out.add(String::from("## 셀 (실행 순서)"));
+    out.add(String::from(""));
     for row in or_else_list(get_checked(doc, "cells")?).items()?.iter() {
         out.add(cat(&[
-            &WireText::from("### "),
+            &String::from("### "),
             &row.required("order")?.decimal()?,
-            &WireText::from(". `"),
+            &String::from(". `"),
             &display(row.required("cell_key")?),
-            &WireText::from("` — `"),
+            &String::from("` — `"),
             &display(row.required("cell_outcome")?),
-            &WireText::from("`"),
+            &String::from("`"),
         ]));
-        out.add(WireText::from(""));
+        out.add(String::from(""));
         out.add(line(
             "- 좌표: `",
             &dumps(get_checked(row, "coordinates")?)?,
@@ -524,11 +523,11 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
         }
         if get_checked(row, "void_reason")?.truthy() {
             out.add(cat(&[
-                &WireText::from("- 측정 무효 사인: `"),
+                &String::from("- 측정 무효 사인: `"),
                 &display(row.required("void_reason")?),
-                &WireText::from("` (출처 `"),
+                &String::from("` (출처 `"),
                 &display(get_checked(row, "void_reason_source")?),
-                &WireText::from("`)"),
+                &String::from("`)"),
             ]));
         }
         if get_checked(row, "failure_note")?.truthy() {
@@ -543,10 +542,10 @@ pub(crate) fn render_markdown<V: ReportValue>(doc: &V) -> Res<WireText> {
             &fallback(get_checked(row, "axis_citation")?, "**누락**"),
             "",
         ));
-        out.add(WireText::from(""));
+        out.add(String::from(""));
     }
     let mut text = join_text("\n", out.0);
-    text.push_str("\n");
+    text.push('\n');
     Ok(text)
 }
 

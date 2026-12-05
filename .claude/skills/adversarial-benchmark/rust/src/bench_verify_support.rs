@@ -203,10 +203,7 @@ pub fn py_len(value: &Record) -> Result<usize, Raised> {
 
 /// `str(value)`.
 pub fn py_str(value: &Record) -> String {
-    crate::campaign_record::CampaignField::Open(value)
-        .display_text()
-        .to_utf8()
-        .unwrap_or_default()
+    crate::campaign_record::CampaignField::Open(value).display_text()
 }
 
 /// `value and build()`: the value itself when it is falsy, else what `build` gives; an exception of `build`

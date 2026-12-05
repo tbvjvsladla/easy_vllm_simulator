@@ -160,7 +160,7 @@ fn len_of(value: &Record) -> usize {
 }
 
 fn shown(value: &Record) -> String {
-    value.display().to_utf8().unwrap_or_default()
+    value.display()
 }
 
 fn json_compact(value: &Record) -> String {

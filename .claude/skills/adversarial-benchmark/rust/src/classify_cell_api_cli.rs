@@ -47,7 +47,7 @@ use crate::repeat_api_cli::{
 };
 use crate::report_support::ReportValue;
 use crate::utc::UtcInstant;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record};
 
@@ -294,7 +294,7 @@ fn dispatch(
         }
         "_utc" => {
             let call = UTC.bind_records(arguments)?;
-            let field = call.get("field").display().to_utf8().unwrap_or_default();
+            let field = call.get("field").display();
             Ok(datetime_value(parse_event_utc(
                 CampaignField::Open(&call.get("value")),
                 &field,

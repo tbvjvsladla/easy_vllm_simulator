@@ -105,12 +105,12 @@ pub fn main_with(
     if outcome.code == EXIT_OK {
         let topology = outcome.topology.value().display_text();
         let mut origin = wire_text(&format!("{TAG} topology="));
-        origin.push_text(&topology);
+        origin.push_text(&crate::wire_text::wire_text(&topology));
         origin.push_str(" ← ");
         origin.push_text(&outcome.why);
         origin.push_str("\n");
         console.error(&origin);
-        console.print(&topology)?;
+        console.print(&crate::wire_text::wire_text(&topology))?;
     } else {
         let label = if outcome.code == EXIT_UNTERRAFORMED {
             "미테라포밍"

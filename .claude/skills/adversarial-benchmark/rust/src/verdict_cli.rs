@@ -282,17 +282,17 @@ fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> Record {
     };
     let outcome = (|| -> Result<Record, NumberError> {
         let operation = require("operation")?;
-        match operation.display_text().to_utf8().as_deref() {
-            Some("rubric_candidate") => {
+        match operation.display_text().as_str() {
+            "rubric_candidate" => {
                 Ok(rubric_candidate(&require("raw")?.to_record().into_open())?.to_value())
             }
-            Some("build_verdict") => compute_verdict(
+            "build_verdict" => compute_verdict(
                 &require("measured")?.to_record(),
                 &require("roofline")?.to_record(),
                 &require("opts")?.to_record(),
             )
             .map(JsonRecord::into_open),
-            Some("validate_cli") => validate_facade(&require("arguments")?.to_record().into_open()),
+            "validate_cli" => validate_facade(&require("arguments")?.to_record().into_open()),
             _ => Err(NumberError::new(
                 "ValueError",
                 format!("unknown operation {}", operation.repr()),
@@ -438,7 +438,7 @@ fn spec_row(
     let axis_note = if axis_source.truthy() {
         join(&[
             &t(" · measured.spec_axis_source="),
-            &axis_source.display_text(),
+            &crate::wire_text::wire_text(&axis_source.display_text()),
         ])
     } else {
         WireText::default()
@@ -466,7 +466,7 @@ fn spec_row(
     } else if declared == "off" {
         let evidence = join(&[
             &t("sweep_index.meta.spec_declared=off("),
-            &json_field(meta, "spec_declared_source")?.display_text(),
+            &crate::wire_text::wire_text(&json_field(meta, "spec_declared_source")?.display_text()),
             &t(") · "),
             level_rel,
             &t(" accept_len="),

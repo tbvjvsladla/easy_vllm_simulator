@@ -998,7 +998,7 @@ fn scan_flow(
             let mut note = wire_text("서브 HW 동질성 미충족(fail-closed) — 표기 드리프트(동일 GPU 다른 문자열) 등 오탐 판단 시 HITL 우회 = manifest nodes[sub].hw_verified 수동 기입이 권위(plan_26063021_14_37 D3) — ");
             let previous = report_member(gate.value(), "note");
             if !previous.is_null() {
-                note.push_text(&previous.display_text());
+                note.push_text(&crate::wire_text::wire_text(&previous.display_text()));
             }
             gate.set_record("note", ScanReport::from_text(note));
             exit_code = 2;

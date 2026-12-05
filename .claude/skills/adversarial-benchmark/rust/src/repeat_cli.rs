@@ -9,6 +9,7 @@
 //! Exit status: 0 success, 2 for a refusal (`RepeatAxisError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (reported as a traceback marker and the final `Class: message` line).
 
+use crate::error::ErrorKind;
 use std::ffi::OsString;
 
 use crate::argv::{
@@ -208,8 +209,11 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 /// owner adapter relays - appends ` (file, line N)`; the suffix is dropped again here.
 fn traceback_line(failure: &Failure) -> WireText {
     if !matches!(
-        failure.class(),
-        "SyntaxError" | "IndentationError" | "TabError"
+        failure,
+        Failure::Builtin(
+            ErrorKind::SyntaxError | ErrorKind::IndentationError | ErrorKind::TabError,
+            _
+        )
     ) {
         return failure.line().into();
     }
@@ -311,7 +315,7 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
             let field = |key: &str| {
                 document.get(key).map_or_else(
                     || wire_text("None"),
-                    |value| CampaignField::Open(value).display_text(),
+                    |value| CampaignField::Open(value).display_text().into(),
                 )
             };
             let mut line = wire_text("[repeat_axis] ");
@@ -324,7 +328,9 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
             line.push_str(" 완주 ");
             line.push_text(&field("repeats_completed"));
             line.push_str("/");
-            line.push_text(&CampaignField::Open(&requested).display_text());
+            line.push_text(&crate::wire_text::wire_text(
+                &CampaignField::Open(&requested).display_text(),
+            ));
             line.push_str(" · 밴드 ");
             line.push_text(&field("repro_band_pct"));
             line.push_str(" (");

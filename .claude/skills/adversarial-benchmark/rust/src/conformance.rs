@@ -488,7 +488,9 @@ pub fn emit(results: &Record, console: &mut dyn Console) -> Result<bool, Raised>
         let [name, good, detail] = unpack_triple(&item)?;
         let good = good.is_truthy();
         let mut line = wire_text(if good { "PASS " } else { "FAIL " });
-        line.push_text(&CampaignField::Open(&name).display_text());
+        line.push_text(&crate::wire_text::wire_text(
+            &CampaignField::Open(&name).display_text(),
+        ));
         if detail.is_truthy() && !good {
             let Some(text) = CampaignField::Open(&detail).text_points() else {
                 return Err(Raised::new(

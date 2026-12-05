@@ -3011,7 +3011,7 @@ impl ResolveValue for Record {
         Record::type_name(self)
     }
     fn display_text(&self) -> WireText {
-        JsonField::Open(self).display_text()
+        JsonField::Open(self).display_text().into()
     }
     fn repr(&self) -> String {
         Record::repr(self)

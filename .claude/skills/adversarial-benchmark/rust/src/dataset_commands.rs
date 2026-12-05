@@ -150,9 +150,10 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
                 &format!("'{}' object has no attribute 'encode'", salt.type_name()),
             ));
         };
-        let encoded = pyfs::strict_utf8(&text).map_err(|failure| {
-            Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
-        })?;
+        let encoded =
+            pyfs::strict_utf8(&crate::wire_text::wire_text(&text)).map_err(|failure| {
+                Failure::builtin(ErrorKind::UnicodeEncodeError, &failure.to_string())
+            })?;
         let hash = digest(&SHA256, &encoded);
         let first: [u8; 8] = hash.as_ref()[..8]
             .try_into()
@@ -559,11 +560,13 @@ fn prepare(
                 }
             }
             // `except ValueError: pass` - an unreadable file is an `OSError` and is not caught.
-            Err(failure)
-                if matches!(
-                    failure.class(),
-                    "ValueError" | "UnicodeDecodeError" | "UnicodeEncodeError" | "JSONDecodeError"
-                ) => {}
+            Err(Failure::Builtin(
+                ErrorKind::ValueError
+                | ErrorKind::UnicodeDecodeError
+                | ErrorKind::UnicodeEncodeError
+                | ErrorKind::JsonDecodeError,
+                _,
+            )) => {}
             Err(failure) => return Err(failure),
         }
     }

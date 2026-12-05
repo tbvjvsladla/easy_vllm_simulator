@@ -137,7 +137,7 @@ fn join_values(separator: &str, values: &[Record]) -> Result<WireText, Failure> 
         if index != 0 {
             text.push_str(separator);
         }
-        text.push_text(&value);
+        text.push_text(&crate::wire_text::wire_text(&value));
     }
     Ok(text)
 }
@@ -178,7 +178,9 @@ fn str_list(items: &[&str]) -> Record {
 
 /// `_path_segment(value)`: a name usable as one path component (`..` and separators are refused; a leading `.` too).
 pub fn path_segment(value: &Record) -> bool {
-    value.as_text().as_ref().is_some_and(segment_text)
+    value
+        .as_text()
+        .is_some_and(|text| segment_text(&text.into()))
 }
 
 pub(crate) fn segment_text(text: &WireText) -> bool {
@@ -752,16 +754,16 @@ pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<Wi
             if index > 0 {
                 body.push_str(" · ");
             }
-            body.push_text(&field("node").display_text());
+            body.push_text(&crate::wire_text::wire_text(&field("node").display_text()));
             if field("remote").truthy() {
                 body.push_str("(원격)");
             }
             body.push_str("=");
-            body.push_text(&status.display_text());
+            body.push_text(&crate::wire_text::wire_text(&status.display_text()));
             let detail = field("detail");
             if !status.text_is(NODE_SCAN_MISS) && detail.truthy() {
                 body.push_str("(");
-                body.push_text(&detail.display_text());
+                body.push_text(&crate::wire_text::wire_text(&detail.display_text()));
                 body.push_str(")");
             }
         }
@@ -1177,9 +1179,9 @@ fn plain_record(mode: Record, source: Record) -> Record {
 /// `declared_lite_record(detail)`: the record of a cell that was **declared** lite-only (no full was attempted).
 pub fn declared_lite_record(detail: &Record) -> Result<Record, Failure> {
     let text = if detail.is_truthy() {
-        detail.display().strip()
+        detail.display().trim().to_owned()
     } else {
-        WireText::default()
+        String::new()
     };
     if text.is_empty() {
         return Err(Failure::builtin(
@@ -1647,9 +1649,10 @@ fn read_node(
         let owned: Vec<WireText> = parts.iter().map(|part| wire_text(part)).collect();
         tail.extend(owned.iter());
         let events = wire_text("events");
-        tail.push(&node_text);
+        let node_part = wire_text(&node_text);
+        tail.push(&node_part);
         tail.push(&events);
-        let directory = ospath::join(&repo_text, &tail);
+        let directory = ospath::join(&crate::wire_text::wire_text(&repo_text), &tail);
         for candidate in ospath::entries_ending_with(&directory, ".jsonl") {
             if ospath::isfile(&candidate) {
                 found.push(candidate);
@@ -1989,7 +1992,7 @@ pub fn events_node_plan(
 /// `os.path.isfile(value)` for a value of any type: a string is a path, an integer is a descriptor, others raise.
 fn isfile_value(value: &Record) -> Result<bool, Failure> {
     if let Some(path) = value.as_text() {
-        return Ok(ospath::isfile(&path));
+        return Ok(ospath::isfile(&crate::wire_text::wire_text(&path)));
     }
     if let Some(crate::campaign_record::RecordNumber::Int(number)) =
         CampaignField::Open(value).number()
@@ -2089,7 +2092,7 @@ pub fn classify_bench_mode(request: &BenchModeRequest<'_>) -> Result<Record, Fai
             Record::Array(Vec::new())
         } else {
             match scanned_txt.as_text() {
-                Some(text) => Record::Array(split_on_comma(&text)),
+                Some(text) => Record::Array(split_on_comma(&crate::wire_text::wire_text(&text))),
                 None => {
                     return Err(Failure::builtin(
                         ErrorKind::AttributeError,

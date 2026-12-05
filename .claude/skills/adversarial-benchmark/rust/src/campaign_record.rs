@@ -635,12 +635,12 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn display_text(self) -> WireText {
+    pub(crate) fn display_text(self) -> String {
         match self {
-            Self::Native(value) => crate::report_support::display_json(value).into(),
+            Self::Native(value) => crate::report_support::display_json(value),
             Self::Open(value) => value
                 .text()
-                .map_or_else(|| wire_text(&value.repr()), Clone::clone),
+                .map_or_else(|| value.repr(), ToString::to_string),
         }
     }
 

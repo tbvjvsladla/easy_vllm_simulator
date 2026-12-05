@@ -345,11 +345,12 @@ impl Report<'_> {
         }
         self.failures.push(name.to_string());
         let shown = CampaignField::Open(&detail()).display_text();
-        let points = shown.code_points().collect::<Vec<_>>();
-        let tail =
-            WireText::from_code_points(points[points.len().saturating_sub(DETAIL_TAIL)..].to_vec());
+        let tail: String = shown
+            .chars()
+            .skip(shown.chars().count().saturating_sub(DETAIL_TAIL))
+            .collect();
         let mut line = wire_text(&format!("  [FAIL] {name}  → "));
-        line.push_text(&tail);
+        line.push_str(&tail);
         self.console.print(&line)
     }
 }
@@ -416,7 +417,9 @@ pub fn self_test(
             "{TAG} --self-test FAIL {} 건: ",
             report.failures.len()
         ));
-        text.push_text(&CampaignField::Open(&names).display_text());
+        text.push_text(&crate::wire_text::wire_text(
+            &CampaignField::Open(&names).display_text(),
+        ));
         text.push_str("\n");
         report.console.error(&text);
         return Ok(1);

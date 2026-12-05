@@ -413,7 +413,7 @@ fn evaluate_operation(
         "inherit_accept_len" => {
             let spec = inherit_result(
                 record("src")?.value(),
-                &record("path")?.value().display_text(),
+                &crate::wire_text::wire_text(&record("path")?.value().display_text()),
             )?;
             Ok(spec.to_value())
         }
@@ -597,21 +597,25 @@ fn spec_source(raw: &Path) -> Result<WireText, SpecSourceStop> {
     let target = WarmTarget::of(warm).map_err(SpecSourceStop::Crash)?;
     if !target.is_usable() {
         let mut message = wire_text("bench_warm_json 부재/빈 파일: ");
-        message.push_text(&warm.display_text());
+        message.push_text(&crate::wire_text::wire_text(&warm.display_text()));
         return Err(SpecSourceStop::Exit(Failure::Builtin(
             ErrorKind::ValueError,
             message.to_string(),
         )));
     }
     let source = read_json_bytes(target.read())?;
-    inherit_result(source.value(), &warm.display_text()).map_err(|failure| {
+    inherit_result(
+        source.value(),
+        &crate::wire_text::wire_text(&warm.display_text()),
+    )
+    .map_err(|failure| {
         if failure.is_value_error() {
             SpecSourceStop::Exit(failure)
         } else {
             SpecSourceStop::Crash(failure)
         }
     })?;
-    Ok(warm.display_text())
+    Ok(warm.display_text().into())
 }
 
 enum SpecSourceStop {

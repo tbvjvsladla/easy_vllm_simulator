@@ -640,7 +640,9 @@ fn reported_exception(record: &Record) -> Raised {
         let mut text = wire_text("lite metrics native owner reported ");
         text.push_text(&class_name);
         text.push_str(": ");
-        text.push_text(&CampaignField::Open(&message).display_text());
+        text.push_text(&crate::wire_text::wire_text(
+            &CampaignField::Open(&message).display_text(),
+        ));
         return Raised::from_failure(Failure::Builtin(ErrorKind::RuntimeError, text.to_string()));
     };
     if *class == "KeyError" {

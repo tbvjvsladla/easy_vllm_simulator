@@ -61,9 +61,7 @@ fn utc_fields(text: &str) -> Option<[i64; 6]> {
     let mut fields = [0i64; 6];
     for (field, (width, separator)) in fields.iter_mut().zip(STAMP_SHAPE) {
         for _ in 0..width {
-            let digit = char::from_u32(u32::from(chars.next()?))
-                .and_then(decimal::digit_value)
-                .map(u32::from)?;
+            let digit = decimal::digit_value(chars.next()?).map(u32::from)?;
             *field = *field * 10 + i64::from(digit);
         }
         if let Some(separator) = separator {
@@ -142,7 +140,7 @@ pub(crate) fn gpu_key(gpu_model: &impl ReportValue) -> WireText {
     if !gpu_model.truthy() {
         return WireText::from("NA");
     }
-    gpu_key_text(&gpu_model.display())
+    gpu_key_text(&crate::wire_text::wire_text(&gpu_model.display()))
 }
 
 pub(crate) fn gpu_key_text(text: &WireText) -> WireText {
@@ -219,7 +217,7 @@ pub(crate) fn measurement_ts(text: &impl ReportValue) -> Res<Option<WireText>> {
         ));
     };
     Ok(
-        measurement_stamp(&text_value.code_points().collect::<Vec<_>>())
+        measurement_stamp(&text_value.chars().map(u32::from).collect::<Vec<_>>())
             .map(|stamp| WireText::from_code_points(stamp.to_vec())),
     )
 }
@@ -256,13 +254,13 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
         stat_path_argument(out_dir.type_name())?;
         return Ok(Record::Object(found));
     };
-    if !ospath::isdir(&directory) {
+    if !ospath::isdir(&crate::wire_text::wire_text(&directory)) {
         return Ok(Record::Object(found));
     }
     let filter = if kind.truthy() {
         Some(match kind.as_text() {
             Some(mut prefix) => {
-                prefix.push_str("_");
+                prefix.push('_');
                 prefix
             }
             None => return Err(concat_failure(kind.type_name())),
@@ -270,24 +268,24 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
     } else {
         None
     };
-    for name in pyfs::list_dir(&directory)? {
+    for name in pyfs::list_dir(&crate::wire_text::wire_text(&directory))? {
         if let Some(prefix) = &filter {
             if !name
                 .code_points()
                 .collect::<Vec<_>>()
-                .starts_with(&prefix.code_points().collect::<Vec<_>>())
+                .starts_with(&prefix.chars().map(u32::from).collect::<Vec<_>>())
             {
                 continue;
             }
         }
-        let path = ospath::join(&directory, &[&name]);
+        let path = ospath::join(&crate::wire_text::wire_text(&directory), &[&name]);
         if !ospath::isfile(&path) {
             continue;
         }
         let stamp = match pyfs::read_bytes(&path) {
             Ok(bytes) => {
                 let text = lossy_text_ignoring_errors(&bytes);
-                measurement_stamp(&text.code_points().collect::<Vec<_>>())
+                measurement_stamp(&text.chars().map(u32::from).collect::<Vec<_>>())
                     .map_or(Record::Null, |stamp| {
                         Record::String(Text::from_code_points(stamp.to_vec()))
                     })
@@ -403,7 +401,8 @@ fn non_dict_failure(existing: &impl ReportValue, name: &WireText) -> Failure {
             &existing
                 .as_text()
                 .expect("text")
-                .code_points()
+                .chars()
+                .map(u32::from)
                 .collect::<Vec<_>>(),
             &name.code_points().collect::<Vec<_>>(),
         )),
@@ -529,7 +528,7 @@ fn message(parts: &[&str]) -> WireText {
 }
 
 fn stamp_equals(stamp: &impl ReportValue, generated: &WireText) -> bool {
-    stamp.as_text().as_ref() == Some(generated)
+    stamp.as_text().as_deref() == generated.as_str()
 }
 
 fn ensure_hashable(value: &impl ReportValue) -> Res<()> {
@@ -564,9 +563,9 @@ pub(crate) fn bench_filename<V: ReportValue>(
         Some(text)
             if KIND_DEFAULT_EXTENSIONS
                 .iter()
-                .any(|(known, _)| text.matches_text(known)) =>
+                .any(|(known, _)| text == *known) =>
         {
-            text.to_utf8().expect("known kind is UTF-8")
+            text
         }
         _ => {
             let known: Vec<String> = KIND_DEFAULT_EXTENSIONS
@@ -591,9 +590,9 @@ pub(crate) fn bench_filename<V: ReportValue>(
     let extension = if ext.truthy() {
         ext.display()
     } else {
-        py(default_extension)
+        py(default_extension).to_string()
     };
-    filename_for_measurement(&kind_text, meta, generated_utc, existing, &extension)
+    filename_for_measurement(&kind_text, meta, generated_utc, existing, &extension.into())
 }
 
 /// Names a report or certificate with an already selected kind and extension.
@@ -613,13 +612,13 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     let [token, minute, second] = kst_token_strings(utc.as_deref()).map(|token| py(&token));
     let part = |key: &str| {
         meta.checked_field(key)
-            .map(|value| value.map_or_else(|| WireText::from("NA"), V::display))
+            .map(|value| value.map_or_else(|| WireText::from("NA").to_string(), V::display))
     };
     let mut combination = part("model")?;
-    combination.push_str("_");
-    combination.push_text(&part("gpu_key")?);
-    combination.push_str("_");
-    combination.push_text(&part("vllm_version")?);
+    combination.push('_');
+    combination.push_str(&part("gpu_key")?);
+    combination.push('_');
+    combination.push_str(&part("vllm_version")?);
     let generated = generated_utc.display();
     let name_of = |suffix: Option<(&WireText, &WireText)>| -> WireText {
         let mut name = py(kind);
@@ -632,7 +631,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
             name.push_text(s);
         }
         name.push_str("_");
-        name.push_text(&combination);
+        name.push_text(&crate::wire_text::wire_text(&combination));
         name.push_str(".");
         name.push_text(extension);
         name
@@ -657,18 +656,23 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                 ]).to_string(),
             ));
         }
-        if stamp_equals(stamp, &generated) {
+        if stamp_equals(stamp, &crate::wire_text::wire_text(&generated)) {
             return Ok(base);
         }
     } else {
         let slot = py(&format!(
             "base({},{})",
             token.to_utf8().unwrap_or_default(),
-            combination.to_utf8().unwrap_or_default()
+            combination
         ));
-        let occupants = slot_occupants(&existing_map, &token, &combination, None);
+        let occupants = slot_occupants(
+            &existing_map,
+            &token,
+            &crate::wire_text::wire_text(&combination),
+            None,
+        );
         if !matches!(
-            align_or_fail(&occupants, &generated, &slot)?,
+            align_or_fail(&occupants, &crate::wire_text::wire_text(&generated), &slot)?,
             Alignment::OtherMeasurement
         ) {
             // A pair already placed in a `_MM_SS` slot of this measurement keeps the pair together.
@@ -680,8 +684,8 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                                 .combination
                                 .iter()
                                 .copied()
-                                .eq(combination.code_points())
-                            && stamp_equals(*stamp, &generated)
+                                .eq(combination.chars().map(u32::from))
+                            && stamp_equals(*stamp, &crate::wire_text::wire_text(&generated))
                         {
                             return Ok(name_of(Some((
                                 &WireText::from_code_points(m.clone()),
@@ -706,10 +710,11 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                 .to_string(),
             ));
         }
-        if stamp_equals(*stamp2, &generated) {
+        if stamp_equals(*stamp2, &crate::wire_text::wire_text(&generated)) {
             return Ok(suffixed);
         }
-        let first = base_stamp.map_or_else(|| WireText::from("-"), ReportValue::display);
+        let first =
+            base_stamp.map_or_else(|| WireText::from("-").to_string(), ReportValue::display);
         return Err(Failure::NamingCollisionExhausted(
             message(&[
                 "bench_filename: both ",
@@ -717,9 +722,9 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
                 " and ",
                 &suffixed.repr(),
                 " are occupied by OTHER measurements (",
-                &first.to_utf8().unwrap_or_default(),
+                &first,
                 ", ",
-                &stamp2.display().to_utf8().unwrap_or_default(),
+                &stamp2.display(),
                 ") — canon permits only unsuffixed or a single _MM_SS suffix",
             ])
             .to_string(),
@@ -728,7 +733,7 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
     let occupants = slot_occupants(
         &existing_map,
         &token,
-        &combination,
+        &crate::wire_text::wire_text(&combination),
         Some((&minute, &second)),
     );
     let slot = py(&format!(
@@ -736,10 +741,10 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
         token.to_utf8().unwrap_or_default(),
         minute.to_utf8().unwrap_or_default(),
         second.to_utf8().unwrap_or_default(),
-        combination.to_utf8().unwrap_or_default()
+        combination
     ));
     if !matches!(
-        align_or_fail(&occupants, &generated, &slot)?,
+        align_or_fail(&occupants, &crate::wire_text::wire_text(&generated), &slot)?,
         Alignment::OtherMeasurement
     ) {
         return Ok(suffixed);

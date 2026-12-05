@@ -147,7 +147,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
             && field(&cell(&doc, 0), "capacity") == json(r#"{"kv_gib":12.0}"#),
         "",
     );
-    let markdown = text_of(&render_markdown(&doc).expect("fixture renders"));
+    let markdown = render_markdown(&doc).expect("fixture renders");
     let lowered = markdown.to_lowercase();
     let has_ranking_header = |text: &str| {
         FORBIDDEN_HEADERS
@@ -234,7 +234,7 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
     );
     dict_set(&mut stop2, &["repeats_unrecorded"], json(r#"["legacy-c"]"#));
     let doc2 = build(&state2, &stop2).expect("fixture builds");
-    let markdown2 = text_of(&render_markdown(&doc2).expect("fixture renders"));
+    let markdown2 = render_markdown(&doc2).expect("fixture renders");
     let tail: String = {
         let chars: Vec<char> = markdown2.chars().collect();
         chars[chars.len().saturating_sub(900)..].iter().collect()
@@ -306,9 +306,8 @@ pub fn run_sweep_map_self_test() -> SweepMapReport {
         record_text("absent(fixture)"),
     );
     dict_set(&mut stop3, &["repeats_mismatch"], Record::Null);
-    let markdown3 = text_of(
-        &render_markdown(&build(&state2, &stop3).expect("fixture builds")).expect("renders"),
-    );
+    let markdown3 =
+        render_markdown(&build(&state2, &stop3).expect("fixture builds")).expect("renders");
     check(
         "R18 ★반복 수 미선언 상태 → 지도 발행 · '예산 선언에 반복 수가 없다' 경고 · 출처 absent",
         markdown3.contains("예산 선언에 반복 수가 없다")

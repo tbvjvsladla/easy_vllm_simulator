@@ -198,116 +198,65 @@ pub fn system_exit(code: i32) -> Failure {
 /// everything written before it failed.
 #[derive(Default, Clone)]
 pub struct Diagnostics {
-    text: WireText,
+    text: String,
 }
 
 impl Diagnostics {
-    pub fn write(&mut self, text: &WireText) {
-        self.text.push_text(text);
+    pub fn write(&mut self, text: impl std::fmt::Display) {
+        use std::fmt::Write;
+        let _ = write!(self.text, "{text}");
     }
 
     pub fn write_str(&mut self, text: &str) {
         self.text.push_str(text);
     }
 
-    pub fn text(&self) -> &WireText {
+    pub fn text(&self) -> &str {
         &self.text
     }
 
-    pub fn into_text(self) -> WireText {
+    pub fn into_text(self) -> String {
         self.text
     }
 }
 
 /// `text.strip().upper()` is one of the given upper-case ASCII spellings (no non-ASCII character upper-cases to an
 /// ASCII letter or `/`, so comparing the ASCII-folded form is exact). Nothing is allocated.
-fn stripped_upper_is(text: &WireText, spellings: &[&str]) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
-    let start = points
+fn stripped_upper_is(text: &str, spellings: &[&str]) -> bool {
+    let text = text.trim();
+    spellings
         .iter()
-        .position(|&p| !char::from_u32(p).is_some_and(char::is_whitespace))
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&p| !char::from_u32(p).is_some_and(char::is_whitespace))
-        .map_or(start, |last| last + 1);
-    let core = &points[start..end];
-    spellings.iter().any(|spelling| {
-        spelling.len() == core.len()
-            && spelling
-                .bytes()
-                .zip(core)
-                .all(|(expected, &actual)| fold_ascii_upper(actual) == u32::from(expected))
-    })
+        .any(|spelling| text.eq_ignore_ascii_case(spelling))
 }
 
-fn fold_ascii_upper(code_point: u32) -> u32 {
-    if (u32::from('a')..=u32::from('z')).contains(&code_point) {
-        code_point - 32
-    } else {
-        code_point
-    }
-}
-
-pub(crate) fn na_field(value: CampaignField<'_>) -> WireText {
+pub(crate) fn na_field(value: CampaignField<'_>) -> String {
     if value.is_null()
         || value
-            .text_points()
+            .text()
             .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
     {
-        WireText::from("N/A")
+        String::from("N/A")
     } else {
         value.display_text()
     }
 }
 
-pub(crate) fn na_json(value: &Value) -> WireText {
+pub(crate) fn na_json(value: &Value) -> String {
     let missing = value.is_null()
         || value.as_str().is_some_and(|text| {
             let text = text.trim_matches(|ch: char| ch.is_whitespace());
             text.is_empty() || text.eq_ignore_ascii_case("NA") || text.eq_ignore_ascii_case("N/A")
         });
     if missing {
-        WireText::from("N/A")
+        String::from("N/A")
     } else {
-        display_json(value).into()
+        display_json(value)
     }
 }
 
-fn collapse_cell(shown: WireText) -> WireText {
-    if let Some(text) = shown.as_str() {
-        let mut out = String::with_capacity(text.len());
-        for word in text
-            .split(char::is_whitespace)
-            .filter(|word| !word.is_empty())
-        {
-            if !out.is_empty() {
-                out.push(' ');
-            }
-            out.push_str(&word.replace('|', "\\|"));
-        }
-        return out.into();
-    }
-    let mut out: Vec<u32> = Vec::with_capacity(shown.code_point_len());
-    let mut first = true;
-    for word in shown
-        .code_points()
-        .collect::<Vec<_>>()
-        .split(|&p| char::from_u32(p).is_some_and(char::is_whitespace))
-        .filter(|word| !word.is_empty())
-    {
-        if !first {
-            out.push(u32::from(' '));
-        }
-        first = false;
-        for &p in word {
-            if p == u32::from('|') {
-                out.push(u32::from('\\'));
-            }
-            out.push(p);
-        }
-    }
-    WireText::from_code_points(out)
+fn collapse_cell(shown: String) -> String {
+    let words: Vec<_> = shown.split_whitespace().collect();
+    words.join(" ").replace('|', "\\|")
 }
 
 pub(crate) fn format_numeric(
@@ -315,7 +264,7 @@ pub(crate) fn format_numeric(
     fmt: CampaignField<'_>,
     suffix: CampaignField<'_>,
 ) -> Res<CampaignRecord> {
-    let not_available = || Ok(CampaignRecord::from_text(WireText::from("N/A")));
+    let not_available = || Ok(CampaignRecord::from_text(String::from("N/A")));
     let number = match value.coerce_float() {
         Ok(number) => number,
         Err(error) if error.is_type_or_value_error() => return not_available(),
@@ -344,46 +293,28 @@ pub(crate) fn format_numeric(
 }
 
 fn is_type_or_value(failure: &Failure) -> bool {
-    matches!(failure.class(), "TypeError" | "ValueError")
+    matches!(
+        failure,
+        Failure::Builtin(ErrorKind::TypeError | ErrorKind::ValueError, _)
+    )
 }
 
-fn format_report_number(value: CampaignField<'_>) -> Res<WireText> {
+fn format_report_number(value: CampaignField<'_>) -> Res<String> {
     match value.coerce_float() {
-        Ok(number) => Ok(py(&format_fixed_decimal(number, 2))),
-        Err(error) if error.is_type_or_value_error() => Ok(WireText::from("N/A")),
+        Ok(number) => Ok(format_fixed_decimal(number, 2)),
+        Err(error) if error.is_type_or_value_error() => Ok(String::from("N/A")),
         Err(error) => Err(error.into()),
     }
 }
 
-fn yaml_scalar_text(text: WireText) -> WireText {
+fn yaml_scalar_text(text: String) -> String {
     if stripped_upper_is(&text, &["", "NA"]) {
-        return WireText::from("N/A");
+        return "N/A".to_owned();
     }
-    let needs_quote = text
-        .code_points()
-        .collect::<Vec<_>>()
-        .iter()
-        .any(|&p| matches!(char::from_u32(p), Some(':' | '#' | ' ' | '\'' | '"')));
-    if needs_quote {
-        let digits_only: Vec<u32> = text
-            .code_points()
-            .filter(|&p| p != u32::from('.') && p != u32::from('-'))
-            .collect();
-        let is_plain_number = !digits_only.is_empty()
-            && digits_only
-                .iter()
-                .copied()
-                .all(|point| char::from_u32(point).is_some_and(decimal::is_digit));
-        if !is_plain_number {
-            let mut out = vec![u32::from('"')];
-            for p in text.code_points() {
-                if p == u32::from('"') {
-                    out.push(u32::from('\\'));
-                }
-                out.push(p);
-            }
-            out.push(u32::from('"'));
-            return WireText::from_code_points(out);
+    if text.contains([':', '#', ' ', '\'', '"']) {
+        let mut digits = text.chars().filter(|&c| c != '.' && c != '-').peekable();
+        if digits.peek().is_none() || !digits.all(decimal::is_digit) {
+            return format!("\"{}\"", text.replace('"', "\\\""));
         }
     }
     text
@@ -434,41 +365,23 @@ pub(crate) fn repo_root(start: &impl ReportValue) -> Res<WireText> {
 // ── reading text ──────────────────────────────────────────────────────────────
 
 /// Universal newlines: `\r\n` and a lone `\r` read as `\n`.
-fn universal_newlines(points: Vec<u32>) -> WireText {
-    let mut out = Vec::with_capacity(points.len());
-    let mut index = 0;
-    while index < points.len() {
-        if points[index] == 13 {
-            out.push(10);
-            if points.get(index + 1) == Some(&10) {
-                index += 1;
-            }
-        } else {
-            out.push(points[index]);
-        }
-        index += 1;
-    }
-    WireText::from_code_points(out)
+fn universal_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 /// `open(path, encoding="utf-8", errors="ignore").read()`: undecodable bytes are dropped.
-pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> WireText {
-    let mut points = Vec::with_capacity(bytes.len());
+pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len());
     let mut rest = bytes;
     loop {
         match std::str::from_utf8(rest) {
-            Ok(text) => {
-                points.extend(text.chars().map(u32::from));
+            Ok(part) => {
+                text.push_str(part);
                 break;
             }
             Err(error) => {
                 let (valid, after) = rest.split_at(error.valid_up_to());
-                points.extend(
-                    std::str::from_utf8(valid)
-                        .expect("prefix is valid")
-                        .chars()
-                        .map(u32::from),
-                );
+                text.push_str(std::str::from_utf8(valid).expect("prefix is valid"));
                 match error.error_len() {
                     Some(length) => rest = &after[length..],
                     None => break,
@@ -476,25 +389,25 @@ pub fn lossy_text_ignoring_errors(bytes: &[u8]) -> WireText {
             }
         }
     }
-    universal_newlines(points)
+    universal_newlines(&text)
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`: each undecodable run becomes `U+FFFD`.
-pub fn lossy_text_replacing_errors(bytes: &[u8]) -> WireText {
+pub fn lossy_text_replacing_errors(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);
-    universal_newlines(text.chars().map(u32::from).collect())
+    universal_newlines(&text)
 }
 
 /// `_read_text(path)`: the file's text (undecodable bytes replaced), or `""` for anything that is an `OSError` or a
 /// `TypeError` (a missing file, a directory, a path that is not text).
-pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<WireText> {
+pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<String> {
     let Ok(path) = ospath::fspath_field(path.as_record_field()) else {
-        return Ok(WireText::default());
+        return Ok(String::new());
     };
     match pyfs::read_bytes(&path) {
         Ok(bytes) => Ok(lossy_text_replacing_errors(&bytes)),
         Err(failure @ Failure::Builtin(ErrorKind::ValueError, _)) => Err(failure),
-        Err(_) => Ok(WireText::default()),
+        Err(_) => Ok(String::new()),
     }
 }
 
@@ -550,7 +463,7 @@ pub(crate) fn load_json_or_exit(
     let result = ospath::fspath_field(CampaignField::Open(path))
         .and_then(|path| load_report_file(&path, parse_report_record))
         .map(CampaignRecord::into_open);
-    report_load_outcome(result, tag, || label.display(), diagnostics)
+    report_load_outcome(result, tag, || label.display().into(), diagnostics)
 }
 
 fn load_report_file<T>(path: &WireText, decode: impl FnOnce(&[u8]) -> Res<T>) -> Res<T> {
@@ -602,22 +515,11 @@ fn skip_space(text: &[u32], mut position: usize) -> usize {
     position
 }
 
-fn strip_quote_chars(text: &[u32], quote: u32) -> &[u32] {
-    let start = text.iter().position(|&p| p != quote).unwrap_or(text.len());
-    let end = text
-        .iter()
-        .rposition(|&p| p != quote)
-        .map_or(start, |i| i + 1);
-    &text[start..end.max(start)]
-}
-
 /// The value text with the surrounding blanks and one pass each of `"` and `'` stripped, as
 /// `.strip().strip('"').strip("'")` leaves it.
-fn unquoted(points: &[u32]) -> WireText {
-    let stripped = WireText::from_code_points(points.to_vec()).strip();
-    let points = stripped.code_points().collect::<Vec<_>>();
-    let inner = strip_quote_chars(&points, u32::from('"'));
-    WireText::from_code_points(strip_quote_chars(inner, u32::from('\'')).to_vec())
+fn unquoted(points: &[u32]) -> String {
+    let text: String = points.iter().copied().filter_map(char::from_u32).collect();
+    text.trim().trim_matches('"').trim_matches('\'').to_owned()
 }
 
 /// Where `^\s*KEY\s*SEP\s*` ends for the first line start that has it, with the whitespace-run limits needed to
@@ -643,12 +545,15 @@ fn after_key_and_separator(
 /// `_grep_yaml(text, key)`: the first `KEY: value` (value = what is left of `#` on the line, at least one
 /// character) as stripped text, or `None`. Whitespace between the colon and the value may include line breaks, as
 /// the original's `\s*` does.
-pub fn grep_yaml(text: &WireText, key: &WireText) -> Option<WireText> {
-    let text = text.code_points().collect::<Vec<_>>();
+pub fn grep_yaml(text: &str, key: &str) -> Option<String> {
+    let text = text.chars().map(u32::from).collect::<Vec<_>>();
     for start in (0..=text.len()).filter(|&p| at_line_start(&text, p)) {
-        let Some((value_max, value_min)) =
-            after_key_and_separator(&text, start, &key.code_points().collect::<Vec<_>>(), ':')
-        else {
+        let Some((value_max, value_min)) = after_key_and_separator(
+            &text,
+            start,
+            &key.chars().map(u32::from).collect::<Vec<_>>(),
+            ':',
+        ) else {
             continue;
         };
         let is_value_char = |p: u32| p != 10 && p != u32::from('#');
@@ -670,12 +575,15 @@ pub fn grep_yaml(text: &WireText, key: &WireText) -> Option<WireText> {
 
 /// `_grep_env(text, key)`: the first `KEY=value` (value possibly empty) as stripped text, `None` when absent or
 /// empty after stripping.
-pub fn grep_env(text: &WireText, key: &WireText) -> Option<WireText> {
-    let text = text.code_points().collect::<Vec<_>>();
+pub fn grep_env(text: &str, key: &str) -> Option<String> {
+    let text = text.chars().map(u32::from).collect::<Vec<_>>();
     for start in (0..=text.len()).filter(|&p| at_line_start(&text, p)) {
-        let Some((value_start, _)) =
-            after_key_and_separator(&text, start, &key.code_points().collect::<Vec<_>>(), '=')
-        else {
+        let Some((value_start, _)) = after_key_and_separator(
+            &text,
+            start,
+            &key.chars().map(u32::from).collect::<Vec<_>>(),
+            '=',
+        ) else {
             continue;
         };
         let end = text[value_start..]
@@ -782,17 +690,17 @@ pub(crate) trait ReportValue: Clone + 'static {
     fn visit_fields(&self, visit: impl FnMut(Option<&str>, &Self) -> Res<()>) -> Res<()>;
     fn is_object(&self) -> bool;
     fn as_array(&self) -> Option<&[Self]>;
-    fn as_text(&self) -> Option<WireText>;
+    fn as_text(&self) -> Option<String>;
     fn is_null(&self) -> bool;
     fn truthy(&self) -> bool;
     fn type_name(&self) -> &'static str;
     fn items(&self) -> Res<std::borrow::Cow<'_, [Self]>>;
     fn length(&self) -> Option<usize>;
-    fn display(&self) -> WireText;
-    fn na(&self) -> WireText;
-    fn format_number(&self) -> Res<WireText>;
-    fn decimal(&self) -> Res<WireText>;
-    fn dumps(&self) -> Res<WireText>;
+    fn display(&self) -> String;
+    fn na(&self) -> String;
+    fn format_number(&self) -> Res<String>;
+    fn decimal(&self) -> Res<String>;
+    fn dumps(&self) -> Res<String>;
     fn same_value(&self, other: &Self) -> bool;
     fn bench_mode_kind(&self) -> &'static str;
     fn as_record_field(&self) -> crate::campaign_record::CampaignField<'_>;
@@ -836,17 +744,16 @@ pub(crate) trait ReportValue: Clone + 'static {
     }
 
     fn text_is(&self, expected: &str) -> bool {
-        self.as_text()
-            .is_some_and(|text| text.matches_text(expected))
+        self.as_text().as_deref() == Some(expected)
     }
 
-    fn table_cell(&self) -> WireText {
+    fn table_cell(&self) -> String {
         collapse_cell(self.na())
     }
 
-    fn na_with_suffix(&self, suffix: &str) -> WireText {
+    fn na_with_suffix(&self, suffix: &str) -> String {
         if self.is_missing() {
-            return WireText::from("N/A");
+            return String::from("N/A");
         }
         let mut text = self.display();
         text.push_str(suffix);
@@ -860,11 +767,11 @@ pub(crate) trait ReportValue: Clone + 'static {
                 .is_some_and(|text| stripped_upper_is(&text, &["", "NA", "N/A"]))
     }
 
-    fn yaml_scalar(&self) -> WireText {
+    fn yaml_scalar(&self) -> String {
         match self.type_name() {
-            "NoneType" => WireText::from("N/A"),
-            "bool" if self.truthy() => WireText::from("true"),
-            "bool" => WireText::from("false"),
+            "NoneType" => String::from("N/A"),
+            "bool" if self.truthy() => String::from("true"),
+            "bool" => String::from("false"),
             _ => yaml_scalar_text(self.display()),
         }
     }
@@ -942,8 +849,8 @@ impl ReportValue for Value {
         Value::as_array(self).map(Vec::as_slice)
     }
 
-    fn as_text(&self) -> Option<WireText> {
-        self.as_str().map(py)
+    fn as_text(&self) -> Option<String> {
+        self.as_str().map(str::to_owned)
     }
 
     fn text_is(&self, expected: &str) -> bool {
@@ -990,42 +897,42 @@ impl ReportValue for Value {
         }
     }
 
-    fn display(&self) -> WireText {
-        display_json(self).into()
+    fn display(&self) -> String {
+        display_json(self)
     }
 
-    fn na(&self) -> WireText {
+    fn na(&self) -> String {
         na_json(self)
     }
 
-    fn format_number(&self) -> Res<WireText> {
+    fn format_number(&self) -> Res<String> {
         let number = match self {
             Value::Number(number) => number.as_f64().expect("finite JSON number"),
             Value::Bool(flag) => f64::from(u8::from(*flag)),
             Value::String(text) => match agent_runtime_support::decimal::float_from_text(text) {
                 Ok(number) => number,
-                Err(error) if error.is_type_or_value_error() => return Ok(WireText::from("N/A")),
+                Err(error) if error.is_type_or_value_error() => return Ok(String::from("N/A")),
                 Err(error) => return Err(error.into()),
             },
-            _ => return Ok(WireText::from("N/A")),
+            _ => return Ok(String::from("N/A")),
         };
-        Ok(py(&format_fixed_decimal(number, 2)))
+        Ok(format_fixed_decimal(number, 2))
     }
 
-    fn decimal(&self) -> Res<WireText> {
+    fn decimal(&self) -> Res<String> {
         match self {
-            Value::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
+            Value::Bool(flag) => Ok(if *flag { "1" } else { "0" }.to_owned()),
             Value::Number(number) if number.is_f64() => {
                 decimal_float(number.as_f64().expect("finite JSON number"))
             }
-            Value::Number(number) => Ok(py(&number.to_string())),
+            Value::Number(number) => Ok(number.to_string()),
             _ => Err(decimal_type_error(self.type_name())),
         }
     }
 
-    fn dumps(&self) -> Res<WireText> {
+    fn dumps(&self) -> Res<String> {
         // Markdown embeds the original JSON spelling, including Python float exponents.
-        Ok(json_text(self, JsonText::Wire).into())
+        Ok(json_text(self, JsonText::Wire))
     }
 
     fn same_value(&self, other: &Self) -> bool {
@@ -1142,8 +1049,8 @@ impl ReportValue for Record {
         Record::items(self)
     }
 
-    fn as_text(&self) -> Option<WireText> {
-        CampaignField::Open(self).text_points()
+    fn as_text(&self) -> Option<String> {
+        self.text()?.as_str().map(str::to_owned)
     }
 
     fn is_null(&self) -> bool {
@@ -1184,34 +1091,41 @@ impl ReportValue for Record {
         CampaignField::Open(self).length()
     }
 
-    fn display(&self) -> WireText {
+    fn display(&self) -> String {
         CampaignField::Open(self).display_text()
     }
 
-    fn na(&self) -> WireText {
+    fn na(&self) -> String {
         if self.is_missing() {
-            WireText::from("N/A")
+            String::from("N/A")
         } else {
             self.display()
         }
     }
 
-    fn format_number(&self) -> Res<WireText> {
+    fn format_number(&self) -> Res<String> {
         format_report_number(CampaignField::Open(self))
     }
 
-    fn decimal(&self) -> Res<WireText> {
+    fn decimal(&self) -> Res<String> {
         match self {
-            Self::Bool(flag) => Ok(py(if *flag { "1" } else { "0" })),
-            Self::Integer(number) => Ok(py(number)),
+            Self::Bool(flag) => Ok(if *flag { "1" } else { "0" }.to_owned()),
+            Self::Integer(number) => Ok(number.clone()),
             Self::Float(number) => decimal_float(*number),
             _ => Err(decimal_type_error(self.type_name())),
         }
     }
 
-    fn dumps(&self) -> Res<WireText> {
+    fn dumps(&self) -> Res<String> {
         crate::campaign_record::dump_open(self, None, false, false)
-            .map_err(crate::campaign_record::record_encode_failure)
+            .map_err(crate::campaign_record::record_encode_failure)?
+            .into_utf8()
+            .ok_or_else(|| {
+                Failure::builtin(
+                    ErrorKind::UnicodeEncodeError,
+                    "report JSON text is not valid UTF-8",
+                )
+            })
     }
 
     fn same_value(&self, other: &Self) -> bool {
@@ -1234,7 +1148,7 @@ fn decimal_type_error(kind: &str) -> Failure {
     )
 }
 
-fn decimal_float(number: f64) -> Res<WireText> {
+fn decimal_float(number: f64) -> Res<String> {
     if number.is_nan() {
         return Err(Failure::builtin(
             ErrorKind::ValueError,
@@ -1248,21 +1162,21 @@ fn decimal_float(number: f64) -> Res<WireText> {
         ));
     }
     let integer = agent_runtime_support::decimal::int_from_float(number).map_err(Failure::from)?;
-    Ok(py(&integer.to_string()))
+    Ok(integer.to_string())
 }
 
-pub(crate) fn join_text(separator: &str, lines: impl IntoIterator<Item = WireText>) -> WireText {
-    let mut text = WireText::default();
+pub(crate) fn join_text(separator: &str, lines: impl IntoIterator<Item = String>) -> String {
+    let mut text = String::new();
     for (index, line) in lines.into_iter().enumerate() {
         if index != 0 {
             text.push_str(separator);
         }
-        text.push_text(&line);
+        text.push_str(&line);
     }
     text
 }
 
-pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> Res<WireText> {
+pub(crate) fn join_report_items<V: ReportValue>(separator: &str, value: &V) -> Res<String> {
     let items = value
         .items()
         .map_err(|_| Failure::builtin(ErrorKind::TypeError, "can only join an iterable"))?;

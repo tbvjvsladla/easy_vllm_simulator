@@ -427,23 +427,25 @@ fn decode(captured: Captured) -> Result<RunOutput, Failure> {
 /// `except (OSError, subprocess.SubprocessError)`: the failures `_run` turns into a value.
 fn is_caught_by_run(failure: &Failure) -> bool {
     matches!(
-        failure.class(),
-        "TimeoutExpired"
-            | "OSError"
-            | "PermissionError"
-            | "FileNotFoundError"
-            | "ProcessLookupError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "BlockingIOError"
-            | "FileExistsError"
-            | "NotADirectoryError"
-            | "IsADirectoryError"
-            | "BrokenPipeError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "TimeoutError"
-            | "ConnectionRefusedError"
+        failure.kind(),
+        Some(
+            ErrorKind::TimeoutExpired
+                | ErrorKind::OsError
+                | ErrorKind::PermissionError
+                | ErrorKind::FileNotFoundError
+                | ErrorKind::ProcessLookupError
+                | ErrorKind::InterruptedError
+                | ErrorKind::ChildProcessError
+                | ErrorKind::BlockingIOError
+                | ErrorKind::FileExistsError
+                | ErrorKind::NotADirectoryError
+                | ErrorKind::IsADirectoryError
+                | ErrorKind::BrokenPipeError
+                | ErrorKind::ConnectionAbortedError
+                | ErrorKind::ConnectionResetError
+                | ErrorKind::TimeoutError
+                | ErrorKind::ConnectionRefusedError
+        )
     )
 }
 
@@ -584,7 +586,9 @@ pub(crate) fn resolve_fields(
     context: &ResolveContext,
 ) -> Result<TopologyResolution, Failure> {
     if python.truthy() {
-        return Err(retired_route(&python.display_text()));
+        return Err(retired_route(&crate::wire_text::wire_text(
+            &python.display_text(),
+        )));
     }
     resolve_repository(context, || ospath::fspath_field(repo))
 }
