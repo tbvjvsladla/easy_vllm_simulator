@@ -229,7 +229,6 @@ fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
     }
 }
 
-
 fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
     let program = world.argv.first().map_or_else(
         || PROGRAM.to_string(),

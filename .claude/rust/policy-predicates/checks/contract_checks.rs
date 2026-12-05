@@ -239,7 +239,10 @@ fn companion_suites_pass_on_the_checkout_and_fail_closed() {
         let out = launch(l, &[], Some(&s.0));
         assert_eq!(out.status.code(), Some(1), "{}", l.0);
         let stderr = text(&out.stderr);
-        assert!(cases.iter().any(|case| stderr.contains(case.name)), "{stderr}");
+        assert!(
+            cases.iter().any(|case| stderr.contains(case.name)),
+            "{stderr}"
+        );
     }
 }
 

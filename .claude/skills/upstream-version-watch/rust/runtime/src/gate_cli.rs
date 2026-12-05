@@ -8,8 +8,8 @@ use crate::WireText;
 use num_traits::ToPrimitive;
 use recipe_runtime::cliparse::{self, Outcome, Spec, Value};
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::ffi::{OsStr, OsString};
+use std::io::Write;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 pub type Values = BTreeMap<&'static str, Value>;

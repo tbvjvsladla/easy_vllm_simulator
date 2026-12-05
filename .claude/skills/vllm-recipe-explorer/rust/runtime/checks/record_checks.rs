@@ -1,6 +1,6 @@
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::Error;
-use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::{render, render_line, Layout};
 
 /// Format fixture record values without projecting exact numbers or code points.

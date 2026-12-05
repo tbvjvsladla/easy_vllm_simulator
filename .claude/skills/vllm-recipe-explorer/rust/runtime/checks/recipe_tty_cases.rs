@@ -246,8 +246,9 @@ fn own_ptmx_descriptors() -> usize {
         .unwrap()
         .filter_map(Result::ok)
         .filter(|entry| {
-            std::fs::metadata(entry.path())
-                .is_ok_and(|metadata| metadata.file_type().is_char_device() && metadata.rdev() == device)
+            std::fs::metadata(entry.path()).is_ok_and(|metadata| {
+                metadata.file_type().is_char_device() && metadata.rdev() == device
+            })
         })
         .count()
 }

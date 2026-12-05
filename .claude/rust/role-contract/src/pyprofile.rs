@@ -365,7 +365,11 @@ pub(crate) fn encode_str(
     if encoding == Encoding::Utf8 || text.is_ascii() {
         return Ok(text.as_bytes().to_vec());
     }
-    encode_points(&text.chars().map(u32::from).collect::<Vec<_>>(), encoding, errors)
+    encode_points(
+        &text.chars().map(u32::from).collect::<Vec<_>>(),
+        encoding,
+        errors,
+    )
 }
 
 pub(crate) fn encode_wire_line(

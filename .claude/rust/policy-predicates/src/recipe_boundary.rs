@@ -3,8 +3,8 @@
 use crate::support::{repo_root, Fail, R};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::json::wire::Text;
-use recipe_runtime::error::{Error, ErrorKind};
 use recipe_runtime::cleanup_docker::{self as cd, CleanupConsole, Done, Thrown, World};
+use recipe_runtime::error::{Error, ErrorKind};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory::{
     self as mem, DropSystem, HelperRequest, HelperRun, Host, LogChoice, Provider,

@@ -1,8 +1,8 @@
 //! Values supplied to the resolver call protocols. The tag arrays distinguish
 //! tuples, bytes, and keys that ordinary JSON cannot express.
 
-use recipe_runtime::error::{Error as OperationError, ErrorKind};
 use crate::wire_text;
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 
 use crate::WireText;
 use agent_runtime_support::decimal::int_from_float;
