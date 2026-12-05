@@ -172,7 +172,7 @@ fn pin_path(path: &Record) -> Result<PathBuf, Failure> {
 
 /// An unreadable file, undecodable text or malformed JSON is a pin error.
 fn read_pin_document(path: &Path) -> Result<CampaignRecord, Failure> {
-    let read = crate::pyfs::native::read_bytes(path).and_then(|bytes| {
+    let read = crate::pyfs::read_bytes(path).and_then(|bytes| {
         CampaignRecord::parse_file(&bytes)
             .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))
     });

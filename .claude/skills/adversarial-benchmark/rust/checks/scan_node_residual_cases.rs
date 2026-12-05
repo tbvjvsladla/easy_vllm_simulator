@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 mod common;
 
 use agent_runtime_support::json::wire::Record;
-use common::{wire_record, wire_string, wire_text};
+use common::{json_str, wire_record, wire_string};
 
 struct Scratch {
     root: PathBuf,
@@ -35,8 +35,7 @@ impl Drop for Scratch {
 }
 
 #[test]
-fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reaches_the_owner()
-{
+fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reaches_the_owner() {
     let scratch = Scratch::new("route");
     let elf = env!("CARGO_BIN_EXE_scan_node");
     let native_cases: [(&[&str], i32); 17] = [
@@ -70,7 +69,12 @@ fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reache
             .output()
             .expect("run");
         // the native program itself answers every shape (there is no original owner to reach any more)
-        assert_eq!(output.status.code(), Some(*rc), "{argv:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            output.status.code(),
+            Some(*rc),
+            "{argv:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 
@@ -78,16 +82,26 @@ fn every_self_test_abbreviation_and_every_other_shape_is_native_and_never_reache
 fn ambiguous_and_invalid_prefixes_end_in_the_stdlib_parser_errors_byte_for_byte_before_any_business(
 ) {
     let elf = env!("CARGO_BIN_EXE_scan_node");
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("checks/data/scan_node/residual_prefix_stderr.json");
-    let text = std::fs::read_to_string(&golden).unwrap_or_else(|e| panic!("NOT_RUN: {}: {e}", golden.display()));
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("checks/data/scan_node/residual_prefix_stderr.json");
+    let text = std::fs::read_to_string(&golden)
+        .unwrap_or_else(|e| panic!("NOT_RUN: {}: {e}", golden.display()));
     let doc = wire_record(&text);
-    let rows = doc.get("rows").and_then(Record::items).expect("golden rows");
+    let rows = doc
+        .get("rows")
+        .and_then(Record::items)
+        .expect("golden rows");
     assert_eq!(rows.len(), 5);
     for row in rows {
-        let argv: Vec<String> = row.get("argv").and_then(Record::items)
-            .expect("argv").iter().map(|word| wire_string(Some(word))).collect();
-        assert_eq!(wire_text(row.get("kind")), "exit2", "{argv:?}");
-        let expected_text = wire_text(row.get("stderr"));
+        let argv: Vec<String> = row
+            .get("argv")
+            .and_then(Record::items)
+            .expect("argv")
+            .iter()
+            .map(|word| wire_string(Some(word)))
+            .collect();
+        assert_eq!(json_str(row.get("kind")), "exit2", "{argv:?}");
+        let expected_text = json_str(row.get("stderr"));
         let expected = format!("{}}}", serde_like(expected_text));
         let output = Command::new(elf)
             .env_clear()

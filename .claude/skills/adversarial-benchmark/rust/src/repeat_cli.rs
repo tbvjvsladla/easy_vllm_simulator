@@ -147,7 +147,7 @@ fn parse_command_line(args: &[OsString]) -> Parsed {
 fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
     let mut text = TRACEBACK_HEADER.to_owned();
     text.push_str(&failure.line());
-    text.push_str("\n");
+    text.push('\n');
     write_stderr(io, &text);
     1
 }
@@ -163,7 +163,7 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             text.push_str(spec.prog);
             text.push_str(": error: ");
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }
@@ -189,14 +189,14 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         Err(failure @ Failure::RepeatAxis(_)) => {
             let mut text = "[repeat_axis] ERROR ".to_owned();
             text.push_str(&failure.message());
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             2
         }
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
             text.push_str(&traceback_line(&failure));
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             1
         }

@@ -22,8 +22,8 @@ use crate::error::ErrorKind;
 use crate::campaign_record::record_encode_failure as dump_failure;
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
-use crate::pyfs::native as fs;
+use crate::ospath;
+use crate::pyfs as fs;
 use crate::repeat_axis::SummarizeRequest;
 use crate::repeat_text::native_text as cat;
 use crate::report_support::ReportValue;
@@ -947,7 +947,7 @@ fn append_sidecar_provenance(
         meta.set_record(
             "dataset_column_map",
             if let Some(columns) = column_map.filter(|field| field.truthy()) {
-                JsonRecord::from_text(sorted_dumps(columns)?)
+                JsonRecord::from_open_text(sorted_dumps(columns)?)
             } else {
                 NULL
             },

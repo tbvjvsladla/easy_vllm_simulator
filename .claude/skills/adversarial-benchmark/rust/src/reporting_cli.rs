@@ -30,8 +30,8 @@ use crate::cli::{on_large_stack, Streams};
 use crate::guidellm::Failure;
 use crate::json_stream::{dump_indented, open_for_writing, write_text_once, FileSink};
 use crate::lite_metrics::{build_reading, read_lite_verdict_record, LiteVerdict};
-use crate::ospath::native as ospath;
-use crate::pyfs::native as fs;
+use crate::ospath;
+use crate::pyfs as fs;
 use crate::render_max_report;
 use crate::render_report::{build_lite_md, build_md, lite_identity_with_environment};
 use crate::render_sweep_map::{assert_no_ranking_at, build, render_markdown};
@@ -149,7 +149,7 @@ fn render_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     if bench_mode_json.is_some() && record.record.is_none() {
         let mut message = "[render_report] ERROR --bench-mode-json 을 쓸 수 없다: ".to_owned();
         message.push_str(&record.status);
-        message.push_str("\n");
+        message.push('\n');
         run.diagnostics.write(&message);
         return Ok(2);
     }
@@ -303,7 +303,7 @@ fn render_lite_report(
         {
             let mut message = "[render_report] ERROR 경량 리포트를 세울 수 없다: ".to_owned();
             message.push_str(&failure.message());
-            message.push_str("\n");
+            message.push('\n');
             run.diagnostics.write(&message);
             return Ok(2);
         }
@@ -345,7 +345,7 @@ fn publish_lite_report<V: ReportValue>(
                 "[render_report] ERROR 명명 충돌 — 덮어쓰지도 새 접미를 발명하지도 않는다: "
                     .to_owned();
             message.push_str(&failure.message());
-            message.push_str("\n");
+            message.push('\n');
             run.diagnostics.write(&message);
             return Ok(2);
         }
@@ -358,7 +358,7 @@ fn publish_lite_report<V: ReportValue>(
     let path = write_document(&directory, &name, &markdown)?;
     let mut message = "[render_report] 경량 리포트 발행(lite): ".to_owned();
     message.push_str(&path_display(&path));
-    message.push_str("\n");
+    message.push('\n');
     run.diagnostics.write(&message);
     run.print_path(&path);
     Ok(0)
@@ -456,7 +456,7 @@ fn sweep_input_failure(run: &mut Run, failure: Failure) -> Res<i32> {
     }
     let mut message = "[render_sweep_map] ERROR ".to_owned();
     message.push_str(&failure.message());
-    message.push_str("\n");
+    message.push('\n');
     run.diagnostics.write(&message);
     Ok(2)
 }
@@ -487,7 +487,7 @@ fn write_sweep_map(
         Err(failure @ Failure::Render(_)) => {
             let mut message = "[render_sweep_map] ERROR ".to_owned();
             message.push_str(&failure.message());
-            message.push_str("\n");
+            message.push('\n');
             run.diagnostics.write(&message);
             return Ok(3);
         }
@@ -682,7 +682,7 @@ fn publish_full_certificate<V: ReportValue>(
     if let Some(path) = write_certificate(run, &yaml, meta, generated, options, sweep_index)? {
         let mut message = "[publish_record] 인증서 발행(PASS): ".to_owned();
         message.push_str(&path_display(&path));
-        message.push_str("\n");
+        message.push('\n');
         run.diagnostics.write(&message);
         register_campaign_evidence(run, sweep_index, &path, meta, None)?;
         run.print_path(&path);
@@ -711,7 +711,7 @@ fn publish_lite_only(run: &mut Run, lite_raw: &Path, options: &PublishOptions) -
             let mut message =
                 "[publish_record] ERROR lite 인증서 강한 키를 세우지 못했다: ".to_owned();
             message.push_str(&failure.message());
-            message.push_str("\n");
+            message.push('\n');
             run.diagnostics.write(&message);
             return Ok(2);
         }
@@ -748,7 +748,7 @@ fn publish_lite_only_certificate<V: ReportValue>(
     if let Some(path) = write_certificate(run, &yaml, meta, measured, options, anchor)? {
         let mut message = "[publish_record] lite 등급 인증서 발행(β): ".to_owned();
         message.push_str(&path_display(&path));
-        message.push_str("\n");
+        message.push('\n');
         run.diagnostics.write(&message);
         register_campaign_evidence(
             run,
@@ -843,7 +843,7 @@ fn publish_demoted_lite<V: ReportValue>(
             message.push_str(&reason.display());
             message.push_str("): ");
             message.push_str(&path_display(&path));
-            message.push_str("\n");
+            message.push('\n');
             run.diagnostics.write(&message);
             register_campaign_evidence(run, sweep_index, &path, meta, None)?;
             run.print_path(&path);
@@ -894,7 +894,7 @@ fn full_definition_unmet(index: &impl ReportValue, sweep_index: &Path) -> Res<Op
     text.push_str(&field("downgrade_reason"));
     text.push_str(" · 출처 ");
     text.push_str(&field("bench_mode_source"));
-    text.push_str(")");
+    text.push(')');
     Ok(Some(text))
 }
 
@@ -963,7 +963,7 @@ fn register_campaign_evidence<V: ReportValue>(
         let stderr = crate::captured_process::captured_text(&output.stderr)?;
         let mut message = "[publish_record] ⚠ 캠페인 증거 포인터 등재 실패 — ".to_owned();
         message.push_str(stderr.trim());
-        message.push_str("\n");
+        message.push('\n');
         run.diagnostics.write(&message);
     }
     Ok(())

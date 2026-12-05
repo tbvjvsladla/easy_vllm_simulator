@@ -54,8 +54,8 @@ fn run_verifier(verifier: Verifier, io: &mut Streams<'_>) -> i32 {
         }
         Err(raised) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&raised).to_string().as_str());
-            text.push_str("\n");
+            text.push_str(traceback_line(&raised).to_string().as_str());
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }

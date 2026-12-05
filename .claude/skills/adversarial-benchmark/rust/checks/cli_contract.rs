@@ -6,7 +6,7 @@
 mod common;
 
 use agent_runtime_support::json::wire::Format;
-use common::{oracle_dir, wire_file, wire_integer, wire_record, wire_text};
+use common::{json_str, oracle_dir, wire_file, wire_integer, wire_record};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
@@ -65,7 +65,7 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
     let cases = wire_file(&dir.join("cases.json"));
     let mut compared = 0;
     for entry in rows {
-        let name = wire_text(entry.get("case"));
+        let name = json_str(entry.get("case"));
         let want_code: i32 = entry
             .get("exit_code")
             .and_then(wire_integer)
@@ -77,12 +77,12 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
             assert_eq!(got.code, want_code, "self-test exit");
             assert_eq!(
                 got.stdout,
-                wire_text(entry.get("stdout")),
+                json_str(entry.get("stdout")),
                 "self-test transcript is the original's, line for line"
             );
             assert_eq!(
                 got.stderr,
-                wire_text(entry.get("stderr")),
+                json_str(entry.get("stderr")),
                 "self-test stderr"
             );
             compared += 1;
@@ -92,9 +92,9 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
             .items()
             .expect("input rows")
             .iter()
-            .find(|case| wire_text(case.get("id")) == name)
+            .find(|case| json_str(case.get("id")) == name)
             .expect("case exists");
-        let now = wire_text(case.get("now_utc"));
+        let now = json_str(case.get("now_utc"));
         let state = case
             .get("state")
             .unwrap()
@@ -106,10 +106,10 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
         assert_eq!(got.code, want_code, "{name}: exit code");
         assert_eq!(
             got.stdout,
-            wire_text(entry.get("stdout")),
+            json_str(entry.get("stdout")),
             "{name}: stdout bytes"
         );
-        assert_eq!(got.stderr, wire_text(entry.get("stderr")), "{name}: stderr");
+        assert_eq!(got.stderr, json_str(entry.get("stderr")), "{name}: stderr");
         compared += 1;
     }
     assert_eq!(compared, rows.len());
@@ -367,11 +367,11 @@ fn jsonl_transport_answers_every_line() {
     );
     assert!(lines[0].ends_with("\"exit_code\": 0}"));
     let second = wire_record(lines[1]);
-    assert_eq!(wire_text(second.get("id")), "bad-now");
-    assert_eq!(wire_text(second.get("kind")), "exception");
-    assert_eq!(wire_text(second.get("type")), "StopEvalError");
+    assert_eq!(json_str(second.get("id")), "bad-now");
+    assert_eq!(json_str(second.get("kind")), "exception");
+    assert_eq!(json_str(second.get("type")), "StopEvalError");
     assert_eq!(
-        wire_text(second.get("message")),
+        json_str(second.get("message")),
         "--now-utc 는 ISO-8601 UTC 문자열이어야 한다(받은 값: None)"
     );
     assert!(lines[2].contains("\"kind\": \"invalid_input\""));

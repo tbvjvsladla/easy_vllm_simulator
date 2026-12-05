@@ -7,10 +7,12 @@
 #[path = "common.rs"]
 mod common;
 
-use agent_runtime_support::decimal::{float_from_int, float_from_points, int_from_points, round_to_two_places};
-use common::{wire_lines, wire_points, wire_text};
-use num_bigint::BigInt;
+use agent_runtime_support::decimal::{
+    float_from_int, float_from_points, int_from_points, round_to_two_places,
+};
 use agent_runtime_support::repr_text::exact::float_repr;
+use common::{json_str, wire_lines, wire_points};
+use num_bigint::BigInt;
 
 #[test]
 fn conversions_match_the_interpreter() {
@@ -22,8 +24,8 @@ fn conversions_match_the_interpreter() {
         records.len()
     );
     for record in &records {
-        let kind = wire_text(record.get("kind"));
-        let want = wire_text(record.get("want"));
+        let kind = json_str(record.get("kind"));
+        let want = json_str(record.get("want"));
         let input = wire_points(record.get("input"));
         let got = match kind {
             "float_str" => match float_from_points(&input.code_points().collect::<Vec<_>>()) {

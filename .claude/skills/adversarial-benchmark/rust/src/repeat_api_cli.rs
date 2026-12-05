@@ -28,7 +28,6 @@ use crate::repeat_axis::{
 use crate::repeat_cli::Runtime;
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{load_campaign_budgets, resolve_repeats, RepoRoot, ResolveRequest};
-use crate::wire_text::WireTextExt as _;
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{
     self, Document, Fields, Kind, Number, Record, Text, Value as WireValue,
@@ -67,7 +66,7 @@ pub(crate) fn print_text(io: &mut Streams<'_>, text: &str) -> i32 {
 pub(crate) fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
     let mut text = TRACEBACK_HEADER.to_owned();
     text.push_str(&failure.line());
-    text.push_str("\n");
+    text.push('\n');
     write_stderr(io, &text);
     1
 }
@@ -560,7 +559,7 @@ fn wire_type(value: WireValue<'_>) -> &'static str {
 pub(crate) fn ascii_record(record: &wire::Record) -> Result<String, Failure> {
     record
         .encode_text(wire::Format::Ascii)
-        .map(|points| points.to_utf8().expect("ASCII JSON"))
+        .map(|points| points.into_utf8().expect("ASCII JSON"))
         .map_err(crate::campaign_record::record_encode_failure)
 }
 

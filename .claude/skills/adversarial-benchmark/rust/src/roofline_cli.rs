@@ -58,7 +58,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 ROOFLINE.prog
             );
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }

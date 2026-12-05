@@ -65,7 +65,7 @@ impl Context {
     /// The context for a scripts directory; a relative path is made absolute against the current directory.
     pub fn from_path(scripts_dir: &Path) -> Result<Context, Failure> {
         Ok(Context {
-            scripts_dir: crate::ospath::native::abspath(scripts_dir)?,
+            scripts_dir: crate::ospath::abspath(scripts_dir)?,
             modules: Default::default(),
         })
     }
@@ -115,17 +115,17 @@ impl Context {
 
     /// `os.path.join(SDIR, name)`.
     pub fn join(&self, name: &Path) -> PathBuf {
-        crate::ospath::native::join(&self.scripts_dir, &[name.as_os_str()])
+        crate::ospath::join(&self.scripts_dir, &[name.as_os_str()])
     }
 
     /// `os.path.dirname(SDIR)`: the skill directory (the checker finds `fixtures/` and `rust/src/` there).
     pub fn skill_dir(&self) -> PathBuf {
-        crate::ospath::native::dirname(&self.scripts_dir)
+        crate::ospath::dirname(&self.scripts_dir)
     }
 
     /// `os.path.dirname(os.path.dirname(SDIR))`: the directory holding all skills.
     pub fn skills_dir(&self) -> PathBuf {
-        crate::ospath::native::dirname(&self.skill_dir())
+        crate::ospath::dirname(&self.skill_dir())
     }
 }
 
@@ -295,7 +295,7 @@ impl Raised {
             .cloned()
             .unwrap_or_else(|| match &self.failure {
                 Failure::Exit(status) => SystemExitOutcome::Status(*status as u8),
-                _ => SystemExitOutcome::Message(self.failure.message().into()),
+                _ => SystemExitOutcome::Message(self.failure.message()),
             })
     }
 
@@ -332,7 +332,7 @@ impl Raised {
 // ── the two readers of the original ─────────────────────────────────────────────
 
 pub(crate) fn read_file_bytes(path: &Path) -> Result<Vec<u8>, Raised> {
-    crate::pyfs::native::check_path(path)
+    crate::pyfs::check_path(path)
         .map_err(|failure| Raised::from_failure(failure.into_failure()))?;
     std::fs::read(path).map_err(|error| Raised::os_error(&error, path))
 }
@@ -361,7 +361,7 @@ fn translate_newlines(text: &str) -> String {
 /// when it is not a regular file. Reading a file that exists but cannot be read is an error (`OSError`).
 pub fn read(context: &Context, name: &Path) -> Result<Option<String>, Raised> {
     let path = context.join(name);
-    if !crate::ospath::native::isfile(&path) {
+    if !crate::ospath::isfile(&path) {
         return Ok(None);
     }
     let bytes = read_file_bytes(&path)?;
@@ -442,7 +442,7 @@ pub(crate) fn record_join_error(value: &Record) -> Raised {
 
 pub(crate) fn record_join(base: &Path, value: &Record) -> Result<PathBuf, Raised> {
     let path = crate::conformance_native::path_argument(value)?;
-    Ok(crate::ospath::native::join(base, &[path.as_os_str()]))
+    Ok(crate::ospath::join(base, &[path.as_os_str()]))
 }
 
 // ── the report ──────────────────────────────────────────────────────────────────

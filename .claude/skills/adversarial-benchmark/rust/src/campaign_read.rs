@@ -336,7 +336,7 @@ fn render_final(frames: &[Frame], last_line: &str) -> String {
         push_frame(&mut out, frame, pyprofile::current().filesystem);
     }
     out.push_str(last_line);
-    out.push_str("\n");
+    out.push('\n');
     out
 }
 
@@ -365,7 +365,7 @@ pub fn import_traceback(owner: &[u8], crash: &Crash) -> String {
     out.push_str(crash.class);
     out.push_str(": ");
     out.push_str(&crash.message);
-    out.push_str("\n");
+    out.push('\n');
     out
 }
 
@@ -575,7 +575,7 @@ fn answer(command: &Command, args: &[Vec<u8>], env: &Environment, io: &mut Strea
         Native::Refusal(message) => {
             let mut text = String::from("[campaign_init] FAIL ");
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_error_stream(io, &text, &profile);
             1
         }

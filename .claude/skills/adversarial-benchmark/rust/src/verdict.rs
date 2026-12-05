@@ -1215,7 +1215,7 @@ fn evaluate_verdict<V: VerdictValue>(
             "] 가 이 구성의 물리 상한 ",
             &display(&physical_limit),
             " t/s [",
-            &limit_source,
+            limit_source,
             "] 를 넘는다",
             &required_text,
             ". 도달 불가능한 문턱으로 낸 REFUTE 는 측정이 아니라 루브릭의 결함이다.",

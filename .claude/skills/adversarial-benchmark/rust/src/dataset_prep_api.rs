@@ -195,7 +195,7 @@ fn evaluate_arguments(
                 other => {
                     let mut text = "[dataset_prep] ".to_owned();
                     text.push_str(&message);
-                    text.push_str("\n");
+                    text.push('\n');
                     streams.error(&text);
                     Failure::ExitReason(other.display().to_string())
                 }

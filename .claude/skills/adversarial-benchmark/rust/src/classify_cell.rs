@@ -16,7 +16,7 @@ use crate::campaign_record::{record_path, record_text, CampaignField, CampaignRe
 use crate::classify_cell_owner::{Descriptor, Owners};
 use crate::guidellm::{Failure, BENCH_TOOL};
 use crate::lite_metrics::{open_target, read_descriptor, read_lite_verdict_record, OpenTarget};
-use crate::ospath::native as ospath;
+use crate::ospath;
 use crate::pyfs::os_error_kind;
 use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_axis::{repetition_field, summarize_record, SummarizeRequest};
@@ -764,16 +764,16 @@ pub(crate) fn summarize_events_scan(scan: CampaignField<'_>) -> Result<Option<St
             if field("remote").truthy() {
                 body.push_str("(원격)");
             }
-            body.push_str("=");
+            body.push('=');
             body.push_str(&status.display_text());
             let detail = field("detail");
             if !status.text_is(NODE_SCAN_MISS) && detail.truthy() {
-                body.push_str("(");
+                body.push('(');
                 body.push_str(&detail.display_text());
-                body.push_str(")");
+                body.push(')');
             }
         }
-        body.push_str("]");
+        body.push(']');
         body
     };
     Ok(Some(match head {
@@ -1229,7 +1229,7 @@ pub fn read_cell_lite(raw_path: &Record, started: Option<Moment>) -> Result<Reco
     };
     let bytes = match open_target(CampaignField::Open(raw_path)) {
         Ok(OpenTarget::Path(path)) => {
-            if crate::pyfs::native::check_path(&path).is_err() {
+            if crate::pyfs::check_path(&path).is_err() {
                 return Ok(unreadable());
             }
             match std::fs::read(&path) {
@@ -1446,10 +1446,10 @@ pub fn classify(
     let note = if executed.is_empty() {
         String::from("측정 성립.")
     } else {
-        String::from(format!(
+        format!(
             "측정 성립. 다만 같은 구간에 집행된 사살 이벤트가 {}건 있다 — 대상이 이 셀이 아니었을 수 있으나 기록으로 남긴다.",
             executed.len()
-        ))
+        )
     };
     Ok(cell_result(
         text_value(OUTCOME_MEASURED),
@@ -1531,8 +1531,7 @@ fn read_event_sources(
         let (target, path_field) = source?;
         let read = match target {
             OpenTarget::Path(path) => {
-                crate::pyfs::native::check_path(&path)
-                    .map_err(crate::pyfs::FsFailure::into_failure)?;
+                crate::pyfs::check_path(&path).map_err(crate::pyfs::FsFailure::into_failure)?;
                 std::fs::read(&path).map_err(|error| crate::cli::os_path_error(&error, &path))
             }
             OpenTarget::Descriptor(descriptor) => {

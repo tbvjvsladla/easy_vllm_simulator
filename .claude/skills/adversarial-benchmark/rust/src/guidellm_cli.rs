@@ -84,7 +84,7 @@ fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &st
     let mut text = stderr_so_far.to_owned();
     text.push_str(TRACEBACK_HEADER);
     text.push_str(&failure.line());
-    text.push_str("\n");
+    text.push('\n');
     write_stderr(io, &text);
     1
 }
@@ -224,7 +224,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 PARSE_GUIDELLM.prog
             );
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }
@@ -294,7 +294,7 @@ fn execute(options: &Options) -> Finished {
         Err(Termination::Uncaught(failure)) => {
             stderr.push_str(TRACEBACK_HEADER);
             stderr.push_str(&failure.line());
-            stderr.push_str("\n");
+            stderr.push('\n');
             Finished {
                 exit_code: 1,
                 stdout: None,
@@ -469,7 +469,7 @@ impl WarmTarget {
     fn of(warm: CampaignField<'_>) -> Result<Self, Failure> {
         if warm.type_name() == "str" {
             let path = warm.path()?;
-            crate::pyfs::native::check_path(&path).map_err(crate::pyfs::FsFailure::into_failure)?;
+            crate::pyfs::check_path(&path).map_err(crate::pyfs::FsFailure::into_failure)?;
             return Ok(WarmTarget::Path(path));
         }
         let Some(RecordNumber::Int(number)) = warm.number() else {
@@ -640,7 +640,7 @@ fn run_spec_source(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(SpecSourceStop::Crash(failure)) => {
             let mut text = TRACEBACK_HEADER.to_owned();
             text.push_str(&failure.line());
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             1
         }

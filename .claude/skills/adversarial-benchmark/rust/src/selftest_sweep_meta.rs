@@ -25,7 +25,6 @@ use crate::verify_fixture::{
     dumps, get, is_file, load_json, read_text, repo_root_unknown_message, write_json_text,
     write_str, TemporaryDirectory,
 };
-use crate::wire_text::WireTextExt as _;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -292,7 +291,7 @@ fn object(entries: Vec<(&str, Record)>) -> Record {
 
 /// `json.dumps(value)` as text (ASCII-escaped, default separators).
 fn json_text(value: &Record) -> Result<String, Raised> {
-    Ok(dumps(value)?.to_utf8().unwrap_or_default())
+    Ok(dumps(value)?.into_utf8().unwrap_or_default())
 }
 
 // ── cases ────────────────────────────────────────────────────────────────────────────

@@ -108,7 +108,7 @@ pub(crate) fn die(console: &mut dyn Console, rc: i32, message: &str) -> Failure 
 /// Decode a dataset path from an open JSON record.
 pub(crate) fn path_from_field(value: JsonField<'_>) -> Result<PathBuf, Failure> {
     if value.type_name() == "str" {
-        return value.path().map(|path| pyfs::native::normalize(&path));
+        return value.path().map(|path| pyfs::normalize(&path));
     }
     Err(Failure::Builtin(
         ErrorKind::TypeError,
@@ -129,7 +129,7 @@ pub(crate) fn pretty_document(value: &JsonRecord) -> Result<wire::Text<'static>,
 
 /// A named UTF-8 JSON file.
 pub(crate) fn read_json(path: &Path) -> Result<JsonRecord, Failure> {
-    let bytes = pyfs::native::read_bytes(path)?;
+    let bytes = pyfs::read_bytes(path)?;
     JsonRecord::parse_file(&bytes).map_err(|error| wire_load_failure(&error))
 }
 
@@ -222,13 +222,13 @@ pub(crate) fn dir_digest(folder: JsonField<'_>) -> Result<String, Failure> {
 }
 
 pub(crate) fn digest_directory(base: &Path) -> Result<String, Failure> {
-    let base = pyfs::native::normalize(base);
-    let mut names = pyfs::native::list_dir(&base)?;
-    names.sort_by(|a, b| crate::ospath::native::compare_os_names(a, b));
+    let base = pyfs::normalize(base);
+    let mut names = pyfs::list_dir(&base)?;
+    names.sort_by(|a, b| crate::ospath::compare_os_names(a, b));
     let mut outer = Context::new(&SHA256);
     for name in &names {
         let path = base.join(name);
-        if !pyfs::native::is_file(&path)? {
+        if !pyfs::is_file(&path)? {
             continue;
         }
         let bytes = name.as_encoded_bytes();
@@ -251,7 +251,7 @@ pub(crate) fn digest_directory(base: &Path) -> Result<String, Failure> {
         }
         outer.update(bytes);
         let mut inner = Context::new(&SHA256);
-        pyfs::native::read_in_blocks(&path, |block| inner.update(block))?;
+        pyfs::read_in_blocks(&path, |block| inner.update(block))?;
         outer.update(inner.finish().as_ref());
     }
     Ok(hex(outer.finish().as_ref()))
@@ -650,7 +650,7 @@ pub struct TextLines {
 
 /// `path.open(encoding="utf-8")` read to its end; the open itself can fail (`FileNotFoundError`, ...).
 pub fn text_lines(path: &Path) -> Result<TextLines, Failure> {
-    let bytes = pyfs::native::read_bytes(path)?;
+    let bytes = pyfs::read_bytes(path)?;
     Ok(decode_lines(&bytes))
 }
 

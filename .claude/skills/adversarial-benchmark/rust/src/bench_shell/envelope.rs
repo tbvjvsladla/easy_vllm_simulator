@@ -33,7 +33,7 @@ pub(super) fn max_level(context: &Context<'_>, console: &mut Console) -> Done {
 
 /// `open(path, encoding="utf-8", errors="replace").read()`, or nothing for any `OSError`.
 fn read_text(path: &Path) -> Vec<char> {
-    match crate::pyfs::native::read_bytes(path) {
+    match crate::pyfs::read_bytes(path) {
         Ok(bytes) => decode_log_text(&bytes),
         Err(_) => Vec::new(),
     }

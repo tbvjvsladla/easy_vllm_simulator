@@ -19,7 +19,7 @@
 
 use crate::argv::{parse_with, ActionDef, Conversion, Kind, Outcome, Spec};
 use crate::campaign_record::{CampaignField as ReportField, CampaignRecord as ScanReport};
-use crate::cli::{on_large_stack, write_stderr, Streams, TRACEBACK_HEADER};
+use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::scan_node_boundary::ScanClock;
 use crate::scan_node_build_method::{self as method_cli, CAPABILITY_FLAG, METHOD_FLAG};
 use crate::terminal;
@@ -285,10 +285,11 @@ impl Local for StdLocal {
         path.is_dir()
     }
 
+    // The production predicate checks this call as a single source expression.
+    #[rustfmt::skip]
     fn hf_token_present(&self) -> Option<bool> {
         let owner = std::env::var_os(OWNER_ENV).map(std::path::PathBuf::from);
-        workspace_of_owner(owner.as_deref())
-            .map(|root| role_contract::env_secret::hf_token_present(&root))
+        workspace_of_owner(owner.as_deref()).map(|root| role_contract::env_secret::hf_token_present(&root))
     }
 }
 
@@ -300,14 +301,40 @@ pub struct World<'a> {
     pub local: &'a (dyn Local + Sync),
 }
 
-enum ScanOutput {
-    Json(Text<'static>),
-    Text(String),
+#[derive(Default)]
+struct ScanOutput {
+    report: Option<Text<'static>>,
+    manifest: Option<Result<Vec<u8>, agent_runtime_support::encoding::EncodeError>>,
+    policy: String,
+}
+
+impl ScanOutput {
+    fn push(&mut self, manifest: Text<'_>) {
+        self.manifest = Some(manifest.to_os_bytes().map(std::borrow::Cow::into_owned));
+    }
+
+    fn write(&self, io: &mut Streams<'_>) -> Result<(), PrintFailure> {
+        if let Some(report) = &self.report {
+            io.write_json(report)?;
+            io.write_plain("\n")?;
+        }
+        if let Some(manifest) = &self.manifest {
+            io.write_plain("\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n")?;
+            io.write_encoded(
+                manifest
+                    .as_deref()
+                    .map_err(|error| PrintFailure::Encode(*error))?,
+            )
+            .map_err(PrintFailure::Write)?;
+            io.write_plain(&self.policy)?;
+        }
+        Ok(())
+    }
 }
 
 /// The result of the heavy part: the text of the two streams and the status.
 struct Finished {
-    stdout: Vec<ScanOutput>,
+    stdout: ScanOutput,
     stderr: String,
     exit_code: i32,
 }
@@ -351,7 +378,7 @@ impl Host for Tee<'_> {
     fn stderr_line(&self, text: &str) {
         let mut sink = self.stderr.borrow_mut();
         sink.push_str(text);
-        sink.push_str("\n");
+        sink.push('\n');
     }
     fn peer_error(&self, _what: &str, _cause: &str) {}
 }
@@ -396,7 +423,7 @@ fn ends_with(failure: &Failure, stderr: &RefCell<String>) -> i32 {
             sink.push_str(raised.class);
             sink.push_str(": ");
             sink.push_str(&raised.message.to_string());
-            sink.push_str("\n");
+            sink.push('\n');
             1
         }
         Failure::Unsupported(reason) => {
@@ -431,7 +458,7 @@ pub fn run(arguments: &[OsString], io: &mut Streams<'_>, world: &World<'_>) -> i
                 SCAN_NODE.prog
             );
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return io.finish(2);
         }
@@ -462,14 +489,8 @@ pub fn run(arguments: &[OsString], io: &mut Streams<'_>, world: &World<'_>) -> i
     // stderr text FIRST: on a terminal, a merged pipe and a large output that overruns the stdout block buffer alike. A failing `print` then
     // ends the program after the diagnostics, exactly as the original's traceback follows them.
     write_stderr(io, &finished.stderr);
-    for chunk in &finished.stdout {
-        let written = match chunk {
-            ScanOutput::Json(json) => io.write_wire(json),
-            ScanOutput::Text(text) => io.write_plain(text),
-        };
-        if let Err(failure) = written {
-            return crate::cli::print_failed(io, &failure, "");
-        }
+    if let Err(failure) = finished.stdout.write(io) {
+        return crate::cli::print_failed(io, &failure, "");
     }
     io.finish(finished.exit_code)
 }
@@ -593,7 +614,7 @@ fn process(
         inner: host,
         stderr: &stderr,
     };
-    let mut stdout: Vec<ScanOutput> = Vec::new();
+    let mut stdout = ScanOutput::default();
     let code =
         match args.and_then(|a| scan_flow(&a, &tee, files, clock, local, &stderr, &mut stdout)) {
             Ok(code) => code,
@@ -618,7 +639,7 @@ fn scan_flow(
     clock: &dyn ScanClock,
     local: &dyn Local,
     stderr: &RefCell<String>,
-    stdout: &mut Vec<ScanOutput>,
+    stdout: &mut ScanOutput,
 ) -> Res<i32> {
     // fail-closed interview gate before any probe
     let gate_code = scan::emit_gate(a.emit_manifest, Some(a.topology.as_str()));
@@ -1088,18 +1109,12 @@ fn scan_flow(
             &crate::campaign_record::encode_error_text(error),
         )
     })?;
-    stdout.push(ScanOutput::Json(rendered));
-    stdout.push(ScanOutput::Text("\n".into()));
+    stdout.report = Some(rendered);
     if a.emit_manifest && gate_ok && (a.topology.equals("single") || a.topology.equals("multi")) {
-        stdout.push(ScanOutput::Text(
-            "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n"
-                .into(),
-        ));
-        let manifest = manifest::emit_observed_manifest_text(&manifest_scan, &clock.local_hour());
-        stdout.push(ScanOutput::Text(manifest.to_string()));
-        stdout.push(ScanOutput::Text(yaml::to_block_text(&Value::Object(
-            install_policy.fields(),
-        ))));
+        // The production predicate binds this call to the gate above.
+        #[rustfmt::skip]
+        stdout.push(manifest::emit_observed_manifest_text(&manifest_scan, &clock.local_hour()));
+        stdout.policy = yaml::to_block_text(&Value::Object(install_policy.fields()));
     }
     Ok(exit_code)
 }
@@ -1175,7 +1190,7 @@ fn build_local_scan_result(
         files::NcclValidation::Compared(compared) => ScanReport::Native(compared),
         files::NcclValidation::Missing(reason) => report([
             ("checked", ScanReport::flag(false)),
-            ("reason", ScanReport::from_text(reason)),
+            ("reason", ScanReport::from_open_text(reason)),
         ]),
     };
     out.set_record("cross_validation", cross_validation);

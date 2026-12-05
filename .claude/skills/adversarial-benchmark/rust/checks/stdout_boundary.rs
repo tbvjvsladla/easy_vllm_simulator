@@ -15,11 +15,11 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{command, wire_file, wire_lines, open_pty, wire_string};
+use agent_runtime_support::json::wire::{Format, Record};
+use common::{command, open_pty, wire_file, wire_lines, wire_string};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::json::wire::{Format, Record};
 use sweep_stop::campaign_record::record_text;
 
 const PARSE_BENCH: &str = env!("CARGO_BIN_EXE_parse_bench");
@@ -185,13 +185,19 @@ fn sweep_states() -> Vec<(String, PathBuf, String)> {
     let reference = wire_file(&common::data_path("reference/cases.json"));
     let cli = wire_file(&common::data_path("reference/cli-reference.json"));
     let find = |id: &str| {
-        reference.items().expect("oracle rows").iter()
-            .find(|case| common::wire_text(case.get("id")) == id)
+        reference
+            .items()
+            .expect("oracle rows")
+            .iter()
+            .find(|case| common::json_str(case.get("id")) == id)
             .unwrap_or_else(|| panic!("no reference case {id}"))
     };
-    let stop_id = cli.items().expect("oracle rows").iter()
+    let stop_id = cli
+        .items()
+        .expect("oracle rows")
+        .iter()
         .find(|case| case.get("exit_code").and_then(common::wire_integer) == Some("3"))
-        .map(|case| common::wire_text(case.get("case")))
+        .map(|case| common::json_str(case.get("case")))
         .expect("a stopping case");
     let dir = scratch("states");
     let mut out = Vec::new();

@@ -160,10 +160,9 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         "",
     );
     // The classifier rule and its command line now live in the installed Rust owner.
-    let owner_sources = crate::ospath::native::join_all(&context.skill_dir(), &["rust", "src"]);
+    let owner_sources = crate::ospath::join_all(&context.skill_dir(), &["rust", "src"]);
     for name in ["classify_cell.rs", "classify_cell_cli.rs", "argv.rs"] {
-        let owner =
-            read_optional_strict(&crate::ospath::native::join_all(&owner_sources, &[name]))?;
+        let owner = read_optional_strict(&crate::ospath::join_all(&owner_sources, &[name]))?;
         report.check(
             &format!("E② native 분류기 소유 소스 존재: {name}"),
             !owner.is_empty(),
@@ -173,9 +172,8 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
         classifier.push_str(&owner);
     }
     let skills = context.skills_dir();
-    let skill_source = |relative: &str| {
-        read_optional_strict(&crate::ospath::native::join_all(&skills, &[relative]))
-    };
+    let skill_source =
+        |relative: &str| read_optional_strict(&crate::ospath::join_all(&skills, &[relative]));
     // The campaign writer is native (`campaign_write`, adversarial-benchmark/rust), not the retired campaign_init.py.
     let campaign_init = skill_source("adversarial-benchmark/rust/src/campaign_write.rs")?;
     // The explorer's cap rule lives in its Rust owner (`recipe simulate`), not in the retired `recipe.py`.
@@ -194,7 +192,7 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
     );
     // The cell record is written by the native `bench_shell broad-cell`; the carried `lite_verdict` field is bound in
     // that owner's source (the caller only has to reach it through the launcher).
-    let cell_writer = read_optional_strict(&crate::ospath::native::join_all(
+    let cell_writer = read_optional_strict(&crate::ospath::join_all(
         &owner_sources,
         &["bench_shell", "broad.rs"],
     ))?;
@@ -243,7 +241,7 @@ pub fn main(context: &Context, console: &mut dyn Console) -> Result<i32, Raised>
 
     // A. sweep_bench hands the index assembly to the native producer, and the lite metric keys travel into the lite
     //    block that producer writes: the caller and the installed owner are read, and one real run is looked at.
-    let producer_source = read_optional_strict(&crate::ospath::native::join_all(
+    let producer_source = read_optional_strict(&crate::ospath::join_all(
         &owner_sources,
         &["assemble_sweep_meta.rs"],
     ))?;
@@ -380,14 +378,14 @@ fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raise
     let producer =
         DeployedProducer::bind_installed(context.scripts_dir(), "conformance_full_superset_lite")
             .map_err(|raised| runtime_error(&raised.failure().message()))?;
-    let fixture = crate::ospath::native::join_all(
+    let fixture = crate::ospath::join_all(
         &context.skill_dir(),
         &["fixtures", "lite_raw_d1_connection_refused.json"],
     );
     let bytes = read_file_bytes(&fixture)?;
     let text = decode_file_utf8(&bytes).map_err(|error| Raised::decoding(&bytes, &error))?;
     let mut raw = read_record(&text)?;
-    let fixture_dir = crate::ospath::native::dirname(&fixture);
+    let fixture_dir = crate::ospath::dirname(&fixture);
     for key in ["bench_cold_json", "bench_warm_json"] {
         let joined = record_join(&fixture_dir, &record_index(&raw, key)?)?;
         raw.set(key, crate::campaign_record::record_path(&joined));
@@ -468,7 +466,7 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
         "",
     );
 
-    let fixture = crate::ospath::native::join_all(
+    let fixture = crate::ospath::join_all(
         &context.skill_dir(),
         &["fixtures", "lite_raw_d1_connection_refused.json"],
     );
@@ -477,7 +475,7 @@ fn lite_verdict_checks(context: &Context, report: &mut Report) -> Result<(), Rai
     let mut d1 = read_record(&text)?;
     // The result files named by the fixture are relative to the fixture directory (an excerpt of a real run:
     // connection refused with exit status 0, `completed` 0, `failed` N).
-    let fixture_dir = crate::ospath::native::dirname(&fixture);
+    let fixture_dir = crate::ospath::dirname(&fixture);
     for key in ["bench_cold_json", "bench_warm_json"] {
         let joined = record_join(&fixture_dir, &record_index(&d1, key)?)?;
         d1.set(key, crate::campaign_record::record_path(&joined));

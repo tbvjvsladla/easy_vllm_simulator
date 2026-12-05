@@ -24,7 +24,6 @@ use crate::selftest::run_self_test;
 use crate::stdout::{OutputFailure, StdoutModel, StdoutProfile, EXIT_FLUSH_FAILED};
 use crate::terminal;
 use crate::utc::parse_utc_field;
-use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use agent_runtime_support::json::wire::{self, Text};
@@ -63,9 +62,9 @@ impl<'a> Streams<'a> {
 
     /// `print(text)`: the text, then a newline, as two writes. `text` carries no trailing newline of its own.
     pub(crate) fn print_wire(&mut self, text: &Text<'_>) -> Result<(), PrintFailure> {
-        let bytes = text.os_bytes().map_err(PrintFailure::Encode)?;
+        let bytes = text.to_os_bytes().map_err(PrintFailure::Encode)?;
         self.model
-            .write(self.stdout, &bytes)
+            .write(self.stdout, bytes.as_ref())
             .map_err(PrintFailure::Write)?;
         self.model
             .write(self.stdout, b"\n")
@@ -95,10 +94,10 @@ impl<'a> Streams<'a> {
     }
 
     /// `sys.stdout.write(text)`: one write, no newline added.
-    pub(crate) fn write_wire(&mut self, text: &Text<'_>) -> Result<(), PrintFailure> {
-        let bytes = text.os_bytes().map_err(PrintFailure::Encode)?;
+    pub(crate) fn write_json(&mut self, text: &Text<'_>) -> Result<(), PrintFailure> {
+        let bytes = text.to_os_bytes().map_err(PrintFailure::Encode)?;
         self.model
-            .write(self.stdout, &bytes)
+            .write(self.stdout, bytes.as_ref())
             .map_err(PrintFailure::Write)
     }
 
@@ -255,15 +254,6 @@ pub(crate) fn write_stderr(io: &mut Streams<'_>, text: &str) {
     let _ = io.stderr.write_all(text.as_bytes());
 }
 
-pub(crate) fn write_stderr_wire(io: &mut Streams<'_>, text: &Text<'_>) {
-    write_stderr(io, &text.to_string());
-}
-
-/// An `OSError` message: `[Errno N] <strerror>: '<path>'`.
-pub(crate) fn os_error_text(error: &std::io::Error, path: &Text<'_>) -> String {
-    os_error_text_for_repr(error, &path.repr())
-}
-
 pub(crate) fn os_error_text_for_repr(error: &std::io::Error, path_repr: &str) -> String {
     let detail = error.to_string();
     let message = detail.split(" (os error").next().unwrap_or(&detail);
@@ -337,7 +327,7 @@ pub(crate) fn path_display(path: &Path) -> String {
 /// What the heavy part of a run hands back to the thread that owns the streams.
 struct Finished {
     exit_code: i32,
-    stdout: Option<WireText>,
+    stdout: Option<Text<'static>>,
     stderr: String,
 }
 
@@ -365,7 +355,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Parsed::Error(message) => {
             let mut text = format!("{}{PROG}: error: ", argv::usage(terminal::columns()));
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }

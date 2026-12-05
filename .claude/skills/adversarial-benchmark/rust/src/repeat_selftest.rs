@@ -14,7 +14,7 @@ use crate::error::ErrorKind;
 use crate::campaign_record::{record_path, record_text, CampaignField};
 use crate::cli::TRACEBACK_HEADER;
 use crate::guidellm::Failure;
-use crate::pyfs::native as fs;
+use crate::pyfs as fs;
 use crate::repeat_axis::{
     band_pct, parse_repeats, repetition_established, summarize_record, SummarizeRequest,
     REPEAT_KIND_COLD, REPEAT_KIND_WARM, SCHEMA_REL, SIGNAL_RUN_FAILED, STOP_KIND_CLAMP,
@@ -433,7 +433,7 @@ struct LevelDir {
 
 impl LevelDir {
     fn run_dir(&self, run: u32) -> PathBuf {
-        fs::join(&self.path, &format!("run_{run:02}"))
+        fs::join(&self.path, format!("run_{run:02}"))
     }
 }
 

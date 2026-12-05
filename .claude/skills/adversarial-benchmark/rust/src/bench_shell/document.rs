@@ -17,14 +17,14 @@ pub(crate) fn load_failure(error: wire::Error) -> Failure {
 
 /// Reads with strict UTF-8 and universal newlines, retaining errors from each step.
 pub(crate) fn load_record(path: &Path) -> Result<CampaignRecord, Failure> {
-    let bytes = crate::pyfs::native::read_bytes(path)?;
+    let bytes = crate::pyfs::read_bytes(path)?;
     CampaignRecord::parse_file(&bytes).map_err(load_failure)
 }
 
 /// `"%-<width>s" % value`: the `str()` of the value, padded on the right to `width` characters.
 pub(crate) fn left_justified(mut text: String, width: usize) -> String {
     for _ in text.chars().count()..width {
-        text.push_str(" ");
+        text.push(' ');
     }
     text
 }

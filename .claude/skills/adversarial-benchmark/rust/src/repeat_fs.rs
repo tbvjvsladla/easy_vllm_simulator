@@ -13,7 +13,7 @@ use agent_runtime_support::decimal;
 use crate::campaign_record::record_text;
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
-use crate::pyfs::native as fs;
+use crate::pyfs as fs;
 use crate::repeat_axis::{
     band_pct, repeat_axis_error, AGGREGATE_KEYS, BAND_FORMULA, BAND_METRIC,
     IMPLEMENTED_REPEAT_KINDS, REPEAT_KINDS, RUN_META_NAME, RUN_METRIC_KEYS,

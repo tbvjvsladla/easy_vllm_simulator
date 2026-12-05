@@ -116,7 +116,7 @@ pub fn parse_or_finish(
         Outcome::Error(message) => {
             let mut text = format!("{}{}: error: ", spec.usage(terminal::columns()), spec.prog);
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             Err(io.finish(2))
         }

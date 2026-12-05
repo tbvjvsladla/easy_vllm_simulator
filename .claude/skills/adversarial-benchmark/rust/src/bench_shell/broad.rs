@@ -9,7 +9,7 @@ use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
 use crate::dataset_prep::dump_failure;
 use crate::error::ErrorKind;
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
+use crate::ospath;
 use crate::repeat_text::native_text as cat;
 use crate::report_support::ReportValue;
 use agent_runtime_support::decimal::int_from_text;
@@ -284,7 +284,7 @@ pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Don
     cell.set("axis_citation_source", AXIS_CITATION_ABSENT.into());
     replace_cell(&mut state, cell)?;
     if fresh {
-        crate::pyfs::native::mkdir_parents_exist_ok(&ospath::split(state_path).0)?;
+        crate::pyfs::mkdir_parents_exist_ok(&ospath::split(state_path).0)?;
     }
     write_pretty_record(state_path, &state, false)?;
     let key = context.required("CELL_KEY")?;
@@ -395,7 +395,7 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
     visit_present_items(index.get_or_null("levels")?, |level| {
         let measured = get_or_empty_object(level, "measured")?;
         let key = level.get_or_null("level")?.display_text();
-        vector.set_text_key(key.into(), measured.get_or_null("decode_tps")?.to_record());
+        vector.set_record(&key, measured.get_or_null("decode_tps")?.to_record());
         has_levels = true;
         Ok(())
     })?;

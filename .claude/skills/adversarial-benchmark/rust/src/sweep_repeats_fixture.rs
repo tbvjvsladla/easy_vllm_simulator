@@ -17,7 +17,6 @@ use crate::verify_fixture::{
     chmod, dumps, is_file, list, load_json, object, read_text, run_text_within, text,
     unlink_if_present, write_bytes, write_str, IsolatedCheckout, TextRun,
 };
-use crate::wire_text::WireTextExt as _;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -143,7 +142,7 @@ exit "$LRC"
 
 /// What `json.dumps(value)` writes (ASCII-escaped, default separators), as text.
 fn json_text(value: &Record) -> Result<String, Raised> {
-    Ok(dumps(value)?.to_utf8().unwrap_or_default())
+    Ok(dumps(value)?.into_utf8().unwrap_or_default())
 }
 
 fn path_string(path: &Path) -> String {

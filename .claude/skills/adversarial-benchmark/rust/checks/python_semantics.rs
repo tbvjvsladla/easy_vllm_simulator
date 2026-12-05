@@ -7,8 +7,8 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{wire_lines, wire_text};
 use agent_runtime_support::json::wire::{self, Error, Record};
+use common::{json_str, wire_lines};
 
 use sweep_stop::{parse_utc, SweepError};
 
@@ -20,18 +20,18 @@ fn parse_utc_matches_cpython() {
         let value = record.get("value").expect("record has value");
         let field = record
             .get("field")
-            .map_or("--now-utc", |f| wire_text(Some(f)));
+            .map_or("--now-utc", |f| json_str(Some(f)));
         let got = parse_utc(value, field);
         let ok = match (&got, record.get("utc")) {
             (Ok(instant), Some(utc)) => {
                 let evaluated_ok = record
                     .get("evaluated")
-                    .is_none_or(|e| wire_text(Some(e)) == instant.evaluated_text());
-                wire_text(Some(utc)) == instant.iso_text() && evaluated_ok
+                    .is_none_or(|e| json_str(Some(e)) == instant.evaluated_text());
+                json_str(Some(utc)) == instant.iso_text() && evaluated_ok
             }
             (Err(error), None) => {
-                wire_text(record.get("type")) == error.python_type()
-                    && wire_text(record.get("message")) == error.message()
+                json_str(record.get("type")) == error.python_type()
+                    && json_str(record.get("message")) == error.message()
             }
             _ => false,
         };
@@ -40,11 +40,11 @@ fn parse_utc_matches_cpython() {
                 || {
                     format!(
                         "{}: {}",
-                        wire_text(record.get("type")),
-                        wire_text(record.get("message"))
+                        json_str(record.get("type")),
+                        json_str(record.get("message"))
                     )
                 },
-                |utc| wire_text(Some(utc)).to_owned(),
+                |utc| json_str(Some(utc)).to_owned(),
             );
             let have = match got {
                 Ok(instant) => instant.iso_text(),
@@ -75,7 +75,7 @@ fn json_loads_matches_cpython() {
     let records = wire_lines("json_decode_oracle.jsonl");
     let mut failures = Vec::new();
     for record in &records {
-        let text = wire_text(record.get("text"));
+        let text = json_str(record.get("text"));
         let got = match wire::from_str(text) {
             Ok(document) => format!("OK {}", Record::decode(document.root()).repr()),
             Err(error @ Error::Syntax { .. }) => format!("ERR JSONDecodeError: {error}"),
@@ -83,8 +83,8 @@ fn json_loads_matches_cpython() {
             Err(error) => format!("ERR {error}"),
         };
         let want = match record.get("repr") {
-            Some(repr) => format!("OK {}", wire_text(Some(repr))),
-            None => format!("ERR {}", wire_text(record.get("error"))),
+            Some(repr) => format!("OK {}", json_str(Some(repr))),
+            None => format!("ERR {}", json_str(record.get("error"))),
         };
         if got != want {
             let shown: String = text.chars().take(60).collect();

@@ -12,7 +12,6 @@ use sweep_stop::json_stream::{
     dump_indented, open_for_writing, render_indented, ChunkSink, FileSink,
 };
 use sweep_stop::pyfs::{read_bytes, strict_utf8, strict_utf8_into};
-use sweep_stop::wire_text::{wire_text, WireText, WireTextExt as _};
 
 #[path = "guidellm_release_common.rs"]
 mod common;
@@ -25,9 +24,13 @@ type Res<T> = Result<T, Failure>;
 struct Chunks(Vec<String>);
 
 impl ChunkSink for Chunks {
-    fn write(&mut self, chunk: &WireText) -> Res<()> {
-        self.0
-            .push(chunk.to_utf8().expect("no surrogates in this document"));
+    fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
+        self.0.push(
+            chunk
+                .as_str()
+                .expect("no surrogates in this document")
+                .to_owned(),
+        );
         Ok(())
     }
 
@@ -43,9 +46,13 @@ impl ChunkSink for Chunks {
 struct TextOnly(Vec<String>);
 
 impl ChunkSink for TextOnly {
-    fn write(&mut self, chunk: &WireText) -> Res<()> {
-        self.0
-            .push(chunk.to_utf8().expect("no surrogates in this document"));
+    fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
+        self.0.push(
+            chunk
+                .as_str()
+                .expect("no surrogates in this document")
+                .to_owned(),
+        );
         Ok(())
     }
 }
@@ -98,11 +105,11 @@ fn a_file_dump_is_byte_for_byte_the_whole_document_encoding() {
     let path = folder.join("out.json");
     let mut sink = FileSink::new(open_for_writing(&path).expect("open"));
     dump_indented(&document, 2, 6, &mut sink).expect("dump");
-    sink.write(&wire_text("\n")).expect("newline");
+    sink.write(&Text::from("\n")).expect("newline");
     sink.close().expect("close");
     let mut expected = render_indented(&document, 2)
         .expect("whole document")
-        .to_utf8()
+        .into_utf8()
         .expect("UTF-8")
         .into_bytes();
     expected.push(b'\n');
@@ -137,7 +144,7 @@ fn a_document_larger_than_the_write_buffer_and_a_very_long_string_are_written_wh
         written,
         render_indented(&document, 2)
             .expect("whole")
-            .to_utf8()
+            .into_utf8()
             .expect("UTF-8")
             .into_bytes()
     );
@@ -199,7 +206,7 @@ fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_origin
     let _ = sink.close();
     // a failing text chunk still wins over nothing written: the encode error is reported, not a write error
     let mut sink = FileSink::new(open_for_writing(path).expect("open /dev/full"));
-    let surrogate = WireText::from_code_points(vec![0xDC80]);
+    let surrogate = Text::from_code_points(vec![0xDC80]);
     assert_eq!(
         sink.write(&surrogate).expect_err("encode").class(),
         "UnicodeEncodeError"
@@ -211,7 +218,7 @@ fn when_the_dump_and_the_close_both_fail_each_error_is_reported_where_the_origin
 fn encoding_into_a_reused_buffer_equals_strict_utf8_and_leaves_the_buffer_alone_on_failure() {
     let mut out = b"keep".to_vec();
     for text in ["", "ascii", "é中😀", "\u{0}\n\"\\"] {
-        let point_text = wire_text(text);
+        let point_text = Text::from(text);
         let mark = out.len();
         strict_utf8_into(&point_text, &mut out).expect("encodes");
         assert_eq!(
@@ -225,7 +232,7 @@ fn encoding_into_a_reused_buffer_equals_strict_utf8_and_leaves_the_buffer_alone_
         vec![0xDC00, 0xDC01],
         vec![0xE9, 0xDFFF],
     ] {
-        let text = WireText::from_code_points(points);
+        let text = Text::from_code_points(points);
         let error = strict_utf8_into(&text, &mut out).expect_err("a surrogate");
         assert_eq!(Err(error), strict_utf8(&text));
         assert_eq!(out, before, "the buffer is left as it was");
@@ -245,11 +252,11 @@ fn files_of_every_block_size_and_the_errors_are_read_as_before() {
         std::fs::File::create(&file)
             .and_then(|mut f| f.write_all(&data))
             .expect("file");
-        let read = read_bytes(&wire_text(file.to_str().expect("path"))).expect("read");
+        let read = read_bytes(&file).expect("read");
         assert_eq!(read, data, "{size} bytes");
     }
     let missing = folder.join("absent");
-    let failure = read_bytes(&wire_text(missing.to_str().expect("path"))).expect_err("missing");
+    let failure = read_bytes(&missing).expect_err("missing");
     assert_eq!(failure.class(), "FileNotFoundError");
     assert_eq!(
         failure.message(),
@@ -258,14 +265,16 @@ fn files_of_every_block_size_and_the_errors_are_read_as_before() {
             missing.display()
         )
     );
-    let failure = read_bytes(&wire_text(folder.to_str().expect("path"))).expect_err("a directory");
+    let failure = read_bytes(&folder).expect_err("a directory");
     assert_eq!(failure.class(), "IsADirectoryError");
     assert_eq!(
         failure.message(),
         format!("[Errno 21] Is a directory: '{}'", folder.display())
     );
     assert_eq!(
-        read_bytes(&wire_text("a\0b")).expect_err("NUL").class(),
+        read_bytes(std::path::Path::new("a\0b"))
+            .expect_err("NUL")
+            .class(),
         "ValueError"
     );
     let _ = std::fs::remove_dir_all(&folder);

@@ -6,10 +6,10 @@
 #[path = "common.rs"]
 mod common;
 
-use common::{oracle_dir, wire_file, wire_integer, wire_lines, wire_record, wire_text};
-use sweep_stop::jsonl::evaluate_lines;
 use agent_runtime_support::json::wire::{Format, Record};
 use agent_runtime_support::serde_json::Value;
+use common::{json_str, oracle_dir, wire_file, wire_integer, wire_lines, wire_record};
+use sweep_stop::jsonl::evaluate_lines;
 use sweep_stop::{evaluate, parse_utc};
 
 fn reference() -> (Vec<Record>, Vec<Record>) {
@@ -33,7 +33,10 @@ fn library_outcome(case: &Record) -> Record {
         Ok(evaluation) => {
             record.set("kind", Record::from(Value::from("value")));
             record.set("value", evaluation.to_value());
-            record.set("exit_code", Record::from(Value::from(evaluation.exit_code())));
+            record.set(
+                "exit_code",
+                Record::from(Value::from(evaluation.exit_code())),
+            );
         }
         Err(error) => {
             record.set("kind", Record::from(Value::from("exception")));
@@ -48,8 +51,8 @@ fn kind_counts(outcomes: &[Record]) -> (usize, usize, usize) {
     let mut counts = (0, 0, 0);
     for outcome in outcomes {
         match (
-            wire_text(outcome.get("kind")),
-            outcome.get("type").map(|t| wire_text(Some(t))),
+            json_str(outcome.get("kind")),
+            outcome.get("type").map(|t| json_str(Some(t))),
         ) {
             ("value", _) => counts.0 += 1,
             (_, Some(kind)) if kind == "StopEvalError" => counts.1 += 1,
@@ -107,10 +110,7 @@ fn jsonl_transport_matches_every_expected_outcome() {
         })
         .collect();
     let output = evaluate_lines(&input);
-    let got: Vec<Record> = output
-        .lines()
-        .map(|line| wire_record(line))
-        .collect();
+    let got: Vec<Record> = output.lines().map(|line| wire_record(line)).collect();
     assert_all_equal("jsonl", &got, &expected);
 }
 
@@ -121,10 +121,10 @@ fn verdict_json_is_byte_identical_to_python_dumps() {
     assert_eq!(goldens.len(), 370, "one golden per value case");
     let by_id: std::collections::HashMap<&str, &Record> = cases
         .iter()
-        .map(|case| (wire_text(case.get("id")), case))
+        .map(|case| (json_str(case.get("id")), case))
         .collect();
     for golden in &goldens {
-        let id = wire_text(golden.get("id"));
+        let id = json_str(golden.get("id"));
         let case = by_id[id];
         let now = parse_utc(case.get("now_utc").unwrap(), "--now-utc").unwrap();
         let evaluation = evaluate(case.get("state").unwrap(), &now).unwrap();
@@ -133,13 +133,10 @@ fn verdict_json_is_byte_identical_to_python_dumps() {
         let rendered = rendered.into_utf8().unwrap();
         assert_eq!(
             rendered,
-            wire_text(golden.get("stdout")),
+            json_str(golden.get("stdout")),
             "stdout bytes for {id}"
         );
-        let exit_code = golden
-            .get("exit_code")
-            .and_then(wire_integer)
-            .unwrap();
+        let exit_code = golden.get("exit_code").and_then(wire_integer).unwrap();
         assert_eq!(
             exit_code.to_string(),
             evaluation.exit_code().to_string(),
@@ -179,7 +176,11 @@ fn an_unprintable_integer_is_reported_like_python_not_hidden() {
         "{{\"declared_budget\": {{\"max_cells\": 6, \"wall_clock_budget_s\": 3600, \"consecutive_failure_limit\": 3, \"declared_by\": \"a\", \"basis\": \"b\"}}, \"cells_planned\": 0, \"started_utc\": \"2026-09-04T09:00:00Z\", \"cells\": [{{\"cell_key\": \"a\", \"cell_outcome\": \"measured\", \"repetition\": {{\"runs_attempted\": {digits}}}}}, {{\"cell_key\": \"b\", \"cell_outcome\": \"measured\", \"repetition\": {{\"runs_attempted\": {digits}}}}}], \"cells_remaining\": []}}"
     );
     let state = wire_record(&state);
-    let now = parse_utc(&Record::String("2026-09-04T09:30:00Z".to_owned().into()), "--now-utc").unwrap();
+    let now = parse_utc(
+        &Record::String("2026-09-04T09:30:00Z".to_owned().into()),
+        "--now-utc",
+    )
+    .unwrap();
     let verdict = evaluate(&state, &now).unwrap();
     assert_eq!(
         verdict.runs_attempted.to_string().len(),

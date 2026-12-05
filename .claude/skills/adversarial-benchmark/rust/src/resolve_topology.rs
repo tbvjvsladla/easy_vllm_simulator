@@ -35,7 +35,7 @@ use crate::captured_process::{
 use crate::dataset_commands::exec_argument;
 use crate::dataset_prep::{LineDecoder, TEXT_READ_CHUNK};
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
+use crate::ospath;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::repr_text::exact::repr_str;
@@ -626,7 +626,7 @@ pub(crate) fn resolve_repository(
     let topology = verdict.get_or_null("topology")?;
     if !passed || !topology.truthy() {
         let reasons = match verdict.get("reasons") {
-            Some(reasons) if reasons.truthy() => reasons.join_text(" / ")?.to_string(),
+            Some(reasons) if reasons.truthy() => reasons.join_text(" / ")?,
             _ => "사유 없음".to_owned(),
         };
         return Ok(unresolved(format!(
@@ -645,7 +645,7 @@ pub(crate) fn resolve_repository(
     }
     let judged = verdict.get_or_null("legs_judged")?;
     let judged = if judged.truthy() {
-        judged.join_text(",")?.to_string()
+        judged.join_text(",")?
     } else {
         String::new()
     };

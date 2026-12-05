@@ -20,8 +20,8 @@ use crate::cli::{
 };
 use crate::parse_bench::measure_record;
 use crate::terminal;
-use crate::wire_text::WireText;
 use agent_runtime_support::json::wire::Error;
+use agent_runtime_support::json::wire::Text;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -30,7 +30,7 @@ const NATIVE_HELP: &str = "parse_bench Rust-only commands (the legacy options ar
 /// What the heavy part of a run hands back to the thread that owns the streams.
 struct Finished {
     exit_code: i32,
-    stdout: Option<WireText>,
+    stdout: Option<Text<'static>>,
     stderr: String,
 }
 
@@ -73,7 +73,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 PARSE_BENCH.prog
             );
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }

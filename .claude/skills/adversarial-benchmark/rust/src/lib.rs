@@ -152,7 +152,6 @@ pub mod verdict;
 pub mod verdict_cli;
 mod verdict_selftest;
 mod verify_fixture;
-pub mod wire_text;
 
 mod repeat_floor {
     include!(concat!(env!("OUT_DIR"), "/full_repeats_min.rs"));

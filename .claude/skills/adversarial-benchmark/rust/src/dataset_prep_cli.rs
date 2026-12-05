@@ -105,7 +105,7 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
             text.push_str(&traceback_line(&failure));
-            text.push_str("\n");
+            text.push('\n');
             console.error(&text);
             1
         }
@@ -272,7 +272,7 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
             text.push_str(spec.prog);
             text.push_str(": error: ");
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             console.error(&text);
             Err(Failure::Exit(2))
         }

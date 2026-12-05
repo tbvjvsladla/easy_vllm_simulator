@@ -577,7 +577,7 @@ pub(crate) fn emit(io: &mut Streams<'_>, console: &Console, ended: Ending) -> i3
                 stderr_so_far.push_str(": ");
                 stderr_so_far.push_str(&failure.message());
             }
-            stderr_so_far.push_str("\n");
+            stderr_so_far.push('\n');
             1
         }
     };

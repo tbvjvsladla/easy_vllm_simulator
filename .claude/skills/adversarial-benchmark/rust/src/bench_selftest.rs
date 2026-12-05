@@ -8,7 +8,6 @@ use crate::argv::{self, Outcome as Parse, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::campaign_record::CampaignRecord;
 use crate::parse_bench::{measure_record, Measurement};
 use crate::selftest::SelfTestReport;
-use crate::wire_text::WireTextExt as _;
 use num_bigint::BigInt;
 
 const TAG: &str = "[parse_bench self-test]";
@@ -148,7 +147,7 @@ pub fn run_self_test() -> SelfTestReport {
         .map(|m| {
             m.into_record()
                 .dumps_cli_pretty()
-                .map(|text| text.to_utf8().unwrap_or_default())
+                .map(|text| text.into_utf8().unwrap_or_default())
         })
         .and_then(Result::ok)
         .unwrap_or_default();

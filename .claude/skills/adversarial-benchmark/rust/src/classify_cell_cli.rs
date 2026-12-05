@@ -23,7 +23,7 @@ use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest::run_self_test;
 use crate::cli::{on_large_stack, print_failed, write_stderr, Streams, TRACEBACK_HEADER};
 use crate::error::{ErrorKind, Failure};
-use crate::ospath::native as ospath;
+use crate::ospath;
 use crate::repeat_api_cli::wire_load_failure;
 use crate::repeat_text::native_text as cat;
 use crate::report_support::ReportValue;
@@ -109,7 +109,7 @@ fn run_legacy(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
                 CLASSIFY_CELL.prog
             );
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }
@@ -149,7 +149,7 @@ fn process(args: &CliArgs, owners: &Owners) -> Finished {
             let mut stderr = diagnostics.stderr;
             stderr.push_str(TRACEBACK_HEADER);
             stderr.push_str(&failure.line());
-            stderr.push_str("\n");
+            stderr.push('\n');
             Finished {
                 prints: Vec::new(),
                 stderr,
@@ -273,7 +273,7 @@ fn program(
         let mut text = String::new();
         for (index, file) in files.iter().enumerate() {
             if index > 0 {
-                text.push_str(",");
+                text.push(',');
             }
             text.push_str(&file.display());
         }

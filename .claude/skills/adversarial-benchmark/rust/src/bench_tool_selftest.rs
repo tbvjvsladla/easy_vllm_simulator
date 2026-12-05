@@ -169,7 +169,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let path = scratch_pin_path();
         let name = format!("P7 불량 핀 거부({fragment})");
         let document = crate::repeat_api_cli::ascii_record(broken)?;
-        pyfs::native::write_text(&path, &document)?;
+        pyfs::write_text(&path, &document)?;
         match load_pin(&record_path(&path), &text("t"), &Record::Null) {
             Err(failure) if is_pin_error(&failure) => {
                 let shown = failure.message();
@@ -185,7 +185,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             Err(failure) => return Err(failure),
             Ok(_) => report.check(&name, false, "(예외가 나지 않았다)")?,
         }
-        pyfs::native::unlink(&path)?;
+        pyfs::unlink(&path)?;
     }
 
     let shipped = record_path(&default_pin_path());
@@ -227,7 +227,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
         let names: Vec<Record> = report.failures.iter().map(|name| text(name)).collect();
         let mut line = format!("[resolve_bench_tool --self-test] FAIL {} 건: ", names.len());
         line.push_str(&Record::Array(names).repr());
-        line.push_str("\n");
+        line.push('\n');
         report.console.error(&line);
         return Ok(1);
     }

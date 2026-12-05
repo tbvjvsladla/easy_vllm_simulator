@@ -9,6 +9,7 @@
 //!
 //! Failures are [`Raised`] values: the exception class and message the original's traceback ends with.
 use crate::error::ErrorKind;
+use agent_runtime_support::json::wire::Text;
 
 use crate::campaign_record::set_field;
 use crate::campaign_record::{record_int, record_text};
@@ -18,7 +19,6 @@ use crate::dataset_commands::spawn_failure;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
 use crate::pyfs;
-use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -138,7 +138,7 @@ pub fn exists(path: &Path) -> Result<bool, Raised> {
 
 /// `Path.is_file()`.
 pub fn is_file(path: &Path) -> Result<bool, Raised> {
-    pyfs::native::is_file(path).map_err(from_failure)
+    pyfs::is_file(path).map_err(from_failure)
 }
 
 /// `Path.unlink(missing_ok=True)`: only the absence of the file is forgiven.
@@ -151,12 +151,12 @@ pub fn unlink_if_present(path: &Path) -> Result<(), Raised> {
 
 /// `Path.unlink()`.
 pub fn unlink(path: &Path) -> Result<(), Raised> {
-    pyfs::native::unlink(path).map_err(from_failure)
+    pyfs::unlink(path).map_err(from_failure)
 }
 
 /// `Path.read_text(encoding="utf-8")`: strict UTF-8, universal newlines.
 pub fn read_text(path: &Path) -> Result<String, Raised> {
-    let bytes = pyfs::native::read_bytes(path).map_err(from_failure)?;
+    let bytes = pyfs::read_bytes(path).map_err(from_failure)?;
     agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(|text| text.into_owned())
         .map_err(|error| {
@@ -169,12 +169,12 @@ pub fn read_text(path: &Path) -> Result<String, Raised> {
 
 /// `Path.read_bytes()`.
 pub fn read_bytes(path: &Path) -> Result<Vec<u8>, Raised> {
-    pyfs::native::read_bytes(path).map_err(from_failure)
+    pyfs::read_bytes(path).map_err(from_failure)
 }
 
 /// `Path.write_bytes(data)`.
 pub fn write_bytes(path: &Path, data: &[u8]) -> Result<(), Raised> {
-    pyfs::native::write_bytes(path, data).map_err(from_failure)
+    pyfs::write_bytes(path, data).map_err(from_failure)
 }
 
 /// `json.loads(path.read_text(encoding="utf-8"))`.
@@ -189,16 +189,16 @@ pub fn write_json_text(
     text: &agent_runtime_support::json::wire::Text<'_>,
 ) -> Result<(), Raised> {
     if let Some(parent) = path.parent() {
-        pyfs::native::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
+        pyfs::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
     }
-    pyfs::native::write_json_text(path, text).map_err(from_failure)
+    pyfs::write_json_text(path, text).map_err(from_failure)
 }
 
 pub fn write_str(path: &Path, text: &str) -> Result<(), Raised> {
     if let Some(parent) = path.parent() {
-        pyfs::native::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
+        pyfs::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
     }
-    pyfs::native::write_text(path, text).map_err(from_failure)
+    pyfs::write_text(path, text).map_err(from_failure)
 }
 
 /// `Path.chmod(mode)`.
@@ -640,31 +640,31 @@ pub fn object(entries: Vec<(&str, Record)>) -> Record {
 }
 
 /// ASCII-escaped JSON using the default separators.
-pub fn dumps(value: &Record) -> Result<WireText, Raised> {
+pub fn dumps(value: &Record) -> Result<Text<'static>, Raised> {
     value
         .encode_text(agent_runtime_support::json::wire::Format::Ascii)
         .map_err(crate::campaign_record::record_encode_failure)
         .map_err(from_failure)
 }
 
-pub fn dumps_unicode(value: &Record) -> Result<WireText, Raised> {
+pub fn dumps_unicode(value: &Record) -> Result<Text<'static>, Raised> {
     crate::campaign_record::dump_open(value, None, false, false)
         .map_err(crate::campaign_record::record_encode_failure)
         .map_err(from_failure)
 }
 
-pub fn dumps_pretty(value: &Record) -> Result<WireText, Raised> {
+pub fn dumps_pretty(value: &Record) -> Result<Text<'static>, Raised> {
     crate::json_stream::render_indented(value, 2).map_err(from_failure)
 }
 
 /// `json.dumps(value, ensure_ascii=False)` as text for a check's detail line.
 pub fn detail_json(value: &Record) -> Result<String, Raised> {
-    Ok(dumps_unicode(value)?.to_utf8().unwrap_or_default())
+    Ok(dumps_unicode(value)?.into_utf8().unwrap_or_default())
 }
 
 /// `json.dumps(value)` (ASCII-escaped) as text for a check's detail line.
 pub fn detail_json_ascii(value: &Record) -> Result<String, Raised> {
-    Ok(dumps(value)?.to_utf8().unwrap_or_default())
+    Ok(dumps(value)?.into_utf8().unwrap_or_default())
 }
 
 /// `value.get(key)`: only a dict has `get`; a missing key is `None`.
@@ -825,7 +825,7 @@ impl IsolatedCheckout {
         for relative in relative_paths {
             let destination = self.root.join(relative);
             if let Some(parent) = destination.parent() {
-                pyfs::native::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
+                pyfs::mkdir_parents_exist_ok(parent).map_err(from_failure)?;
             }
             copy2(&source_root.join(relative), &destination)?;
         }
@@ -1024,14 +1024,17 @@ mod tests {
         ]);
         let copy = with_id(&template, "cell-a").expect("a document");
         assert_eq!(
-            dumps_unicode(&copy).expect("dump").to_utf8().expect("text"),
+            dumps_unicode(&copy)
+                .expect("dump")
+                .into_utf8()
+                .expect("text"),
             "{\"id\": \"cell-a\", \"provenance\": \"<<FILL>>\"}"
         );
         let bare = object(vec![("provenance", text("x"))]);
         assert_eq!(
             dumps_unicode(&with_id(&bare, "cell-a").expect("a document"))
                 .expect("dump")
-                .to_utf8()
+                .into_utf8()
                 .expect("text"),
             "{\"provenance\": \"x\", \"id\": \"cell-a\"}"
         );
@@ -1085,7 +1088,10 @@ mod tests {
         ]);
         let rest = without_key(document, "rubric_authority").expect("a dict");
         assert_eq!(
-            dumps_unicode(&rest).expect("dump").to_utf8().expect("text"),
+            dumps_unicode(&rest)
+                .expect("dump")
+                .into_utf8()
+                .expect("text"),
             "{\"a\": 1, \"b\": 2}"
         );
         assert_eq!(

@@ -410,7 +410,7 @@ fn scenarios(suite: &mut Suite, runtime: &Runtime) -> Result<(), Failure> {
         &|| bindings.repr(),
     );
     let schema_path = runtime.repo_root.get()?.join(SCHEMA_REL);
-    let schema_bytes = pyfs::native::read_bytes(&schema_path)?;
+    let schema_bytes = pyfs::read_bytes(&schema_path)?;
     let schema = crate::campaign_record::CampaignRecord::parse_file(&schema_bytes)
         .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?
         .into_open();

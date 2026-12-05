@@ -471,7 +471,7 @@ fn read_json_input(path: LiteInput<'_>) -> Result<Option<Vec<u8>>, Failure> {
         return Ok(None);
     }
     match open_input(path) {
-        Ok(OpenTarget::Path(text)) => Ok(pyfs::native::read_optional_json_bytes(&text)),
+        Ok(OpenTarget::Path(text)) => Ok(pyfs::read_optional_json_bytes(&text)),
         Ok(OpenTarget::Descriptor(descriptor)) => Ok(read_descriptor(descriptor).ok()),
         Err(Failure::Builtin(ErrorKind::ValueError | ErrorKind::UnicodeEncodeError, _)) => Ok(None),
         Err(error) => Err(error),
@@ -666,7 +666,7 @@ fn engine_log(path: LiteInput<'_>) -> Result<EngineLog, Failure> {
     }
     let bytes = match open_input(path)? {
         OpenTarget::Path(path) => {
-            pyfs::native::check_path(&path).map_err(FsFailure::into_failure)?;
+            pyfs::check_path(&path).map_err(FsFailure::into_failure)?;
             std::fs::read(path)
         }
         OpenTarget::Descriptor(descriptor) => read_descriptor(descriptor),
@@ -799,7 +799,7 @@ fn capacity_for(
 fn markdown_row(table: &mut String, cells: &[&str]) {
     table.push_str("\n|");
     for cell in cells {
-        table.push_str(" ");
+        table.push(' ');
         table.push_str(cell);
         table.push_str(" |");
     }

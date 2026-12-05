@@ -408,7 +408,7 @@ fn write_file(path: &std::path::Path, text: &str) -> Res<()> {
     std::fs::write(path, text).map_err(|error| {
         Failure::builtin(
             crate::pyfs::os_error_kind(&error),
-            &crate::cli::os_path_error(&error, &path),
+            &crate::cli::os_path_error(&error, path),
         )
     })
 }

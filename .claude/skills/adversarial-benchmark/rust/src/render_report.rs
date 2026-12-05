@@ -440,8 +440,7 @@ pub(crate) fn full_measurement_config<V: ReportValue>(
                 V::from_text(
                     Row::of(String::from("미확정 — "))
                         .val(bench_mode_status)
-                        .done()
-                        .into(),
+                        .done(),
                 )
             },
         ),
@@ -541,7 +540,7 @@ fn concatenate<V: ReportValue>(label: &V, skip: usize, value: &str) -> Res<V> {
         return Err(crate::bench_naming::concat_failure(label.type_name()));
     };
     text.extend(value.chars().skip(skip));
-    Ok(V::from_text(text.into()))
+    Ok(V::from_text(text))
 }
 
 // ── the full report ───────────────────────────────────────────────────────────
@@ -910,12 +909,12 @@ pub(crate) fn lite_measurement_config<V: ReportValue>() -> Res<V> {
     Ok(V::object([
         (
             "bench_mode",
-            V::from_text(record.required("bench_mode")?.display().into()),
+            V::from_text(record.required("bench_mode")?.display()),
         ),
         ("bench_mode_kind", V::string(bench_mode_kind(&record))),
         (
             "bench_mode_source",
-            V::from_text(record.required("bench_mode_source")?.display().into()),
+            V::from_text(record.required("bench_mode_source")?.display()),
         ),
         ("downgrade_reason", V::null().clone()),
         ("downgrade_reason_source", V::null().clone()),
@@ -1241,8 +1240,7 @@ fn or_text<V: ReportValue>(value: Option<String>, fallback: &str) -> V {
     V::from_text(
         value
             .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| str::to_owned(fallback))
-            .into(),
+            .unwrap_or_else(|| str::to_owned(fallback)),
     )
 }
 
@@ -1325,7 +1323,7 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
             .and_then(|tag| image_tag_version(&tag.chars().map(u32::from).collect::<Vec<_>>()))
         {
             version = Some((
-                V::from_text(found.into()),
+                V::from_text(found),
                 String::from("derived(envfile IMAGE_TAG)"),
             ));
         }
@@ -1345,7 +1343,7 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
         None => {
             match config_comment_version(&config_text.chars().map(u32::from).collect::<Vec<_>>()) {
                 Some(found) => (
-                    V::from_text(found.into()),
+                    V::from_text(found),
                     String::from("declared(config yaml comment)"),
                 ),
                 None => (
@@ -1414,16 +1412,16 @@ pub(crate) fn lite_identity<V: ReportValue>(raw: &V, environment: &Environment<'
             ),
         ),
         ("gpu_model", V::string(&gpu_model.clone())),
-        ("gpu_key", V::from_text(gpu_key_text(&gpu_model).into())),
+        ("gpu_key", V::from_text(gpu_key_text(&gpu_model))),
         ("vllm_version", vllm),
-        ("vllm_version_source", V::from_text(vllm_source.into())),
+        ("vllm_version_source", V::from_text(vllm_source)),
         ("vllm_build", or_text(vllm_build, "NA")),
         ("topology", topology.clone()),
         ("quantization", V::string(&quant)),
         ("quantization_source", V::string(&quant_source)),
         ("tensor_parallel_size", V::string(&tensor_parallel)),
-        ("measured_node", V::from_text(node.into())),
-        ("measured_node_source", V::from_text(node_source.into())),
+        ("measured_node", V::from_text(node)),
+        ("measured_node_source", V::from_text(node_source)),
         ("image_tag", or_text(image_tag, "NA")),
     ];
     for (key, source) in [

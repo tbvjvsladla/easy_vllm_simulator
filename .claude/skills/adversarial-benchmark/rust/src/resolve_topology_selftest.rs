@@ -409,7 +409,7 @@ pub fn self_test(
         );
         let mut text = format!("{TAG} --self-test FAIL {} 건: ", report.failures.len());
         text.push_str(&CampaignField::Open(&names).display_text());
-        text.push_str("\n");
+        text.push('\n');
         report.console.error(&text);
         return Ok(1);
     }

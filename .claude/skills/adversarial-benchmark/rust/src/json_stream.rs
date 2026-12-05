@@ -22,9 +22,8 @@ use crate::error::ErrorKind;
 use crate::campaign_record::{dump_open, record_encode_failure};
 use crate::guidellm::Failure;
 use crate::pyfs::os_error_kind;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
-use agent_runtime_support::json::wire::{Format, Record};
+use agent_runtime_support::json::wire::{Format, Record, Text};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
@@ -36,12 +35,12 @@ type Res<T> = Result<T, Failure>;
 
 /// Receives the chunks of a document in order. A failure ends the dump; chunks already accepted stay accepted.
 pub trait ChunkSink {
-    fn write(&mut self, chunk: &WireText) -> Res<()>;
+    fn write(&mut self, chunk: &Text<'_>) -> Res<()>;
 
     /// The same as [`ChunkSink::write`] for a chunk that is plain ASCII, so that a sink can take the text as it is. A
     /// sink that does not care keeps this default (the chunk, as text, through `write`).
     fn write_ascii(&mut self, chunk: &str) -> Res<()> {
-        self.write(&wire_text(chunk))
+        self.write(&Text::from(chunk))
     }
 }
 
@@ -70,14 +69,14 @@ pub fn dump_indented(
 }
 
 /// Render an ordered record as one indented document.
-pub fn render_indented(value: &Record, indent: usize) -> Res<WireText> {
+pub fn render_indented(value: &Record, indent: usize) -> Res<Text<'static>> {
     dump_open(value, Some(indent), false, false).map_err(record_encode_failure)
 }
 
 /// Render an ordered record as compact ASCII JSON.
 pub fn render_compact_ascii(value: &Record) -> Res<String> {
     dump_open(value, None, true, true)
-        .map(|text| text.to_utf8().expect("ASCII JSON"))
+        .map(|text| text.into_utf8().expect("ASCII JSON"))
         .map_err(record_encode_failure)
 }
 
@@ -86,8 +85,8 @@ struct Encoder<'a> {
     sink: &'a mut dyn ChunkSink,
 }
 
-fn text(piece: &str) -> WireText {
-    wire_text(piece)
+fn text(piece: &str) -> Text<'_> {
+    Text::from(piece)
 }
 
 /// Entering a generator at `frame` fails when it is deeper than the interpreter allows.
@@ -106,7 +105,7 @@ fn child_frame(parent: usize) -> Res<usize> {
 }
 
 impl Encoder<'_> {
-    fn chunk(&mut self, piece: &WireText) -> Res<()> {
+    fn chunk(&mut self, piece: &Text<'_>) -> Res<()> {
         self.sink.write(piece)
     }
 
@@ -157,9 +156,8 @@ impl Encoder<'_> {
             if position > 0 {
                 self.ascii(&separator)?;
             }
-            let mut encoded_key = WireText::default();
-            WireText::from_code_points(key.code_points().collect())
-                .write_json(&mut encoded_key, false);
+            let mut encoded_key = Text::default();
+            encoded_key.push_json_string(key, false);
             self.chunk(&encoded_key)?;
             self.ascii(": ")?;
             self.item(item, level, frame)?;
@@ -235,15 +233,15 @@ impl Encoder<'_> {
 /// character (a string, escaped as the encoder does).
 enum Piece {
     Ascii(std::borrow::Cow<'static, str>),
-    Text(WireText),
+    Text(Text<'static>),
 }
 
 /// A float goes through the encoder's helper one frame deeper.
 fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
     match value {
         Record::String(text) => {
-            let mut out = WireText::default();
-            WireText::from_code_points(text.code_points().collect()).write_json(&mut out, false);
+            let mut out = Text::default();
+            out.push_json_string(text, false);
             Ok(Piece::Text(out))
         }
         Record::Array(_) | Record::Object(_) => unreachable!("containers have their own writer"),
@@ -255,7 +253,7 @@ fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
                 .encode_text(Format::Ascii)
                 .map_err(record_encode_failure)?;
             Ok(Piece::Ascii(
-                encoded.to_utf8().expect("ASCII scalar").into(),
+                encoded.into_utf8().expect("ASCII scalar").into(),
             ))
         }
     }
@@ -264,7 +262,7 @@ fn scalar_piece(value: &Record, frame: usize) -> Res<Piece> {
 /// A file opened as `open(path, "w", encoding="utf-8")` opens it: created or truncated in place (through a symbolic
 /// link, keeping the file's identity) before anything is encoded.
 pub fn open_for_writing(path: &Path) -> Res<File> {
-    crate::pyfs::native::check_path(path).map_err(crate::pyfs::FsFailure::into_failure)?;
+    crate::pyfs::check_path(path).map_err(crate::pyfs::FsFailure::into_failure)?;
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -331,7 +329,7 @@ impl FileSink {
 }
 
 impl ChunkSink for FileSink {
-    fn write(&mut self, chunk: &WireText) -> Res<()> {
+    fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
         self.scratch.clear();
         crate::pyfs::strict_utf8_into(chunk, &mut self.scratch)
             .map_err(|failure| encode_failure(&failure))?;
@@ -358,8 +356,8 @@ mod tests {
     struct Collect(Vec<String>);
 
     impl ChunkSink for Collect {
-        fn write(&mut self, chunk: &WireText) -> Res<()> {
-            self.0.push(chunk.to_utf8().expect("UTF-8"));
+        fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
+            self.0.push(chunk.as_str().expect("UTF-8").to_owned());
             Ok(())
         }
     }
@@ -371,7 +369,7 @@ mod tests {
         dump_indented(&value, 2, 5, &mut sink).unwrap();
         assert_eq!(
             sink.0.concat(),
-            render_indented(&value, 2).unwrap().to_utf8().unwrap()
+            render_indented(&value, 2).unwrap().into_utf8().unwrap()
         );
         // a list item and the separator in front of it are one chunk; a dict value is its own chunk
         assert!(sink.0.contains(&"[\n    1".to_string()));
@@ -404,7 +402,7 @@ mod tests {
     struct Strict(usize);
 
     impl ChunkSink for Strict {
-        fn write(&mut self, chunk: &WireText) -> Res<()> {
+        fn write(&mut self, chunk: &Text<'_>) -> Res<()> {
             crate::pyfs::strict_utf8(chunk)
                 .map(|bytes| self.0 += bytes.len())
                 .map_err(|failure| encode_failure(&failure))

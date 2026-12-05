@@ -18,7 +18,7 @@ use crate::campaign_record::CampaignField;
 use crate::guidellm::Failure;
 use crate::json_bytes::loads_bytes;
 use crate::json_stream::{dump_indented, open_for_writing, ChunkSink, FileSink};
-use crate::pyfs::{native::read_bytes, os_error_kind};
+use crate::pyfs::{os_error_kind, read_bytes};
 use crate::report_support::ReportValue;
 use agent_runtime_support::decimal::is_decimal;
 use agent_runtime_support::json::wire::{self, Record, Text};

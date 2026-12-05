@@ -2,7 +2,8 @@
 
 #![allow(dead_code)]
 
-use sweep_stop::wire_text::{WireText};
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::json::wire::{self, Record};
 use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
 use rustix::termios::{tcsetwinsize, Winsize};
 use std::fs::{File, OpenOptions};
@@ -10,7 +11,6 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::json::wire::{self, Record};
 
 /// Directory holding the externally captured reference (`cases.json`, `expected.json`, `cli-reference.json`).
 /// A missing directory fails the check: an absent oracle must never read as a pass.
@@ -34,7 +34,11 @@ pub fn data_path(name: &str) -> PathBuf {
 }
 
 pub fn wire_record(text: &str) -> Record {
-    Record::decode(wire::from_str(text).expect("reference is valid JSON").root())
+    Record::decode(
+        wire::from_str(text)
+            .expect("reference is valid JSON")
+            .root(),
+    )
 }
 
 pub fn wire_file(path: &Path) -> Record {
@@ -51,11 +55,13 @@ pub fn wire_lines(name: &str) -> Vec<Record> {
         .unwrap_or_else(|err| panic!("cannot read {}: {err}", path.display()));
     let records: Vec<_> = text.lines().map(wire_record).collect();
     assert!(!records.is_empty(), "{name} is empty");
-    assert!(records.iter().all(|record| matches!(record, Record::Object(_))));
+    assert!(records
+        .iter()
+        .all(|record| matches!(record, Record::Object(_))));
     records
 }
 
-pub fn wire_text(value: Option<&Record>) -> &str {
+pub fn json_str(value: Option<&Record>) -> &str {
     value
         .and_then(Record::text)
         .and_then(wire::Text::as_str)
@@ -63,12 +69,14 @@ pub fn wire_text(value: Option<&Record>) -> &str {
 }
 
 pub fn wire_string(value: Option<&Record>) -> String {
-    wire_text(value).to_owned()
+    json_str(value).to_owned()
 }
 
-pub fn wire_points(value: Option<&Record>) -> WireText {
-    let text = value.and_then(Record::text).expect("reference field is text");
-    WireText::from_code_points(text.code_points().collect())
+pub fn wire_points(value: Option<&Record>) -> Text<'static> {
+    let text = value
+        .and_then(Record::text)
+        .expect("reference field is text");
+    text.clone()
 }
 
 pub fn wire_integer(value: &Record) -> Option<&str> {
@@ -206,13 +214,13 @@ pub fn roofline_inputs() -> &'static Path {
             .join(format!("roofline_verdict_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         for record in wire_lines("roofline_verdict/inputs.jsonl") {
-            let path = root.join(wire_text(record.get("path")));
+            let path = root.join(json_str(record.get("path")));
             if matches!(record.get("dir"), Some(Record::Bool(true))) {
                 std::fs::create_dir_all(&path).expect("input directory");
                 continue;
             }
             std::fs::create_dir_all(path.parent().expect("parent")).expect("input directory");
-            std::fs::write(&path, hex_decode(wire_text(record.get("hex")))).expect("input file");
+            std::fs::write(&path, hex_decode(json_str(record.get("hex")))).expect("input file");
         }
         root
     })

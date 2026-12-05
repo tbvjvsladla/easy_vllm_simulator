@@ -241,7 +241,7 @@ fn traceback(owner: &[u8], frames: &[Frame], class: &str, message: &str) -> Stri
         out.push_str(": ");
         out.push_str(message);
     }
-    out.push_str("\n");
+    out.push('\n');
     out
 }
 
@@ -511,7 +511,7 @@ fn native(
                     let (class, message) = stop.line();
                     write_traceback(
                         io,
-                        &traceback(owner, &help_frames(), class, &message),
+                        &traceback(owner, &help_frames(), class, message),
                         profile,
                     );
                     return 1;
@@ -534,7 +534,7 @@ fn native(
             out.push_str(TURN_BUDGET.prog);
             out.push_str(": error: ");
             out.push_str(&message);
-            out.push_str("\n");
+            out.push('\n');
             write_error_stream(io, &out, profile);
             return EXIT_USAGE;
         }
@@ -570,7 +570,7 @@ fn die(
 ) -> i32 {
     if raised.is_system_exit() {
         let mut out = raised.message.to_string();
-        out.push_str("\n");
+        out.push('\n');
         write_error_stream(io, &out, profile);
         return 1;
     }
@@ -603,7 +603,7 @@ fn dump_failed(
             let (class, message) = stop.line();
             write_traceback(
                 io,
-                &traceback(owner, &[call, dump_write_frame(absent)], class, &message),
+                &traceback(owner, &[call, dump_write_frame(absent)], class, message),
                 profile,
             );
             1
@@ -634,7 +634,7 @@ fn write_newline(
                 "sys.stdout.write(\"\\n\")",
                 if absent { "sys.stdout.write" } else { "" },
             );
-            write_traceback(io, &traceback(owner, &[frame], class, &message), profile);
+            write_traceback(io, &traceback(owner, &[frame], class, message), profile);
             Some(1)
         }
     }
@@ -759,7 +759,7 @@ fn run_self_test(
                     expr: "",
                 });
             }
-            write_traceback(io, &traceback(owner, &frames, class, &message), profile);
+            write_traceback(io, &traceback(owner, &frames, class, message), profile);
             1
         }
     }

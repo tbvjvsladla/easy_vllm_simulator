@@ -11,9 +11,8 @@ use agent_runtime_support::decimal;
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::os_path_error;
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
-use crate::pyfs::native as fs;
-use crate::wire_text::{WireText, WireTextExt as _};
+use crate::ospath;
+use crate::pyfs as fs;
 use agent_runtime_support::json::wire::{EncodeError, Record, Text};
 use agent_runtime_support::repr_text::{exact, format_fixed_decimal};
 use agent_runtime_support::serde_json::Value;
@@ -650,7 +649,7 @@ pub(crate) trait ReportValue: Clone + 'static {
     fn empty_object() -> &'static Self;
     fn empty_array() -> &'static Self;
     fn string(text: &str) -> Self;
-    fn from_text(text: WireText) -> Self;
+    fn from_text(text: String) -> Self;
     fn int(number: i64) -> Self;
     fn flag(value: bool) -> Self;
     fn object<'a>(fields: impl IntoIterator<Item = (&'a str, Self)>) -> Self;
@@ -768,8 +767,8 @@ impl ReportValue for Value {
         Value::String(text.to_owned())
     }
 
-    fn from_text(text: WireText) -> Self {
-        Value::String(text.to_utf8().expect("report text came from Unicode input"))
+    fn from_text(text: String) -> Self {
+        Value::String(text)
     }
 
     fn int(number: i64) -> Self {
@@ -965,8 +964,8 @@ impl ReportValue for Record {
         Self::String(text.to_owned().into())
     }
 
-    fn from_text(text: WireText) -> Self {
-        Self::String(text)
+    fn from_text(text: String) -> Self {
+        Self::String(text.into())
     }
 
     fn int(number: i64) -> Self {

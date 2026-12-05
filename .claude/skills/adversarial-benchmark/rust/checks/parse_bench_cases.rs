@@ -9,15 +9,15 @@
 //! Two worker-extra cases exercise the Rust-only words (`self-test`, `native-help`) the original rejects; their
 //! expected values are the original's, so they are listed as accepted divergences and asserted separately.
 
-use sweep_stop::wire_text::{WireText, WireTextExt as _, os_text};
 #[path = "common.rs"]
 mod common;
 
-use common::{wire_integer, wire_points, command, hex_decode, wire_lines, wire_string};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
+use common::{command, hex_decode, wire_integer, wire_lines, wire_points, wire_string};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use agent_runtime_support::json::wire::Record;
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_bench");
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
@@ -29,12 +29,12 @@ struct Case {
     files: BTreeMap<String, Vec<u8>>,
     argv: Vec<String>,
     exit_code: i32,
-    stdout: WireText,
-    stderr: WireText,
+    stdout: Text<'static>,
+    stderr: Text<'static>,
 }
 
 /// Replaces every `{DIR}` placeholder by the scratch directory.
-fn expand(text: &WireText, dir: &str) -> WireText {
+fn expand(text: &Text<'_>, dir: &str) -> Vec<u8> {
     let placeholder: Vec<u32> = "{DIR}".chars().map(u32::from).collect();
     let points = text.code_points().collect::<Vec<_>>();
     let mut out = Vec::with_capacity(points.len());
@@ -48,7 +48,10 @@ fn expand(text: &WireText, dir: &str) -> WireText {
             at += 1;
         }
     }
-    WireText::from_code_points(out)
+    Text::from_code_points(out)
+        .to_os_bytes()
+        .expect("encodable fixture bytes")
+        .into_owned()
 }
 
 fn cases() -> Vec<Case> {
@@ -58,7 +61,12 @@ fn cases() -> Vec<Case> {
             let files = match record.get("files") {
                 Some(Record::Object(map)) => map
                     .iter()
-                    .map(|(name, hex)| (name.as_str().unwrap().to_owned(), hex_decode(&wire_string(Some(hex)))))
+                    .map(|(name, hex)| {
+                        (
+                            name.as_str().unwrap().to_owned(),
+                            hex_decode(&wire_string(Some(hex))),
+                        )
+                    })
                     .collect(),
                 other => panic!("files must be an object, got {other:?}"),
             };
@@ -94,23 +102,25 @@ fn scratch_dir(id: &str) -> PathBuf {
 }
 
 /// Text before the traceback and the final line of it (`None` when the program did not die on an exception).
-fn split_traceback(stderr: &str) -> (String, Option<String>) {
-    match stderr.split_once(TRACEBACK) {
-        Some((head, tail)) => (
-            head.to_string(),
-            tail.trim_end_matches('\n')
-                .rsplit('\n')
-                .next()
-                .map(str::to_string),
-        ),
-        None => (stderr.to_string(), None),
-    }
+fn split_traceback_bytes(stderr: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let marker = TRACEBACK.as_bytes();
+    let Some(at) = stderr
+        .windows(marker.len())
+        .position(|chunk| chunk == marker)
+    else {
+        return (stderr, None);
+    };
+    let tail = &stderr[at + marker.len()..];
+    let last = tail
+        .rsplit(|&byte| byte == b'\n')
+        .find(|line| !line.is_empty());
+    (&stderr[..at], last)
 }
 
 struct Observed {
     exit_code: Option<i32>,
-    stdout: WireText,
-    stderr: WireText,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
     scratch: String,
 }
 
@@ -132,8 +142,8 @@ fn run_case(case: &Case) -> Observed {
     let _ = std::fs::remove_dir_all(&dir);
     Observed {
         exit_code: output.status.code(),
-        stdout: os_text(&output.stdout),
-        stderr: os_text(&output.stderr),
+        stdout: output.stdout,
+        stderr: output.stderr,
         scratch: dir_text,
     }
 }
@@ -148,10 +158,7 @@ fn differences(case: &Case, seen: &Observed) -> Vec<&'static str> {
     }
     let (want, got) = (expand(&case.stderr, &seen.scratch), &seen.stderr);
     // Tracebacks carry source-language frames; everything else must be identical.
-    let comparable = |text: &WireText| {
-        split_traceback(&String::from_utf8_lossy(&text.to_backslashreplace_bytes()))
-    };
-    if comparable(&want) != comparable(got) {
+    if split_traceback_bytes(&want) != split_traceback_bytes(got) {
         problems.push("stderr");
     }
     problems
@@ -200,7 +207,7 @@ fn rust_only_words_are_the_documented_divergence() {
         .filter(|c| RUST_ONLY.contains(&c.id.as_str()))
     {
         let seen = run_case(case);
-        let original_stderr = case.stderr.to_utf8().unwrap();
+        let original_stderr = case.stderr.as_str().unwrap();
         assert_eq!(
             case.exit_code, 2,
             "the original rejects the positional word"
@@ -213,7 +220,7 @@ fn rust_only_words_are_the_documented_divergence() {
         } else {
             "parse_bench Rust-only commands"
         };
-        let stdout = seen.stdout.to_utf8().unwrap();
+        let stdout = std::str::from_utf8(&seen.stdout).unwrap();
         assert!(stdout.starts_with(first_line), "{}: {stdout}", case.id);
     }
 }

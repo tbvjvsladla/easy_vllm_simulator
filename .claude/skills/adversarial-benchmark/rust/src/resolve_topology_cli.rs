@@ -50,7 +50,7 @@ pub fn run_with(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
             text.push_str(&failure.line());
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }
@@ -75,7 +75,7 @@ pub fn main_with(
             text.push_str(RESOLVE_TOPOLOGY.prog);
             text.push_str(": error: ");
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             console.error(&text);
             return Err(Failure::Exit(2));
         }
@@ -97,7 +97,7 @@ pub fn main_with(
         origin.push_str(&topology);
         origin.push_str(" ← ");
         origin.push_str(&outcome.why);
-        origin.push_str("\n");
+        origin.push('\n');
         console.error(&origin);
         console.print(&topology)?;
     } else {
@@ -108,7 +108,7 @@ pub fn main_with(
         };
         let mut refusal = format!("{TAG} {label} — ");
         refusal.push_str(&outcome.why);
-        refusal.push_str("\n");
+        refusal.push('\n');
         console.error(&refusal);
     }
     Ok(outcome.code)

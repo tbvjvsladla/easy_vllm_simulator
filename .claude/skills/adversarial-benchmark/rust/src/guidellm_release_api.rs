@@ -143,7 +143,7 @@ fn fixture_error(message: &str) -> Failure {
 }
 
 fn hex_bytes(text: &str) -> Result<Vec<u8>, Failure> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return Err(fixture_error(
             "response_hex is not an even-length hex string",
         ));

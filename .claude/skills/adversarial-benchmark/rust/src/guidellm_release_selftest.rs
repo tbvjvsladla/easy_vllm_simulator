@@ -234,7 +234,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             ),
         ]);
         let initial = ascii_record(&start)?;
-        pyfs::native::write_bytes(&path, initial.as_bytes())?;
+        pyfs::write_bytes(&path, initial.as_bytes())?;
         merge_record(
             &crate::campaign_record::record_path(&path),
             &res,

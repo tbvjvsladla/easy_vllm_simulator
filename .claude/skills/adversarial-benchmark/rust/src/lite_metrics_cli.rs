@@ -87,7 +87,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 LITE_METRICS.prog
             );
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }

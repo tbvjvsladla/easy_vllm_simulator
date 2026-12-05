@@ -33,7 +33,7 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
             text.push_str(&traceback_line(&failure));
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }
@@ -69,7 +69,7 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
             text.push_str(BENCH_TOOL.prog);
             text.push_str(": error: ");
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             console.error(&text);
             return Err(Failure::Exit(2));
         }
@@ -87,7 +87,7 @@ pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Fa
         Err(failure) if is_pin_error(&failure) => {
             let mut text = "[resolve_bench_tool] ERROR ".to_owned();
             text.push_str(&failure.message());
-            text.push_str("\n");
+            text.push('\n');
             console.error(&text);
             return Ok(RC_ARGS);
         }

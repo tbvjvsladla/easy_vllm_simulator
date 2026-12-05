@@ -82,7 +82,7 @@ pub fn cmd_synthetic_sidecar(
     );
     let sidecar = a.path("sidecar")?;
     let document = pretty_document(&side)?;
-    pyfs::native::write_json_text(&sidecar, &document)?;
+    pyfs::write_json_text(&sidecar, &document)?;
     Ok(0)
 }
 
@@ -104,7 +104,7 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
         }
         let count = prepared_count(&line)?;
         if !ends_with_newline(&line) {
-            line.push_str("\n");
+            line.push('\n');
         }
         counts.push(count);
         lines.push(line);
@@ -232,7 +232,7 @@ fn finish_slice(
         base,
     } = *run;
     let out = a.path("out")?;
-    pyfs::native::write_text(&out, &join_lines(chosen))?;
+    pyfs::write_text(&out, &join_lines(chosen))?;
     let mut side = JsonRecord::object();
     for key in crate::bench_preset::DATASET_KNOBS {
         side.set_record(key, spec.get_or_null(key)?.to_record());
@@ -274,7 +274,7 @@ fn finish_slice(
     );
     let sidecar = a.path("sidecar")?;
     let document = pretty_document(&side)?;
-    pyfs::native::write_json_text(&sidecar, &document)?;
+    pyfs::write_json_text(&sidecar, &document)?;
     let line = cat!(format!("[dataset_prep] 런 {run_index}: {count} 행 · "), how);
     console.print(&line)?;
     Ok(0)
@@ -291,7 +291,7 @@ enum Finished {
 /// `os.fsencode(argument)` for one element of a command line.
 pub(crate) fn exec_argument(value: JsonField<'_>) -> Result<OsString, Failure> {
     let word = value.path()?;
-    pyfs::native::check_path(&word).map_err(pyfs::FsFailure::into_failure)?;
+    pyfs::check_path(&word).map_err(pyfs::FsFailure::into_failure)?;
     Ok(word.into_os_string())
 }
 
@@ -403,7 +403,7 @@ fn docker_prepare_command(
         .map(OsString::from),
     );
     for (mount, suffix) in [
-        (pyfs::native::parent(raw).into_os_string(), ":/data:ro"),
+        (pyfs::parent(raw).into_os_string(), ":/data:ro"),
         (tok.as_os_str().to_os_string(), ":/tok:ro"),
         (cache.as_os_str().to_os_string(), ":/out"),
     ] {
@@ -482,10 +482,10 @@ fn prepare(
     let raw = path_from_field(spec.required("dataset_path")?)?;
     let tok = a.path("tokstage")?;
     let cache = a.path("cache")?;
-    if !pyfs::native::is_file(&raw)? {
+    if !pyfs::is_file(&raw)? {
         return Err(die(console, 2, &cat!("원본이 없다: ", path_display(&raw))));
     }
-    if !pyfs::native::is_dir(&tok)? {
+    if !pyfs::is_dir(&tok)? {
         let message = cat!("토크나이저 스테이징 폴더가 없다: ", path_display(&tok));
         return Err(die(console, 2, &message));
     }
@@ -512,7 +512,7 @@ fn prepare(
     }
     let meta_path = cache.join(PREP_META);
     let out_path = cache.join(PREP_NAME);
-    if pyfs::native::is_file(&meta_path)? && pyfs::native::is_file(&out_path)? {
+    if pyfs::is_file(&meta_path)? && pyfs::is_file(&out_path)? {
         match read_json(&meta_path) {
             Ok(meta) => {
                 if meta
@@ -536,13 +536,13 @@ fn prepare(
             Err(failure) => return Err(failure),
         }
     }
-    pyfs::native::mkdir_parents_exist_ok(&cache)?;
+    pyfs::mkdir_parents_exist_ok(&cache)?;
     for path in [&meta_path, &out_path]
         .into_iter()
         .filter(|_| runner.is_none())
     {
         // `unlink(missing_ok=True)`
-        if let Err(failure) = pyfs::native::unlink(path) {
+        if let Err(failure) = pyfs::unlink(path) {
             if !matches!(failure, Failure::Builtin(ErrorKind::FileNotFoundError, _)) {
                 return Err(failure);
             }
@@ -575,10 +575,10 @@ fn prepare(
         let name = if raw.as_os_str() == "." {
             OsString::new()
         } else {
-            crate::ospath::native::basename(&raw)
+            crate::ospath::basename(&raw)
         };
         (
-            crate::ospath::native::join(Path::new("/data"), &[&name]),
+            crate::ospath::join(Path::new("/data"), &[&name]),
             Path::new("/out").join(PREP_NAME),
             out_path.clone(),
             "kind=huggingface_auto,model=/tok".to_owned(),
@@ -640,7 +640,7 @@ fn prepare(
         }
         pending?
     };
-    if code != 0 || !pyfs::native::is_file(&prepared_file)? {
+    if code != 0 || !pyfs::is_file(&prepared_file)? {
         let message =
             format!("guidellm preprocess 실패(rc={code}) — 합성 입력으로 대체하지 않는다",);
         return Err(die(console, 3, &message));
@@ -686,7 +686,7 @@ fn prepare(
         // through slice selection, so another run cannot replace either file during that handoff.
         // Invalidate the old key before replacing the rows, even if the copy is interrupted.
         for path in [&meta_path, &out_path] {
-            if let Err(error) = pyfs::native::unlink(path) {
+            if let Err(error) = pyfs::unlink(path) {
                 if !matches!(error, Failure::Builtin(ErrorKind::FileNotFoundError, _)) {
                     return Err(error);
                 }
@@ -699,7 +699,7 @@ fn prepare(
         std::io::copy(&mut source, &mut destination)
             .map_err(|error| spawn_failure(&error, out_path.as_os_str()))?;
     }
-    pyfs::native::write_json_text(&meta_path, &document)?;
+    pyfs::write_json_text(&meta_path, &document)?;
     console.print(&format!(
         "[dataset_prep] 전처리 완료 — 행 {rows} (input_len 정확 {exact})"
     ))?;

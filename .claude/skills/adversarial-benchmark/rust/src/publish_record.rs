@@ -176,11 +176,11 @@ pub(crate) fn build_yaml<V: ReportValue>(index: &V, verdict: &V) -> Res<String> 
     let levels_text = if completed.is_empty() {
         V::null().clone()
     } else {
-        V::from_text(join_text(",", completed).into())
+        V::from_text(join_text(",", completed))
     };
     out.field("sweep_levels", &levels_text);
     let truncated_text = if truncated.truthy() {
-        V::from_text(join_report_items("; ", truncated)?.into())
+        V::from_text(join_report_items("; ", truncated)?)
     } else {
         V::null().clone()
     };

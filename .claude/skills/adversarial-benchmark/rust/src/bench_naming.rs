@@ -17,8 +17,8 @@
 use crate::error::ErrorKind;
 
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
-use crate::pyfs::native as fs;
+use crate::ospath;
+use crate::pyfs as fs;
 use crate::report_support::{lossy_text_ignoring_errors, stat_path_argument, ReportValue};
 use agent_runtime_support::decimal;
 use agent_runtime_support::json::wire::{Record, Text};
@@ -265,7 +265,7 @@ pub(crate) fn scan_bench_dir(out_dir: &impl ReportValue, kind: &impl ReportValue
             Ok(bytes) => {
                 let text = lossy_text_ignoring_errors(&bytes);
                 measurement_stamp(&characters(&text)).map_or(Record::Null, |stamp| {
-                    Record::from_text(stamp.iter().collect::<String>().into())
+                    Record::from_text(stamp.iter().collect::<String>())
                 })
             }
             Err(_) => Record::Null,

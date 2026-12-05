@@ -5743,7 +5743,7 @@ fn op_ground(ctx: &Ctx, args: &Args, io: &mut Sinks<'_>) -> R<i32> {
     doc.set("attestation", Record::Object(attestation));
     let path = base
         .join("grounding")
-        .join(format!("{}.json", utc.replace(':', "").replace('-', "")));
+        .join(format!("{}.json", utc.replace([':', '-'], "")));
     write_json(&path, &Record::Object(doc))?;
     io.warn(&format!(
         "[campaign_init] 그라운딩 · {note} · 판정={} 참조={}건",
@@ -6166,7 +6166,7 @@ fn py_equal(a: &Record, b: &Record) -> bool {
         (Record::Object(x), Record::Object(y)) => {
             x.len() == y.len()
                 && x.iter().all(|(k, v)| {
-                    y.field(&k.as_str().unwrap_or_default().to_owned())
+                    y.field(k.as_str().unwrap_or_default())
                         .map(|w| py_equal(v, w))
                         .unwrap_or(false)
                 })
@@ -6281,7 +6281,7 @@ fn slice_revision_extension(decl: &Fields, sd: &Fields) -> R<Vec<Record>> {
                 let values = d.field("values").and_then(dict_of)?;
                 if !previous
                     .iter()
-                    .all(|(k, _)| values.contains_key(&k.as_str().unwrap_or_default().to_owned()))
+                    .all(|(k, _)| values.contains_key(k.as_str().unwrap_or_default()))
                 {
                     return Some(());
                 }
@@ -9223,9 +9223,9 @@ fn run_parsed(ctx: &Ctx, parsed: crate::campaign_args::Parsed, io: &mut Sinks<'_
             Next::Done(0)
         }
         crate::campaign_args::Parsed::Error(message) => {
-            let _ = write!(
+            let _ = writeln!(
                 io.err,
-                "{}{}: error: {}\n",
+                "{}{}: error: {}",
                 crate::campaign_args::usage(),
                 crate::campaign_args::PROG,
                 message

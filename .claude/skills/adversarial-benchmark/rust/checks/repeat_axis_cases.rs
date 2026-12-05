@@ -675,11 +675,11 @@ fn a_missing_repository_root_is_a_named_refusal_only_where_it_is_needed() {
 
 mod r44_routes {
     use super::{command, data_path, owner_root, spelled, Record, Scratch, CLI, OWNER_REL};
+    use agent_runtime_support::json::wire::Text;
     use std::path::Path;
     use std::process::Command;
     use sweep_stop::campaign_record::{record_points, record_text};
     use sweep_stop::repeat_owner::{CampaignOwner, ConfiguredCampaignOwner};
-    use sweep_stop::wire_text::WireText;
 
     fn argv() -> Vec<String> {
         ["resolve", "--preset-default", "3", "--preset-source", "p"]
@@ -880,7 +880,7 @@ mod r44_routes {
     }
 
     fn camp_ids() -> Vec<Record> {
-        let text = |points: &[u32]| record_points(WireText::from_code_points(points.to_vec()));
+        let text = |points: &[u32]| record_points(Text::from_code_points(points.to_vec()));
         let mut dict = Record::Object(Vec::new());
         dict.set("k", Record::Integer((1).to_string()));
         vec![
@@ -959,7 +959,7 @@ mod r44_routes {
         let owner = ConfiguredCampaignOwner::new();
         let mut session = owner.open(&root.0).unwrap().expect("fixture owner");
         for point in [0xd800, 0xdcff] {
-            let id = Record::String(WireText::from_code_points(vec![point]));
+            let id = Record::String(Text::from_code_points(vec![point]));
             let failure = session.derive_root_path(&id).unwrap_err();
             assert_eq!(
                 failure.line(),

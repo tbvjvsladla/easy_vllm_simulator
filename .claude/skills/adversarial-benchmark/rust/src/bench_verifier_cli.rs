@@ -78,15 +78,15 @@ fn run_verifier(
             SystemExitOutcome::Status(status) => i32::from(status),
             SystemExitOutcome::Message(reason) => {
                 let mut text = reason;
-                text.push_str("\n");
+                text.push('\n');
                 write_stderr(console.io, &text);
                 1
             }
         },
         Err(raised) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&raised).as_str());
-            text.push_str("\n");
+            text.push_str(traceback_line(&raised).as_str());
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }

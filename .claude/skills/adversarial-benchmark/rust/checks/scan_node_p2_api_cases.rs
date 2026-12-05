@@ -12,7 +12,6 @@ use sweep_stop::cli::Streams;
 use sweep_stop::scan_node_boundary::FixedClock;
 use sweep_stop::scan_node_cli::{self, Local, World};
 use sweep_stop::stdout::StdoutProfile;
-use sweep_stop::wire_text::wire_text;
 
 const SCENARIOS: &str = include_str!("data/scan_node/p23_scenarios.json");
 const CLI_GOLDEN: &str = include_str!("data/scan_node/p23_cli_golden.json");
@@ -196,8 +195,13 @@ fn run_starts_a_listed_command_kills_a_slow_one_and_folds_bad_output() {
     );
     let host = StdHost::direct();
     let run = |name: &str, args: &[&str], timeout| {
-        let mut argv = vec![wire_text(&format!("{dir}/{name}"))];
-        argv.extend(args.iter().map(|word| wire_text(word)));
+        let mut argv = vec![agent_runtime_support::json::wire::Text::from(format!(
+            "{dir}/{name}"
+        ))];
+        argv.extend(
+            args.iter()
+                .map(|word| agent_runtime_support::json::wire::Text::from((*word).to_owned())),
+        );
         scan_node_probe::run(&host, ProbeCommand::List(&argv), timeout).expect("run probe result")
     };
     let started = std::time::Instant::now();

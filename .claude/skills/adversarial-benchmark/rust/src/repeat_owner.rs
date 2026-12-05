@@ -17,7 +17,7 @@ use crate::error::ErrorKind;
 use crate::campaign_record::{record_path, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::guidellm::Failure;
-use crate::pyfs::native as fs;
+use crate::pyfs as fs;
 use crate::repeat_axis::{parse_repeat_count, repeat_axis_error, CAMPAIGN_INIT_REL};
 use crate::repeat_text::native_text as cat;
 use agent_runtime_support::json::wire::Record;

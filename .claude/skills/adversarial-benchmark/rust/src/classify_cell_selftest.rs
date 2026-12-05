@@ -32,7 +32,7 @@ use crate::classify_cell_owner::Owners;
 use crate::classify_cell_selftest_names::CHECK_NAMES;
 use crate::cli::Streams;
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
+use crate::ospath;
 use crate::repeat_api_cli::ascii_record;
 use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
@@ -1975,7 +1975,7 @@ fn k_mirror(rec: &mut Recorder, owners: &Owners) -> Result<(), Failure> {
         rec.note("[SKIP] K-mirror fetch_sub_docs.sh 부재(서브 배달 트리 — 메인 전용 스크립트다)");
         return Ok(());
     }
-    let bytes = crate::pyfs::native::read_bytes(&fetch)?;
+    let bytes = crate::pyfs::read_bytes(&fetch)?;
     let source = decode_file_utf8(&bytes)
         .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))?;
     let chars: Vec<char> = source.chars().collect();

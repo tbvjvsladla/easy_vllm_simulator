@@ -9,8 +9,7 @@ use crate::error::ErrorKind;
 
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::wire_load_failure;
-use crate::wire_text::{WireText, WireTextExt as _};
-use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::json::wire::{self, Record, Text};
 
 const BOM_UTF8: [u8; 3] = [0xEF, 0xBB, 0xBF];
 const BOM_UTF16_LE: [u8; 2] = [0xFF, 0xFE];
@@ -72,8 +71,8 @@ fn detect_encoding(bytes: &[u8]) -> Encoding {
 pub fn loads_bytes(bytes: &[u8]) -> Result<Record, Failure> {
     let text = decode_bytes(bytes)
         .map_err(|message| Failure::builtin(ErrorKind::UnicodeDecodeError, &message))?;
-    let document = if let Some(utf8) = text.to_utf8() {
-        wire::from_str(&utf8).map(|document| Record::decode(document.root()))
+    let document = if let Some(utf8) = text.as_str() {
+        wire::from_str(utf8).map(|document| Record::decode(document.root()))
     } else {
         wire::from_code_points(text.code_points(), false)
     };
@@ -81,7 +80,7 @@ pub fn loads_bytes(bytes: &[u8]) -> Result<Record, Failure> {
 }
 
 /// `data.decode(detect_encoding(data), "surrogatepass")`.
-pub fn decode_bytes(bytes: &[u8]) -> Result<WireText, String> {
+pub fn decode_bytes(bytes: &[u8]) -> Result<Text<'static>, String> {
     let points = match detect_encoding(bytes) {
         Encoding::Utf8 => decode_utf8(bytes)?,
         Encoding::Utf8Signature => decode_utf8(&bytes[BOM_UTF8.len()..])?,
@@ -98,7 +97,7 @@ pub fn decode_bytes(bytes: &[u8]) -> Result<WireText, String> {
         Encoding::Utf32LittleEndian => decode_utf32(bytes, 0, false)?,
         Encoding::Utf32BigEndian => decode_utf32(bytes, 0, true)?,
     };
-    Ok(WireText::from_code_points(points))
+    Ok(Text::from_code_points(points))
 }
 
 /// `str(UnicodeDecodeError)`: one byte is named, a longer range is given by its first and last position.
@@ -264,7 +263,7 @@ mod tests {
     fn text(bytes: &[u8]) -> String {
         decode_bytes(bytes)
             .expect("decodes")
-            .to_utf8()
+            .into_utf8()
             .expect("no surrogates")
     }
 
@@ -344,7 +343,7 @@ mod tests {
             value
                 .encode_text(wire::Format::Ascii)
                 .unwrap()
-                .to_utf8()
+                .into_utf8()
                 .unwrap(),
             "{\"tag_name\": \"v1.2.3\"}"
         );

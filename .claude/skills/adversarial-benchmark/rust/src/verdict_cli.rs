@@ -87,7 +87,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 VERDICT_RULE.prog
             );
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &text);
             return 2;
         }
@@ -117,7 +117,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     };
 
     let text = |action: usize, default: &str| {
-        Record::from_text(matches.value(action).unwrap_or(default).to_owned().into())
+        Record::from_text(matches.value(action).unwrap_or(default).to_owned())
     };
     let optional = |action: usize| matches.float(action).map_or(Record::Null, Record::Float);
     let arguments = CliArguments {
@@ -140,7 +140,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         for message in &errors {
             text.push_str("[verdict] ERROR ");
             text.push_str(message);
-            text.push_str("\n");
+            text.push('\n');
         }
         write_stderr(io, &text);
         return 2;

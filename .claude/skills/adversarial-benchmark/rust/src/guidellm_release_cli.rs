@@ -37,7 +37,7 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(failure) => {
             let mut text = TRACEBACK_HEADER.to_owned();
             text.push_str(&traceback_line(&failure));
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }
@@ -81,7 +81,7 @@ pub fn main_with(
             text.push_str(RESOLVE_GUIDELLM.prog);
             text.push_str(": error: ");
             text.push_str(&message);
-            text.push_str("\n");
+            text.push('\n');
             console.error(&text);
             return Err(Failure::Exit(2));
         }
@@ -118,7 +118,7 @@ pub fn main_with(
             Err(failure) if is_value_error(&failure) => {
                 let mut message = "[resolve_guidellm] ERROR ".to_owned();
                 message.push_str(&failure.message());
-                message.push_str("\n");
+                message.push('\n');
                 console.error(&message);
                 return Ok(RC_ARGS);
             }

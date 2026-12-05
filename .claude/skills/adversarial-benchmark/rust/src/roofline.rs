@@ -15,7 +15,7 @@ use agent_runtime_support::decimal;
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
+use crate::ospath;
 use crate::report_support::ReportValue;
 use agent_runtime_support::decimal::{
     float_from_int, int_from_points, round_to_places, NumberError,

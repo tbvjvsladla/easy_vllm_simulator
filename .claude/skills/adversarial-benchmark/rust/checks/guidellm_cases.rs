@@ -17,10 +17,10 @@
 //! before the `Traceback` line and in the final `Class: message` line only (the packaged expectations already hold
 //! exactly that projection). Nothing is skipped or loosened per case.
 
-use sweep_stop::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 #[path = "common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::{Format, Record};
 use common::{command, data_path, wire_file, wire_integer, wire_record};
 use std::collections::BTreeMap;
@@ -74,19 +74,19 @@ fn jsonl(name: &str) -> Vec<Record> {
         .collect()
 }
 
-fn s(record: &Record, key: &str) -> WireText {
+fn s(record: &Record, key: &str) -> Text<'static> {
     match record.get(key) {
-        Some(Record::String(text)) => WireText::from_code_points(text.code_points().collect()),
+        Some(Record::String(text)) => text.clone(),
         other => panic!("{key}: expected a string, got {other:?}"),
     }
 }
 
-fn argv_of(record: &Record) -> Vec<WireText> {
+fn argv_of(record: &Record) -> Vec<Text<'static>> {
     match record.get("argv") {
         Some(Record::Array(items)) => items
             .iter()
             .map(|item| match item {
-                Record::String(text) => WireText::from_code_points(text.code_points().collect()),
+                Record::String(text) => text.clone(),
                 other => panic!("argv item {other:?}"),
             })
             .collect(),
@@ -102,7 +102,7 @@ fn exit_of(record: &Record) -> i32 {
         .expect("exit_code")
 }
 
-fn expand(text: &WireText, dir: &str) -> WireText {
+fn expand(text: &Text<'_>, dir: &str) -> Text<'static> {
     let token: Vec<u32> = "@DIR@".chars().map(u32::from).collect();
     let points = text.code_points().collect::<Vec<_>>();
     let mut out = Vec::with_capacity(points.len());
@@ -116,7 +116,7 @@ fn expand(text: &WireText, dir: &str) -> WireText {
             at += 1;
         }
     }
-    WireText::from_code_points(out)
+    Text::from_code_points(out)
 }
 
 fn scratch(label: &str) -> PathBuf {
@@ -153,12 +153,16 @@ fn stage_inputs(dst: &Path) {
 
 struct Seen {
     exit: Option<i32>,
-    stdout: WireText,
-    stderr: WireText,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
 }
 
-fn run(dir: &Path, columns: Option<&str>, args: &[WireText], envs: &[(&str, &Path)]) -> Seen {
-    use std::os::unix::ffi::OsStringExt;
+fn run(
+    dir: &Path,
+    columns: Option<&str>,
+    args: &[std::ffi::OsString],
+    envs: &[(&str, &Path)],
+) -> Seen {
     let mut cmd = std::process::Command::new(BIN);
     cmd.current_dir(dir)
         .env_remove("COLUMNS")
@@ -170,50 +174,62 @@ fn run(dir: &Path, columns: Option<&str>, args: &[WireText], envs: &[(&str, &Pat
     for (key, value) in envs {
         cmd.env(key, value);
     }
-    for arg in args {
-        cmd.arg(std::ffi::OsString::from_vec(
-            arg.os_bytes().expect("argv is encodable"),
-        ));
-    }
+    cmd.args(args);
     let output = cmd
         .stdin(Stdio::null())
         .output()
         .expect("run parse_guidellm");
     Seen {
         exit: output.status.code(),
-        stdout: os_text(&output.stdout),
-        stderr: os_text(&output.stderr),
+        stdout: output.stdout,
+        stderr: output.stderr,
     }
 }
 
-fn split_traceback(stderr: &WireText) -> (String, Option<String>) {
-    let text = String::from_utf8_lossy(&stderr.to_backslashreplace_bytes()).into_owned();
-    match text.split_once(TRACEBACK) {
-        Some((head, tail)) => (
-            head.to_string(),
-            tail.trim_end_matches('\n')
-                .rsplit('\n')
-                .next()
-                .map(str::to_string),
-        ),
-        None => (text, None),
-    }
+fn split_traceback_bytes(stderr: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let marker = TRACEBACK.as_bytes();
+    let Some(at) = stderr
+        .windows(marker.len())
+        .position(|chunk| chunk == marker)
+    else {
+        return (stderr, None);
+    };
+    let tail = &stderr[at + marker.len()..];
+    let last = tail
+        .rsplit(|&byte| byte == b'\n')
+        .find(|line| !line.is_empty());
+    (&stderr[..at], last)
+}
+
+fn arg_from_fixture(word: Text<'_>) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    std::ffi::OsString::from_vec(word.to_os_bytes().expect("argv is encodable").into_owned())
 }
 
 fn differences(
     want_exit: i32,
-    want_out: &WireText,
-    want_err: &WireText,
+    want_out: &Text<'_>,
+    want_err: &Text<'_>,
     seen: &Seen,
 ) -> Vec<&'static str> {
     let mut problems = Vec::new();
     if seen.exit != Some(want_exit) {
         problems.push("exit_code");
     }
-    if &seen.stdout != want_out {
+    if seen.stdout.as_slice()
+        != want_out
+            .to_os_bytes()
+            .expect("expected stdout is encodable")
+            .as_ref()
+    {
         problems.push("stdout");
     }
-    if split_traceback(want_err) != split_traceback(&seen.stderr) {
+    if split_traceback_bytes(
+        &want_err
+            .to_os_bytes()
+            .expect("expected stderr is encodable"),
+    ) != split_traceback_bytes(&seen.stderr)
+    {
         problems.push("stderr");
     }
     problems
@@ -236,7 +252,7 @@ fn api_observations_match_as_whole_ordered_records() {
     let mut input = String::new();
     let mut expected = Vec::new();
     for row in &rows {
-        let operation = s(row, "operation").to_utf8().unwrap();
+        let operation = s(row, "operation").into_utf8().unwrap();
         *counts.entry(operation).or_default() += 1;
         let mut request = Record::Object(Vec::new());
         for key in ["id", "operation", "arguments"] {
@@ -304,14 +320,14 @@ fn frozen_cli_engine_and_spec_source_cases_match() {
     let mut tally: BTreeMap<String, usize> = BTreeMap::new();
     let mut failures = Vec::new();
     for case in &cases {
-        let group = s(case, "group").to_utf8().unwrap();
+        let group = s(case, "group").into_utf8().unwrap();
         *tally.entry(group.clone()).or_default() += 1;
-        let argv: Vec<WireText> = argv_of(case).iter().map(|a| expand(a, &dir_text)).collect();
-        // The self-test reads the owner's real report at run time (the launcher supplies this variable).
-        let sample = argv
+        let argv: Vec<_> = argv_of(case)
             .iter()
-            .any(|a| a.matches_text("--self-test"))
-            .then(fixture);
+            .map(|a| arg_from_fixture(expand(a, &dir_text)))
+            .collect();
+        // The self-test reads the owner's real report at run time (the launcher supplies this variable).
+        let sample = argv.iter().any(|a| a == "--self-test").then(fixture);
         let envs: Vec<(&str, &Path)> = sample
             .iter()
             .map(|path| ("PARSE_GUIDELLM_FIXTURE", path.as_path()))
@@ -326,7 +342,7 @@ fn frozen_cli_engine_and_spec_source_cases_match() {
         if !problems.is_empty() {
             failures.push(format!(
                 "{group}/{}: {}",
-                s(case, "id").to_utf8().unwrap(),
+                s(case, "id").into_utf8().unwrap(),
                 problems.join(", ")
             ));
         }
@@ -350,15 +366,22 @@ fn self_test_is_the_original_transcript_for_the_real_fixture() {
     let seen = run(
         &dir,
         None,
-        &[wire_text("--self-test")],
+        &["--self-test".into()],
         &[("PARSE_GUIDELLM_FIXTURE", &sample)],
     );
     let original = std::fs::read(data_path("guidellm/original-selftest.stdout")).unwrap();
-    assert_eq!(seen.exit, Some(0), "{:?}", seen.stderr.to_utf8());
-    assert_eq!(seen.stdout, os_text(&original));
+    assert_eq!(
+        seen.exit,
+        Some(0),
+        "{:?}",
+        std::str::from_utf8(&seen.stderr)
+    );
+    assert_eq!(seen.stdout, original);
     assert!(seen.stderr.is_empty());
     assert!(
-        seen.stdout.to_utf8().unwrap().contains("G1~G29 전부 통과"),
+        std::str::from_utf8(&seen.stdout)
+            .unwrap()
+            .contains("G1~G29 전부 통과"),
         "all 29 scenarios run"
     );
 }
@@ -370,10 +393,10 @@ fn a_missing_fixture_is_an_actual_failed_self_test() {
     let seen = run(
         &dir,
         None,
-        &[wire_text("--self-test")],
+        &["--self-test".into()],
         &[("PARSE_GUIDELLM_FIXTURE", &absent)],
     );
-    let stdout = seen.stdout.to_utf8().unwrap();
+    let stdout = std::str::from_utf8(&seen.stdout).unwrap();
     assert_eq!(seen.exit, Some(1));
     assert!(stdout.contains(
         "[FAIL] G11 실측 산출물 픽스처 존재 (fixtures/guidellm_benchmarks_sample.json 부재)"
@@ -383,7 +406,7 @@ fn a_missing_fixture_is_an_actual_failed_self_test() {
         "the run stops at the first gate, as the original does"
     );
     assert_eq!(
-        seen.stderr.to_utf8().unwrap(),
+        std::str::from_utf8(&seen.stderr).unwrap(),
         "[parse_guidellm --self-test] FAIL 1 건: ['G11 실측 산출물 픽스처 존재']\n"
     );
 }
@@ -401,7 +424,7 @@ fn json_nesting_boundary_matches_in_all_four_read_contexts() {
     let mut failures = Vec::new();
     let mut rejected = 0;
     for case in &cases {
-        let kind = s(case, "kind").to_utf8().unwrap();
+        let kind = s(case, "kind").into_utf8().unwrap();
         let depth: usize = case
             .get("depth")
             .and_then(wire_integer)
@@ -409,10 +432,13 @@ fn json_nesting_boundary_matches_in_all_four_read_contexts() {
             .to_string()
             .parse()
             .unwrap();
-        let head = s(&heads, &kind).to_utf8().unwrap();
+        let head = s(&heads, &kind).into_utf8().unwrap();
         let text = format!("{head}{}0{}}}", "[".repeat(depth), "]".repeat(depth));
         std::fs::write(depth_dir.join(format!("{kind}-{depth}.json")), text).unwrap();
-        let argv: Vec<WireText> = argv_of(case).iter().map(|a| expand(a, &dir_text)).collect();
+        let argv: Vec<_> = argv_of(case)
+            .iter()
+            .map(|a| arg_from_fixture(expand(a, &dir_text)))
+            .collect();
         let seen = run(&dir, None, &argv, &[]);
         if exit_of(case) == 1 {
             rejected += 1;
@@ -426,7 +452,7 @@ fn json_nesting_boundary_matches_in_all_four_read_contexts() {
         if !problems.is_empty() {
             failures.push(format!(
                 "{}: {}",
-                s(case, "id").to_utf8().unwrap(),
+                s(case, "id").into_utf8().unwrap(),
                 problems.join(", ")
             ));
         }
@@ -445,7 +471,7 @@ fn worker_extra_counterexamples_match() {
     assert!(cases.len() >= 378, "case set shrank: {}", cases.len());
     let mut failures = Vec::new();
     for case in &cases {
-        let id = s(case, "id").to_utf8().unwrap();
+        let id = s(case, "id").into_utf8().unwrap();
         let dir = scratch(&format!("extra-{id}"));
         let binary: Vec<String> = match case.get("binary") {
             Some(Record::Object(fields)) => fields
@@ -467,7 +493,7 @@ fn worker_extra_counterexamples_match() {
                         .collect()
                 } else {
                     // text files may hold lone surrogates written as the interpreter wrote them
-                    content_bytes(&WireText::from_code_points(content.code_points().collect()))
+                    content_bytes(&content.clone())
                 };
                 let dir_text = dir.to_str().unwrap();
                 let bytes = if binary.contains(&name) {
@@ -481,7 +507,7 @@ fn worker_extra_counterexamples_match() {
             }
         }
         let dir_text = dir.to_str().unwrap().to_string();
-        let expand_d = |text: &WireText| {
+        let expand_d = |text: &Text<'_>| {
             let token: Vec<u32> = "@D@".chars().map(u32::from).collect();
             let points = text.code_points().collect::<Vec<_>>();
             let mut out = Vec::with_capacity(points.len());
@@ -495,9 +521,13 @@ fn worker_extra_counterexamples_match() {
                     at += 1;
                 }
             }
-            WireText::from_code_points(out)
+            Text::from_code_points(out)
         };
-        let argv: Vec<WireText> = argv_of(case).iter().map(&expand_d).collect();
+        let argv: Vec<_> = argv_of(case)
+            .iter()
+            .map(&expand_d)
+            .map(arg_from_fixture)
+            .collect();
         let seen = run(&dir, None, &argv, &[("PARSE_GUIDELLM_FIXTURE", &fixture())]);
         let problems = differences(
             exit_of(case),
@@ -515,7 +545,7 @@ fn worker_extra_counterexamples_match() {
 
 /// The UTF-8 bytes of a text file as the interpreter's `open(..., 'w')` wrote them in the capture (a lone
 /// surrogate cannot be written there; the capture used the `surrogatepass` spelling, which is what this emits).
-fn content_bytes(text: &WireText) -> Vec<u8> {
+fn content_bytes(text: &Text<'_>) -> Vec<u8> {
     let mut bytes = Vec::new();
     for point in text.code_points() {
         match char::from_u32(point) {
@@ -540,8 +570,9 @@ fn usage_help_and_argument_errors_follow_the_terminal_width() {
     let dir = scratch("help");
     let mut failures = Vec::new();
     for case in &goldens {
-        let columns = s(case, "columns").to_utf8().unwrap();
-        let seen = run(&dir, Some(&columns), &argv_of(case), &[]);
+        let columns = s(case, "columns").into_utf8().unwrap();
+        let args: Vec<_> = argv_of(case).into_iter().map(arg_from_fixture).collect();
+        let seen = run(&dir, Some(&columns), &args, &[]);
         let problems = differences(exit_of(case), &s(case, "stdout"), &s(case, "stderr"), &seen);
         if !problems.is_empty() {
             failures.push(format!(
@@ -557,17 +588,17 @@ fn usage_help_and_argument_errors_follow_the_terminal_width() {
 #[test]
 fn native_words_bench_tool_and_helper_usage() {
     let dir = scratch("native");
-    let seen = run(&dir, None, &[wire_text("bench-tool")], &[]);
+    let seen = run(&dir, None, &["bench-tool".into()], &[]);
     assert_eq!(
         (
             seen.exit,
-            seen.stdout.to_utf8().unwrap().as_str(),
+            std::str::from_utf8(&seen.stdout).unwrap(),
             seen.stderr.is_empty()
         ),
         (Some(0), "guidellm\n", true)
     );
-    let seen = run(&dir, None, &[wire_text("native-help")], &[]);
-    let help = seen.stdout.to_utf8().unwrap();
+    let seen = run(&dir, None, &["native-help".into()], &[]);
+    let help = std::str::from_utf8(&seen.stdout).unwrap();
     assert_eq!(seen.exit, Some(0));
     for word in [
         "evaluate-jsonl",
@@ -578,12 +609,12 @@ fn native_words_bench_tool_and_helper_usage() {
         assert!(help.contains(word), "{word} is listed: {help}");
     }
     // extra arguments after a Rust-only word fall to the legacy parser, as for every other native binary
-    let seen = run(&dir, None, &[wire_text("bench-tool"), wire_text("x")], &[]);
+    let seen = run(&dir, None, &["bench-tool".into(), "x".into()], &[]);
     assert_eq!(seen.exit, Some(2));
-    let seen = run(&dir, None, &[wire_text("spec-source")], &[]);
+    let seen = run(&dir, None, &["spec-source".into()], &[]);
     assert_eq!(seen.exit, Some(2));
     assert_eq!(
-        seen.stderr.to_utf8().unwrap(),
+        std::str::from_utf8(&seen.stderr).unwrap(),
         "usage: parse_guidellm spec-source --lite-raw PATH\n"
     );
     let _ = command; // shared helper module is compiled with every check
@@ -611,7 +642,7 @@ fn api_round_trip(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
         for (key, value) in outcome.iter() {
             want.set(key.as_str().unwrap(), value.clone());
         }
-        ids.push(s(row, "id").to_utf8().unwrap());
+        ids.push(s(row, "id").into_utf8().unwrap());
         expected.push(ascii(&want));
     }
     let mut child = std::process::Command::new(BIN)
@@ -717,16 +748,16 @@ fn liveness_zero_is_unobserved_and_a_float_index_fails_at_list_indexing() {
 /// write-only), moves the shared offset, starts the helper with the descriptor inherited, then reports how many
 /// bytes are still unread behind the shared offset.
 fn run_with_descriptor(case: &Record, dir: &Path) -> (Seen, usize) {
-    let hex = s(case, "data_hex").to_utf8().unwrap();
+    let hex = s(case, "data_hex").into_utf8().unwrap();
     let data: Vec<u8> = (0..hex.len())
         .step_by(2)
         .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
         .collect();
-    let id = s(case, "id").to_utf8().unwrap();
+    let id = s(case, "id").into_utf8().unwrap();
     let warm = dir.join(format!("{id}.data"));
     let raw = dir.join(format!("{id}.json"));
     std::fs::write(&warm, &data).unwrap();
-    std::fs::write(&raw, s(case, "raw").to_utf8().unwrap()).unwrap();
+    std::fs::write(&raw, s(case, "raw").into_utf8().unwrap()).unwrap();
     let offset: usize = case
         .get("offset")
         .and_then(wire_integer)
@@ -734,7 +765,7 @@ fn run_with_descriptor(case: &Record, dir: &Path) -> (Seen, usize) {
         .to_string()
         .parse()
         .unwrap();
-    let open = if s(case, "mode").matches_text("w") {
+    let open = if (s(case, "mode").as_str() == Some("w")) {
         "exec 3>>\"$1\""
     } else {
         "exec 3<\"$1\""
@@ -778,8 +809,8 @@ fn run_with_descriptor(case: &Record, dir: &Path) -> (Seen, usize) {
     (
         Seen {
             exit: Some(exit),
-            stdout: os_text(&read("out")),
-            stderr: os_text(&read("err")),
+            stdout: read("out"),
+            stderr: read("err"),
         },
         left,
     )
@@ -810,13 +841,13 @@ fn a_descriptor_pointer_reads_the_current_offset_of_the_shared_description() {
         let mut problems =
             differences(exit_of(case), &s(case, "stdout"), &s(case, "stderr"), &seen);
         // The helper moved the shared offset exactly as the original's file object did.
-        if left != size - after && !s(case, "mode").matches_text("w") {
+        if left != size - after && s(case, "mode").as_str() != Some("w") {
             problems.push("shared offset");
         }
         if !problems.is_empty() {
             failures.push(format!(
                 "{}: {} (unread {left}, expected {})",
-                s(case, "id").to_utf8().unwrap(),
+                s(case, "id").into_utf8().unwrap(),
                 problems.join(", "),
                 size - after
             ));
@@ -886,21 +917,23 @@ fn numeric_pointers_outside_a_descriptor_keep_the_original_errors() {
             &dir,
             None,
             &[
-                wire_text("spec-source"),
-                wire_text("--lite-raw"),
-                wire_text(raw.to_str().unwrap()),
+                "spec-source".into(),
+                "--lite-raw".into(),
+                raw.as_os_str().to_owned(),
             ],
             &[],
         );
-        let want_err = wire_text(stderr);
-        let problems = differences(exit, &wire_text(stdout), &want_err, &seen);
-        let hit_traceback = seen.stderr.to_utf8().unwrap().contains("Traceback");
+        let want_err = Text::from(stderr);
+        let problems = differences(exit, &Text::from(stdout), &want_err, &seen);
+        let hit_traceback = std::str::from_utf8(&seen.stderr)
+            .unwrap()
+            .contains("Traceback");
         // Uncaught ones (TypeError/OverflowError) end in a traceback whose last line is compared.
         let problems = if hit_traceback {
             differences(
                 exit,
-                &wire_text(stdout),
-                &wire_text(&format!("{TRACEBACK}{}", stderr)),
+                &Text::from(stdout),
+                &Text::from(format!("{TRACEBACK}{stderr}")),
                 &seen,
             )
         } else {
@@ -909,7 +942,7 @@ fn numeric_pointers_outside_a_descriptor_keep_the_original_errors() {
         assert!(
             problems.is_empty(),
             "{id}: {problems:?} {:?}",
-            seen.stderr.to_utf8()
+            std::str::from_utf8(&seen.stderr)
         );
     }
 }
@@ -919,7 +952,7 @@ fn deep_document(depth: usize) -> String {
     let heads = wire_file(&data_path("guidellm/depth_heads.json"));
     format!(
         "{}{}0{}}}",
-        s(&heads, "bench").to_utf8().unwrap(),
+        s(&heads, "bench").into_utf8().unwrap(),
         "[".repeat(depth),
         "]".repeat(depth)
     )

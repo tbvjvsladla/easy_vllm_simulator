@@ -3,9 +3,9 @@ use crate::error::ErrorKind;
 
 use super::{Console, Context, Done, Stop};
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
-use crate::pyfs::native::{check_path, is_dir, mkdir_parents_exist_ok, mkdir_plain, normalize};
+use crate::ospath;
 use crate::pyfs::FsFailure;
+use crate::pyfs::{check_path, is_dir, mkdir_parents_exist_ok, mkdir_plain, normalize};
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 

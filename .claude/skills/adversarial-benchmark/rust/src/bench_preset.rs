@@ -18,7 +18,7 @@ use crate::error::ErrorKind;
 use crate::campaign_record::{record_int, record_path, record_text};
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
-use crate::pyfs::native as fs;
+use crate::pyfs as fs;
 use crate::repeat_api_cli::ascii_record;
 use crate::repeat_axis::REPEAT_KIND_WARM;
 use crate::repeat_owner::{
@@ -734,7 +734,7 @@ pub fn repo_root_from_environment() -> RepoRoot {
                     .join(path)
             };
             let resolved = std::fs::canonicalize(&absolute)
-                .unwrap_or_else(|_| crate::pyfs::native::normalize(&absolute));
+                .unwrap_or_else(|_| crate::pyfs::normalize(&absolute));
             RepoRoot::given(resolved)
         }
         None => RepoRoot::from_environment(),
@@ -946,7 +946,7 @@ fn preset_path_in_folder(
     let file = folder.join(format!("{shown}.yaml"));
     if !fs::is_file(&file)? {
         let mut stems = yaml_stems(&folder);
-        stems.sort_by(|left, right| crate::ospath::native::compare_os_names(left, right));
+        stems.sort_by(|left, right| crate::ospath::compare_os_names(left, right));
         let available = Record::Array(
             stems
                 .into_iter()
@@ -1884,7 +1884,7 @@ fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
             if token.is_empty() {
                 continue;
             }
-            if !all_digits(&token) {
+            if !all_digits(token) {
                 return Err(preset_error(cat!(flag(), " 원소는 정수만: ", repr_str(token))).into());
             }
             let number =
@@ -1896,7 +1896,7 @@ fn parse_knob<V: ResolveValue>(name: &V, raw: &V) -> Result<V, ResolveError> {
     }
     if spec.value_type == ValueType::Int {
         let stripped = text.trim();
-        if !all_digits(&stripped) {
+        if !all_digits(stripped) {
             return Err(preset_error(cat!(flag(), " 는 정수다: ", raw.repr())).into());
         }
         let number =
@@ -2513,7 +2513,7 @@ impl ResolveValue for Value {
                 let mut text = String::default();
                 for (index, item) in items.iter().enumerate() {
                     if index > 0 {
-                        text.push_str(",");
+                        text.push(',');
                     }
                     text.push_str(&item.display_text());
                 }
@@ -2817,15 +2817,14 @@ impl ResolveValue for Record {
         if !self.is_object() {
             return Err(no_method(self, attribute));
         }
-        Ok(self
-            .members()
+        self.members()
             .iter()
             .map(|(key, value)| {
                 key.as_str()
                     .map(|key| (key.to_owned(), value.clone()))
                     .ok_or_else(invalid_text)
             })
-            .collect::<Result<_, _>>()?)
+            .collect::<Result<_, _>>()
     }
     fn items(&self) -> Result<Vec<Self>, Failure> {
         list_items(self)
@@ -3192,7 +3191,7 @@ fn resolve_with<V: ResolveValue>(
                     let mut text = String::default();
                     for (index, code) in joined.iter().enumerate() {
                         if index > 0 {
-                            text.push_str("|");
+                            text.push('|');
                         }
                         text.push_str(code);
                     }
@@ -3545,7 +3544,7 @@ pub fn shell_text(value: &Record) -> String {
             let mut text = String::default();
             for (index, entry) in items.iter().enumerate() {
                 if index > 0 {
-                    text.push_str(",");
+                    text.push(',');
                 }
                 text.push_str(&entry.display_text());
             }

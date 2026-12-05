@@ -4,7 +4,6 @@ use crate::error::ErrorKind;
 
 use crate::guidellm::Failure;
 use crate::report_support::{json_text, JsonText, ReportValue};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::{
     float_from_code_points, float_from_int, float_from_text, int_from_code_points, int_from_float,
     int_from_text, NumberError,
@@ -76,7 +75,7 @@ impl role_contract::scan_node::GateReportValue for CampaignRecord {
         Self::Native(value.into())
     }
     fn wire_text(value: agent_runtime_support::json::wire::Text<'_>) -> Self {
-        Self::from_text(value.into_owned())
+        Self::from_open_text(value.into_owned())
     }
     fn number(value: f64) -> Self {
         Self::from_float(value)
@@ -145,7 +144,7 @@ impl CampaignRecord {
     }
 
     pub(crate) fn load_path(path: &std::path::Path) -> Result<Option<Self>, Failure> {
-        let Some(bytes) = crate::pyfs::native::read_optional_json_bytes(path) else {
+        let Some(bytes) = crate::pyfs::read_optional_json_bytes(path) else {
             return Ok(None);
         };
         crate::pyfs::optional_json(Self::parse_file(&bytes))
@@ -173,13 +172,12 @@ impl CampaignRecord {
         }
     }
 
-    pub(crate) fn from_text(text: impl Into<WireText>) -> Self {
-        let text = text.into();
-        if text.as_str().is_some() {
-            Self::Native(Value::String(text.into_utf8().expect("checked UTF-8")))
-        } else {
-            Self::Open(Record::String(text))
-        }
+    pub(crate) fn from_text(text: String) -> Self {
+        Self::Native(Value::String(text))
+    }
+
+    pub(crate) fn from_open_text(text: Text<'static>) -> Self {
+        Self::Open(Record::String(text)).into_native_if_lossless()
     }
 
     pub(crate) fn from_path(path: &std::path::Path) -> Self {
@@ -244,14 +242,6 @@ impl CampaignRecord {
         }
     }
 
-    pub(crate) fn set_text_key(&mut self, key: WireText, record: Self) {
-        if let Some(key) = key.to_utf8() {
-            self.set_record(&key, record);
-        } else {
-            self.set_key(Text::from_code_points(key.code_points().collect()), record);
-        }
-    }
-
     fn set_key(&mut self, key: Text<'static>, record: Self) {
         let previous = std::mem::replace(self, Self::NULL);
         let Record::Object(mut fields) = previous.into_open() else {
@@ -277,33 +267,33 @@ impl CampaignRecord {
         match self {
             Self::Native(value) => Ok(json_text(value, JsonText::AsciiWire)),
             Self::Open(value) => Ok(Self::open_ascii(value, false)?
-                .to_utf8()
+                .into_utf8()
                 .expect("ASCII JSON")),
         }
     }
 
-    pub(crate) fn dumps_pretty(&self) -> Result<WireText, EncodeError> {
+    pub(crate) fn dumps_pretty(&self) -> Result<Text<'static>, EncodeError> {
         match self {
             Self::Native(value) => Ok(json_text(value, JsonText::Pretty).into()),
             Self::Open(value) => dump_open(value, Some(2), false, false),
         }
     }
 
-    pub(crate) fn dumps_compact(&self) -> Result<WireText, EncodeError> {
+    pub(crate) fn dumps_compact(&self) -> Result<Text<'static>, EncodeError> {
         match self {
             Self::Native(value) => Ok(json_text(value, JsonText::Wire).into()),
             Self::Open(value) => dump_open(value, None, false, false),
         }
     }
 
-    pub(crate) fn dumps_cli_pretty(&self) -> Result<WireText, EncodeError> {
+    pub(crate) fn dumps_cli_pretty(&self) -> Result<Text<'static>, EncodeError> {
         match self {
             Self::Native(value) => crate::report_support::cli_pretty_json(value).map(Into::into),
             Self::Open(value) => dump_open(value, Some(2), false, false),
         }
     }
 
-    pub(crate) fn open_ascii(value: &Record, tight: bool) -> Result<WireText, EncodeError> {
+    pub(crate) fn open_ascii(value: &Record, tight: bool) -> Result<Text<'static>, EncodeError> {
         if tight {
             dump_open(value, None, true, true)
         } else {
@@ -317,25 +307,25 @@ pub(crate) fn dump_open(
     indent: Option<usize>,
     ascii: bool,
     tight: bool,
-) -> Result<WireText, EncodeError> {
+) -> Result<Text<'static>, EncodeError> {
     struct Layout {
         width: Option<usize>,
         ascii: bool,
         tight: bool,
     }
     impl Layout {
-        fn string(&self, out: &mut WireText, text: &Text<'_>) {
-            WireText::from_code_points(text.code_points().collect()).write_json(out, self.ascii);
+        fn string(&self, out: &mut Text<'static>, text: &Text<'_>) {
+            out.push_json_string(text, self.ascii);
         }
 
-        fn indent(&self, out: &mut WireText, depth: usize) {
+        fn indent(&self, out: &mut Text<'static>, depth: usize) {
             if let Some(width) = self.width {
                 out.push_str("\n");
                 out.push_str(&" ".repeat(width * depth));
             }
         }
 
-        fn separator(&self, out: &mut WireText, index: usize, depth: usize) {
+        fn separator(&self, out: &mut Text<'static>, index: usize, depth: usize) {
             if index > 0 {
                 out.push_str(if self.width.is_some() || self.tight {
                     ","
@@ -349,7 +339,7 @@ pub(crate) fn dump_open(
         fn write(
             &self,
             value: &Record,
-            out: &mut WireText,
+            out: &mut Text<'static>,
             depth: usize,
         ) -> Result<(), EncodeError> {
             let pretty = self.width.is_some();
@@ -415,7 +405,7 @@ pub(crate) fn dump_open(
         }
     }
 
-    let mut out = WireText::default();
+    let mut out = Text::default();
     Layout {
         width: indent,
         ascii,
@@ -517,7 +507,7 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn dumps_compact(self) -> Result<WireText, EncodeError> {
+    pub(crate) fn dumps_compact(self) -> Result<Text<'static>, EncodeError> {
         match self {
             Self::Native(value) => Ok(json_text(value, JsonText::Wire).into()),
             Self::Open(value) => dump_open(value, None, false, false),
@@ -798,9 +788,9 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn text_points(self) -> Option<WireText> {
+    pub(crate) fn text_points(self) -> Option<Text<'static>> {
         match self {
-            Self::Native(value) => value.as_str().map(wire_text),
+            Self::Native(value) => value.as_str().map(|text| Text::from(text.to_owned())),
             Self::Open(value) => value.text().cloned(),
         }
     }
@@ -896,52 +886,27 @@ impl<'a> CampaignField<'a> {
         }
     }
 
-    pub(crate) fn join_text(self, separator: &str) -> Result<WireText, Failure> {
-        match self {
-            Self::Native(value @ (Value::Array(_) | Value::Object(_) | Value::String(_))) => {
-                let items = value.items()?;
-                let mut joined = String::new();
-                for (index, item) in items.iter().enumerate() {
-                    let text = item.as_str().ok_or_else(|| {
-                        type_error(&format!(
-                            "sequence item {index}: expected str instance, {} found",
-                            item.type_name()
-                        ))
-                    })?;
-                    if index > 0 {
-                        joined.push_str(separator);
-                    }
-                    joined.push_str(text);
-                }
-                Ok(wire_text(&joined))
-            }
-            Self::Native(_) => Err(type_error("can only join an iterable")),
-            Self::Open(value) => {
-                if !matches!(
-                    value,
-                    Record::Array(_) | Record::Object(_) | Record::String(_)
-                ) {
-                    return Err(type_error("can only join an iterable"));
-                }
-                let mut joined = wire_text("");
-                let mut index = 0;
-                self.visit_items(|item| {
-                    let text = item.text_points().ok_or_else(|| {
-                        type_error(&format!(
-                            "sequence item {index}: expected str instance, {} found",
-                            item.type_name()
-                        ))
-                    })?;
-                    if index > 0 {
-                        joined.push_str(separator);
-                    }
-                    joined.push_text(&text);
-                    index += 1;
-                    Ok(())
-                })?;
-                Ok(joined)
-            }
+    pub(crate) fn join_text(self, separator: &str) -> Result<String, Failure> {
+        if !(self.is_array() || self.is_object() || self.type_name() == "str") {
+            return Err(type_error("can only join an iterable"));
         }
+        let mut joined = String::new();
+        let mut index = 0;
+        self.visit_items(|item| {
+            if item.type_name() != "str" {
+                return Err(type_error(&format!(
+                    "sequence item {index}: expected str instance, {} found",
+                    item.type_name()
+                )));
+            }
+            if index != 0 {
+                joined.push_str(separator);
+            }
+            joined.push_str(&item.display_text());
+            index += 1;
+            Ok(())
+        })?;
+        Ok(joined)
     }
 
     pub(crate) fn members(self) -> impl Iterator<Item = (Cow<'a, str>, Self)> {
@@ -992,7 +957,7 @@ impl JsonKey<'_> {
 }
 
 /// A native text field retaining the original code points.
-pub fn record_points(text: WireText) -> Record {
+pub fn record_points(text: Text<'static>) -> Record {
     Record::String(text)
 }
 

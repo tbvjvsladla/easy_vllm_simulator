@@ -41,8 +41,8 @@ pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<
         }
         Err(raised) => {
             let mut text = TRACEBACK_HEADER.to_owned();
-            text.push_str(&traceback_line(&raised).as_str());
-            text.push_str("\n");
+            text.push_str(traceback_line(&raised).as_str());
+            text.push('\n');
             write_stderr(console.io, &text);
             1
         }

@@ -22,7 +22,7 @@ use crate::error::ErrorKind;
 use crate::captured_process::command_repr;
 use crate::cli::os_path_error;
 use crate::guidellm::Failure;
-use crate::ospath::native as ospath;
+use crate::ospath;
 use crate::typed_wire::Argument;
 use agent_runtime_support::encoding::decode_file_utf8;
 use std::ffi::OsString;

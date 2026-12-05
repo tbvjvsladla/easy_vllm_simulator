@@ -931,7 +931,10 @@ pub(crate) fn build_record(
             JsonRecord::Native(error_split_source.into()),
         ),
         ("server_alive_at_bench_end", server_alive),
-        ("boundary_exemption", JsonRecord::from_text(exemption)),
+        (
+            "boundary_exemption",
+            JsonRecord::from_text(exemption.to_owned()),
+        ),
         (
             "max_error_rate_declared",
             request.max_error_rate.to_record(),
