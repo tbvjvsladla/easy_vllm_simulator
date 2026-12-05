@@ -225,6 +225,7 @@ adversarial-benchmark	status	rubric_authority	weak	루브릭 권한: 외부 레�
 adversarial-benchmark	status	rubric_authority	explicit	루브릭 권한: 사용자 목표(명시적 권한)	fixed	-	.claude/skills/adversarial-benchmark/rust/src/verdict.rs:27	-
 adversarial-benchmark	status	rubric_authority	explore	루브릭 권한: 탐색(발행 안 함)	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/contract_checks.rs:1190	-
 adversarial-benchmark	status	benchmark_mode	lite	Verified lite-only completion after approved Native resource decision	fixed	c23-build-method	.claude/skills/adversarial-benchmark/rust/src/bench_shell/native_resource.rs	evs-rust-261122:h25
+adversarial-benchmark	status	state	absent-by-authority	판정 기준 후보: 탐색 권한에서 명시적 목표값 제외	fixed	c18-value-s6-finish	.claude/skills/adversarial-benchmark/rust/src/verdict.rs:951	evs-rust-261122:h76
 adversarial-benchmark	status	state	pending	단계 상태: 대기	fixed	-	.claude/skills/adversarial-benchmark/rust/src/campaign_write.rs:26	-
 adversarial-benchmark	status	state	running	단계 상태: 진행 중	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/campaign_write_cases.rs:634	-
 adversarial-benchmark	status	state	done	단계 상태: 끝남	fixed	-	.claude/skills/adversarial-benchmark/rust/checks/campaign_write_cases.rs:420	-

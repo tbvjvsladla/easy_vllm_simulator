@@ -21,18 +21,15 @@ use num_bigint::BigInt;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 /// Read the arguments of a command that accepts only text operands.
-pub fn text_cli_args() -> Result<Vec<String>, ExitCode> {
+pub fn text_cli_args() -> Result<Vec<String>, String> {
     std::env::args_os()
         .skip(1)
         .enumerate()
         .map(|(index, arg)| {
-            arg.into_string().map_err(|_| {
-                eprintln!("argument {} is not valid UTF-8", index + 1);
-                ExitCode::from(2)
-            })
+            arg.into_string()
+                .map_err(|_| format!("argument {} is not valid UTF-8", index + 1))
         })
         .collect()
 }
