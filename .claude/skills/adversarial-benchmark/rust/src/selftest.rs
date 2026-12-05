@@ -2,10 +2,10 @@
 //!
 //! Names and output lines match the original so the two programs' transcripts can be compared line by line.
 
-use crate::wire_text::{WireTextExt as _, wire_text};
 use crate::campaign_record::CampaignField;
 use crate::evaluate::{evaluate_record, DeclaredLimits, Evaluation, StopReason};
 use crate::utc::{parse_utc_field, UtcInstant};
+use crate::wire_text::{wire_text, WireTextExt as _};
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 
@@ -23,7 +23,8 @@ pub struct SelfTestReport {
 }
 
 fn instant(text: &str) -> UtcInstant {
-    parse_utc_field(CampaignField::Native(&Value::from(text)), "now").expect("fixture timestamps are valid")
+    parse_utc_field(CampaignField::Native(&Value::from(text)), "now")
+        .expect("fixture timestamps are valid")
 }
 
 fn base_budget() -> Map<String, Value> {
@@ -32,10 +33,14 @@ fn base_budget() -> Map<String, Value> {
     budget.insert("wall_clock_budget_s".to_owned(), Value::from(3600));
     budget.insert("consecutive_failure_limit".to_owned(), Value::from(3));
     budget.insert("repeats".to_owned(), Value::from(3));
-    budget.insert(        "repeats_source".to_owned(),
+    budget.insert(
+        "repeats_source".to_owned(),
         Value::from("declared(fixture campaign.yaml budgets.repeats)"),
     );
-    budget.insert("declared_by".to_owned(), Value::from("hitl:2026-09-04 깊이 승인"));
+    budget.insert(
+        "declared_by".to_owned(),
+        Value::from("hitl:2026-09-04 깊이 승인"),
+    );
     budget.insert("basis".to_owned(), Value::from("직전 로드 실측 12분 × 6셀"));
     budget
 }
@@ -54,13 +59,19 @@ fn budget_without(key: &str) -> Map<String, Value> {
     budget
 }
 
-fn state_with(cells: Vec<Value>, remaining: &[&str], started: &str, budget: Map<String, Value>) -> Map<String, Value> {
+fn state_with(
+    cells: Vec<Value>,
+    remaining: &[&str],
+    started: &str,
+    budget: Map<String, Value>,
+) -> Map<String, Value> {
     let mut state = Map::new();
     state.insert("declared_budget".to_owned(), Value::Object(budget));
     state.insert("cells_planned".to_owned(), Value::from(6));
     state.insert("started_utc".to_owned(), Value::from(started));
     state.insert("cells".to_owned(), Value::Array(cells));
-    state.insert(        "cells_remaining".to_owned(),
+    state.insert(
+        "cells_remaining".to_owned(),
         Value::Array(remaining.iter().map(|key| Value::from(*key)).collect()),
     );
     state
@@ -96,7 +107,8 @@ fn cells(count: usize, outcome: &str) -> Vec<Value> {
 }
 
 fn run(state: Map<String, Value>, now: &UtcInstant) -> Evaluation {
-    evaluate_record(CampaignField::Native(&Value::Object(state)), now).expect("scenario state is valid")
+    evaluate_record(CampaignField::Native(&Value::Object(state)), now)
+        .expect("scenario state is valid")
 }
 
 struct Recorder {
@@ -113,7 +125,13 @@ impl Recorder {
         }
     }
 
-    fn expect_error(&mut self, name: &'static str, state: Map<String, Value>, fragment: &str, now: &str) {
+    fn expect_error(
+        &mut self,
+        name: &'static str,
+        state: Map<String, Value>,
+        fragment: &str,
+        now: &str,
+    ) {
         let outcome = evaluate_record(CampaignField::Native(&Value::Object(state)), &instant(now));
         self.check(
             name,
@@ -239,7 +257,10 @@ pub fn run_self_test() -> SelfTestReport {
         ),
     ] {
         let mut broken = state(vec![], &["c1"]);
-        broken.insert("declared_budget".to_owned(), Value::Object(budget_without(key)));
+        broken.insert(
+            "declared_budget".to_owned(),
+            Value::Object(budget_without(key)),
+        );
         rec.expect_error(name, broken, &format!("{key} 미선언"), DEFAULT_ERROR_NOW);
     }
     rec.expect_error(
@@ -314,10 +335,8 @@ pub fn run_self_test() -> SelfTestReport {
     rec.check(
         "S16 산출물이 예산과 승인 출처를 싣는다(반복 수·그 출처 포함)",
         limits_are(&out.declared_budget, 6, 3600, 3, Some(3))
-            && out
-                .budget_declared_by
-                .matches_text("hitl:2026-09-04 깊이 승인")
-            && out.budget_basis.matches_text("직전 로드 실측 12분 × 6셀")
+            && out.budget_declared_by.eq("hitl:2026-09-04 깊이 승인")
+            && out.budget_basis.eq("직전 로드 실측 12분 × 6셀")
             && out
                 .budget_repeats_source
                 .value()
@@ -372,9 +391,7 @@ pub fn run_self_test() -> SelfTestReport {
         .repeats_mismatch
         .iter()
         .flatten()
-        .map(|entry| {
-            entry.cell_key.matches_text("c2") && entry.declared_budget_repeats == BigInt::from(3)
-        })
+        .map(|entry| entry.cell_key == "c2" && entry.declared_budget_repeats == BigInt::from(3))
         .collect();
     rec.check(
         "S19 셀이 요청한 반복 ≠ 선언 → repeats_mismatch 기재 · 정지 조건은 불변(기재를 게이트로 격상 ✗)",
@@ -382,7 +399,7 @@ pub fn run_self_test() -> SelfTestReport {
     );
     rec.check(
         "S20 runs_attempted 는 반복 기록의 합 · 측정 셀인데 기록이 없으면 이름으로 남긴다(부재 ≠ 0회)",
-        out.runs_attempted == BigInt::from(16) && out.repeats_unrecorded.len() == 1 && out.repeats_unrecorded[0].matches_text("c3"),
+        out.runs_attempted == BigInt::from(16) && out.repeats_unrecorded.len() == 1 && out.repeats_unrecorded[0].eq("c3"),
     );
 
     let Recorder {

@@ -39,7 +39,7 @@ fn last_line(bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn cli_matches_the_original_byte_for_byte() {
     let records = wire_lines("cli_review_goldens.jsonl");
-    assert_eq!(records.len(), 93);
+    assert_eq!(records.len(), 86);
     let scratch = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("review_regressions");
     std::fs::create_dir_all(&scratch).unwrap();
     let state_path = scratch.join("state.json");

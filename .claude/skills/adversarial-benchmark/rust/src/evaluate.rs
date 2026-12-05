@@ -9,9 +9,9 @@ use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::error::Failure;
 use crate::error::SweepError;
 use crate::utc::{parse_utc_field, UtcInstant};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
@@ -70,7 +70,7 @@ impl StopReason {
 /// A cell whose recorded repetition request differs from the declared repeat count.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepeatMismatch {
-    pub cell_key: WireText,
+    pub cell_key: String,
     pub(crate) requested: CampaignRecord,
     pub(crate) requested_source: CampaignRecord,
     pub declared_budget_repeats: BigInt,
@@ -90,17 +90,17 @@ pub struct Evaluation {
     pub stopped_by: Vec<StopReason>,
     pub cells_planned: BigInt,
     pub cells_attempted: usize,
-    pub cells_remaining: Vec<WireText>,
+    pub cells_remaining: Vec<String>,
     pub consecutive_failures: usize,
     pub elapsed_s: i64,
     pub declared_budget: DeclaredLimits,
-    pub budget_declared_by: WireText,
-    pub budget_basis: WireText,
+    pub budget_declared_by: String,
+    pub budget_basis: String,
     pub(crate) budget_repeats_source: CampaignRecord,
     pub runs_attempted: BigInt,
     /// `None` when no repeat count was declared, so there is nothing to compare against.
     pub repeats_mismatch: Option<Vec<RepeatMismatch>>,
-    pub repeats_unrecorded: Vec<WireText>,
+    pub repeats_unrecorded: Vec<String>,
     pub evaluated_utc: String,
 }
 
@@ -129,7 +129,7 @@ impl Evaluation {
     }
 
     /// Pretty-print the evaluation with its original output layout.
-    pub fn render_pretty(&self) -> Result<WireText, Failure> {
+    pub fn render_pretty(&self) -> Result<Text<'static>, Failure> {
         self.to_record().dumps_pretty().map_err(|error| {
             crate::campaign_record::record_encode_failure(error)
                 .with_diagnostic(crate::campaign_record::encode_error_text(error))
@@ -188,14 +188,8 @@ impl Evaluation {
                 .map_or(CampaignRecord::NULL, CampaignRecord::from_integer),
         );
         doc.set_record("declared_budget", budget);
-        doc.set_record(
-            "budget_declared_by",
-            CampaignRecord::from_text(self.budget_declared_by.clone()),
-        );
-        doc.set_record(
-            "budget_basis",
-            CampaignRecord::from_text(self.budget_basis.clone()),
-        );
+        doc.set("budget_declared_by", self.budget_declared_by.clone().into());
+        doc.set("budget_basis", self.budget_basis.clone().into());
         doc.set_record("budget_repeats_source", self.budget_repeats_source.clone());
         doc.set_record(
             "runs_attempted",
@@ -216,10 +210,7 @@ impl Evaluation {
                 .iter()
                 .map(|entry| {
                     let mut item = CampaignRecord::object();
-                    item.set_record(
-                        "cell_key",
-                        CampaignRecord::from_text(entry.cell_key.clone()),
-                    );
+                    item.set("cell_key", entry.cell_key.clone().into());
                     item.set_record("requested", entry.requested.clone());
                     item.set_record("requested_source", entry.requested_source.clone());
                     item.set_record(
@@ -233,12 +224,12 @@ impl Evaluation {
     }
 }
 
-fn string_list(items: &[WireText]) -> CampaignRecord {
+fn string_list(items: &[String]) -> CampaignRecord {
     CampaignRecord::array(
         items
             .iter()
             .cloned()
-            .map(CampaignRecord::from_text)
+            .map(|text| CampaignRecord::Native(text.into()))
             .collect(),
     )
 }
@@ -266,7 +257,7 @@ fn positive_int(
 /// Reads the three limits, the optional repeat count with its recorded source, and the approval provenance.
 fn read_budget(
     state: CampaignField<'_>,
-) -> Result<(DeclaredLimits, CampaignRecord, WireText, WireText), SweepError> {
+) -> Result<(DeclaredLimits, CampaignRecord, String, String), SweepError> {
     let Some(budget) = state
         .get("declared_budget")
         .filter(|value| value.is_object())
@@ -298,11 +289,14 @@ fn read_budget(
         (None, CampaignRecord::Native(REPEATS_ABSENT_SOURCE.into()))
     };
 
-    let [declared_by, basis] = BUDGET_PROVENANCE_KEYS.map(|key| match budget.get(key).and_then(CampaignField::text_points) {
-        Some(text) if !text.is_blank() => Ok(text),
-        _ => Err(SweepError::stop_eval(format!(
-            "declared_budget.{key} 가 비었다 — 누가 언제 왜 이 숫자를 승인했는지가 남지 않으면 '사람이 숫자를 발명하지 않았다'가 검증 불가가 된다(§4.8)"
-        ))),
+    let [declared_by, basis] = BUDGET_PROVENANCE_KEYS.map(|key| {
+        let value = budget.get(key).unwrap_or(CampaignField::NULL);
+        match field_text(value, &format!("declared_budget.{key}"))? {
+            Some(text) if !text.trim().is_empty() => Ok(text.into_owned()),
+            _ => Err(SweepError::stop_eval(format!(
+                "declared_budget.{key} 가 비었다 — 누가 언제 왜 이 숫자를 승인했는지가 남지 않으면 '사람이 숫자를 발명하지 않았다'가 검증 불가가 된다(§4.8)"
+            ))),
+        }
     });
     let limits = DeclaredLimits {
         max_cells,
@@ -320,7 +314,7 @@ struct CellTally {
     consecutive_failures: usize,
     runs_attempted: BigInt,
     repeats_mismatch: Vec<RepeatMismatch>,
-    repeats_unrecorded: Vec<WireText>,
+    repeats_unrecorded: Vec<String>,
 }
 
 fn tally_cells(
@@ -334,8 +328,11 @@ fn tally_cells(
                 "cells[{position}] 는 객체여야 한다"
             )));
         };
-        let key = match cell.get("cell_key").and_then(CampaignField::text_points) {
-            Some(key) if !key.is_blank() => key,
+        let key = match field_text(
+            cell.get("cell_key").unwrap_or(CampaignField::NULL),
+            &format!("cells[{position}].cell_key"),
+        )? {
+            Some(key) if !key.trim().is_empty() => key.into_owned(),
             _ => {
                 return Err(SweepError::stop_eval(format!(
                     "cells[{position}].cell_key 가 비었다 — 셀 좌표 없이는 지도가 성립하지 않는다"
@@ -391,16 +388,34 @@ fn tally_cells(
     Ok(tally)
 }
 
+fn field_text<'a>(
+    value: CampaignField<'a>,
+    field: &str,
+) -> Result<Option<std::borrow::Cow<'a, str>>, SweepError> {
+    let text = value.text();
+    if value.type_name() == "str" && text.is_none() {
+        return Err(SweepError::stop_eval(format!(
+            "{field} 는 UTF-8 텍스트여야 한다"
+        )));
+    }
+    Ok(text)
+}
+
 /// The keys still to run. Python takes `state.get("cells_remaining") or []`, iterates it, drops non-strings and
 /// only afterwards checks that the field is a list; duplicates and blanks are kept.
-fn remaining_cells(state: CampaignField<'_>) -> Result<Vec<WireText>, SweepError> {
+fn remaining_cells(state: CampaignField<'_>) -> Result<Vec<String>, SweepError> {
     let not_a_list = || SweepError::stop_eval("cells_remaining 은 리스트여야 한다");
     match state.get("cells_remaining") {
         None => Ok(Vec::new()),
-        Some(items) if items.is_array() => Ok(items
+        Some(items) if items.is_array() => items
             .items()
-            .filter_map(CampaignField::text_points)
-            .collect()),
+            .filter(|item| item.type_name() == "str")
+            .map(|item| {
+                Ok(field_text(item, "cells_remaining 의 셀 좌표")?
+                    .expect("filtered string field")
+                    .into_owned())
+            })
+            .collect(),
         Some(other) if !other.truthy() => Err(not_a_list()),
         Some(other) if matches!(other.type_name(), "int" | "float" | "bool") => {
             Err(SweepError::NotIterable {
@@ -444,7 +459,7 @@ pub(crate) fn evaluate_record(
         other => {
             return Err(SweepError::stop_eval(format!(
                 "cells 는 리스트여야 한다(받은 값: {})",
-                wire_text(other.unwrap_or(CampaignField::NULL).type_name()).repr()
+                repr_str(other.unwrap_or(CampaignField::NULL).type_name())
             )))
         }
     };

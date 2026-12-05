@@ -142,6 +142,18 @@ fn file_input_matches_stdin_and_is_left_untouched() {
 }
 
 #[test]
+fn a_non_utf8_declaration_is_a_usage_error() {
+    let state = state_json("[]", "[\"pending\"]").replace("fixture", r"\ud800");
+    let output = run(&["--state", "-", "--now-utc", NOW], &state);
+    assert_eq!(output.code, 2);
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        "[sweep_stop] ERROR declared_budget.basis 는 UTF-8 텍스트여야 한다\n"
+    );
+}
+
+#[test]
 fn state_path_can_contain_non_utf8_bytes() {
     let text = state_json("[]", "[\"pending\"]");
     let path = scratch("native-path-placeholder").with_file_name(OsString::from_vec(
