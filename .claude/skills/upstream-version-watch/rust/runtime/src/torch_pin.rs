@@ -11,13 +11,13 @@
 //!   first `InvalidVersion` ends it and gives `versions[0]` of the original container, anything else propagates), sorts them stably in PEP 440 order and
 //!   returns the RAW original element at the end (`newest` true) or the start of that order.
 
-use crate::wire_text;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::Error as OperationError;
 
 use crate::dto_decode::bind_required;
 use crate::pep440::{Refusal, Version};
 use crate::tagged::{Argument, ArgumentMap, SpecialKind as PyTyped};
-use crate::WireText;
+
 use agent_runtime_support::json::call::{required, Param, Signature, Source};
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::{integer, string};
@@ -69,7 +69,7 @@ pub struct Returned {
 pub struct Row {
     pub class: String,
     pub module: String,
-    pub message: WireText,
+    pub message: String,
     pub args: Vec<Argument>,
 }
 
@@ -80,18 +80,18 @@ pub struct Raised {
 }
 
 impl Raised {
-    fn builtin_text(class: &str, message: WireText) -> Row {
+    fn builtin_text(class: &str, message: String) -> Row {
         Row {
             class: class.to_string(),
             module: "builtins".to_string(),
-            args: vec![Argument::Str(message.clone())],
+            args: vec![Argument::str(&message)],
             message,
         }
     }
 
     pub fn builtin(class: &str, message: &str) -> Raised {
         Raised {
-            rows: vec![Raised::builtin_text(class, wire_text(message))],
+            rows: vec![Raised::builtin_text(class, message.to_owned())],
         }
     }
 
@@ -99,7 +99,7 @@ impl Raised {
         Raised {
             rows: vec![Raised::builtin_text(
                 failure.class(),
-                failure.wire_message(),
+                failure.message().into_owned(),
             )],
         }
     }
@@ -114,11 +114,11 @@ fn invalid_version(text: &[u32]) -> Row {
     let mut message: Vec<u32> = "Invalid version: '".chars().map(u32::from).collect();
     message.extend_from_slice(text);
     message.push(u32::from('\''));
-    let message = WireText::from_code_points(message);
+    let message = Text::from_code_points(message).to_string();
     Row {
         class: "InvalidVersion".to_string(),
         module: "packaging.version".to_string(),
-        args: vec![Argument::Str(message.clone())],
+        args: vec![Argument::str(&message)],
         message,
     }
 }
@@ -148,8 +148,8 @@ impl From<Source> for Origin {
 
 /// `Version(value)` for any Python value.
 /// `None` is `InvalidVersion`.
-fn version_text(text: &WireText) -> Result<Option<Version>, Raised> {
-    match Version::parse(&text.code_points().collect::<Vec<_>>()) {
+fn version_points(points: &[u32]) -> Result<Option<Version>, Raised> {
+    match Version::parse(points) {
         Ok(version) => Ok(Some(version)),
         Err(Refusal::Invalid) => Ok(None),
         Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
@@ -166,7 +166,7 @@ fn version_text(text: &WireText) -> Result<Option<Version>, Raised> {
 
 fn version_of(value: &Argument) -> Result<Option<Version>, Raised> {
     match value.peel() {
-        Argument::Str(text) => version_text(text),
+        Argument::Str(text) => version_points(&text.code_points().collect::<Vec<_>>()),
         Argument::Bytes(_) => Err(Raised::builtin(
             "TypeError",
             "cannot use a string pattern on a bytes-like object",
@@ -182,11 +182,13 @@ fn version_of(value: &Argument) -> Result<Option<Version>, Raised> {
 }
 
 /// The normalized release for the CLI's string input, or the original invalid string.
-pub(crate) fn prefix_text(text: &WireText) -> Result<WireText, Raised> {
-    Ok(match version_text(text)? {
-        Some(version) => wire_text(&version.release_text()),
-        None => text.clone(),
-    })
+pub(crate) fn prefix_text(text: &str) -> Result<String, Raised> {
+    Ok(
+        match version_points(&text.chars().map(u32::from).collect::<Vec<_>>())? {
+            Some(version) => version.release_text(),
+            None => text.to_owned(),
+        },
+    )
 }
 
 /// `norm_prefix(v)`.
@@ -231,7 +233,7 @@ fn elements(versions: &Argument) -> Result<Vec<Element<'_>>, Raised> {
         Argument::Str(text) => text
             .code_points()
             .map(|point| Element {
-                value: Cow::Owned(Argument::Str(WireText::from_code_points(vec![point]))),
+                value: Cow::Owned(Argument::Str(Text::from_code_points(vec![point]))),
                 step: None,
             })
             .collect(),
@@ -281,7 +283,7 @@ fn first_of(versions: &Argument, base: &Origin, bad: &Argument) -> Result<Return
             origin: Some(base.with("item", 0)),
         }),
         Argument::Str(characters) => Ok(Returned {
-            value: Argument::Str(WireText::from_code_points(vec![
+            value: Argument::Str(Text::from_code_points(vec![
                 characters.code_points().collect::<Vec<_>>()[0],
             ])),
             origin: None,
@@ -352,10 +354,10 @@ pub fn pick_bound(args: &[Argument], kwargs: &ArgumentMap) -> Result<Returned, R
 }
 
 /// Picks from the CLI's string list. An invalid version returns the first input immediately.
-pub(crate) fn bound_text(versions: &[WireText], newest: bool) -> Result<Option<&WireText>, Raised> {
+pub(crate) fn bound_text(versions: &[String], newest: bool) -> Result<Option<&String>, Raised> {
     let mut keys = Vec::with_capacity(versions.len());
     for text in versions {
-        match version_text(text)? {
+        match version_points(&text.chars().map(u32::from).collect::<Vec<_>>())? {
             Some(version) => keys.push(version),
             None => return Ok(versions.first()),
         }

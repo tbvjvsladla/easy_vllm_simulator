@@ -1,7 +1,6 @@
 //! Owned-peer contracts for direct HTTP, request scope and the JSONL command.
 
 use std::io::{Read, Write};
-use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -11,6 +10,7 @@ use upstream_runtime::http_direct::jsonl::{answer_with, OPERATION};
 use upstream_runtime::http_direct::{
     fetch_http_direct_text_with, FetchFailure, ProxyEnvironment, UreqDialer,
 };
+use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
 
 fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
     match value {
@@ -27,7 +27,6 @@ fn text_of(value: &Argument) -> String {
         other => panic!("not text: {}", other.repr()),
     }
 }
-
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The owned loopback peer: it reads one request head per connection, records it, sends the planned response, then closes (or lingers).
@@ -179,7 +178,10 @@ fn no_proxies() -> ProxyEnvironment {
 }
 
 fn request_line(id: &str, operation: &str, url: &str) -> String {
-    let args = vec![Argument::List(vec![Argument::str("str"), Argument::str(url)])];
+    let args = vec![Argument::List(vec![
+        Argument::str("str"),
+        Argument::str(url),
+    ])];
     let mut row = ArgumentMap::new();
     row.set("id", Argument::str(id));
     row.set("operation", Argument::str(operation));
@@ -328,10 +330,7 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
         panic!("expected HTTPError");
     };
     assert_eq!((error.class(), error.module), ("HTTPError", "urllib.error"));
-    assert_eq!(
-        error.message.as_str().map(str::to_owned).unwrap(),
-        "HTTP Error 404: Caf\u{e9}"
-    );
+    assert_eq!(error.message, "HTTP Error 404: Caf\u{e9}");
     assert_eq!(
         error.http_headers.as_deref(),
         Some(

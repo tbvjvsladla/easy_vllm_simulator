@@ -8,7 +8,6 @@
 //!
 //! Each failure carries the [`Stage`] it came from, which decides the frames of an uncaught report.
 
-use crate::wire_text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::FetchEnvironment;
@@ -25,7 +24,6 @@ use crate::tempdir::{with_temporary_directory, Provenance, TempBase};
 use crate::urlretrieve::{urlretrieve, urlretrieve_text};
 use crate::wheel_fetch::FetchError;
 use crate::zip_archive::{ZipArchive, ZipError};
-use crate::WireText;
 use std::path::Path;
 
 /// The `RuntimeError` text of a wheel without exactly one METADATA member.
@@ -148,14 +146,14 @@ pub(crate) fn read_wheel_metadata(
 }
 
 pub(crate) fn read_wheel_metadata_text(
-    url: &WireText,
+    url: &str,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
     base: &TempBase,
     provenance: &mut Provenance,
 ) -> Result<Metadata, FlowError> {
     read_wheel_via(base, provenance, |wheel| {
-        urlretrieve_text(url, wheel, environment, dialer).map_err(from_fetch)
+        urlretrieve_text(&url.to_owned().into(), wheel, environment, dialer).map_err(from_fetch)
     })
 }
 
@@ -178,8 +176,7 @@ fn read_wheel_via(
         let wheel = directory.join("pkg.whl");
         retrieve(&wheel)?;
         let bytes = std::fs::read(&wheel).map_err(|error| {
-            let shown = wire_text(&wheel.to_string_lossy());
-            match os_error_with_filename(&error, &shown) {
+            match os_error_with_filename(&error, &wheel) {
                 Some(error) => raised(error, Stage::ZipOpen),
                 None => FlowError::OutOfScope {
                     boundary: "archive_read".to_string(),
@@ -244,9 +241,7 @@ pub(crate) fn read_installed_metadata(
 ) -> Result<Metadata, FlowError> {
     installed_lookup(profile, provenance).map_err(|error| match error {
         InstalledError::Raised(error) => {
-            let stage = if error.message.as_str().map(str::to_owned).as_deref()
-                == Some(crate::requirements_rules::IDENTITY_FAILURE)
-            {
+            let stage = if error.message == crate::requirements_rules::IDENTITY_FAILURE {
                 Stage::InstalledIdentity
             } else {
                 Stage::InstalledLookup
@@ -369,10 +364,7 @@ mod tests {
                 panic!("RuntimeError")
             };
             assert_eq!(
-                (
-                    error.message.as_str().map(str::to_owned).unwrap().as_str(),
-                    stage
-                ),
+                (error.message.to_owned().as_str(), stage),
                 (NO_UNIQUE_METADATA, Stage::ZipMember)
             );
         }
@@ -382,10 +374,7 @@ mod tests {
             panic!("RuntimeError")
         };
         assert_eq!(
-            (
-                error.message.as_str().map(str::to_owned).unwrap().as_str(),
-                stage
-            ),
+            (error.message.to_owned().as_str(), stage),
             (
                 crate::requirements_rules::IDENTITY_FAILURE,
                 Stage::WheelIdentity
@@ -408,11 +397,7 @@ mod tests {
             panic!("BadZipFile")
         };
         assert_eq!(
-            (
-                error.class(),
-                error.message.as_str().map(str::to_owned).unwrap().as_str(),
-                stage
-            ),
+            (error.class(), error.message.to_owned().as_str(), stage),
             ("BadZipFile", "File is not a zip file", Stage::ZipOpen)
         );
         let (outcome, provenance) = fetch("file:///definitely/absent.whl", &base);

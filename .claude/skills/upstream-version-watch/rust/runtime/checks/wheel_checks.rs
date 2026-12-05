@@ -1,8 +1,7 @@
 //! Owned-peer and file contracts for the wheel release fetch.
 
-use upstream_runtime::wire_text;
-
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection};
@@ -102,7 +101,7 @@ fn http_response(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8>
 
 fn fetch_plain(url: &str) -> Result<Record, FetchError> {
     fetch_json(
-        &wire_text(url),
+        &Text::from((url).to_string()),
         &FetchEnvironment::default(),
         &UreqDialer::new(),
     )
@@ -202,10 +201,7 @@ fn plain_http_failures_are_the_typed_exceptions_of_the_original() {
     let error = exception_of(fetch_plain(&status.url("/json")));
     status.finish();
     assert_eq!(
-        (
-            error.class(),
-            error.message.as_str().map(str::to_owned).unwrap().as_str()
-        ),
+        (error.class(), error.message.as_str()),
         ("HTTPError", "HTTP Error 404: Not Found")
     );
     let headers = error.http_headers.expect("the ordered headers are public");
@@ -218,10 +214,7 @@ fn plain_http_failures_are_the_typed_exceptions_of_the_original() {
     let error = exception_of(fetch_plain(&short.url("/json")));
     short.finish();
     assert_eq!(
-        (
-            error.class(),
-            error.message.as_str().map(str::to_owned).unwrap().as_str()
-        ),
+        (error.class(), error.message.as_str()),
         (
             "IncompleteRead",
             "IncompleteRead(7 bytes read, 13 more expected)"
@@ -232,17 +225,14 @@ fn plain_http_failures_are_the_typed_exceptions_of_the_original() {
     let error = exception_of(fetch_plain(&invalid.url("/json")));
     invalid.finish();
     assert_eq!(
-        error.message.as_str().map(str::to_owned).unwrap(),
+        error.message,
         "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
     );
 
     let malformed = HttpTape::start(vec![http_response("200 OK", &[], b"{\"x\":[")]);
     let error = exception_of(fetch_plain(&malformed.url("/json")));
     malformed.finish();
-    assert_eq!(
-        error.message.as_str().map(str::to_owned).unwrap(),
-        "Expecting value: line 1 column 7 (char 6)"
-    );
+    assert_eq!(error.message, "Expecting value: line 1 column 7 (char 6)");
 }
 
 #[test]
@@ -274,7 +264,7 @@ fn a_file_url_reads_raw_bytes_and_a_missing_file_is_the_wrapped_file_not_found_e
     let error = exception_of(fetch_plain(&format!("file://{}", absent.display())));
     assert_eq!(error.class(), "URLError");
     assert_eq!(
-        error.message.as_str().map(str::to_owned).unwrap(),
+        error.message,
         format!(
             "<urlopen error [Errno 2] No such file or directory: '{}'>",
             absent.display()
@@ -413,7 +403,7 @@ fn the_logical_host_is_in_the_connect_request_and_never_the_proxy_address() {
         },
     };
     let value = fetch_json(
-        &wire_text("https://api.github.com/repos/vllm-project/vllm/releases/tags/v0.32.0"),
+        &Text::from("https://api.github.com/repos/vllm-project/vllm/releases/tags/v0.32.0"),
         &environment,
         &UreqDialer::new(),
     )

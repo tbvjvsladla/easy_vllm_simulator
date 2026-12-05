@@ -16,9 +16,8 @@
 //! temporary directories this call really made (`kind` `temporary_directory`, the absolute `path`, `created`, `cleanup_complete`), and
 //! `metadata_read_attempts` the metadata files it really tried to read.
 
-use crate::tagged::{Argument, ArgumentMap, SpecialKind, SpecialValue};
 use crate::protocol_record::read_line;
-use crate::wire_text;
+use crate::tagged::{Argument, ArgumentMap, SpecialKind, SpecialValue};
 
 use crate::dto::encode_record;
 use crate::dto_decode::decode_optional_record_call;
@@ -29,7 +28,7 @@ use crate::regen_flow::{read_installed_metadata, read_wheel_metadata, FlowError}
 use crate::requirements_rules::{parse_requires, Metadata, BASE_PROVIDED, KNOWN_INCOMPAT};
 use crate::tempdir::{Provenance, TempBase};
 use crate::wheel_api::exception_row;
-use crate::WireText;
+
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
@@ -221,11 +220,11 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
         return Err(request_error(Record::Null, "the request is not an object"));
     };
     let id = members.get("id").cloned().unwrap_or(Record::Null);
-    if let Some((key, _)) = members
-        .members()
-        .iter()
-        .find(|(key, _)| !REQUEST_MEMBERS.iter().any(|known| key.as_str() == Some(*known)))
-    {
+    if let Some((key, _)) = members.members().iter().find(|(key, _)| {
+        !REQUEST_MEMBERS
+            .iter()
+            .any(|known| key.as_str() == Some(*known))
+    }) {
         return Err(request_error(
             id,
             &format!(
@@ -247,9 +246,7 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
         ));
     };
     let operation = operation.as_str().unwrap_or_default();
-    let (module, name) = operation
-        .split_once('.')
-        .unwrap_or((operation, ""));
+    let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     let known = if module == MODULE {
         Operation::named(name)
     } else {
@@ -258,7 +255,10 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
     let Some(operation) = known else {
         return Err(request_error(
             id,
-            &format!("unknown operation {}", wire_text(operation).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::repr_str(operation)
+            ),
         ));
     };
     if let Some(globals) = members.get("globals") {
@@ -266,8 +266,8 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
             return Err(request_error(id, "globals must equal the source's BASE_PROVIDED set and KNOWN_INCOMPAT dict (output DTO form): the constants are never replaced"));
         }
     }
-    let (args, kwargs) =
-        decode_optional_record_call(&members).map_err(|problem| request_error(id.clone(), &problem))?;
+    let (args, kwargs) = decode_optional_record_call(&members)
+        .map_err(|problem| request_error(id.clone(), &problem))?;
     Ok(Request {
         id,
         operation,
@@ -297,8 +297,8 @@ impl From<FlowError> for Ended {
     }
 }
 
-fn texts(items: Vec<WireText>) -> Argument {
-    Argument::List(items.into_iter().map(Argument::Str).collect())
+fn texts(items: Vec<String>) -> Argument {
+    Argument::List(items.into_iter().map(|text| Argument::str(&text)).collect())
 }
 
 fn installed_profile(environment: &ApiEnvironment<'_>) -> Result<InstalledProfile, Ended> {
@@ -399,9 +399,7 @@ fn record(request: &Request, ended: Ended, provenance: &Provenance) -> Record {
             row.set("value", dto(&value));
             row.set("return_aliases", Record::Array(Vec::new()));
         }
-        Ended::Exception(error) => {
-            row.set("exception", exception_row(&error, false))
-        }
+        Ended::Exception(error) => row.set("exception", exception_row(&error, false)),
         Ended::OutOfScope { boundary, detail } => {
             row.set("boundary", string(&boundary));
             row.set("detail", string(&detail));
@@ -509,8 +507,8 @@ mod tests {
         assert_eq!(
             member(&row, "value"),
             &encode_record(&Argument::Tuple(vec![
-                texts(vec![wire_text("fastapi>=1,<0.137.0")]),
-                texts(vec![wire_text("fastapi<0.137.0")])
+                texts(vec!["fastapi>=1,<0.137.0".to_owned()]),
+                texts(vec!["fastapi<0.137.0".to_owned()])
             ]))
             .unwrap()
         );
@@ -572,7 +570,7 @@ mod tests {
         assert_eq!(
             member(&row, "value"),
             &encode_record(&Argument::Tuple(vec![
-                texts(vec![wire_text("a")]),
+                texts(vec!["a".to_owned()]),
                 Argument::str("0.32.0")
             ]))
             .unwrap()

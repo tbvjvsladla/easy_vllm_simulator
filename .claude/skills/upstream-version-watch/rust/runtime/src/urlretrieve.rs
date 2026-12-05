@@ -8,7 +8,7 @@
 //! through the shared file handler, whose bytes are written to the destination whole. Out of scope as in `fetch_json`: `ftp:`/`data:`, a `file:` URL
 //! with a host, other proxy forms.
 
-use crate::wire_text;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::{exchange_with, FetchEnvironment};
@@ -21,7 +21,7 @@ use crate::http_direct::{Dial, PyException};
 use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filename};
 use crate::tagged::Argument;
 use crate::wheel_fetch::{open_url_text, FetchError, Origin};
-use crate::WireText;
+
 use agent_runtime_support::decimal::int_from_points;
 use num_bigint::BigInt;
 use std::io::Write;
@@ -45,7 +45,7 @@ fn refusal(boundary: &'static str, detail: &str) -> FetchError {
 }
 
 /// `_splittype(url)`: a regular expression matched against the URL, so only text is accepted.
-fn url_text(url: &Argument) -> Result<&WireText, FetchError> {
+fn url_text(url: &Argument) -> Result<&Text<'static>, FetchError> {
     match url.peel() {
         Argument::Str(text) => Ok(text),
         Argument::Bytes(_) => Err(raised(builtin(
@@ -64,8 +64,7 @@ fn url_text(url: &Argument) -> Result<&WireText, FetchError> {
 
 fn create_destination(destination: &Path) -> Result<std::fs::File, FetchError> {
     std::fs::File::create(destination).map_err(|error| {
-        let shown = wire_text(&destination.to_string_lossy());
-        match os_error_with_filename(&error, &shown) {
+        match os_error_with_filename(&error, destination) {
             Some(error) => raised(error),
             None => refusal("destination", &error.to_string()),
         }
@@ -90,7 +89,7 @@ fn content_too_short(
     PyException {
         kind: ErrorKind::ContentTooShort,
         module: "urllib.error",
-        message: wire_text(&format!("<urlopen error {reason}>")),
+        message: format!("<urlopen error {reason}>"),
         args: vec![ErrorValue::text(&reason)],
         attributes: vec![
             ("errno", ErrorValue::null()),
@@ -122,7 +121,7 @@ pub fn urlretrieve(
 }
 
 pub(crate) fn urlretrieve_text(
-    text: &WireText,
+    text: &Text<'static>,
     destination: &Path,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
@@ -297,7 +296,7 @@ mod tests {
         };
         assert_eq!(error.class(), "ContentTooShortError");
         assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
+            error.message.to_owned(),
             "<urlopen error retrieval incomplete: got only 7 out of 20 bytes>"
         );
         assert_eq!(std::fs::read(&destination).unwrap(), b"{\"x\":1}");
@@ -346,7 +345,7 @@ mod tests {
             let FetchError::Raised { error, .. } = outcome.unwrap_err() else {
                 panic!("an exception")
             };
-            assert_eq!(error.message.as_str().map(str::to_owned).unwrap(), expected);
+            assert_eq!(error.message.to_owned(), expected);
         }
         assert!(!destination.exists());
         std::fs::remove_dir_all(directory).unwrap();

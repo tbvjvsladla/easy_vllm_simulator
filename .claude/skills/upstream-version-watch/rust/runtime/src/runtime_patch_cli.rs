@@ -7,12 +7,9 @@
 //! canonical name. A relative script path is made absolute against the working directory (the interpreter's `__file__` is absolute); symbolic
 //! links are not resolved.
 
-use crate::wire_text;
-
 use crate::live::LiveConsole;
 use crate::runtime_patch::{main, StdioProfile, Stop, World, PROGRAM};
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use crate::WireText;
 use std::os::unix::ffi::OsStrExt;
 
 /// The file name the script's own frames show: the caller's `argv[0]` when it names the script, else the canonical logical name.
@@ -21,11 +18,11 @@ fn script_file(argv0: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
 }
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> WireText {
-    wire_text(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console` and ends the streams as the interpreter does.

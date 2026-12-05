@@ -5,8 +5,8 @@
 //! The case file (`cases.json`) and the two observations (`seed-0.json`, `seed-17.json`) are test data under `checks/data/pyhash_reference/`;
 //! the production module holds no case, value or expected hash. These checks start no Python, process, socket or benchmark.
 
+use agent_runtime_support::json::wire::Text;
 use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
-use upstream_runtime::{wire_text, WireText};
 
 use upstream_runtime::pyhash::{
     frozenset_iteration_order, hash_str, hash_tuple, HashSecret, PyHash,
@@ -52,7 +52,7 @@ fn text(value: &Argument) -> String {
 /// A value the case file describes: `["str", text]` or `["tuple", [value, ...]]`.
 #[derive(Clone, Debug, PartialEq)]
 enum Described {
-    Str(WireText),
+    Str(Text<'static>),
     Tuple(Vec<Described>),
 }
 
@@ -218,7 +218,7 @@ fn seed_zero_is_the_zero_secret_and_other_seeds_are_not() {
     assert_ne!(HashSecret::from_seed(0), HashSecret::from_seed(17));
     assert_ne!(HashSecret::from_seed(17), HashSecret::from_seed(18));
     assert_eq!(
-        hash_str(&wire_text(""), &HashSecret::from_seed(17)).value(),
+        hash_str(&Text::from(""), &HashSecret::from_seed(17)).value(),
         0
     );
 }
@@ -323,7 +323,7 @@ fn collision_cases_keep_all_forty_eight_distinct_keys() {
 }
 
 mod entropy_selection {
-    use upstream_runtime::wire_text;
+
     use upstream_runtime::pyhash::{
         hash_str, os_entropy, parse_hash_seed, HashSecret, HashSeedSetting,
     };
@@ -382,7 +382,7 @@ mod entropy_selection {
         assert_eq!(secret, HashSecret::from_secret_bytes(&bytes));
         // different entropy, different `str` hashes (a randomized interpreter orders its frozensets differently)
         let other = HashSecret::from_secret_bytes(&[9; 24]);
-        let text = wire_text("torch");
+        let text = agent_runtime_support::json::wire::Text::from("torch");
         assert_ne!(hash_str(&text, &secret), hash_str(&text, &other));
     }
 

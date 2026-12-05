@@ -81,15 +81,11 @@ mod tests {
         let refusal = raised(b"HTTP/1.1 403 Forbidden\r\n\r\n");
         assert_eq!(refusal.class(), "OSError");
         assert_eq!(
-            refusal.message.as_str().map(str::to_owned).unwrap(),
+            refusal.message.to_owned(),
             "Tunnel connection failed: 403 Forbidden"
         );
         assert_eq!(
-            raised(b"HTTP/1.1 204\r\n\r\n")
-                .message
-                .as_str()
-                .map(str::to_owned)
-                .unwrap(),
+            raised(b"HTTP/1.1 204\r\n\r\n").message.to_owned(),
             "Tunnel connection failed: 204 "
         );
     }

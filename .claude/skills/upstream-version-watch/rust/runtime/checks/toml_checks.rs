@@ -1,7 +1,6 @@
 //! TOML values and diagnostics through the library and JSONL operation.
 
-use upstream_runtime::wire_text;
-
+use agent_runtime_support::json::wire::Text;
 use upstream_runtime::api::render;
 use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
 use upstream_runtime::tomllib::projection::{observe_loads, SCOPE};
@@ -472,7 +471,7 @@ fn tables_arrays_and_inline_tables_follow_the_flag_rules() {
 
 #[test]
 fn tables_keep_insertion_order_and_the_library_exposes_typed_values() {
-    let source = wire_text("z=1\na=\"x\"\nm=[true,2.5]\n");
+    let source = Text::from("z=1\na=\"x\"\nm=[true,2.5]\n");
     let table = toml_loads(&source.code_points().collect::<Vec<_>>()).expect("parses");
     let keys: Vec<String> = table
         .iter()
@@ -499,7 +498,7 @@ fn nesting_up_to_the_modelled_depth_parses_and_beyond_it_is_a_named_refusal() {
     let inline = |depth: usize| format!("a={}1{}\n", "{x=".repeat(depth), "}".repeat(depth));
     assert!(value_of(&inline(60)).contains("dict"));
     for source in [nest(600), inline(400)] {
-        let source = wire_text(&source);
+        let source = Text::from((&source).to_string());
         match toml_loads(&source.code_points().collect::<Vec<_>>()) {
             Err(LoadsFailure::Unsupported(domain)) => {
                 assert_eq!(domain, UnsupportedDomain::NestingBeyondRecursionLimit)

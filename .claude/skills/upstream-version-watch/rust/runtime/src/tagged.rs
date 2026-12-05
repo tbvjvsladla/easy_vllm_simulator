@@ -1,10 +1,9 @@
 //! Values supplied to the resolver call protocols. The tag arrays distinguish
 //! tuples, bytes, and keys that ordinary JSON cannot express.
 
-use crate::wire_text;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::{Error as OperationError, ErrorKind};
 
-use crate::WireText;
 use agent_runtime_support::decimal::int_from_float;
 use agent_runtime_support::json::wire::{Error, Record};
 use agent_runtime_support::repr_text::exact::float_repr;
@@ -18,7 +17,7 @@ pub fn read(input: &str) -> Result<Argument, Error> {
     crate::protocol_record::read(input).map(Argument::from)
 }
 
-pub fn read_points(input: &WireText) -> Result<Argument, Error> {
+pub fn read_points(input: &Text<'static>) -> Result<Argument, Error> {
     crate::protocol_record::read_points(input).map(Argument::from)
 }
 
@@ -53,7 +52,7 @@ pub(crate) fn json_keywords(fields: recipe_runtime::operation_record::Members) -
     map
 }
 
-pub(crate) fn fspath(value: &Argument) -> Result<&WireText, OperationError> {
+pub(crate) fn fspath(value: &Argument) -> Result<&Text<'static>, OperationError> {
     match value.peel() {
         Argument::Str(text) => Ok(text),
         other => Err(OperationError::new(
@@ -172,7 +171,7 @@ pub enum Argument {
     Bool(bool),
     Int(BigInt),
     Float(f64),
-    Str(WireText),
+    Str(Text<'static>),
     Bytes(Vec<u8>),
     List(Vec<Self>),
     Tuple(Vec<Self>),
@@ -221,14 +220,14 @@ impl PartialEq for TypedKey {
 }
 
 pub enum Key {
-    Str(WireText),
+    Str(Text<'static>),
     Other(TypedKey),
 }
 
 /// Ordered call dictionary. String and typed keys can have the same display text.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ArgumentMap {
-    fields: Vec<(WireText, Argument)>,
+    fields: Vec<(Text<'static>, Argument)>,
     typed: Vec<(usize, TypedKey)>,
 }
 
@@ -252,7 +251,7 @@ impl ArgumentMap {
         Some(&self.typed[position].1)
     }
 
-    pub fn insert(&mut self, key: WireText, value: Argument) {
+    pub fn insert(&mut self, key: Text<'static>, value: Argument) {
         match self
             .fields
             .iter()
@@ -276,14 +275,15 @@ impl ArgumentMap {
                     self.fields[*index].1 = value;
                 } else {
                     self.typed.push((self.fields.len(), key.clone()));
-                    self.fields.push((wire_text(&key.repr), value));
+                    self.fields
+                        .push((Text::from((&key.repr).to_string()), value));
                 }
             }
         }
     }
 
     pub fn set(&mut self, key: &str, value: Argument) {
-        self.insert(wire_text(key), value);
+        self.insert(Text::from((key).to_string()), value);
     }
 
     fn string_index(&self, key: &str) -> Option<usize> {
@@ -313,13 +313,13 @@ impl ArgumentMap {
         self.fields.is_empty()
     }
 
-    pub fn iter(&self) -> impl Iterator<Item = &(WireText, Argument)> {
+    pub fn iter(&self) -> impl Iterator<Item = &(Text<'static>, Argument)> {
         self.fields.iter()
     }
 
     pub(crate) fn keyed_entries(
         &self,
-    ) -> impl Iterator<Item = (Option<&TypedKey>, &WireText, &Argument)> {
+    ) -> impl Iterator<Item = (Option<&TypedKey>, &Text<'static>, &Argument)> {
         let mut typed = self.typed.iter().peekable();
         self.fields
             .iter()
@@ -357,7 +357,7 @@ impl Argument {
     }
 
     pub fn str(value: &str) -> Self {
-        Self::Str(wire_text(value))
+        Self::Str(Text::from((value).to_string()))
     }
 
     pub fn peel(&self) -> &Self {
@@ -449,10 +449,10 @@ impl Argument {
         }
     }
 
-    pub fn display_text(&self) -> WireText {
+    pub fn display_text(&self) -> Text<'static> {
         match self.peel() {
             Self::Str(value) => value.clone(),
-            value => wire_text(&value.repr()),
+            value => Text::from((&value.repr()).to_string()),
         }
     }
 
@@ -520,7 +520,7 @@ impl Argument {
         crate::protocol_record::ascii(&self.wire()?, Layout::Tight)
     }
 
-    pub fn dumps_unicode(&self) -> Result<WireText, OperationError> {
+    pub fn dumps_unicode(&self) -> Result<Text<'static>, OperationError> {
         crate::protocol_record::render(&self.wire()?, false, Layout::Compact)
     }
 }

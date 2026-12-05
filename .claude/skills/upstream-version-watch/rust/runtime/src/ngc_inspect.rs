@@ -11,10 +11,10 @@
 //! The two pipes are drained on the calling thread with `poll(2)`, so a deadline leaves no reader thread blocked on a pipe; only the direct child
 //! is ever signalled (no process group, no descendant), and both pipe ends of this process close when the call returns.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{ErrorKind, Read};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
@@ -32,7 +32,7 @@ pub struct Finished {
 
 /// Runs the inspect command. `None`: the run raised (the program is missing or not executable, the timeout expired, ...).
 pub trait Docker {
-    fn run(&self, argv: &[Vec<u8>]) -> Option<Finished>;
+    fn run(&self, argv: &[OsString]) -> Option<Finished>;
 }
 
 /// The real child process.
@@ -169,11 +169,11 @@ fn wait_until(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
 }
 
 impl Docker for ProcessDocker {
-    fn run(&self, argv: &[Vec<u8>]) -> Option<Finished> {
+    fn run(&self, argv: &[OsString]) -> Option<Finished> {
         let (program, rest) = argv.split_first()?;
-        let mut command = Command::new(std::ffi::OsStr::from_bytes(program));
+        let mut command = Command::new(program);
         command
-            .args(rest.iter().map(|word| std::ffi::OsStr::from_bytes(word)))
+            .args(rest)
             .stdin(Stdio::inherit())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

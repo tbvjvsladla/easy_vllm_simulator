@@ -2,9 +2,7 @@
 //! recipe package (usage, help, error text and exit status 2 as argparse writes them) and the plain output of a command line that is a thin
 //! wrapper over a pure computation.
 
-use crate::os_text;
-
-use crate::WireText;
+use agent_runtime_support::json::wire::Text;
 use num_traits::ToPrimitive;
 use recipe_runtime::cliparse::{self, Outcome, Spec, Value};
 use std::collections::BTreeMap;
@@ -14,33 +12,21 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
 pub type Values = BTreeMap<&'static str, Value>;
 
-/// Arguments from a real process or a call record that can contain escaped surrogates.
+/// The program name followed by the operating-system arguments.
 #[derive(Clone, Copy)]
-pub enum Argv<'a> {
-    Process(&'a [OsString]),
-    Record(&'a [WireText]),
-}
+pub struct Argv<'a>(pub &'a [OsString]);
 
-impl Argv<'_> {
+impl<'a> Argv<'a> {
     pub(crate) fn program_name(self) -> Option<String> {
-        match self {
-            Self::Process(args) => args.first().map(|path| program_name(path)),
-            Self::Record(args) => args.first().map(crate::main_cmd::basename),
-        }
+        self.program_path().map(program_name)
     }
 
-    pub(crate) fn program_text(self) -> Option<WireText> {
-        match self {
-            Self::Process(args) => args.first().map(|path| option_text(path)),
-            Self::Record(args) => args.first().cloned(),
-        }
+    pub(crate) fn program_path(self) -> Option<&'a OsStr> {
+        self.0.first().map(OsString::as_os_str)
     }
 
     pub(crate) fn parse(self, spec: &Spec, columns: Option<&str>) -> Outcome {
-        match self {
-            Self::Process(args) => cliparse::parse(spec, &args[1..], columns),
-            Self::Record(args) => parse_wire(spec, &args[1..], columns),
-        }
+        cliparse::parse(spec, self.0.get(1..).unwrap_or_default(), columns)
     }
 
     pub(crate) fn parse_excluding(
@@ -49,25 +35,22 @@ impl Argv<'_> {
         columns: Option<&str>,
         ignored: &[&str],
     ) -> Outcome {
-        match self {
-            Self::Process(args) => {
-                let remaining: Vec<_> = args[1..]
-                    .iter()
-                    .filter(|arg| !arg.to_str().is_some_and(|text| ignored.contains(&text)))
-                    .cloned()
-                    .collect();
-                cliparse::parse(spec, &remaining, columns)
-            }
-            Self::Record(args) => {
-                let remaining: Vec<_> = args[1..]
-                    .iter()
-                    .filter(|arg| !arg.as_str().is_some_and(|text| ignored.contains(&text)))
-                    .cloned()
-                    .collect();
-                parse_wire(spec, &remaining, columns)
-            }
-        }
+        let remaining: Vec<_> = self
+            .0
+            .get(1..)
+            .unwrap_or_default()
+            .iter()
+            .filter(|arg| !arg.to_str().is_some_and(|text| ignored.contains(&text)))
+            .cloned()
+            .collect();
+        cliparse::parse(spec, &remaining, columns)
     }
+}
+
+pub(crate) fn record_arg(text: &Text<'_>) -> Result<OsString, String> {
+    text.to_os_bytes()
+        .map(|bytes| OsString::from_vec(bytes.into_owned()))
+        .map_err(|error| error.to_string())
 }
 
 /// The caller's program name and arguments as delivered by the operating system.
@@ -127,21 +110,23 @@ pub fn write_err(text: &str) {
     let _ = err.flush();
 }
 
-fn emit(text: &WireText, stderr: bool) {
-    let bytes = text
-        .to_os_bytes()
-        .unwrap_or_else(|_| text.to_string().into_bytes().into());
-    if stderr {
-        let _ = std::io::stderr().lock().write_all(&bytes);
-    } else {
-        let _ = std::io::stdout().lock().write_all(&bytes);
-    }
-}
-
 /// `ap.parse_args()`: the values, or the status argparse ends with after writing its help or its error.
 pub fn parse_args(spec: &Spec, args: &[OsString]) -> Result<Values, i32> {
     let columns = columns();
-    match cliparse::parse(spec, args, Some(&columns)) {
+    finish_parse(cliparse::parse(spec, args, Some(&columns)))
+}
+
+pub(crate) fn parse_args_with_text_positional(
+    spec: &Spec,
+    args: &[OsString],
+) -> Result<Values, i32> {
+    let columns = columns();
+    let outcome = cliparse::parse(spec, args, Some(&columns));
+    finish_parse(validate_text_positional(outcome, spec, Some(&columns)))
+}
+
+fn finish_parse(outcome: Outcome) -> Result<Values, i32> {
+    match outcome {
         Outcome::Values(values) => Ok(values),
         Outcome::Exit {
             status,
@@ -149,7 +134,7 @@ pub fn parse_args(spec: &Spec, args: &[OsString]) -> Result<Values, i32> {
             stderr,
         } => {
             write_out(&stdout);
-            emit(&stderr, true);
+            write_err(&stderr.to_string());
             Err(status)
         }
     }
@@ -222,23 +207,41 @@ pub fn scripts_dir(script: Option<&OsStr>, name: &str) -> std::path::PathBuf {
     dir.join("scripts")
 }
 
-fn parse_wire(spec: &Spec, arguments: &[WireText], columns: Option<&str>) -> Outcome {
-    let argv = arguments
-        .iter()
-        .map(|argument| {
-            argument
-                .to_os_bytes()
-                .map(|bytes| OsString::from_vec(bytes.into_owned()))
-        })
-        .collect::<Result<Vec<_>, _>>();
-    match argv {
-        Ok(argv) => cliparse::parse(spec, &argv, columns),
-        Err(error) => {
-            cliparse::exit_with(spec, cliparse::terminal_width(columns), &error.to_string())
+pub(crate) fn display_path(path: &std::path::Path) -> String {
+    use std::fmt::Write;
+    let bytes = path.as_os_str().as_bytes();
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+    let mut shown = String::new();
+    for chunk in bytes.utf8_chunks() {
+        shown.push_str(chunk.valid());
+        for byte in chunk.invalid() {
+            write!(shown, "\\udc{byte:02x}").expect("writing to a String");
         }
     }
+    shown
 }
 
-pub(crate) fn option_text(text: &OsStr) -> WireText {
-    os_text(text.as_bytes())
+pub(crate) fn path_record(path: &std::path::Path) -> agent_runtime_support::json::wire::Record {
+    use agent_runtime_support::json::wire::{Record, Text};
+    Record::String(Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned())
+}
+
+pub(crate) fn validate_text_positional(
+    outcome: Outcome,
+    spec: &Spec,
+    columns: Option<&str>,
+) -> Outcome {
+    if let (Outcome::Values(values), Some(positional)) = (&outcome, &spec.positional) {
+        if matches!(values.get(positional.dest), Some(Value::Text(text)) if text.to_str().is_none())
+        {
+            return cliparse::exit_with(
+                spec,
+                cliparse::terminal_width(columns),
+                &format!("argument {}: expected UTF-8 text", positional.dest),
+            );
+        }
+    }
+    outcome
 }

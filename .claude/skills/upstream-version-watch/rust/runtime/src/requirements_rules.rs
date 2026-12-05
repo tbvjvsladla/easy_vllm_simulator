@@ -12,7 +12,6 @@
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
 use crate::tagged::{Argument, SpecialKind};
-use crate::WireText;
 use recipe_runtime::error::ErrorKind;
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
@@ -39,11 +38,11 @@ pub const IDENTITY_FAILURE: &str = "vLLM METADATA Name/Version missing, malforme
 
 /// The two lists `parse_requires` returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Parsed<Text = WireText> {
+pub struct Parsed {
     /// `sorted(set(out))`: the requirement lines.
-    pub lines: Vec<Text>,
+    pub lines: Vec<String>,
     /// `sorted(set(applied))`: the ceilings that were appended, as `name + ceiling`.
-    pub applied: Vec<Text>,
+    pub applied: Vec<String>,
 }
 
 pub(crate) struct Metadata {
@@ -59,17 +58,6 @@ impl Metadata {
 
 const NAME_END: &str = "<>=![ ";
 const CONSTRAINT: &str = "<>=!~";
-
-fn point(ch: char) -> u32 {
-    u32::from(ch)
-}
-
-fn contains_sequence(haystack: &[u32], needle: &str) -> bool {
-    let needle: Vec<u32> = needle.chars().map(point).collect();
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
 
 enum RequirementPolicy {
     Drop,
@@ -136,11 +124,15 @@ fn sorted_utf8(mut items: Vec<String>) -> Vec<String> {
     items
 }
 
-pub(crate) fn parse_utf8_requirements(requirements: &[String], version: &str) -> Parsed<String> {
+pub(crate) fn parse_utf8_requirements(requirements: &[String], version: &str) -> Parsed {
+    parse_requirement_texts(requirements, version == EXEMPT_VERSION)
+}
+
+fn parse_requirement_texts(requirements: &[String], exempt_transformers: bool) -> Parsed {
     let mut applied = Vec::new();
     let lines = requirements
         .iter()
-        .filter_map(|line| filter_utf8(line, version == EXEMPT_VERSION, &mut applied))
+        .filter_map(|line| filter_utf8(line, exempt_transformers, &mut applied))
         .collect();
     Parsed {
         lines: sorted_utf8(lines),
@@ -153,77 +145,6 @@ pub(crate) fn mentions_transformers(requirements: &[String]) -> bool {
         requirement_name(line.split_once(';').map_or(line, |(name, _)| name)).to_lowercase()
             == "transformers"
     })
-}
-
-/// Filter a DTO string that contains a lone surrogate.
-fn filter_code_points(
-    requirement: &WireText,
-    exempt_transformers: bool,
-    applied: &mut Vec<String>,
-) -> Option<WireText> {
-    let points = requirement.code_points().collect::<Vec<_>>();
-    let semicolon = points.iter().position(|&code| code == point(';'));
-    if let Some(at) = semicolon {
-        if contains_sequence(&points[at + 1..], "extra") {
-            return None;
-        }
-    }
-    let kept = &points[..semicolon.unwrap_or(points.len())];
-    let base = crate::trim_wire(&WireText::from_code_points(kept.to_vec()));
-    let base_points = base.code_points().collect::<Vec<_>>();
-    let name_end = base_points
-        .iter()
-        .position(|&code| NAME_END.chars().any(|ch| point(ch) == code))
-        .unwrap_or(base_points.len());
-    let name = crate::trim_wire(&WireText::from_code_points(
-        base_points[..name_end].to_vec(),
-    ));
-    // A name with a lone surrogate can neither match a base package nor receive a ceiling.
-    let policy = match name.as_str() {
-        Some(name) => requirement_policy(&name.to_lowercase(), exempt_transformers),
-        None => RequirementPolicy::Keep,
-    };
-    match policy {
-        RequirementPolicy::Drop => None,
-        RequirementPolicy::Keep => Some(base),
-        RequirementPolicy::Ceiling { name, constraint } => {
-            let comma = base_points
-                .iter()
-                .any(|&code| CONSTRAINT.chars().any(|ch| point(ch) == code));
-            let mut line = base;
-            if comma {
-                line.push_str(",");
-            }
-            line.push_str(constraint);
-            applied.push(format!("{name}{constraint}"));
-            Some(line)
-        }
-    }
-}
-
-fn sorted_unique(mut items: Vec<WireText>) -> Vec<WireText> {
-    items.sort_by(|left, right| left.code_points().cmp(right.code_points()));
-    items.dedup();
-    items
-}
-
-/// `parse_requires` over already-text requirements; `exempt_transformers` is `name == "transformers" and version == "0.32.0"`'s second half.
-pub fn parse_requirement_texts(requirements: &[WireText], exempt_transformers: bool) -> Parsed {
-    let mut applied = Vec::new();
-    let lines = requirements
-        .iter()
-        .filter_map(|requirement| match requirement.as_str() {
-            Some(text) => filter_utf8(text, exempt_transformers, &mut applied).map(WireText::from),
-            None => filter_code_points(requirement, exempt_transformers, &mut applied),
-        })
-        .collect();
-    Parsed {
-        lines: sorted_unique(lines),
-        applied: sorted_utf8(applied)
-            .into_iter()
-            .map(WireText::from)
-            .collect(),
-    }
 }
 
 /// `version == "0.32.0"` for any Python value.
@@ -242,7 +163,11 @@ fn elements(reqs: &Argument) -> Result<Vec<Argument>, Box<PyException>> {
             .collect()),
         Argument::Str(text) => Ok(text
             .code_points()
-            .map(|code| Argument::Str(WireText::from_code_points(vec![code])))
+            .map(|code| {
+                Argument::Str(agent_runtime_support::json::wire::Text::from_code_points(
+                    vec![code],
+                ))
+            })
             .collect()),
         Argument::Bytes(bytes) => Ok(bytes.iter().map(|&byte| Argument::int(byte)).collect()),
         Argument::Special(opaque) => match &opaque.typed {
@@ -254,9 +179,12 @@ fn elements(reqs: &Argument) -> Result<Vec<Argument>, Box<PyException>> {
 }
 
 /// The text of one element, or the exception `";" in r` / `r.split(";")` raise for it.
-fn element_text(element: &Argument) -> Result<WireText, Box<PyException>> {
+fn element_text(element: &Argument) -> Result<String, Box<PyException>> {
     match element.peel() {
-        Argument::Str(text) => Ok(text.clone()),
+        Argument::Str(text) => text
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Box::new(builtin(ErrorKind::Value, "requirement must be UTF-8"))),
         Argument::Bytes(_) => Err(Box::new(builtin(
             ErrorKind::Type,
             "a bytes-like object is required, not 'str'",
@@ -316,22 +244,11 @@ pub(crate) fn read_metadata_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire_text;
-
-    fn texts(items: &[&str]) -> Vec<WireText> {
-        items.iter().map(|item| wire_text(item)).collect()
-    }
-
-    fn shown(items: &[WireText]) -> Vec<String> {
-        items
-            .iter()
-            .map(|item| item.as_str().map(str::to_owned).unwrap())
-            .collect()
-    }
 
     fn parse(items: &[&str], exempt: bool) -> (Vec<String>, Vec<String>) {
-        let parsed = parse_requirement_texts(&texts(items), exempt);
-        (shown(&parsed.lines), shown(&parsed.applied))
+        let items: Vec<_> = items.iter().map(|item| (*item).to_owned()).collect();
+        let parsed = parse_requirement_texts(&items, exempt);
+        (parsed.lines, parsed.applied)
     }
 
     #[test]
@@ -413,37 +330,31 @@ mod tests {
     #[test]
     fn typed_arguments_fail_as_the_interpreter_does_at_the_element_that_fails() {
         let none = parse_requires(&Argument::None, &Argument::None).unwrap_err();
-        assert_eq!(
-            none.message.as_str().map(str::to_owned).unwrap(),
-            "'NoneType' object is not iterable"
-        );
+        assert_eq!(none.message.to_owned(), "'NoneType' object is not iterable");
         let integer_element = Argument::List(vec![Argument::str("a"), Argument::int(3)]);
         let error = parse_requires(&integer_element, &Argument::None).unwrap_err();
         assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
+            error.message.to_owned(),
             "argument of type 'int' is not iterable"
         );
         let bytes_element = Argument::List(vec![Argument::Bytes(b"a".to_vec())]);
         let error = parse_requires(&bytes_element, &Argument::None).unwrap_err();
         assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
+            error.message.to_owned(),
             "a bytes-like object is required, not 'str'"
         );
         let list_element = Argument::List(vec![Argument::List(Vec::new())]);
         let error = parse_requires(&list_element, &Argument::None).unwrap_err();
         assert_eq!(
-            (
-                error.class(),
-                error.message.as_str().map(str::to_owned).unwrap().as_str()
-            ),
+            (error.class(), error.message.to_owned().as_str()),
             ("AttributeError", "'list' object has no attribute 'split'")
         );
         // a string iterates its characters; a dict its keys; `bytes` its integers
         let parsed = parse_requires(&Argument::str("ab"), &Argument::None).unwrap();
-        assert_eq!(shown(&parsed.lines), ["a", "b"]);
+        assert_eq!(parsed.lines, ["a", "b"]);
         let error = parse_requires(&Argument::Bytes(b"x".to_vec()), &Argument::None).unwrap_err();
         assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
+            error.message.to_owned(),
             "argument of type 'int' is not iterable"
         );
         assert!(
@@ -484,10 +395,7 @@ mod tests {
             let error = read_metadata_fields(&strings(&names), &strings(&versions), Vec::new())
                 .err()
                 .expect("invalid metadata identity");
-            assert_eq!(
-                error.message.as_str().map(str::to_owned).unwrap(),
-                IDENTITY_FAILURE
-            );
+            assert_eq!(error.message.to_owned(), IDENTITY_FAILURE);
         }
     }
 }

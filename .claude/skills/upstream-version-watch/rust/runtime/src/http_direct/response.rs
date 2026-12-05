@@ -454,7 +454,7 @@ mod tests {
         );
         let truncated = raised(body(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc"));
         assert_eq!(
-            truncated.message.as_str().map(str::to_owned).unwrap(),
+            truncated.message.to_owned(),
             "IncompleteRead(3 bytes read, 7 more expected)"
         );
     }
@@ -476,7 +476,7 @@ mod tests {
         assert_eq!(truncated.read_amount(2).unwrap(), b"ab");
         let error = raised(truncated.read_body());
         assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
+            error.message.to_owned(),
             "IncompleteRead(1 bytes read, 1 more expected)"
         );
         assert_eq!(truncated.read_amount(10).unwrap(), b"");
@@ -500,7 +500,7 @@ mod tests {
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
         ));
         assert_eq!(
-            missing_zero.message.as_str().map(str::to_owned).unwrap(),
+            missing_zero.message.to_owned(),
             "IncompleteRead(5 bytes read)"
         );
         assert!(matches!(
@@ -510,10 +510,7 @@ mod tests {
         let non_hex = raised(body(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nNOPE\r\nhello\r\n0\r\n\r\n",
         ));
-        assert_eq!(
-            non_hex.message.as_str().map(str::to_owned).unwrap(),
-            "IncompleteRead(0 bytes read)"
-        );
+        assert_eq!(non_hex.message.to_owned(), "IncompleteRead(0 bytes read)");
         let negative = raised(body(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nhello\r\n",
         ));
@@ -528,11 +525,7 @@ mod tests {
         }
         many.extend(b"\r\n");
         assert_eq!(
-            raised(response(&[&many]))
-                .message
-                .as_str()
-                .map(str::to_owned)
-                .unwrap(),
+            raised(response(&[&many])).message.to_owned(),
             "got more than 100 headers"
         );
         let mut long = b"HTTP/1.1 200 OK\r\nX-Long: ".to_vec();
@@ -576,7 +569,7 @@ mod tests {
             panic!("expected the context");
         };
         assert_eq!(inner.class(), "ValueError");
-        assert_eq!(inner.message.code_points().count(), 240);
+        assert_eq!(inner.message.chars().count(), 240);
         assert_eq!(inner.args.len(), 1);
         // N2, status: a 200-character field
         let status = "G".repeat(219);
@@ -584,10 +577,10 @@ mod tests {
         let bad = raised(response(&[raw.as_bytes()]));
         assert_eq!(bad.class(), "BadStatusLine");
         // the status line itself is kept whole in `BadStatusLine`: "HTTP/1.1 " + 219 + " reason\r\n"
-        assert_eq!(bad.message.code_points().count(), 237);
+        assert_eq!(bad.message.chars().count(), 237);
         let Some(super::super::failure::Link::Context(value)) = bad.link else {
             panic!("expected the context");
         };
-        assert_eq!(value.message.code_points().count(), 240);
+        assert_eq!(value.message.chars().count(), 240);
     }
 }

@@ -7,7 +7,6 @@
 //! (a child that writes straight to the descriptor comes out before it).
 
 use crate::gate_cli::{self, Values};
-use crate::WireText;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::cliparse::{exit_with_text, Kind, Opt, Positional, Spec};
 use recipe_runtime::memory::{self, GateArguments, Host, LogChoice, Provider};
@@ -170,7 +169,9 @@ fn read_config_declares_engram_file(cfg: &Path) -> bool {
         if line.trim_start().starts_with('#') {
             continue;
         }
-        if after_key(&line, &["hf", "overrides"], ':').is_some() && line.contains("engram_table_dir") {
+        if after_key(&line, &["hf", "overrides"], ':').is_some()
+            && line.contains("engram_table_dir")
+        {
             return true;
         }
     }
@@ -215,7 +216,12 @@ fn triplet_declares_rope_override(cfg: &Path) -> bool {
         if line.trim_start().starts_with('#') {
             continue;
         }
-        for key in ["hf-overrides", "hf_overrides", "rope-scaling", "rope_scaling"] {
+        for key in [
+            "hf-overrides",
+            "hf_overrides",
+            "rope-scaling",
+            "rope_scaling",
+        ] {
             let mut from = 0;
             while let Some(at) = line[from..].find(key) {
                 let tail = &line[from + at + key.len()..];
@@ -248,7 +254,10 @@ fn read_manifest_tp(base: &Path) -> Option<u64> {
                 .collect::<String>()
         })
     });
-    if topo.as_deref().is_some_and(|t| !t.is_empty() && t.trim() == "single") {
+    if topo
+        .as_deref()
+        .is_some_and(|t| !t.is_empty() && t.trim() == "single")
+    {
         return Some(gpus);
     }
     let roles = lines
@@ -266,8 +275,11 @@ fn read_manifest_tp(base: &Path) -> Option<u64> {
             };
             let rest = rest.trim_start();
             ["main", "sub"].iter().any(|w| {
-                rest.strip_prefix(w)
-                    .is_some_and(|t| !t.chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_'))
+                rest.strip_prefix(w).is_some_and(|t| {
+                    !t.chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+                })
             })
         })
         .count() as u64;
@@ -366,7 +378,11 @@ fn resolve_app_models_host_root(token: &str, base: &Path) -> Option<String> {
         }
     });
     let Some((var, default)) = parsed else {
-        return if token.is_empty() { None } else { Some(token.to_string()) };
+        return if token.is_empty() {
+            None
+        } else {
+            Some(token.to_string())
+        };
     };
     if let Ok(v) = std::env::var(var) {
         if !v.is_empty() {
@@ -412,8 +428,7 @@ mod memory_res {
 fn show_gate_value(value: Option<&Record>) -> String {
     match value {
         Some(Record::Integer(n)) => n.clone(),
-        Some(Record::String(text)) => text.as_str()
-            .unwrap_or_default().to_owned(),
+        Some(Record::String(text)) => text.as_str().unwrap_or_default().to_owned(),
         _ => "None".into(),
     }
 }
@@ -427,10 +442,7 @@ fn as_int(value: &Record) -> Option<i128> {
 
 fn warn_list(warns: &Record) -> Vec<String> {
     match warns {
-        Record::Array(items) => items
-            .iter()
-            .map(|w| show_gate_value(Some(w)))
-            .collect(),
+        Record::Array(items) => items.iter().map(|w| show_gate_value(Some(w))).collect(),
         _ => Vec::new(),
     }
 }
@@ -513,7 +525,9 @@ fn ram_gate(
             ckpt_i.unwrap() / MIB,
             tp,
             kvm.map(|k| k.to_string()).unwrap_or_else(|| "none".into()),
-            as_int(&ple).map(|p| (p / MIB).to_string()).unwrap_or_else(|| "unknown".into()),
+            as_int(&ple)
+                .map(|p| (p / MIB).to_string())
+                .unwrap_or_else(|| "unknown".into()),
             match eng {
                 Some(e) if e != 0 => (e / MIB).to_string(),
                 _ => "none".into(),
@@ -531,7 +545,11 @@ fn ram_gate(
             tp
         ));
         if emit {
-            if let Some(r) = res.field("required_mib").and_then(as_int).filter(|r| *r != 0) {
+            if let Some(r) = res
+                .field("required_mib")
+                .and_then(as_int)
+                .filter(|r| *r != 0)
+            {
                 console.out(&format!("[NAS-check] GATE_PARAMS required_mib={r}\n"));
             }
         }
@@ -556,7 +574,13 @@ fn rope_check(scripts: &Path, host_path: &str, cfg: &Path, mml: u64) -> Option<i
         return None;
     }
     let output = Command::new(&elf)
-        .args(["--model-dir", host_path, "--target-len", &mml.to_string(), "--json"])
+        .args([
+            "--model-dir",
+            host_path,
+            "--target-len",
+            &mml.to_string(),
+            "--json",
+        ])
         .output()
         .ok()?;
     let text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -576,7 +600,13 @@ fn rope_check(scripts: &Path, host_path: &str, cfg: &Path, mml: u64) -> Option<i
             err("     트리플렛에 이 줄을 넣어라(기존 rope 키를 전부 실은 병합 결과다 — 갈아끼우면 mrope·partial rotary 가 사라진다):\n");
             let dumped = rope
                 .get("hf_overrides")
-                .and_then(|v| crate::protocol_record::ascii(v, recipe_runtime::operation_record::Layout::Tight).ok())
+                .and_then(|v| {
+                    crate::protocol_record::ascii(
+                        v,
+                        recipe_runtime::operation_record::Layout::Tight,
+                    )
+                    .ok()
+                })
                 .unwrap_or_default();
             err(&format!("       hf-overrides: '{dumped}'\n"));
         }
@@ -584,7 +614,10 @@ fn rope_check(scripts: &Path, host_path: &str, cfg: &Path, mml: u64) -> Option<i
             if key == "reasons" || key == "unknowns" {
                 if let Some(Record::Array(items)) = rope.get(key) {
                     for item in items {
-                        err(&format!("{prefix}{}\n", crate::budget_preflight::show(Some(item))));
+                        err(&format!(
+                            "{prefix}{}\n",
+                            crate::budget_preflight::show(Some(item))
+                        ));
                     }
                 }
             }
@@ -606,7 +639,7 @@ fn run_inner(
     script: Option<&std::ffi::OsStr>,
     args: &[std::ffi::OsString],
 ) -> i32 {
-    let values: Values = match gate_cli::parse_args(&spec(), args) {
+    let values: Values = match gate_cli::parse_args_with_text_positional(&spec(), args) {
         Ok(v) => v,
         Err(status) => return status,
     };
@@ -617,32 +650,27 @@ fn run_inner(
             recipe_runtime::cliparse::terminal_width(Some(&columns)),
             &"the following arguments are required: config_name".into(),
         ) {
-            gate_gli_emit(&stderr);
+            gate_cli::write_err(&stderr.to_string());
         }
         return 2;
     };
-    let repo = gate_cli::text(&values, "repo").unwrap_or_else(|| ".".into());
-    let join = |a: &str, b: &str| -> PathBuf {
-        let b = Path::new(b);
-        if b.is_absolute() {
-            b.to_path_buf()
-        } else {
-            Path::new(a).join(b)
-        }
-    };
-    let base: PathBuf = if let Some(b) = gate_cli::text(&values, "base").filter(|b| !b.is_empty()) {
-        join(&repo, &b)
+    let repo = gate_cli::path(&values, "repo").unwrap_or_else(|| ".".into());
+    let base: PathBuf = if let Some(b) =
+        gate_cli::path(&values, "base").filter(|path| !path.as_os_str().is_empty())
+    {
+        repo.join(&b)
     } else if let Some(t) = gate_cli::text(&values, "topology") {
-        Path::new(&repo).join("output").join(t)
+        repo.join("output").join(t)
     } else {
         err("[NAS-check] FAIL: --topology {single|multi} 또는 --base 필요 (configs·compose 는 output/<topology>/ 통로에 있음 — plan_26062312)\n");
         return 3;
     };
     let native = gate_cli::flag(&values, "native_single");
-    if native && (gate_cli::text(&values, "topology").as_deref() != Some("single")
-        || gate_cli::flag(&values, "no_ram_gate")
-        || gate_cli::flag(&values, "no_spec_layout_check")
-        || !gate_cli::flag(&values, "emit_gate_params"))
+    if native
+        && (gate_cli::text(&values, "topology").as_deref() != Some("single")
+            || gate_cli::flag(&values, "no_ram_gate")
+            || gate_cli::flag(&values, "no_spec_layout_check")
+            || !gate_cli::flag(&values, "emit_gate_params"))
     {
         err("[NAS-check] Native requires single topology and the full model/RAM gate\n");
         return 3;
@@ -650,11 +678,17 @@ fn run_inner(
     let cfg = base.join("configs").join(format!("{config_name}.yaml"));
     let compose = base.join("docker-compose.yaml");
     if !cfg.exists() {
-        err(&format!("[NAS-check] FAIL: 트리플릿 yaml 없음 — {}\n", cfg.display()));
+        err(&format!(
+            "[NAS-check] FAIL: 트리플릿 yaml 없음 — {}\n",
+            cfg.display()
+        ));
         return 3;
     }
     let Some(model_ctr) = read_model_path(&cfg) else {
-        err(&format!("[NAS-check] FAIL: {} 에 model: 없음\n", cfg.display()));
+        err(&format!(
+            "[NAS-check] FAIL: {} 에 model: 없음\n",
+            cfg.display()
+        ));
         return 3;
     };
     if !compose.exists() {
@@ -671,7 +705,9 @@ fn run_inner(
         "/app/models".to_string()
     };
     let Some(token) = read_app_models_host_token(&compose, &container_root) else {
-        err(&format!("[NAS-check] FAIL: docker-compose 에서 {container_root} 호스트 마운트 못 찾음\n"));
+        err(&format!(
+            "[NAS-check] FAIL: docker-compose 에서 {container_root} 호스트 마운트 못 찾음\n"
+        ));
         return 3;
     };
     let Some(host_root) = resolve_app_models_host_root(&token, &base) else {
@@ -700,7 +736,9 @@ fn run_inner(
     };
     let scripts = gate_cli::scripts_dir(script, "check_smoke_model");
     if Path::new(&host_path).is_dir() {
-        console.out(&format!("[NAS-check] OK: {config_name} → {host_path} 존재\n"));
+        console.out(&format!(
+            "[NAS-check] OK: {config_name} → {host_path} 존재\n"
+        ));
         if let Some(mml) = read_config_max_model_len(&cfg) {
             if let Some(code) = rope_check(&scripts, &host_path, &cfg, mml) {
                 return code;
@@ -722,7 +760,9 @@ fn run_inner(
                     err("[NAS-check] Native speculative-layout check unavailable\n");
                     return 8;
                 } else if rc != 0 {
-                    err(&format!("[NAS-check] ⚠ spec 레이아웃 선검사 비정상 종료(rc={rc}) — 차단하지 않음\n"));
+                    err(&format!(
+                        "[NAS-check] ⚠ spec 레이아웃 선검사 비정상 종료(rc={rc}) — 차단하지 않음\n"
+                    ));
                 }
             } else if native {
                 err("[NAS-check] Native speculative-layout tool missing\n");
@@ -758,8 +798,4 @@ fn run_inner(
         "[NAS-check] STOP: 모델 부재 — {host_path}\n  (config_name={config_name}, container={model_ctr})\n  → 규칙: 다운로드하지 않음. 사람이 모델을 NAS 에 사전 다운로드해야 함.\n"
     ));
     2
-}
-
-fn gate_gli_emit(text: &WireText) {
-    gate_cli::write_err(&text.as_str().map(str::to_owned).unwrap_or_default());
 }

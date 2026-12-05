@@ -3,10 +3,7 @@
 //! record (the HTTP trace, the module constants before and after, the streams, the arguments after) in the original collector's format,
 //! without the Python import routing, to the new file `--control`.
 
-use upstream_runtime::os_text;
-
 use std::io::Write;
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use upstream_runtime::fixture::{run_api_case, Case};
 
@@ -38,8 +35,8 @@ fn main() -> ExitCode {
     let Ok(text) = std::fs::read(&spec) else {
         return fail("cannot read the spec");
     };
-    let root = os_text(root.as_bytes());
-    let case = match Case::parse(&os_text(&text)) {
+    let root = std::path::PathBuf::from(root);
+    let case = match Case::parse(&text) {
         Ok(case) => case,
         Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
     };

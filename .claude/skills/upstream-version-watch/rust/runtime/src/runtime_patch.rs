@@ -19,8 +19,6 @@
 //! [`crate::runtime_patch_path::MAX_LINK_DEPTH`], a `PYTHONIOENCODING` other than unset or `ascii:strict`, a non-ASCII text written to a strict ASCII stream
 //! where the original raises outside its handler.
 
-use crate::os_text;
-use crate::wire_text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::host::Sink;
@@ -33,7 +31,6 @@ use crate::runtime_patch_traceback::{symlink_loop_report, Action, ResolveCall};
 use crate::shell_json::{Field, LoadError, ShellJson};
 use crate::thrown::{Ctor, Done, Thrown};
 use crate::torch_main::Refusal;
-use crate::WireText;
 use agent_runtime_support::{json, serde_json::json};
 use recipe_runtime::escalation::Raised;
 use ring::digest::{digest, SHA256};
@@ -91,14 +88,14 @@ pub enum Stop {
     /// `SystemExit(code)` (argparse, or the `parser.exit(2, ...)` of the handler).
     Exit(i32),
     /// An exception nothing handles, as its full report.
-    Uncaught(WireText),
+    Uncaught(String),
     Refused(Refusal),
 }
 
 /// An exception inside the `try` of `main`.
 enum Failure {
     /// One the `except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError)` clause catches: its `str`.
-    Caught(WireText),
+    Caught(String),
     /// `Path.resolve` raised `RuntimeError("Symlink loop ...")`.
     Loop {
         filename: PathBytes,
@@ -123,7 +120,7 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> Failure {
 }
 
 fn caught(message: &str) -> Failure {
-    Failure::Caught(wire_text(message))
+    Failure::Caught((message).to_owned())
 }
 
 fn failure_of(failure: PathFailure, call: ResolveCall) -> Failure {
@@ -163,8 +160,8 @@ fn escaped(point: u32) -> String {
 }
 
 /// The `UnicodeEncodeError` of writing `text` to a strict ASCII stream: the first run of characters above 127, as the encoder reports it.
-fn ascii_encode_error(text: &WireText) -> Option<Box<Thrown>> {
-    let points: Vec<_> = text.code_points().collect();
+fn ascii_encode_error(text: &[u8]) -> Option<Box<Thrown>> {
+    let points: Vec<_> = agent_runtime_support::encoding::surrogateescaped(text).collect();
     let start = points.iter().position(|point| *point > 127)?;
     let end = start
         + points[start..]
@@ -184,7 +181,7 @@ fn ascii_encode_error(text: &WireText) -> Option<Box<Thrown>> {
         ),
         ctors: vec![Some(Ctor::Encode {
             encoding: "ascii".to_string(),
-            object: text.clone(),
+            object: agent_runtime_support::json::wire::Text::from_os_bytes(text).into_owned(),
             start,
             end,
             reason: reason.to_string(),
@@ -199,19 +196,19 @@ fn ascii_encode_error(text: &WireText) -> Option<Box<Thrown>> {
 }
 
 /// `sys.stdout.write(text)` under the profile.
-fn write_stdout(world: &mut World<'_>, text: &WireText) -> Done<()> {
+fn write_stdout(world: &mut World<'_>, text: &[u8]) -> Done<()> {
     if world.profile == StdioProfile::AsciiStrict {
         if let Some(error) = ascii_encode_error(text) {
             return Err(error);
         }
     }
-    world.host.out(text)
+    world.host.out_bytes(text)
 }
 
 /// `print(text)`: the text and then the line end, two writes.
-fn print(world: &mut World<'_>, text: &WireText) -> Result<(), Failure> {
+fn print(world: &mut World<'_>, text: &[u8]) -> Result<(), Failure> {
     write_stdout(world, text)
-        .and_then(|()| write_stdout(world, &wire_text("\n")))
+        .and_then(|()| write_stdout(world, b"\n"))
         .map_err(Failure::Thrown)
 }
 
@@ -292,8 +289,9 @@ fn inside(patch: &[u8], directory: &[u8]) -> Result<PathBytes, Failure> {
     let resolved = resolve(patch).map_err(|failure| failure_of(failure, ResolveCall::Patch))?;
     let root = resolve(directory).map_err(|failure| failure_of(failure, ResolveCall::Parent))?;
     if !is_relative_to(&resolved, &root) {
-        return Err(Failure::Caught(os_text(
-            &[b"path escapes authoritative directory: ".as_slice(), patch].concat(),
+        return Err(Failure::Caught(format!(
+            "path escapes authoritative directory: {}",
+            crate::gate_cli::display_path(std::path::Path::new(std::ffi::OsStr::from_bytes(patch))),
         )));
     }
     Ok(resolved)
@@ -378,7 +376,7 @@ fn parse_resolution(resolution: &[u8]) -> Result<ShellJson, Failure> {
 
 fn load_failure(error: LoadError) -> Failure {
     if !matches!(error, LoadError::TooDeep { .. }) {
-        Failure::Caught(wire_text(&error.to_string()))
+        Failure::Caught(error.to_string())
     } else {
         refusal(
             "json_recursion",
@@ -464,16 +462,17 @@ fn stamp(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
             .map_err(|error| OsFault::on(error, &[&tmp]))?;
     }
     written?;
-    print(world, &os_text(&sidecar))
+    print(world, &sidecar)
 }
 
 /// `verify(args)`.
 fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
     let Context { sidecar, record } = context(arguments)?;
-    let shown = os_text(&sidecar);
     if !is_file(&sidecar)? {
-        let mut message = wire_text("runtime patch provenance missing: ");
-        message.push_text(&shown);
+        let mut message = ("runtime patch provenance missing: ").to_owned();
+        message.push_str(&crate::gate_cli::display_path(std::path::Path::new(
+            std::ffi::OsStr::from_bytes(&sidecar),
+        )));
         return Err(Failure::Caught(message));
     }
     let actual = parse_resolution(&sidecar)?;
@@ -482,8 +481,7 @@ fn verify(world: &mut World<'_>, arguments: &Arguments) -> Result<(), Failure> {
             "runtime patch provenance is stale or does not bind current topology/model inputs",
         ));
     }
-    let mut line = wire_text("PASS ");
-    line.push_text(&shown);
+    let line = [b"PASS ".as_slice(), &sidecar].concat();
     print(world, &line)
 }
 
@@ -498,7 +496,7 @@ fn parse_failure(world: &mut World<'_>, exit: Exit) -> Stop {
     let ascii = world.profile == StdioProfile::AsciiStrict;
     let all_ascii = [&exit.help, &exit.usage, &exit.error]
         .iter()
-        .all(|text| text.code_points().all(|point| point <= 127));
+        .all(|text| text.is_ascii());
     if ascii && !all_ascii {
         return Stop::Refused(Refusal {
             boundary: "ascii_stream_usage",
@@ -524,37 +522,37 @@ pub fn main(world: &mut World<'_>) -> Result<(), Stop> {
         Ok(()) => Ok(()),
         Err(Failure::Caught(message)) => report_failure(world, &message),
         Err(Failure::Thrown(thrown)) if is_handled(&thrown) => {
-            report_failure(world, &thrown.raised.message.clone())
+            report_failure(world, &thrown.raised.message.to_string())
         }
-        Err(Failure::Thrown(thrown)) => Err(Stop::Uncaught(WireText::from(thrown.raised.report()))),
+        Err(Failure::Thrown(thrown)) => Err(Stop::Uncaught(thrown.raised.report().to_string())),
         Err(Failure::Refused(refusal)) => Err(Stop::Refused(refusal)),
         Err(Failure::Loop { filename, call }) => {
             let script = world
                 .argv
                 .first()
-                .map(|path| crate::gate_cli::option_text(path))
-                .unwrap_or_else(|| wire_text(PROGRAM));
+                .map(|path| crate::gate_cli::display_path(std::path::Path::new(path)))
+                .unwrap_or_else(|| (PROGRAM).to_owned());
             Err(Stop::Uncaught(symlink_loop_report(
                 &script,
                 arguments.action,
                 call,
-                &os_text(&filename),
+                std::path::Path::new(std::ffi::OsStr::from_bytes(&filename)),
             )))
         }
     }
 }
 
 /// `parser.exit(2, f"runtime-patch-provenance FAIL: {exc}\n")`: the message on standard error (a failed write is swallowed), then `SystemExit(2)`.
-fn report_failure(world: &mut World<'_>, message: &WireText) -> Result<(), Stop> {
-    let mut line = wire_text("runtime-patch-provenance FAIL: ");
-    line.push_text(message);
+fn report_failure(world: &mut World<'_>, message: &str) -> Result<(), Stop> {
+    let mut line = ("runtime-patch-provenance FAIL: ").to_owned();
+    line.push_str(message);
     line.push_str("\n");
-    if world.profile == StdioProfile::AsciiStrict && ascii_encode_error(&line).is_some() {
+    if world.profile == StdioProfile::AsciiStrict && !line.is_ascii() {
         return Err(Stop::Refused(Refusal {
             boundary: "ascii_stream_message",
             detail: "the failure message holds a non-ASCII character that the strict ASCII standard error refuses outside the handler".to_string(),
         }));
     }
-    world.host.parser_error(&WireText::default(), &line);
+    world.host.parser_error("", &line);
     Err(Stop::Exit(2))
 }

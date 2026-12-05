@@ -5,6 +5,7 @@
 //! saved originals' typed values and exception texts, never a recomputation by another implementation. The saved capture is not replayed here.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,7 +15,7 @@ use upstream_runtime::ngc_inspect::{Docker, Finished, ProcessDocker};
 
 struct Scripted {
     answers: RefCell<Vec<Option<Finished>>>,
-    argvs: RefCell<Vec<Vec<Vec<u8>>>>,
+    argvs: RefCell<Vec<Vec<OsString>>>,
 }
 
 impl Scripted {
@@ -27,7 +28,7 @@ impl Scripted {
 }
 
 impl Docker for Scripted {
-    fn run(&self, argv: &[Vec<u8>]) -> Option<Finished> {
+    fn run(&self, argv: &[OsString]) -> Option<Finished> {
         self.argvs.borrow_mut().push(argv.to_vec());
         self.answers.borrow_mut().remove(0)
     }
@@ -266,7 +267,7 @@ fn inspect_env_keeps_the_originals_dictionary_and_failure_semantics() {
     // the command is exactly the original's argv
     let argv: Vec<String> = docker.argvs.borrow()[0]
         .iter()
-        .map(|word| String::from_utf8(word.clone()).unwrap())
+        .map(|word| word.to_str().unwrap().to_owned())
         .collect();
     assert_eq!(
         argv,
@@ -280,7 +281,7 @@ fn inspect_env_keeps_the_originals_dictionary_and_failure_semantics() {
             "{{json .Image}}"
         ]
     );
-    // api-inspect-002 (selected key, lone surrogate kept), -003 (empty selected object falls back)
+    // api-inspect-002 (selected platform key), -003 (empty selected object falls back)
     let selected = inspect(
         &json(
             r#"{"linux/arm64":{"config":{"Env":["PYTORCH_BUILD_VERSION=2.11.0"]}},"config":{"Env":["IGNORED=yes"]}}"#,
@@ -347,7 +348,7 @@ fn inspect_env_keeps_the_originals_dictionary_and_failure_semantics() {
     inspect(&bytes_tag, "i20", r#"["bytes", "32362e30312d707933"]"#);
     assert_eq!(
         bytes_tag.argvs.borrow()[0][4],
-        b"nvcr.io/nvidia/pytorch:b'26.01-py3'"
+        "nvcr.io/nvidia/pytorch:b'26.01-py3'"
     );
     // universal newlines are applied to stdout before the JSON is read
     assert!(
@@ -629,7 +630,7 @@ fn the_child_lifecycle_ends_by_kill_at_the_timeout_without_an_orphan() {
         timeout: Duration::from_millis(400),
     };
     let started = Instant::now();
-    let outcome = docker.run(&[script.as_os_str().as_encoded_bytes().to_vec()]);
+    let outcome = docker.run(&[script.as_os_str().to_owned()]);
     assert!(outcome.is_none() && started.elapsed() < Duration::from_secs(10));
     let pid: i32 = std::fs::read_to_string(&pid_file)
         .unwrap()
@@ -645,7 +646,7 @@ fn the_child_lifecycle_ends_by_kill_at_the_timeout_without_an_orphan() {
     );
     // a missing program is a failed start, not a panic
     assert!(docker
-        .run(&[b"/nonexistent/ngc-check-docker".to_vec()])
+        .run(&[OsString::from("/nonexistent/ngc-check-docker")])
         .is_none());
 }
 
@@ -767,10 +768,7 @@ fn run_helper(docker: &ProcessDocker, script: &Path) -> (Option<Finished>, Durat
     let started = Instant::now();
     // A simultaneous fork can briefly inherit a fixture's writable file
     // descriptor. Open the script as data so exec cannot fail with ETXTBSY.
-    let outcome = docker.run(&[
-        b"/bin/bash".to_vec(),
-        script.as_os_str().as_encoded_bytes().to_vec(),
-    ]);
+    let outcome = docker.run(&[OsString::from("/bin/bash"), script.as_os_str().to_owned()]);
     (outcome, started.elapsed())
 }
 

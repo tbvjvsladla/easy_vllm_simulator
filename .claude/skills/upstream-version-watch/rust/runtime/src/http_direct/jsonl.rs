@@ -10,7 +10,6 @@
 //! The record and request handling is shared with the HTTPS fetch service (`crate::fetch_https::jsonl`): a [`Service`] names the operation,
 //! the function of the argument-count message and the scope, and the caller supplies the fetch.
 
-use crate::wire_text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::string;
 
@@ -91,7 +90,7 @@ fn exception_value(error: &PyException) -> Record {
     let mut row = Record::Object(Vec::new());
     row.set("type", string(error.class()));
     row.set("module", string(error.module));
-    row.set("message", Record::String(error.message.clone()));
+    row.set("message", string(&error.message));
     row.set(
         "args",
         Record::Array(error.args.iter().map(error_value).collect()),
@@ -222,7 +221,7 @@ pub(crate) fn answer_request(
         return refuse(&format!(
             "operation must be '{}', not {}",
             service.operation,
-            wire_text(&request.operation).repr()
+            agent_runtime_support::repr_text::repr_str(&request.operation)
         ));
     }
     let bound = match FetchRequest::bind(&request, service.function) {

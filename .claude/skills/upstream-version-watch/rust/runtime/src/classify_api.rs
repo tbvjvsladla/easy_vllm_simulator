@@ -15,12 +15,11 @@
 //! or `[{"kind":"kwargs"},{"kind":"dict_value","index":N}]`), computed from the string operations of the source ([`crate::classify_source::Origin`]).
 //! The shared empty-string and one-character-Latin-1 objects of the interpreter are NOT claimed as aliases of an equal argument: such a value is `null`.
 
-use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{integer, string};
 use crate::protocol_record::read_line;
-use recipe_runtime::error::Error as OperationError;
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use crate::wire_text;
+use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::operation_record::{integer, string};
 
 use crate::classify_source::{
     load_patterns, matched_lines, Origin, PatternRecord, SourceFailure, DEFAULT_MAX_CHARS,
@@ -29,10 +28,10 @@ use crate::classify_source::{
 use crate::dto::encode_record;
 use crate::dto_decode::{decode_args_record, decode_kwargs_record};
 use crate::http_direct::PyException;
+use crate::tagged::{Argument, ArgumentMap};
 use crate::wheel_api::exception_row;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::serde_json::Value;
-use crate::tagged::{ArgumentMap, Argument};
 
 pub const SCHEMA: &str = "classify_failure-api/1";
 pub const MODULE: &str = "classify_failure";
@@ -135,11 +134,11 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
         return Err(request_error(Record::Null, "the request is not an object"));
     };
     let id = members.get("id").cloned().unwrap_or(Record::Null);
-    if let Some((key, _)) = members
-        .members()
-        .iter()
-        .find(|(key, _)| !REQUEST_MEMBERS.iter().any(|known| key.as_str() == Some(*known)))
-    {
+    if let Some((key, _)) = members.members().iter().find(|(key, _)| {
+        !REQUEST_MEMBERS
+            .iter()
+            .any(|known| key.as_str() == Some(*known))
+    }) {
         return Err(request_error(
             id,
             &format!(
@@ -169,9 +168,7 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
         ));
     };
     let operation = operation.as_str().unwrap_or_default();
-    let (module, name) = operation
-        .split_once('.')
-        .unwrap_or((operation, ""));
+    let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     let known = if module == MODULE {
         Operation::named(name)
     } else {
@@ -180,7 +177,10 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
     let Some(operation) = known else {
         return Err(request_error(
             id,
-            &format!("unknown operation {}", wire_text(operation).repr()),
+            &format!(
+                "unknown operation {}",
+                agent_runtime_support::repr_text::repr_str(operation)
+            ),
         ));
     };
     let globals = members.get("globals").cloned().unwrap_or(Record::Null);
@@ -239,7 +239,7 @@ fn text_path(request: &Request) -> Record {
 
 fn pattern_value(pattern: &PatternRecord) -> Argument {
     let mut record = ArgumentMap::new();
-    record.set("signature", Argument::Str(pattern.signature.clone()));
+    record.set("signature", Argument::str(&pattern.signature));
     for (key, value) in pattern.optional_fields() {
         record.set(key, Argument::str(value));
     }
@@ -304,9 +304,7 @@ fn record(request: &Request, ended: Ended) -> Record {
             row.set("value", dto(&value));
             row.set("input_ref", input_ref);
         }
-        Ended::Exception(error) => {
-            row.set("exception", exception_row(&error, false))
-        }
+        Ended::Exception(error) => row.set("exception", exception_row(&error, false)),
         Ended::OutOfScope { boundary, detail } => {
             row.set("boundary", string(&boundary));
             row.set("detail", string(&detail));
@@ -381,7 +379,10 @@ mod tests {
             r#"["dict",[]]"#,
             "matched_lines",
         );
-        assert_eq!(member(&row, "value"), &crate::dto::wire_tag("str", string("")));
+        assert_eq!(
+            member(&row, "value"),
+            &crate::dto::wire_tag("str", string(""))
+        );
         assert_eq!(member(&row, "input_ref"), &Record::Null);
         assert_eq!(member(&row, "globals_after"), &decode_args_globals());
     }

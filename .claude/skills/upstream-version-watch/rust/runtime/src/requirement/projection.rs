@@ -5,8 +5,7 @@ use super::grammar::parse_requirement;
 use super::specifier::SpecifierSet;
 use super::{Rejection, UnsupportedDomain};
 use crate::pyhash::HashSecret;
-use crate::WireText;
-use crate::tagged::{ArgumentMap, Argument};
+use crate::tagged::{Argument, ArgumentMap};
 
 /// The scope string of every record this component writes.
 pub const SCOPE: &str = "requirement-main-projection-packaging24";
@@ -19,9 +18,9 @@ pub struct AcceptedRequirement {
     /// `req.name`, as written.
     pub name: String,
     /// `str(req.specifier)`.
-    pub specifier_text: WireText,
+    pub specifier_text: String,
     /// `[(s.operator, s.version) for s in req.specifier]`: in the iteration order of the specifier set.
-    pub specifiers: Vec<(String, WireText)>,
+    pub specifiers: Vec<(String, String)>,
 }
 
 /// The projection of one constructor call.
@@ -36,10 +35,6 @@ pub struct Observation {
     pub projection: Projection,
     /// One `SyntaxWarning` line per marker literal with an invalid escape, in parse order; empty for a silent construction.
     pub stderr: String,
-}
-
-fn text(points: Vec<u32>) -> WireText {
-    WireText::from_code_points(points)
 }
 
 /// The stack of the thread that runs the construction. The pattern matcher recurses once per iteration of a repeated group (`(\.[0-9]+)*`), so the
@@ -65,7 +60,10 @@ pub(crate) fn project_input(
 ) -> Result<Observation, UnsupportedDomain> {
     match source {
         Some(points) => project_text(points, secret),
-        None => Ok(Observation { projection: Projection::Rejected, stderr: String::new() }),
+        None => Ok(Observation {
+            projection: Projection::Rejected,
+            stderr: String::new(),
+        }),
     }
 }
 
@@ -104,19 +102,41 @@ fn construct(source: &[u32], secret: &HashSecret) -> Result<Observation, Unsuppo
         Err(Rejection::Unsupported(domain)) => return Err(domain),
         Err(_) => return rejected(stderr),
     };
+    let scalar_text = |points: &[u32]| {
+        points
+            .iter()
+            .copied()
+            .map(char::from_u32)
+            .collect::<Option<String>>()
+    };
+    let Some(specifier_text) = scalar_text(&set.text()) else {
+        return rejected(stderr);
+    };
     let specifiers = set
         .iter()
         .map(|specifier| {
-            (
-                specifier.operator().iter().copied().map(|point| char::from_u32(point).expect("operator is ASCII")).collect(),
-                text(specifier.version().to_vec()),
-            )
+            Some((
+                specifier
+                    .operator()
+                    .iter()
+                    .copied()
+                    .map(|point| char::from_u32(point).expect("operator is ASCII"))
+                    .collect(),
+                scalar_text(specifier.version())?,
+            ))
         })
-        .collect();
+        .collect::<Option<Vec<_>>>();
+    let Some(specifiers) = specifiers else {
+        return rejected(stderr);
+    };
     Ok(Observation {
         projection: Projection::Accepted(AcceptedRequirement {
-            name: parsed.name.into_iter().map(|point| char::from_u32(point).expect("identifier contains only scalars")).collect(),
-            specifier_text: text(set.text()),
+            name: parsed
+                .name
+                .into_iter()
+                .map(|point| char::from_u32(point).expect("identifier contains only scalars"))
+                .collect(),
+            specifier_text,
             specifiers,
         }),
         stderr,
@@ -132,10 +152,7 @@ impl Projection {
             Projection::Accepted(accepted) => {
                 fields.set("accepted", Argument::Bool(true));
                 fields.set("name", Argument::str(&accepted.name));
-                fields.set(
-                    "specifier_text",
-                    Argument::Str(accepted.specifier_text.clone()),
-                );
+                fields.set("specifier_text", Argument::str(&accepted.specifier_text));
                 fields.set(
                     "specifiers",
                     Argument::List(
@@ -145,7 +162,7 @@ impl Projection {
                             .map(|(operator, version)| {
                                 Argument::Tuple(vec![
                                     Argument::str(operator),
-                                    Argument::Str(version.clone()),
+                                    Argument::str(version),
                                 ])
                             })
                             .collect(),

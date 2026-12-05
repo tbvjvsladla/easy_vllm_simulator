@@ -8,13 +8,11 @@
 //! * `new_cases`: behaviour the saved cases do not pin (chunked reads and decoding errors, the typed value DTO, the import timing and its
 //!   exceptions, the event protocol's refusals, stdout failures), expectations derived from the original source and CPython 3.12.
 
-use upstream_runtime::os_text;
-use upstream_runtime::wire_text;
-
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::model_files::PrivateDirectory;
 use upstream_runtime::tagged::same_argument;
 use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
-use upstream_runtime::WireText;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::symlink;
@@ -30,11 +28,11 @@ fn load(relative: &str) -> Argument {
         .join("upstream_reference")
         .join(relative);
     let bytes = std::fs::read(path).expect("saved data");
-    loads_text(&os_text(&bytes)).expect("saved JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn j(text: &str) -> Argument {
-    loads_text(&wire_text(text)).expect("JSON")
+    loads_text(&Text::from((text).to_string())).expect("JSON")
 }
 
 fn jstr(text: &str) -> String {
@@ -113,7 +111,7 @@ fn rebase_all(value: &Argument, root: &str) -> Argument {
                     at += 1;
                 }
             }
-            Argument::Str(WireText::from_code_points(out))
+            Argument::Str(Text::from_code_points(out))
         }
         Argument::List(entries) => {
             Argument::List(entries.iter().map(|each| rebase_all(each, root)).collect())
@@ -301,7 +299,7 @@ fn serve_lines(area: &Area, lines: &[String], flat: bool) -> (std::process::Outp
     let output = running.wait_with_output().expect("wait for the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&wire_text(line)).expect("a record"))
+        .map(|line| loads_text(&Text::from((line).to_string())).expect("a record"))
         .collect();
     (output, records)
 }
@@ -354,7 +352,7 @@ fn import_ack(sequence: i64, flat: bool) -> String {
 /// What the parent saw and did.
 struct Session {
     /// `(sequence, stream, text)` of every write event, in order.
-    writes: Vec<(i64, String, WireText)>,
+    writes: Vec<(i64, String, Text<'static>)>,
     /// The sequences of the `yaml_import` events, and the write count before each.
     imports: Vec<(i64, usize)>,
     result: Option<Argument>,
@@ -367,7 +365,7 @@ struct Session {
 fn session(
     area: &Area,
     request_line: &str,
-    mut ack_write: impl FnMut(i64, &str, &WireText) -> Option<String>,
+    mut ack_write: impl FnMut(i64, &str, &Text<'static>) -> Option<String>,
     mut ack_import: impl FnMut(i64) -> Option<String>,
 ) -> Session {
     let (mut command, mut writer) = over_descriptor(
@@ -396,8 +394,8 @@ fn session(
         if lines.read_until(b'\n', &mut raw).expect("an event line") == 0 {
             break;
         }
-        let text = os_text(&raw);
-        let trimmed = WireText::from_code_points(
+        let text = Text::from_os_bytes(&raw).into_owned();
+        let trimmed = Text::from_code_points(
             text.code_points()
                 .filter(|&point| point != u32::from('\n'))
                 .collect(),
@@ -450,7 +448,7 @@ fn session(
     seen
 }
 
-fn accept_all(sequence: i64, _stream: &str, _text: &WireText) -> Option<String> {
+fn accept_all(sequence: i64, _stream: &str, _text: &Text<'static>) -> Option<String> {
     Some(ok_ack(sequence))
 }
 
@@ -510,7 +508,7 @@ fn tree_problems(work: &Prepared, id: &str) -> Vec<String> {
 
 fn read_control(path: &Path) -> Argument {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&os_text(&bytes)).expect("control JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
 }
 
 mod reference_cases {
@@ -925,7 +923,7 @@ mod contract_cases {
         run.arg("constants");
         let output = finish(run, None);
         assert_eq!(output.status.code(), Some(0));
-        let got = loads_text(&os_text(&output.stdout)).expect("constants");
+        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
         assert!(same_argument(
             &got,
             &dto(
@@ -1907,7 +1905,12 @@ mod new_cases {
             "manifest.yaml",
             b"d: 2026-01-01\ndt: 2026-01-01 01:02:03.5-03:30\n2026-02-03: dkey\n? 2001-12-14T21:59:43Z\n: a\n? 2001-12-14T22:59:43+01:00\n: b\n",
         );
-        let record = call1(&work, false, "load_manifest", &path_arg(&work, "manifest.yaml"));
+        let record = call1(
+            &work,
+            false,
+            "load_manifest",
+            &path_arg(&work, "manifest.yaml"),
+        );
         let want = dto(r#"["dict", [
               [["str", "d"], ["str", "2026-01-01"]],
               [["str", "dt"], ["str", "2026-01-01 01:02:03.5-03:30"]],
@@ -1915,13 +1918,34 @@ mod new_cases {
               [["str", "2001-12-14T21:59:43Z"], ["str", "a"]],
               [["str", "2001-12-14T22:59:43+01:00"], ["str", "b"]]
             ]]"#);
-        assert!(same_argument(&want, value_of(&record)), "{}", value_of(&record).repr());
-        for (at, tagged) in ["!!set {a, b}", "!!binary SGk=", "!!timestamp 2026-01-01", "!!omap [x: 1]", "!!pairs [a: 1]"].iter().enumerate() {
+        assert!(
+            same_argument(&want, value_of(&record)),
+            "{}",
+            value_of(&record).repr()
+        );
+        for (at, tagged) in [
+            "!!set {a, b}",
+            "!!binary SGk=",
+            "!!timestamp 2026-01-01",
+            "!!omap [x: 1]",
+            "!!pairs [a: 1]",
+        ]
+        .iter()
+        .enumerate()
+        {
             let name = format!("tagged-{at}.yaml");
             put(&work.root, &name, format!("a: 1\nb: {tagged}\n").as_bytes());
-            let (class, message) = exception_of(&call1(&work, false, "load_manifest", &path_arg(&work, &name)));
+            let (class, message) = exception_of(&call1(
+                &work,
+                false,
+                "load_manifest",
+                &path_arg(&work, &name),
+            ));
             assert_eq!(class, "YAMLError", "{tagged}");
-            assert!(message.contains("unsupported tag") && message.contains("line 2"), "{tagged}: {message}");
+            assert!(
+                message.contains("unsupported tag") && message.contains("line 2"),
+                "{tagged}: {message}"
+            );
         }
     }
 
@@ -1942,7 +1966,12 @@ mod new_cases {
         {
             let name = format!("unholdable-{at}.yaml");
             put(&work.root, &name, manifest.as_bytes());
-            let (class, message) = exception_of(&call1(&work, false, "load_manifest", &path_arg(&work, &name)));
+            let (class, message) = exception_of(&call1(
+                &work,
+                false,
+                "load_manifest",
+                &path_arg(&work, &name),
+            ));
             assert_eq!(class, "YAMLError", "{manifest:?}");
             assert!(message.contains("line 2"), "{manifest:?}: {message}");
         }
@@ -1953,20 +1982,35 @@ mod new_cases {
     #[test]
     fn the_sm_arch_input_of_a_date_like_compute_capability_is_its_text() {
         let cases = [
-            ("compute_capability: 2026-11-07T01:02:03+09:00\n", "2026-11-07T01:02:03+09:00"),
+            (
+                "compute_capability: 2026-11-07T01:02:03+09:00\n",
+                "2026-11-07T01:02:03+09:00",
+            ),
             ("compute_capability: 2026-11-07\n", "2026-11-07"),
-            ("compute_capability: {x: 2001-12-14T21:59:00+00:00}\n", "{'x': '2001-12-14T21:59:00+00:00'}"),
+            (
+                "compute_capability: {x: 2001-12-14T21:59:00+00:00}\n",
+                "{'x': '2001-12-14T21:59:00+00:00'}",
+            ),
             ("compute_capability: [1, 2]\n", "[1, 2]"),
             ("compute_capability: 12.0\n", "12.0"),
         ];
         for (at, (manifest, shown)) in cases.iter().enumerate() {
             let work = area(&format!("yaml12-str-{at}"));
             put(&work.root, "manifest.yaml", manifest.as_bytes());
-            let line = request(1, "main", "[]", "{}", r#"{"argv": ["resolve_build_track.sh", "--torch-pin", "2.11"]}"#);
+            let line = request(
+                1,
+                "main",
+                "[]",
+                "{}",
+                r#"{"argv": ["resolve_build_track.sh", "--torch-pin", "2.11"]}"#,
+            );
             let (output, records) = serve_lines(&work, &[line], false);
             assert_eq!(output.status.code(), Some(0));
             let stdout = text_of(member(&records[0], "stdout"));
-            assert!(stdout.contains(&format!("\"sm_arch_input\": {}", jstr(shown))), "{manifest}: {stdout}");
+            assert!(
+                stdout.contains(&format!("\"sm_arch_input\": {}", jstr(shown))),
+                "{manifest}: {stdout}"
+            );
             assert!(stdout.contains("\"sm_arch_source\": \"manifest[compute_capability]\""));
         }
     }
@@ -1982,11 +2026,21 @@ mod new_cases {
             keys += 1;
         }
         put(&work.root, "manifest.yaml", text.as_bytes());
-        let record = fixture_api(&work, "load_manifest", &path_arg(&work, "manifest.yaml"), "pyyaml-6.0.3");
+        let record = fixture_api(
+            &work,
+            "load_manifest",
+            &path_arg(&work, "manifest.yaml"),
+            "pyyaml-6.0.3",
+        );
         assert_eq!(text_of(member(&record, "kind")), "value");
-        let names: Vec<String> = trace_of(&record).into_iter().map(|(name, _)| name).collect();
+        let names: Vec<String> = trace_of(&record)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
         assert_eq!(names, ["file_open", "file_read", "file_close"]);
-        let Argument::List(parts) = value_of(&record) else { panic!("a dto") };
+        let Argument::List(parts) = value_of(&record) else {
+            panic!("a dto")
+        };
         assert_eq!(items(&parts[1]).len(), keys);
     }
 
@@ -1999,16 +2053,36 @@ mod new_cases {
         bytes.extend(std::iter::repeat_n(b'a', 8998));
         bytes.extend_from_slice(b"\xff\n");
         put(&work.root, "manifest.yaml", &bytes);
-        let record = fixture_api(&work, "load_manifest", &path_arg(&work, "manifest.yaml"), "pyyaml-6.0.3");
+        let record = fixture_api(
+            &work,
+            "load_manifest",
+            &path_arg(&work, "manifest.yaml"),
+            "pyyaml-6.0.3",
+        );
         let (class, message) = exception_of(&record);
         assert_eq!(class, "YAMLError");
-        assert!(message.contains("byte 9001") && message.contains("line 1"), "{message}");
-        let names: Vec<String> = trace_of(&record).into_iter().map(|(name, _)| name).collect();
+        assert!(
+            message.contains("byte 9001") && message.contains("line 1"),
+            "{message}"
+        );
+        let names: Vec<String> = trace_of(&record)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
         assert_eq!(names, ["file_open", "file_read", "file_close"]);
-        let flat = fixture_api(&work, "_load_yaml_flat", &path_arg(&work, "manifest.yaml"), "flat");
+        let flat = fixture_api(
+            &work,
+            "_load_yaml_flat",
+            &path_arg(&work, "manifest.yaml"),
+            "flat",
+        );
         assert_eq!(
             exception_of(&flat),
-            ("UnicodeDecodeError".to_string(), "'utf-8' codec can't decode byte 0xff in position 809: invalid start byte".to_string())
+            (
+                "UnicodeDecodeError".to_string(),
+                "'utf-8' codec can't decode byte 0xff in position 809: invalid start byte"
+                    .to_string()
+            )
         );
         // the same through the command: status 1, nothing on stdout, the error on stderr
         put(&work.root, "manifest.yaml", b"a\xff\n");
@@ -2018,7 +2092,10 @@ mod new_cases {
         assert_eq!(output.status.code(), Some(1));
         assert!(output.stdout.is_empty());
         let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.starts_with("yaml.YAMLError: ") && stderr.contains("byte 1"), "{stderr}");
+        assert!(
+            stderr.starts_with("yaml.YAMLError: ") && stderr.contains("byte 1"),
+            "{stderr}"
+        );
     }
 
     /// Every manifest the reader refuses ends the command the one way an unhandled exception does: status 1, nothing on
@@ -2042,7 +2119,10 @@ mod new_cases {
             assert_eq!(output.status.code(), Some(1), "{manifest:?}");
             assert!(output.stdout.is_empty(), "{manifest:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(stderr.starts_with("yaml.YAMLError: ") && stderr.ends_with('\n'), "{manifest:?}: {stderr}");
+            assert!(
+                stderr.starts_with("yaml.YAMLError: ") && stderr.ends_with('\n'),
+                "{manifest:?}: {stderr}"
+            );
             assert_eq!(stderr.lines().count(), 1, "{manifest:?}: {stderr}");
             assert!(stderr.contains(place), "{manifest:?}: {stderr}");
         }
@@ -2055,5 +2135,38 @@ mod new_cases {
             String::from_utf8_lossy(&output.stderr),
             "ModuleNotFoundError: No module named 'yaml'\n\nDuring handling of the above exception, another exception occurred:\n\nUnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 1: invalid start byte\n"
         );
+    }
+}
+
+#[test]
+fn build_track_reads_non_utf8_manifest_paths_and_rejects_non_utf8_text_options() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let work = area("native-arguments");
+    let invalid = std::ffi::OsStr::from_bytes(b"name-\xff");
+    let manifest = work.root.join(invalid);
+    std::fs::write(&manifest, "compute_capability: sm_90a\n").unwrap();
+
+    let mut valid = command(env!("CARGO_BIN_EXE_resolve_build_track"), &work, false);
+    valid
+        .args(["--torch-pin", "2.11", "--manifest"])
+        .arg(&manifest);
+    let output = finish(valid, None);
+    assert!(output.status.success(), "{output:?}");
+    let report: agent_runtime_support::serde_json::Value =
+        agent_runtime_support::serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["source_build"]["torch_cuda_arch"], "9.0a");
+
+    for option in ["--torch-pin", "--sm-arch"] {
+        let mut invalid_arg = command(env!("CARGO_BIN_EXE_resolve_build_track"), &work, false);
+        invalid_arg
+            .args(["--torch-pin", "2.11", option])
+            .arg(invalid);
+        let output = finish(invalid_arg, None);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("expected UTF-8 text"));
     }
 }

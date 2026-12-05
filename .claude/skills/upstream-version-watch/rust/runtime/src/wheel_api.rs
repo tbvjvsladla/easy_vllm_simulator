@@ -17,7 +17,8 @@
 
 use crate::protocol_record::read_line;
 use crate::tagged::{Argument, ArgumentMap};
-use crate::wire_text;
+use agent_runtime_support::json::wire::Text;
+
 use recipe_runtime::error::Error as OperationError;
 use recipe_runtime::error::ErrorKind;
 
@@ -29,8 +30,8 @@ use crate::ngc_cli::machine_name;
 use crate::runtime_patch::StdioProfile;
 use crate::thrown::Done;
 use crate::wheel_fetch::{fetch_json_process, url_text, FetchError};
-use crate::wheel_main::{main, ReleaseFetcher, Stop, WheelWorld, PROGRAM};
-use crate::WireText;
+use crate::wheel_main::{main, Stop, WheelWorld, PROGRAM};
+
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
@@ -240,7 +241,7 @@ pub fn exception_row(error: &PyException, from_none: bool) -> Record {
     let mut row = Record::Object(Vec::new());
     row.set("type", string(error.class()));
     row.set("module", string(error.module));
-    row.set("message", Record::String(error.message.clone()));
+    row.set("message", string(&error.message));
     row.set(
         "args",
         Record::Array(
@@ -286,7 +287,7 @@ fn system_exit(code: i32) -> PyException {
     PyException {
         kind: ErrorKind::Exit(code),
         module: "builtins",
-        message: wire_text(&code.to_string()),
+        message: code.to_string(),
         args: vec![ErrorValue::integer(code)],
         attributes: vec![("code", ErrorValue::integer(code))],
         http_headers: None,
@@ -332,8 +333,8 @@ impl From<FetchError> for Ended {
 
 /// What `main` wrote and how it ended.
 struct Streams {
-    stdout: WireText,
-    stderr: WireText,
+    stdout: Vec<u8>,
+    stderr: String,
 }
 
 /// A console that keeps what `main` writes; no write of it fails.
@@ -342,34 +343,34 @@ struct Capture {
 }
 
 impl crate::host::Sink for Capture {
-    fn out(&mut self, text: &WireText) -> Done<()> {
-        self.streams.stdout.push_text(text);
+    fn out_bytes(&mut self, bytes: &[u8]) -> Done<()> {
+        self.streams.stdout.extend_from_slice(bytes);
         Ok(())
     }
 
-    fn err(&mut self, text: &WireText) -> Done<()> {
-        self.streams.stderr.push_text(text);
+    fn err(&mut self, text: &str) -> Done<()> {
+        self.streams.stderr.push_str(text);
         Ok(())
     }
 
-    fn parser_help(&mut self, help: &WireText) {
-        self.streams.stdout.push_text(help);
+    fn parser_help(&mut self, help: &str) {
+        self.streams.stdout.extend_from_slice(help.as_bytes());
     }
 
-    fn parser_error(&mut self, usage: &WireText, message: &WireText) {
-        self.streams.stderr.push_text(usage);
-        self.streams.stderr.push_text(message);
+    fn parser_error(&mut self, usage: &str, message: &str) {
+        self.streams.stderr.push_str(usage);
+        self.streams.stderr.push_str(message);
     }
 }
 
 /// `sys.argv` as a request declares it.
 struct Globals {
-    argv: Vec<WireText>,
+    argv: Vec<std::ffi::OsString>,
 }
 
 fn read_globals(given: Option<&Record>) -> Result<Globals, String> {
     let mut globals = Globals {
-        argv: vec![wire_text(PROGRAM)],
+        argv: vec![PROGRAM.into()],
     };
     let Some(given) = given else {
         return Ok(globals);
@@ -385,7 +386,7 @@ fn read_globals(given: Option<&Record>) -> Result<Globals, String> {
             globals.argv = items
                 .iter()
                 .map(|item| match item {
-                    Record::String(text) => Ok(text.clone()),
+                    Record::String(text) => crate::gate_cli::record_arg(text),
                     _ => Err("argv must be an array of strings".to_string()),
                 })
                 .collect::<Result<_, _>>()?;
@@ -467,37 +468,40 @@ fn finish_record(
                     globals
                         .argv
                         .iter()
-                        .map(|value| Record::String(value.clone()))
+                        .map(|value| crate::gate_cli::path_record(std::path::Path::new(value)))
                         .collect(),
                 ),
             ),
             ("API", wire_tag("str", string(API_TEMPLATE))),
         ]),
     );
-    row.set("stdout", Record::String(streams.stdout.clone()));
-    row.set("stderr", Record::String(streams.stderr.clone()));
+    row.set(
+        "stdout",
+        Record::String(
+            agent_runtime_support::json::wire::Text::from_os_bytes(&streams.stdout).into_owned(),
+        ),
+    );
+    row.set("stderr", string(&streams.stderr));
     row
 }
 
-fn run_main(
-    globals: &Globals,
-    columns: Option<&str>,
-    fetch: ReleaseFetcher<'_>,
-) -> (Ended, Streams) {
+type ApiFetcher<'a> = &'a dyn Fn(&Text<'static>) -> Result<Record, FetchError>;
+
+fn run_main(globals: &Globals, columns: Option<&str>, fetch: ApiFetcher<'_>) -> (Ended, Streams) {
     let mut capture = Capture {
         streams: Streams {
-            stdout: WireText::default(),
-            stderr: WireText::default(),
+            stdout: Vec::new(),
+            stderr: String::new(),
         },
     };
     let ended = {
         let mut world = WheelWorld {
             host: &mut capture,
-            argv: crate::gate_cli::Argv::Record(&globals.argv),
+            argv: crate::gate_cli::Argv(&globals.argv),
             columns,
             profile: StdioProfile::Default,
             machine: machine_name(),
-            fetch,
+            fetch: &|url| fetch(&url.to_owned().into()),
         };
         match main(&mut world) {
             Ok(()) => Ended::Value(Record::Null),
@@ -511,7 +515,7 @@ fn run_main(
             },
             Err(Stop::Rendered(text)) => Ended::OutOfScope {
                 boundary: "rendered_report".to_string(),
-                detail: text.as_str().map(str::to_owned).unwrap_or_default(),
+                detail: text.to_owned(),
             },
             Err(Stop::Refused(refusal)) => Ended::OutOfScope {
                 boundary: refusal.boundary.to_string(),
@@ -573,12 +577,12 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
 }
 
 enum BoundOperation {
-    FetchJson(WireText),
+    FetchJson(Text<'static>),
     Main,
 }
 
 /// Answers one request line with `fetch` as the release lookup.
-pub fn answer_with(line: &[u8], columns: Option<&str>, fetch: ReleaseFetcher<'_>) -> Record {
+pub fn answer_with(line: &[u8], columns: Option<&str>, fetch: ApiFetcher<'_>) -> Record {
     let request = match parse_line(line) {
         Ok(request) => request,
         Err(row) => return row,
@@ -614,8 +618,8 @@ pub fn answer_with(line: &[u8], columns: Option<&str>, fetch: ReleaseFetcher<'_>
                 from_none: false,
             },
             Streams {
-                stdout: WireText::default(),
-                stderr: WireText::default(),
+                stdout: Vec::new(),
+                stderr: String::new(),
             },
         ),
         Ok(operation) => match operation {
@@ -627,8 +631,8 @@ pub fn answer_with(line: &[u8], columns: Option<&str>, fetch: ReleaseFetcher<'_>
                 (
                     ended,
                     Streams {
-                        stdout: WireText::default(),
-                        stderr: WireText::default(),
+                        stdout: Vec::new(),
+                        stderr: String::new(),
                     },
                 )
             }
@@ -654,7 +658,7 @@ pub fn evaluate_jsonl(input: &[u8], columns: Option<&str>) -> Result<Vec<u8>, Op
 pub fn evaluate_with(
     input: &[u8],
     columns: Option<&str>,
-    fetch: ReleaseFetcher<'_>,
+    fetch: ApiFetcher<'_>,
 ) -> Result<Vec<u8>, OperationError> {
     recipe_runtime::operation_record::evaluate_jsonl(input, |line| {
         answer_with(line, columns, fetch)
@@ -666,7 +670,7 @@ mod tests {
     use super::*;
     use crate::wheel_fetch::FetchError;
 
-    fn answer_record(request: &str, fetch: ReleaseFetcher<'_>) -> Record {
+    fn answer_record(request: &str, fetch: ApiFetcher<'_>) -> Record {
         match answer_with(request.as_bytes(), Some("80"), fetch) {
             record @ Record::Object(_) => record,
             other => panic!("a record object, not {other:?}"),
@@ -694,7 +698,7 @@ mod tests {
         }
     }
 
-    fn unreachable_fetch(_: &WireText) -> Result<Record, FetchError> {
+    fn unreachable_fetch(_: &Text<'static>) -> Result<Record, FetchError> {
         panic!("no fetch expected")
     }
 
@@ -726,7 +730,7 @@ mod tests {
     #[test]
     fn a_keyword_url_reaches_the_fetch_and_the_value_comes_back_typed() {
         let seen = std::cell::RefCell::new(None);
-        let fetch = |url: &WireText| -> Result<Record, FetchError> {
+        let fetch = |url: &Text<'static>| -> Result<Record, FetchError> {
             *seen.borrow_mut() = Some(url.clone());
             Ok(Record::Object(vec![(
                 "x".to_owned().into(),
@@ -738,7 +742,7 @@ mod tests {
             &fetch,
         );
         assert_eq!(kind(&record), "value");
-        assert_eq!(seen.borrow().clone(), Some(wire_text("u")));
+        assert_eq!(seen.borrow().clone(), Some(Text::from("u")));
         assert_eq!(
             record.get("value"),
             Some(&plain_dto(&{
@@ -752,7 +756,7 @@ mod tests {
 
     #[test]
     fn main_runs_over_the_declared_argv_and_keeps_its_streams_apart() {
-        let release = |_: &WireText| -> Result<Record, FetchError> {
+        let release = |_: &Text<'static>| -> Result<Record, FetchError> {
             let name = "vllm-0.32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl";
             let asset = Record::Object(vec![(
                 "name".to_owned().into(),
@@ -781,7 +785,8 @@ mod tests {
 
     #[test]
     fn sys_exit_is_a_system_exit_with_its_constructor_and_a_changed_api_constant_is_refused() {
-        let empty = |_: &WireText| -> Result<Record, FetchError> { Ok(Record::Object(Vec::new())) };
+        let empty =
+            |_: &Text<'static>| -> Result<Record, FetchError> { Ok(Record::Object(Vec::new())) };
         let line = r#"{"id":1,"operation":"resolve_wheel.main","globals":{"argv":["resolve_wheel.sh","0.32.0","--arch","aarch64"]}}"#;
         let record = answer_record(line, &empty);
         let row = exception_of(&record);
@@ -809,7 +814,7 @@ mod tests {
 
     #[test]
     fn a_json_error_raised_from_none_is_marked_suppressed_with_its_constructor_fields() {
-        let doc = wire_text("{\"x\":[");
+        let doc = Text::from("{\"x\":[");
         let error = crate::wheel_json::json_decode_error("Expecting value", &doc, 6, 1, 7);
         let row = exception_row(&error, true);
         assert_eq!(row.get("suppress_context"), Some(&Record::Bool(true)));
@@ -831,7 +836,9 @@ mod tests {
     }
 
     /// The release lookup of a run whose response body is `body`: the real byte decoding and scanning of `fetch_json`, failure mapping included.
-    fn lookup_of_body(body: &'static [u8]) -> impl Fn(&WireText) -> Result<Record, FetchError> {
+    fn lookup_of_body(
+        body: &'static [u8],
+    ) -> impl Fn(&Text<'static>) -> Result<Record, FetchError> {
         move |_| crate::wheel_json::loads_bytes(body).map_err(FetchError::from)
     }
 

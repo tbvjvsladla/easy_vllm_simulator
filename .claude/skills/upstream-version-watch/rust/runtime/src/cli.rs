@@ -9,7 +9,6 @@ use crate::live::LiveConsole;
 use crate::main_cmd::{main, PROGRAM};
 use crate::manifest::World;
 use crate::thrown::Thrown;
-use crate::WireText;
 
 /// How a run of the command line ended.
 pub enum End {
@@ -46,7 +45,7 @@ pub fn conclude(console: &mut LiveConsole, end: End) -> i32 {
         End::Returned => 0,
         End::Exited(exit) => exit_status(&exit),
         End::Raised(thrown) => {
-            console.write_uncaught(&WireText::from(thrown.raised.report()));
+            console.write_uncaught(&thrown.raised.report().to_string());
             1
         }
     };
@@ -58,6 +57,6 @@ pub fn run_process(args: &[OsString], columns: Option<&str>, profile: YamlProfil
     let mut console = LiveConsole::new(profile);
     let mut argv = vec![OsString::from(PROGRAM)];
     argv.extend(args.iter().cloned());
-    let end = run(&mut console, Argv::Process(&argv), columns);
+    let end = run(&mut console, Argv(&argv), columns);
     conclude(&mut console, end)
 }

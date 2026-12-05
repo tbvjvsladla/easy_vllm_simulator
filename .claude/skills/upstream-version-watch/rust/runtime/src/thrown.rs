@@ -2,7 +2,8 @@
 
 use crate::dto::encode_hex;
 use crate::tagged::Argument;
-use crate::WireText;
+use agent_runtime_support::json::wire::Text;
+
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::error::Error as OperationError;
 use recipe_runtime::error::ErrorKind;
@@ -23,7 +24,7 @@ pub enum Ctor {
     /// `UnicodeEncodeError(encoding, object, start, end, reason)`.
     Encode {
         encoding: String,
-        object: WireText,
+        object: Text<'static>,
         start: usize,
         end: usize,
         reason: String,
@@ -31,12 +32,12 @@ pub enum Ctor {
     /// `json.decoder.JSONDecodeError(msg, doc, pos)`.
     Json {
         msg: String,
-        doc: WireText,
+        doc: Text<'static>,
         pos: usize,
     },
     /// `yaml.reader.ReaderError(name, position, character, encoding, reason)`.
     Reader {
-        name: WireText,
+        name: Text<'static>,
         position: usize,
         character: u32,
         encoding: String,
@@ -178,7 +179,7 @@ pub(crate) fn is_os_error(kind: ErrorKind) -> bool {
 /// The `UnicodeEncodeError` of encoding `object` as UTF-8 (`surrogateescape`): the class and message of the common encoder's failure and
 /// its five constructor fields, taken from the failure itself.
 pub fn encode_thrown(
-    object: &WireText,
+    object: &Text<'static>,
     failure: &agent_runtime_support::encoding::EncodeError,
 ) -> Box<Thrown> {
     Box::new(Thrown {

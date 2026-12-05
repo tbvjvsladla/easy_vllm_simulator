@@ -6,7 +6,8 @@
 
 use super::failure::{ascii_encode_error, invalid_url, PyException};
 use super::url::HttpTarget;
-use crate::WireText;
+#[cfg(test)]
+use agent_runtime_support::json::wire::Text;
 
 /// `urllib.request.OpenerDirector.addheaders`: `User-agent: Python-urllib/<major>.<minor>` of the pinned interpreter.
 pub const USER_AGENT: &str = "Python-urllib/3.12";
@@ -199,7 +200,7 @@ impl SurrogateCarrier {
 
 /// `repr()` of a text of code points (a surrogate is written `\udcff`).
 fn repr_of(points: Vec<u32>) -> String {
-    WireText::from_code_points(points).repr()
+    agent_runtime_support::repr_text::exact::repr_code_points(points.into_iter(), 0)
 }
 
 /// What `HTTPConnection.putrequest` checks before it sends anything (and therefore before a connection is opened): `_validate_path` on the
@@ -316,7 +317,6 @@ mod tests {
 #[cfg(test)]
 mod request_line_tests {
     use super::*;
-    use crate::wire_text;
 
     fn refused(selector: &str, carrier: &SurrogateCarrier) -> Box<PyException> {
         check_request_line(selector, carrier).expect_err("the request line is refused")
@@ -325,9 +325,7 @@ mod request_line_tests {
     fn message_of(selector: &str) -> String {
         refused(selector, &SurrogateCarrier::none())
             .message
-            .as_str()
-            .map(str::to_owned)
-            .expect("text")
+            .to_owned()
     }
 
     #[test]
@@ -371,7 +369,7 @@ mod request_line_tests {
     fn the_exception_carries_the_whole_request_line_and_the_span_as_constructor_arguments() {
         let error = refused("/\u{e9}", &SurrogateCarrier::none());
         use crate::http_direct::{ErrorScalar, ErrorValue};
-        let object = ErrorScalar::Text(wire_text("GET /\u{e9} HTTP/1.1"));
+        let object = ErrorScalar::Text(Text::from("GET /\u{e9} HTTP/1.1"));
         assert_eq!(error.class(), "UnicodeEncodeError");
         assert_eq!(error.module, "builtins");
         let args: Vec<&ErrorScalar> = error
@@ -385,11 +383,11 @@ mod request_line_tests {
         assert_eq!(
             args,
             vec![
-                &ErrorScalar::Text(wire_text("ascii")),
+                &ErrorScalar::Text(Text::from("ascii")),
                 &object,
                 &ErrorScalar::Integer(5.into()),
                 &ErrorScalar::Integer(6.into()),
-                &ErrorScalar::Text(wire_text("ordinal not in range(128)"))
+                &ErrorScalar::Text(Text::from("ordinal not in range(128)"))
             ]
         );
         let attributes: Vec<&str> = error.attributes.iter().map(|(name, _)| *name).collect();
@@ -404,17 +402,12 @@ mod request_line_tests {
         let (carried, carrier) =
             SurrogateCarrier::carry(&[0x2F, 0xDCFF, 0x2F, 0xDCFF]).expect("representable");
         assert_eq!(
-            refused(&carried, &carrier).message.as_str().map(str::to_owned).unwrap(),
+            refused(&carried, &carrier).message.to_owned(),
             "'ascii' codec can't encode character '\\udcff' in position 5: ordinal not in range(128)"
         );
         // the same text read through an empty carrier is just private-use Unicode: no surrogate is invented
         let genuine = refused(&carried, &SurrogateCarrier::none());
-        assert!(!genuine
-            .message
-            .as_str()
-            .map(str::to_owned)
-            .unwrap()
-            .contains("udcff"));
+        assert!(!genuine.message.to_owned().contains("udcff"));
     }
 
     #[test]

@@ -6,7 +6,6 @@
 //!   exception_chain, stdout, stderr, args_after, kwargs_after}`. The value is a typed DTO. `globals` is a member of its own: `argv`, and the
 //!   two source constants only when they equal the source's.
 
-use crate::wire_text;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
@@ -24,7 +23,7 @@ use crate::main_cmd::{main, self_test, PROGRAM};
 use crate::manifest::{load_manifest, load_yaml_flat, World};
 use crate::tagged::{Argument, ArgumentMap};
 use crate::thrown::{from_failure, Done, Thrown};
-use crate::WireText;
+
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::observe::same_record;
 
@@ -110,13 +109,13 @@ pub fn constants() -> Result<Record, String> {
 /// The module values a call can read: `sys.argv`.
 #[derive(Clone)]
 pub struct Globals {
-    pub argv: Vec<WireText>,
+    pub argv: Vec<std::ffi::OsString>,
 }
 
 impl Globals {
     pub fn defaults() -> Globals {
         Globals {
-            argv: vec![wire_text(PROGRAM)],
+            argv: vec![PROGRAM.into()],
         }
     }
 
@@ -159,7 +158,7 @@ impl Globals {
                 let Record::String(text) = item else {
                     return Err("argv must be an array of strings".to_string());
                 };
-                strings.push(text.clone());
+                strings.push(crate::gate_cli::record_arg(text)?);
             }
             self.argv = strings;
         }
@@ -186,8 +185,8 @@ pub fn resolve_operation(operation: &str) -> Result<Function, Raised> {
 
 /// What an API call printed (and, in a check, the ordered record of its file steps).
 pub struct Capture {
-    pub stdout: WireText,
-    pub stderr: WireText,
+    pub stdout: Vec<u8>,
+    pub stderr: String,
     pub tracing: bool,
     pub trace: Vec<Record>,
     profile: YamlProfile,
@@ -196,8 +195,8 @@ pub struct Capture {
 impl Capture {
     pub fn new(profile: YamlProfile, tracing: bool) -> Capture {
         Capture {
-            stdout: WireText::default(),
-            stderr: WireText::default(),
+            stdout: Vec::new(),
+            stderr: String::new(),
             tracing,
             trace: Vec::new(),
             profile,
@@ -215,23 +214,23 @@ pub(crate) fn event(name: &str, fields: Vec<(&str, Record)>) -> Record {
 }
 
 impl Sink for Capture {
-    fn out(&mut self, text: &WireText) -> Done<()> {
-        self.stdout.push_text(text);
+    fn out_bytes(&mut self, bytes: &[u8]) -> Done<()> {
+        self.stdout.extend_from_slice(bytes);
         Ok(())
     }
 
-    fn err(&mut self, text: &WireText) -> Done<()> {
-        self.stderr.push_text(text);
+    fn err(&mut self, text: &str) -> Done<()> {
+        self.stderr.push_str(text);
         Ok(())
     }
 
-    fn parser_help(&mut self, help: &WireText) {
-        self.stdout.push_text(help);
+    fn parser_help(&mut self, help: &str) {
+        self.stdout.extend_from_slice(help.as_bytes());
     }
 
-    fn parser_error(&mut self, usage: &WireText, message: &WireText) {
-        self.stderr.push_text(usage);
-        self.stderr.push_text(message);
+    fn parser_error(&mut self, usage: &str, message: &str) {
+        self.stderr.push_str(usage);
+        self.stderr.push_str(message);
     }
 
     fn tracing(&self) -> bool {
@@ -303,8 +302,8 @@ pub fn call(
 pub fn record(
     id: Record,
     outcome: Done<Argument>,
-    stdout: &WireText,
-    stderr: &WireText,
+    stdout: &[u8],
+    stderr: &str,
     args: Vec<Argument>,
     kwargs: ArgumentMap,
 ) -> Record {
@@ -325,8 +324,11 @@ pub fn record(
             row.set("exception_chain", thrown.chain_record());
         }
     }
-    row.set("stdout", Record::String(stdout.clone()));
-    row.set("stderr", Record::String(stderr.clone()));
+    row.set(
+        "stdout",
+        Record::String(agent_runtime_support::json::wire::Text::from_os_bytes(stdout).into_owned()),
+    );
+    row.set("stderr", string(stderr));
     row.set(
         "args_after",
         encode_record(&Argument::List(args)).unwrap_or(Record::Null),
@@ -345,8 +347,8 @@ fn request_record(id: Record, message: &str) -> Record {
             ErrorKind::Request,
             message,
         )))),
-        &WireText::default(),
-        &WireText::default(),
+        &[],
+        "",
         Vec::new(),
         ArgumentMap::new(),
     )
@@ -383,21 +385,14 @@ pub fn answer_on(line: &[u8], defaults: &Defaults, host: &mut dyn Host) -> Recor
             function,
             &mut World {
                 host,
-                argv: crate::gate_cli::Argv::Record(&globals.argv),
+                argv: crate::gate_cli::Argv(&globals.argv),
                 columns: defaults.columns.as_deref(),
             },
             &args,
             &kwargs,
         ),
     };
-    record(
-        request.id,
-        outcome,
-        &WireText::default(),
-        &WireText::default(),
-        args,
-        kwargs,
-    )
+    record(request.id, outcome, &[], "", args, kwargs)
 }
 
 /// Answers one request line; what the call printed is in the record.
@@ -405,8 +400,14 @@ pub fn answer(line: &[u8], defaults: &Defaults) -> Record {
     let mut capture = Capture::new(defaults.profile, false);
     let mut row = answer_on(line, defaults, &mut capture);
     if row.get("stdout").is_some() {
-        row.set("stdout", Record::String(capture.stdout.clone()));
-        row.set("stderr", Record::String(capture.stderr.clone()));
+        row.set(
+            "stdout",
+            Record::String(
+                agent_runtime_support::json::wire::Text::from_os_bytes(&capture.stdout)
+                    .into_owned(),
+            ),
+        );
+        row.set("stderr", string(&capture.stderr));
     }
     row
 }

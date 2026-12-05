@@ -11,7 +11,6 @@ use crate::layout_main::{main, PROGRAM};
 use crate::layout_sites::SiteId;
 use crate::layout_traceback::render;
 use crate::live::LiveConsole;
-use crate::WireText;
 
 /// How a run of the command line ended, with what its report needs.
 pub struct Run {
@@ -19,7 +18,7 @@ pub struct Run {
     /// The frames the exception passed through, innermost first (empty: none is known).
     frames: Vec<SiteId>,
     /// The file name the script's own frames show.
-    script: WireText,
+    script: String,
 }
 
 /// Runs `main()` over `argv` (the whole `sys.argv`).
@@ -51,7 +50,7 @@ impl Run {
             End::Returned => 0,
             End::Exited(exit) => exit_status(&exit),
             End::Raised(thrown) => {
-                let plain = WireText::from(thrown.raised.report());
+                let plain = thrown.raised.report().to_string();
                 // a chained exception is not reachable through the known sites; it keeps the plain report
                 let text = if self.frames.is_empty() || thrown.raised.cause.is_some() {
                     plain
@@ -80,6 +79,6 @@ pub fn run_process(
     };
     let mut argv = vec![program];
     argv.extend(args.iter().cloned());
-    let ran = run(&mut console, crate::gate_cli::Argv::Process(&argv), columns);
+    let ran = run(&mut console, crate::gate_cli::Argv(&argv), columns);
     ran.conclude(&mut console)
 }

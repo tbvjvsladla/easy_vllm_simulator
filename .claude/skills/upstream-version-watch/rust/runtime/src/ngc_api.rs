@@ -6,17 +6,17 @@
 
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::string;
-use crate::wire_text;
 
 use crate::dto::encode_record;
 use crate::ngc_inspect::{Docker, ProcessDocker};
 use crate::ngc_tag::{
-    gen_candidates_dto, inspect_env_dto, is_tuple_prefix, norm, release_tuple, Call, Raised, Where, MODULE,
+    gen_candidates_dto, inspect_env_dto, is_tuple_prefix, norm, release_tuple, Call, Raised, Where,
+    MODULE,
 };
+use crate::tagged::{Argument, ArgumentMap};
 use crate::torch_pin::Returned;
 use crate::version_api::{parse_request, typed_result};
 use recipe_runtime::error::Error as OperationError;
-use crate::tagged::{ArgumentMap, Argument};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
@@ -39,7 +39,12 @@ impl Function {
         })
     }
 
-    pub fn call(self, docker: &dyn Docker, args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
+    pub fn call(
+        self,
+        docker: &dyn Docker,
+        args: &[Argument],
+        kwargs: &ArgumentMap,
+    ) -> Call<Returned> {
         match self {
             Function::ReleaseTuple => release_tuple(args, kwargs),
             Function::Norm => norm(args, kwargs),
@@ -82,7 +87,7 @@ fn chain_row(error: &Raised) -> Record {
         Raised::Limit(detail) => (
             "ResourceLimit".to_string(),
             "resolve_ngc_tag_port".to_string(),
-            wire_text(detail),
+            detail.clone(),
             Argument::Tuple(vec![Argument::str(detail)]),
             Vec::new(),
         ),
@@ -93,7 +98,7 @@ fn chain_row(error: &Raised) -> Record {
     }
     out.set("type", string(&class));
     out.set("module", string(&module));
-    out.set("message", Record::String(message.clone()));
+    out.set("message", string(&message));
     out.set("suppress_context", Record::Bool(false));
     out.set("relation", Record::Null);
     out.set("args", encode_record(&args).unwrap_or(Record::Null));
@@ -103,7 +108,12 @@ fn chain_row(error: &Raised) -> Record {
 }
 
 /// The answer of a call.
-pub fn record(id: Record, outcome: Call<Returned>, args: &[Argument], kwargs: &ArgumentMap) -> Record {
+pub fn record(
+    id: Record,
+    outcome: Call<Returned>,
+    args: &[Argument],
+    kwargs: &ArgumentMap,
+) -> Record {
     let mut row = Record::Object(Vec::new());
     row.set("id", id);
     let shown = outcome.and_then(|returned| {

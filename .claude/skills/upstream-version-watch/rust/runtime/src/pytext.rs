@@ -1,10 +1,9 @@
 //! The few Python text operations the module's functions use, as Python defines them.
 
-use crate::wire_text;
-
 use crate::tagged::{Argument, SpecialKind};
 use crate::thrown::{Done, Thrown};
-use crate::WireText;
+use agent_runtime_support::json::wire::Text;
+
 use agent_runtime_support::decimal;
 use agent_runtime_support::decimal::int_from_points;
 use num_bigint::BigInt;
@@ -57,11 +56,13 @@ pub fn int_of_digits(points: &[u32]) -> Done<BigInt> {
 }
 
 /// `str(value)`: a date prints its ISO date, a datetime its ISO form with a space, everything else as the common `str()` does.
-pub fn py_str(value: &Argument) -> WireText {
+pub fn py_str(value: &Argument) -> Text<'static> {
     if let Argument::Special(opaque) = value.peel() {
         match &opaque.typed {
-            SpecialKind::Date(iso) => return wire_text(iso),
-            SpecialKind::DateTime(iso) => return wire_text(&iso.replacen('T', " ", 1)),
+            SpecialKind::Date(iso) => return Text::from((iso).to_string()),
+            SpecialKind::DateTime(iso) => {
+                return Text::from((&iso.replacen('T', " ", 1)).to_string())
+            }
             _ => {}
         }
     }
@@ -77,6 +78,6 @@ pub(crate) fn argument_text(value: &Argument) -> Done<String> {
 }
 
 /// `text` with its code points taken from a slice.
-pub fn text_of(points: &[u32]) -> WireText {
-    WireText::from_code_points(points.to_vec())
+pub fn text_of(points: &[u32]) -> Text<'static> {
+    Text::from_code_points(points.to_vec())
 }

@@ -7,24 +7,21 @@
 //! `PYTHONPATH` (the declared installed-distribution search path), `TMPDIR`/`TEMP`/`TMP`, the proxy variables and the trust variables are read from
 //! this process's environment; `PYTHONIOENCODING` may be unset or `ascii:strict`. `urlretrieve` runs without a socket timeout, as in the original.
 
-use crate::wire_text;
-
 use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::UreqDialer;
 use crate::live::LiveConsole;
 use crate::regen_main::{main, script_file, BaseChoice, RegenWorld, Stop, PROGRAM};
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use crate::WireText;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> WireText {
-    wire_text(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console` and ends the streams as the interpreter does.
@@ -34,8 +31,9 @@ pub fn run(
     columns: Option<&str>,
     profile: StdioProfile,
 ) -> i32 {
-    let script =
-        crate::gate_cli::option_text(&script_file(argv.first().map(|arg| arg.as_os_str())));
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        argv.first().map(|arg| arg.as_os_str()),
+    )));
     let environment = FetchEnvironment::from_process();
     let dialer = UreqDialer::unbounded();
     let pythonpath = std::env::var_os("PYTHONPATH");

@@ -5,11 +5,11 @@
 use super::failure::{LoadsFailure, Raised, UnsupportedDomain};
 use super::parser::loads;
 use super::value::{Table, TomlValue};
-use crate::WireText;
+
 use agent_runtime_support::json::wire::{Record, Text};
-use recipe_runtime::operation_record::string;
 use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::Sign;
+use recipe_runtime::operation_record::string;
 
 /// The scope string of every record of this component.
 pub const SCOPE: &str = "tomllib-default-loads-cpython3123";
@@ -108,7 +108,7 @@ fn exception_projection(raised: &Raised) -> Record {
 }
 
 /// `tomllib.loads(source)` observed. `Err` is a domain this component does not model (a refusal, not a parser exception).
-pub fn observe_loads(source: &WireText) -> Result<Record, UnsupportedDomain> {
+pub fn observe_loads(source: &Text<'static>) -> Result<Record, UnsupportedDomain> {
     observe_loads_points(&source.code_points().collect::<Vec<_>>())
 }
 

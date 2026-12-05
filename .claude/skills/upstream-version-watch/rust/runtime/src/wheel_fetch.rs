@@ -18,7 +18,7 @@
 //! proxies other than the captured `https` tunnel form, and socket failures whose Python spelling was not captured. The one socket failure that
 //! was captured is the 20-second read timeout while the response head is awaited (`TimeoutError: timed out`).
 
-use crate::wire_text;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::exchange_with;
@@ -30,7 +30,7 @@ use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
 use crate::tagged::Argument;
 use crate::wheel_json::{loads_bytes, JsonFailure, JsonSite};
-use crate::WireText;
+
 use agent_runtime_support::json::wire::Record;
 
 /// The headers of the `Request`, in the original's order.
@@ -102,7 +102,7 @@ fn timeout_error() -> PyException {
     PyException {
         kind: ErrorKind::Timeout,
         module: "builtins",
-        message: wire_text("timed out"),
+        message: ("timed out").to_owned(),
         args: vec![ErrorValue::text("timed out")],
         attributes: ["errno", "strerror", "filename", "filename2"]
             .into_iter()
@@ -130,7 +130,7 @@ fn url_error_of_text(reason: &str) -> PyException {
     PyException {
         kind: ErrorKind::Url,
         module: "urllib.error",
-        message: wire_text(&format!("<urlopen error {reason}>")),
+        message: format!("<urlopen error {reason}>"),
         args: vec![ErrorValue::text(reason)],
         attributes: vec![
             ("errno", ErrorValue::null()),
@@ -179,11 +179,14 @@ fn file_error(errno: i32, path: &str) -> Option<PyException> {
         21 => (ErrorKind::IsDirectory, "Is a directory"),
         _ => return None,
     };
-    let message = format!("[Errno {errno}] {strerror}: {}", wire_text(path).repr());
+    let message = format!(
+        "[Errno {errno}] {strerror}: {}",
+        agent_runtime_support::repr_text::repr_str(path)
+    );
     Some(PyException {
         kind,
         module: "builtins",
-        message: wire_text(&message),
+        message: (&message).to_owned(),
         args: vec![ErrorValue::integer(errno), ErrorValue::text(strerror)],
         attributes: vec![
             ("errno", ErrorValue::integer(errno)),
@@ -215,7 +218,7 @@ fn open_file(request: &RequestUrl) -> Result<Vec<u8>, FetchError> {
     let read = std::fs::metadata(&path).and_then(|_| std::fs::read(&path));
     read.map_err(|failure| match failure.raw_os_error().and_then(|errno| file_error(errno, &path)) {
         Some(reason) => {
-            let shown = reason.message.as_str().map(str::to_owned).unwrap_or_default();
+            let shown = reason.message.to_owned();
             let mut wrapped = url_error_of_text(&shown);
             wrapped.args = vec![ErrorValue::Exception(Box::new(reason.clone()))];
             wrapped.attributes.pop();
@@ -235,7 +238,7 @@ fn refusal(boundary: &'static str, detail: impl Into<String>) -> ScopeRefusal {
 }
 
 /// `str(url)` as `Request.full_url` takes it.
-pub(crate) fn url_text(url: &Argument) -> WireText {
+pub(crate) fn url_text(url: &Argument) -> Text<'static> {
     match url {
         Argument::Str(text) => text.clone(),
         other => other.display_text(),
@@ -254,7 +257,7 @@ pub fn open_url(
 }
 
 pub(crate) fn open_url_text(
-    text: &WireText,
+    text: &Text<'static>,
     headers: &RequestHeaders,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
@@ -290,7 +293,7 @@ pub(crate) fn open_url_text(
 
 /// `fetch_json(url)` with the original's two headers.
 pub fn fetch_json(
-    url: &WireText,
+    url: &Text<'static>,
     environment: &FetchEnvironment,
     dialer: &dyn Dial,
 ) -> Result<Record, FetchError> {
@@ -301,7 +304,7 @@ pub fn fetch_json(
 }
 
 /// [`fetch_json`] for a URL that is already text, over this process's environment and real connections.
-pub fn fetch_json_process(url: &WireText) -> Result<Record, FetchError> {
+pub fn fetch_json_process(url: &Text<'static>) -> Result<Record, FetchError> {
     fetch_json(
         url,
         &FetchEnvironment::from_process(),
@@ -329,7 +332,7 @@ mod tests {
         };
         assert_eq!(error.class(), "URLError");
         assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
+            error.message.to_owned(),
             "<urlopen error [Errno 2] No such file or directory: '/definitely/absent/doc.json'>"
         );
         let Some(crate::http_direct::Link::Context(reason)) = &error.link else {
@@ -350,7 +353,7 @@ mod tests {
             panic!("raised")
         };
         assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
+            error.message.to_owned(),
             "<urlopen error unknown url type: b'http>"
         );
         assert!(error.link.is_none());
@@ -360,10 +363,7 @@ mod tests {
             panic!("raised")
         };
         assert_eq!(
-            (
-                error.class(),
-                error.message.as_str().map(str::to_owned).unwrap().as_str()
-            ),
+            (error.class(), error.message.to_owned().as_str()),
             ("ValueError", "unknown url type: 'None'")
         );
     }

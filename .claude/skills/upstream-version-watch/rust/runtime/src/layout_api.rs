@@ -5,10 +5,9 @@
 //! * `evaluate-jsonl`: one request per line `{id, operation, args_dto?, kwargs_dto?, globals?}` with `operation` `check_spec_layout.<function>`;
 //!   one record per request, the resolver's (`id`, `kind`, `value` | exception members, `stdout`, `stderr`, `args_after`, `kwargs_after`).
 
-use recipe_runtime::operation_record::{integer, object, string};
-use crate::tagged::{Argument, ArgumentMap};
 use crate::protocol_record::read_line;
-use crate::wire_text;
+use crate::tagged::{Argument, ArgumentMap};
+use recipe_runtime::operation_record::{integer, object, string};
 
 use crate::api::{record, Capture};
 use crate::dto::wire_tag;
@@ -20,7 +19,7 @@ use crate::layout_rules::{
     DSPARK_ONLY_MARKERS, PLAIN_MTP_COMPONENTS, SPEC_KEY_FLAGS, SPEC_KEY_PATTERN,
 };
 use crate::thrown::{from_failure, Done, Thrown};
-use crate::WireText;
+
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
@@ -74,20 +73,22 @@ impl Function {
 }
 
 fn tuple_of(names: &[&str]) -> Record {
-    wire_tag("tuple", Record::Array(names.iter().map(|name| wire_tag("str", string(name))).collect()))
+    wire_tag(
+        "tuple",
+        Record::Array(
+            names
+                .iter()
+                .map(|name| wire_tag("str", string(name)))
+                .collect(),
+        ),
+    )
 }
 
 /// The three source constants as `constants` prints them (the two tuples as DTOs, the pattern as the original's collector records it).
 pub fn source_constants() -> Result<Record, String> {
     Ok(object([
-        (
-            "DSPARK_ONLY_MARKERS",
-            tuple_of(&DSPARK_ONLY_MARKERS),
-        ),
-        (
-            "PLAIN_MTP_COMPONENTS",
-            tuple_of(&PLAIN_MTP_COMPONENTS),
-        ),
+        ("DSPARK_ONLY_MARKERS", tuple_of(&DSPARK_ONLY_MARKERS)),
+        ("PLAIN_MTP_COMPONENTS", tuple_of(&PLAIN_MTP_COMPONENTS)),
         (
             "SPEC_KEY_RE",
             object([
@@ -106,13 +107,13 @@ pub fn constants() -> Result<Record, String> {
 /// The module values a call can read: `sys.argv`.
 #[derive(Clone)]
 pub struct Globals {
-    pub argv: Vec<WireText>,
+    pub argv: Vec<std::ffi::OsString>,
 }
 
 impl Globals {
     pub fn defaults() -> Globals {
         Globals {
-            argv: vec![wire_text(PROGRAM)],
+            argv: vec![PROGRAM.into()],
         }
     }
 
@@ -123,7 +124,7 @@ impl Globals {
             return Err("globals must be an object".to_string());
         };
         let canonical = source_constants()?;
-                for (key, value) in members.iter() {
+        for (key, value) in members.iter() {
             if key.as_str() == Some("argv") {
                 continue;
             }
@@ -152,7 +153,7 @@ impl Globals {
                 let Record::String(text) = item else {
                     return Err("argv must be an array of strings".to_string());
                 };
-                strings.push(text.clone());
+                strings.push(crate::gate_cli::record_arg(text)?);
             }
             self.argv = strings;
         }
@@ -211,8 +212,8 @@ fn invalid(id: Record, message: &str) -> Record {
             ErrorKind::Request,
             message,
         )))),
-        &WireText::default(),
-        &WireText::default(),
+        &[],
+        "",
         Vec::new(),
         ArgumentMap::new(),
     )
@@ -282,21 +283,14 @@ pub fn answer_on(line: &[u8], defaults: &Defaults, host: &mut dyn Sink) -> Recor
             function,
             &mut LayoutWorld::new(
                 host,
-                crate::gate_cli::Argv::Record(&globals.argv),
+                crate::gate_cli::Argv(&globals.argv),
                 defaults.columns.as_deref(),
             ),
             &request.args,
             &request.kwargs,
         ),
     };
-    record(
-        request.id,
-        outcome,
-        &WireText::default(),
-        &WireText::default(),
-        request.args,
-        request.kwargs,
-    )
+    record(request.id, outcome, &[], "", request.args, request.kwargs)
 }
 
 /// Answers one request line; what the call printed is in the record.
@@ -305,8 +299,14 @@ pub fn answer(line: &[u8], defaults: &Defaults) -> Record {
     let mut capture = Capture::new(YamlProfile::Available, false);
     let mut row = answer_on(line, defaults, &mut capture);
     if row.get("stdout").is_some() {
-        row.set("stdout", Record::String(capture.stdout.clone()));
-        row.set("stderr", Record::String(capture.stderr.clone()));
+        row.set(
+            "stdout",
+            Record::String(
+                agent_runtime_support::json::wire::Text::from_os_bytes(&capture.stdout)
+                    .into_owned(),
+            ),
+        );
+        row.set("stderr", string(&capture.stderr));
     }
     row
 }

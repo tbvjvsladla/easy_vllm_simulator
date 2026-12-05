@@ -1,13 +1,12 @@
 //! Process contracts for the TOML JSONL program.
 
-use upstream_runtime::wire_text;
-
+use agent_runtime_support::json::wire::Text;
 use std::io::Write;
-use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 use upstream_runtime::api::render;
+use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_upstream_toml_api");
 const OPERATION: &str = "tomllib.loads.default";
@@ -55,7 +54,7 @@ impl Run {
         String::from_utf8(self.stdout.clone())
             .expect("utf-8 records")
             .lines()
-            .map(|line| loads_text(&wire_text(line)).expect("a record line"))
+            .map(|line| loads_text(&Text::from((line).to_string())).expect("a record line"))
             .collect()
     }
 }

@@ -10,12 +10,12 @@
 //! UTF-8 failures (invalid start byte) were captured against the original; the UTF-16 and UTF-32 failure texts are derived from the CPython
 //! decoders' rules and have no saved original (see `ABI.md`, scope limits).
 
-use crate::wire_text;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
-use crate::WireText;
+
 use agent_runtime_support::encoding::decode_utf8;
 use agent_runtime_support::json::wire::{self, Error, Record};
 
@@ -117,7 +117,7 @@ pub fn unicode_decode_error(
     PyException {
         kind: ErrorKind::TextDecode,
         module: "builtins",
-        message: wire_text(&message),
+        message: (&message).to_owned(),
         args: vec![
             ErrorValue::text(encoding),
             ErrorValue::bytes(object.to_vec()),
@@ -260,7 +260,7 @@ fn byte_order_mark(bytes: &[u8], unit_width: usize) -> (bool, usize) {
 pub fn decode_with_codec(
     bytes: &[u8],
     encoding: &'static str,
-) -> Result<WireText, Box<PyException>> {
+) -> Result<Text<'static>, Box<PyException>> {
     let fail = |run: UndecodableRun, object: &[u8], name: &'static str| {
         Box::new(unicode_decode_error(
             name, object, run.start, run.end, run.reason,
@@ -276,7 +276,7 @@ pub fn decode_with_codec(
             return Ok(text.to_owned().into());
         }
         return decode_utf8_surrogatepass(body)
-            .map(WireText::from_code_points)
+            .map(Text::from_code_points)
             .map_err(|run| fail(run, body, "utf-8"));
     }
     let decoded = match encoding {
@@ -307,13 +307,13 @@ pub fn decode_with_codec(
         _ => decode_utf32_surrogatepass(bytes, encoding == "utf-32-le")
             .map_err(|run| fail(run, bytes, encoding)),
     };
-    decoded.map(WireText::from_code_points)
+    decoded.map(Text::from_code_points)
 }
 
 /// `JSONDecodeError(msg, doc, pos)` with the `lineno` and `colno` the constructor derives from them.
 pub fn json_decode_error(
     msg: &str,
-    doc: &WireText,
+    doc: &Text<'static>,
     position: usize,
     line: usize,
     column: usize,
@@ -322,7 +322,7 @@ pub fn json_decode_error(
     PyException {
         kind: ErrorKind::JsonDecode,
         module: "json.decoder",
-        message: wire_text(&message),
+        message: (&message).to_owned(),
         args: vec![ErrorValue::text(&message)],
         attributes: vec![
             ("msg", ErrorValue::text(msg)),
@@ -340,7 +340,7 @@ fn plain_error(kind: ErrorKind, message: &str) -> PyException {
     PyException {
         kind,
         module: "builtins",
-        message: wire_text(message),
+        message: (message).to_owned(),
         args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
@@ -349,7 +349,7 @@ fn plain_error(kind: ErrorKind, message: &str) -> PyException {
 }
 
 /// The failure of the scanner on `document`, as the interpreter raises it.
-fn scan_failure(error: Error, document: &WireText) -> JsonFailure {
+fn scan_failure(error: Error, document: &Text<'static>) -> JsonFailure {
     match error {
         Error::Syntax { message, line, column, position, .. } => {
             let site = match message {
@@ -409,7 +409,7 @@ mod tests {
             Err(failure) => format!(
                 "{}: {}",
                 failure.error.class(),
-                failure.error.message.as_str().map(str::to_owned).unwrap()
+                failure.error.message.to_owned()
             ),
         }
     }
@@ -483,7 +483,7 @@ mod tests {
         let failure = loads_bytes(b"\xff").unwrap_err();
         assert_eq!(failure.site, JsonSite::BytesDecode);
         assert_eq!(
-            failure.error.message.as_str().map(str::to_owned).unwrap(),
+            failure.error.message.to_owned(),
             "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte"
         );
         assert_eq!(text_of(b"\xe1\x80A"), "UnicodeDecodeError: 'utf-8' codec can't decode bytes in position 0-1: invalid continuation byte");
@@ -497,7 +497,7 @@ mod tests {
         assert_eq!(failure.site, JsonSite::ExpectingValue);
         assert!(failure.from_none);
         assert_eq!(
-            failure.error.message.as_str().map(str::to_owned).unwrap(),
+            failure.error.message.to_owned(),
             "Expecting value: line 1 column 1 (char 0)"
         );
     }
@@ -506,13 +506,13 @@ mod tests {
     fn scanner_failures_keep_their_constructor_fields_and_the_from_none_mark_of_expecting_value() {
         let empty = loads_bytes(b"").unwrap_err();
         assert_eq!(
-            empty.error.message.as_str().map(str::to_owned).unwrap(),
+            empty.error.message.to_owned(),
             "Expecting value: line 1 column 1 (char 0)"
         );
         assert!(empty.from_none);
         let truncated = loads_bytes(b"{\"assets\":[").unwrap_err();
         assert_eq!(
-            truncated.error.message.as_str().map(str::to_owned).unwrap(),
+            truncated.error.message.to_owned(),
             "Expecting value: line 1 column 12 (char 11)"
         );
         let extra = loads_bytes(b"{} x").unwrap_err();
@@ -523,7 +523,7 @@ mod tests {
             (JsonSite::Scanner, false)
         );
         assert_eq!(
-            delimiter.error.message.as_str().map(str::to_owned).unwrap(),
+            delimiter.error.message.to_owned(),
             "Expecting ':' delimiter: line 1 column 6 (char 5)"
         );
     }

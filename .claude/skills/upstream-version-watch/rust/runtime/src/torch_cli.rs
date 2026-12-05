@@ -11,10 +11,8 @@
 //! unset, empty or `random` fills it from the operating system, a plain integer in `[0; 4294967295]` fixes it (`0` disables randomization). An invalid
 //! value is refused by name (status 70). The `-R` interpreter option and the other start-up options are not part of this program.
 
-use crate::wire_text;
-
 use crate::cli::exit_status;
-use crate::fetch_https::{fetch_https_text_of, FetchEnvironment};
+use crate::fetch_https::{fetch_https_text_with, FetchEnvironment};
 use crate::host::Sink;
 use crate::http_direct::UreqDialer;
 use crate::live::LiveConsole;
@@ -22,14 +20,13 @@ use crate::pyhash::{os_entropy, parse_hash_seed, HashSecret};
 use crate::thrown::Thrown;
 use crate::torch_main::{main, Fetcher, Refusal, Stop, TorchWorld, PROGRAM, REFUSAL_STATUS};
 use crate::torch_traceback::{render, Site};
-use crate::WireText;
 use std::os::unix::ffi::OsStrExt;
 
 /// How a run ended, with what its report needs.
 pub struct Run {
     end: Result<(), Stop>,
     frames: Vec<Site>,
-    script: WireText,
+    script: String,
 }
 
 /// The file name the script's own frames show: the caller's `argv[0]` when it names the script, else the canonical logical name.
@@ -45,8 +42,9 @@ pub fn run(
     secret: &HashSecret,
     fetch: Fetcher<'_>,
 ) -> Run {
-    let script =
-        crate::gate_cli::option_text(&script_file(argv.first().map(|arg| arg.as_os_str())));
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        argv.first().map(|arg| arg.as_os_str()),
+    )));
     let mut world = TorchWorld {
         host,
         argv,
@@ -87,12 +85,12 @@ fn report_uncaught(
     console: &mut LiveConsole,
     thrown: &Thrown,
     frames: &[Site],
-    script: &WireText,
+    script: &str,
 ) -> i32 {
     if thrown.raised.exit_status().is_some() {
         return exit_status(thrown);
     }
-    let plain = WireText::from(thrown.raised.report());
+    let plain = thrown.raised.report().to_string();
     // a chained exception is not reachable through the known sites; it keeps the plain report
     let text = if frames.is_empty() || thrown.raised.cause.is_some() {
         plain
@@ -104,11 +102,11 @@ fn report_uncaught(
 }
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> WireText {
-    wire_text(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// The hash secret of this process from `PYTHONHASHSEED` and the operating system's entropy (read once, before `main`).
@@ -146,7 +144,7 @@ pub fn run_process(
     argv.extend(args.iter().cloned());
     let environment = FetchEnvironment::from_process();
     let dialer = UreqDialer::new();
-    let fetch = |url: &WireText| fetch_https_text_of(url, &environment, &dialer);
+    let fetch = |url: &str| fetch_https_text_with(url, &environment, &dialer);
     let ran = run(&mut console, &argv, columns, &secret, &fetch);
     ran.conclude(&mut console)
 }

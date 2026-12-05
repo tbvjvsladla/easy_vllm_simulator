@@ -1,7 +1,7 @@
 //! `load_manifest(path)` and `_load_yaml_flat(path)`: the manifest as the common YAML reader reads it, or, where the original's `import yaml` raises
 //! `ImportError`, as the flat mini parser reads it. The import is asked of the host at the very point the original makes it.
 
-use crate::wire_text;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::ErrorKind;
 use recipe_runtime::operation_record::{object, string};
 
@@ -11,14 +11,13 @@ use crate::tagged::fspath;
 use crate::tagged::Argument;
 use crate::textfile::TextStream;
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
-use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::yaml::{self, YamlError};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory::open_text_file;
 use recipe_runtime::model_files::os_failure;
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
@@ -34,10 +33,7 @@ pub struct World<'a> {
 impl World<'_> {
     fn event(&mut self, name: &str, path: &Path, extra: Vec<(&str, Record)>) {
         if self.host.tracing() {
-            let mut fields = vec![(
-                "path",
-                Record::String(Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned()),
-            )];
+            let mut fields = vec![("path", crate::gate_cli::path_record(path))];
             fields.extend(extra);
             self.host.trace(name, fields);
         }
@@ -89,7 +85,7 @@ fn open_file(world: &mut World<'_>, name: &Path) -> Done<Vec<u8>> {
 /// A YAML failure carries the reader's message with its line and column; there is no constructor state to report.
 fn yaml_thrown(error: YamlError) -> Box<Thrown> {
     Box::new(Thrown {
-        raised: Raised::new("YAMLError", "yaml", wire_text(&error.to_string())),
+        raised: Raised::new("YAMLError", "yaml", Text::from(error.to_string())),
         ctors: vec![None],
         bases: None,
     })

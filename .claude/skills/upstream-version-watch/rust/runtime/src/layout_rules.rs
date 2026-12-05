@@ -4,15 +4,14 @@
 //! Nothing here reads a file or prints. Python's `re` semantics that matter: `\s` is `str.isspace`, `\d` is `str.isdecimal` (Unicode `Nd`), `.`
 //! is every character but `\n`, and `$` matches at the end or just before a final `\n`.
 
-use crate::wire_text;
-
 use crate::pytext::{is_decimal, py_str};
 use crate::shell_json::{code_points, ShellJson};
-use agent_runtime_support::json::wire::Record;
 use crate::thrown::{Done, Thrown};
-use crate::WireText;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
+
+use crate::tagged::Argument;
 use agent_runtime_support::repr_text::exact::float_repr;
-use crate::tagged::{Argument};
 use num_bigint::BigInt;
 use std::borrow::Cow;
 
@@ -59,8 +58,8 @@ fn points_of(text: &str) -> Vec<u32> {
 }
 
 /// `text` with its code points taken from a slice.
-pub fn text_of(points: &[u32]) -> WireText {
-    WireText::from_code_points(points.to_vec())
+pub fn text_of(points: &[u32]) -> Text<'static> {
+    Text::from_code_points(points.to_vec())
 }
 
 fn literal_at(points: &[u32], at: usize, literal: &str) -> Option<usize> {
@@ -226,7 +225,7 @@ pub fn is_plain_component(component: &[u32]) -> bool {
 
 pub(crate) enum Method {
     Absent,
-    Text(WireText),
+    Text(String),
     Other(ShellJson),
 }
 
@@ -234,7 +233,11 @@ impl Method {
     pub(crate) fn from_record(value: ShellJson) -> Self {
         if value.root().is_null() {
             Self::Absent
-        } else if let Some(text) = value.root().code_point_text() {
+        } else if let Some(text) = value
+            .root()
+            .code_point_text()
+            .and_then(|text| text.as_str().map(str::to_owned))
+        {
             Self::Text(text)
         } else {
             Self::Other(value)
@@ -244,7 +247,7 @@ impl Method {
     pub(crate) fn into_value(self) -> Argument {
         match self {
             Self::Absent => Argument::None,
-            Self::Text(text) => Argument::Str(text),
+            Self::Text(text) => Argument::str(&text),
             Self::Other(value) => fixture_value(value.into_record()),
         }
     }
@@ -257,16 +260,16 @@ impl Method {
         }
     }
 
-    pub(crate) fn display(&self) -> WireText {
+    pub(crate) fn display(&self) -> String {
         match self {
-            Self::Absent => wire_text("None"),
+            Self::Absent => "None".to_owned(),
             Self::Text(text) => text.clone(),
-            Self::Other(value) => wire_text(&value.root().display()),
+            Self::Other(value) => value.root().display(),
         }
     }
 
     pub(crate) fn is(&self, name: &str) -> bool {
-        matches!(self, Self::Text(text) if text.as_str() == Some(name))
+        matches!(self, Self::Text(text) if text == name)
     }
 }
 
@@ -283,7 +286,9 @@ impl Nextn<'static> {
     pub(crate) fn from_record(value: ShellJson) -> Self {
         match value.into_record() {
             Record::Null => Self::Absent,
-            Record::Integer(number) => Self::Integer(Cow::Owned(number.parse().expect("integer token"))),
+            Record::Integer(number) => {
+                Self::Integer(Cow::Owned(number.parse().expect("integer token")))
+            }
             Record::Bool(flag) => Self::Boolean(flag),
             Record::Float(number) => Self::Float(number),
             other => Self::Open(other),
@@ -313,21 +318,17 @@ impl<'a> Nextn<'a> {
         }
     }
 
-    pub(crate) fn display(&self) -> WireText {
-        wire_text(&match self {
+    pub(crate) fn display(&self) -> String {
+        match self {
             Self::Absent => "None".into(),
             Self::Integer(number) => number.to_string(),
             Self::Boolean(true) => "True".into(),
             Self::Boolean(false) => "False".into(),
             Self::Float(number) => float_repr(*number),
-            Self::Other(value) => return py_str(value),
-            Self::Open(value) => {
-                return match value {
-                    Record::String(text) => code_points(text),
-                    _ => wire_text(&value.repr()),
-                }
-            }
-        })
+            Self::Other(value) => py_str(value).to_string(),
+            Self::Open(Record::String(text)) => text.to_string(),
+            Self::Open(value) => value.repr(),
+        }
     }
 
     pub(crate) fn is_one_or_none(&self) -> bool {

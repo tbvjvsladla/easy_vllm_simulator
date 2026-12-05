@@ -13,7 +13,6 @@
 //! Not in scope (named): zip entries on `sys.path`, `.egg` roots, relative or empty `PYTHONPATH` entries, a directory entry that ends like a distribution directory but whose name is not UTF-8 (refused as `non_utf8_directory_entry`; other non-UTF-8 names cannot be filed and are skipped), and a
 //! decoding failure in a file larger than one text chunk (8 KiB), where the exception's `object` would be a chunk the product does not reproduce.
 
-use crate::wire_text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::http_direct::failure::{utf8_decode_error, ErrorValue};
@@ -22,7 +21,6 @@ use crate::mail_headers::{parse_header_section, redent};
 use crate::py_errors::os_error_with_filename;
 use crate::requirements_rules::{read_metadata_fields, Metadata};
 use crate::tempdir::Provenance;
-use crate::WireText;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -186,8 +184,7 @@ fn read_text(path: &Path, provenance: &mut Provenance) -> Result<Option<String>,
             return Ok(None)
         }
         Err(error) => {
-            let shown = wire_text(&path.to_string_lossy());
-            return Err(match os_error_with_filename(&error, &shown) {
+            return Err(match os_error_with_filename(&error, path) {
                 Some(raised) => raised.into(),
                 None => out_of_scope("read_error", error.to_string()),
             });
@@ -226,7 +223,7 @@ fn package_not_found(name: &str) -> PyException {
     PyException {
         kind: ErrorKind::PackageNotFound,
         module: "importlib.metadata",
-        message: wire_text(&format!("No package metadata was found for {name}")),
+        message: format!("No package metadata was found for {name}"),
         args: vec![ErrorValue::text(name)],
         attributes: vec![
             ("name", ErrorValue::text(name)),
@@ -237,7 +234,7 @@ fn package_not_found(name: &str) -> PyException {
         link: Some(Link::Context(Box::new(PyException {
             kind: ErrorKind::StopIteration,
             module: "builtins",
-            message: WireText::default(),
+            message: String::new(),
             args: Vec::new(),
             attributes: Vec::new(),
             http_headers: None,
@@ -380,7 +377,7 @@ mod tests {
         std::fs::write(dist.join("METADATA"), "").unwrap();
         match run(&root).0 {
             Err(InstalledError::Raised(error)) => assert_eq!(
-                error.message.as_str().map(str::to_owned).unwrap(),
+                error.message.to_owned(),
                 crate::requirements_rules::IDENTITY_FAILURE
             ),
             other => panic!("RuntimeError expected: {other:?}"),
@@ -399,7 +396,7 @@ mod tests {
                     ("PackageNotFoundError", "importlib.metadata")
                 );
                 assert_eq!(
-                    error.message.as_str().map(str::to_owned).unwrap(),
+                    error.message.to_owned(),
                     "No package metadata was found for vllm"
                 );
                 let Some(Link::Context(context)) = &error.link else {
@@ -432,7 +429,7 @@ mod tests {
         match run(&root).0 {
             Err(InstalledError::Raised(error)) => {
                 assert_eq!(
-                    error.message.as_str().map(str::to_owned).unwrap(),
+                    error.message.to_owned(),
                     "'utf-8' codec can't decode byte 0xff in position 26: invalid start byte"
                 );
             }

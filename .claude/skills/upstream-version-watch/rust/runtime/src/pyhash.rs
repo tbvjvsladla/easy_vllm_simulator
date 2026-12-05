@@ -17,7 +17,7 @@
 //! `[0; 4294967295]` = fixed), [`HashSecret::for_setting`] builds the secret as `_Py_HashRandomization_Init` does (fixed: [`HashSecret::from_seed`];
 //! random: the whole 24-byte secret from an injectable entropy source, called once per process) and [`os_entropy`] is the process's source.
 
-use crate::WireText;
+use agent_runtime_support::json::wire::Text;
 
 // The slot arithmetic below is CPython's `size_t` arithmetic on a 64-bit host.
 const _: () = assert!(usize::BITS == 64);
@@ -152,9 +152,13 @@ pub fn os_entropy(buffer: &mut [u8]) -> std::io::Result<()> {
 /// CPython hashes the text's PEP 393 buffer: one, two or four bytes per code point, chosen by the largest code point (up to U+00FF, up to U+FFFF,
 /// otherwise), little-endian on this profile. A lone surrogate is a two-byte code point (U+D800..U+DFFF). The empty string hashes to 0 whatever
 /// the secret is.
-pub fn hash_str(text: &WireText, secret: &HashSecret) -> PyHash {
+pub fn hash_str(text: &Text<'static>, secret: &HashSecret) -> PyHash {
     let points = text.code_points().collect::<Vec<_>>();
-    let width = code_unit_width(&points);
+    hash_points(&points, secret)
+}
+
+pub(crate) fn hash_points(points: &[u32], secret: &HashSecret) -> PyHash {
+    let width = code_unit_width(points);
     let mut buffer = Vec::with_capacity(points.len() * width);
     for point in points {
         buffer.extend_from_slice(&point.to_le_bytes()[..width]);

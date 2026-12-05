@@ -19,13 +19,10 @@
 use agent_runtime_support::decimal;
 use recipe_runtime::error::ErrorKind;
 
-use crate::wire_text;
-
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
 use crate::resolver_json::Report;
 use crate::tagged::{Argument, ArgumentMap};
-use crate::WireText;
 use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
@@ -62,10 +59,10 @@ pub struct Raised {
 /// A wheel asset the patterns matched.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
-    pub name: WireText,
+    pub name: String,
     /// The digits after `+cu` (any Unicode decimal digits, as text); `None` for a default-variant wheel.
-    pub cuda: Option<WireText>,
-    pub manylinux: WireText,
+    pub cuda: Option<String>,
+    pub manylinux: String,
     /// The fixed label of a default-variant wheel.
     pub variant: Option<&'static str>,
 }
@@ -76,12 +73,12 @@ impl Candidate {
     /// The dictionary the original builds for it, with its keys in the original order.
     pub fn to_value(&self) -> Argument {
         let mut fields = ArgumentMap::new();
-        fields.set("name", Argument::Str(self.name.clone()));
+        fields.set("name", Argument::str(&self.name));
         fields.set(
             "cuda",
-            self.cuda.clone().map_or(Argument::None, Argument::Str),
+            self.cuda.as_deref().map_or(Argument::None, Argument::str),
         );
-        fields.set("manylinux", Argument::Str(self.manylinux.clone()));
+        fields.set("manylinux", Argument::str(&self.manylinux));
         if let Some(label) = self.variant {
             fields.set("variant", Argument::str(label));
         }
@@ -105,10 +102,10 @@ impl Candidate {
 #[derive(Clone, Debug)]
 pub enum Selection {
     /// No `+cu` and no default wheel for the architecture: the error report of exit status 4.
-    NoWheelAssets { assets: Vec<WireText> },
+    NoWheelAssets { assets: Vec<String> },
     /// An explicit CUDA text without an exact candidate: the report of exit status 5.
     NoExactCuda {
-        requested: WireText,
+        requested: String,
         available: Vec<Candidate>,
         default_variants: Vec<Candidate>,
         nearest: Vec<Candidate>,
@@ -125,7 +122,7 @@ fn plain(class: &'static str, message: &str) -> PyException {
     PyException {
         kind: ErrorKind::from_class(class).unwrap_or(ErrorKind::External(class)),
         module: "builtins",
-        message: wire_text(message),
+        message: message.to_owned(),
         args: vec![ErrorValue::text(message)],
         attributes: Vec::new(),
         http_headers: None,
@@ -318,8 +315,24 @@ impl WheelPatterns {
     }
 }
 
-fn slice_text(name: &[u32], range: &Range) -> WireText {
-    WireText::from_code_points(name[range.clone()].to_vec())
+fn slice_text(name: &[u32], range: &Range) -> String {
+    name[range.clone()]
+        .iter()
+        .copied()
+        .filter_map(char::from_u32)
+        .collect()
+}
+
+fn asset_name<'a>(
+    text: &'a agent_runtime_support::json::wire::Text<'_>,
+) -> Result<&'a str, Raised> {
+    text.as_str().ok_or_else(|| {
+        raised(
+            "ValueError",
+            "wheel asset name must be UTF-8",
+            RaiseSite::NameMatch,
+        )
+    })
 }
 
 /// The loop of lines 44-52: the `+cu` candidates and the default-variant candidates, in the order of the names.
@@ -336,11 +349,11 @@ fn classify(
             );
             return Err(raised("TypeError", &message, RaiseSite::NameMatch));
         };
-        let name = name.clone();
-        let text = name.code_points().collect::<Vec<_>>();
+        let name = asset_name(name)?;
+        let text = name.chars().map(u32::from).collect::<Vec<_>>();
         if let Some(found) = patterns.match_with_cuda(&text) {
             candidates.push(Candidate {
-                name: name.clone(),
+                name: name.to_owned(),
                 cuda: found.cuda.as_ref().map(|range| slice_text(&text, range)),
                 manylinux: slice_text(&text, &found.manylinux),
                 variant: None,
@@ -349,7 +362,7 @@ fn classify(
         }
         if let Some(found) = patterns.match_default(&text) {
             defaults.push(Candidate {
-                name: name.clone(),
+                name: name.to_owned(),
                 cuda: None,
                 manylinux: slice_text(&text, &found.manylinux),
                 variant: Some(DEFAULT_VARIANT_LABEL),
@@ -362,26 +375,23 @@ fn classify(
 /// The wheel CLI accepts Unicode decimal digits and digit-only characters.
 pub use crate::pytext::is_digit as is_python_digit;
 
-fn is_digit_text(text: &WireText) -> bool {
-    !text.is_empty() && text.code_points().all(is_python_digit)
+fn is_digit_text(text: &str) -> bool {
+    !text.is_empty() && text.chars().map(u32::from).all(is_python_digit)
 }
 
 /// `int(text)` of a slice of a CUDA text: an unusable digit or too many digits is the `ValueError` of the call at `site`.
-fn int_of(text: &WireText, site: RaiseSite) -> Result<BigInt, Raised> {
-    int_from_points(&text.code_points().collect::<Vec<_>>())
+fn int_of(text: &str, site: RaiseSite) -> Result<BigInt, Raised> {
+    int_from_points(&text.chars().map(u32::from).collect::<Vec<_>>())
         .map_err(|failure| raised("ValueError", &failure.message, site))
 }
 
-fn text_part(text: &WireText, range: std::ops::Range<usize>) -> WireText {
-    WireText::from_code_points(text.code_points().collect::<Vec<_>>()[range].to_vec())
+fn text_part(text: &str, range: std::ops::Range<usize>) -> String {
+    text.chars().skip(range.start).take(range.len()).collect()
 }
 
 /// The explicit request had no exact match: the stable list of same-major candidates by distance of the minor digit.
-fn nearest_candidates(
-    requested: &WireText,
-    candidates: &[Candidate],
-) -> Result<Vec<Candidate>, Raised> {
-    let length = requested.code_points().count();
+fn nearest_candidates(requested: &str, candidates: &[Candidate]) -> Result<Vec<Candidate>, Raised> {
+    let length = requested.chars().count();
     if !(is_digit_text(requested) && length >= 2) {
         return Ok(Vec::new());
     }
@@ -400,9 +410,9 @@ fn nearest_candidates(
             .as_ref()
             .expect("a +cu candidate has its digits");
         if is_digit_text(cuda)
-            && cuda.code_points().count() >= 2
+            && cuda.chars().count() >= 2
             && int_of(
-                &text_part(cuda, 0..cuda.code_points().count() - 1),
+                &text_part(cuda, 0..cuda.chars().count() - 1),
                 RaiseSite::NearestGenerator,
             )? == requested_major
         {
@@ -417,10 +427,7 @@ fn nearest_candidates(
             .as_ref()
             .expect("a +cu candidate has its digits");
         let minor = int_of(
-            &text_part(
-                cuda,
-                cuda.code_points().count() - 1..cuda.code_points().count(),
-            ),
+            &text_part(cuda, cuda.chars().count() - 1..cuda.chars().count()),
             RaiseSite::NearestGenerator,
         )?;
         keyed.push(((minor - &requested_minor).abs(), candidate));
@@ -447,14 +454,14 @@ fn highest_cuda(candidates: &[Candidate]) -> Result<Candidate, Raised> {
 /// Lines 33-85 after `fetch_json`: `release` is the parsed release document, `cuda` the `--cuda` text (an empty text counts as not given).
 pub fn select(
     release: &Record,
-    version: &WireText,
-    arch: &WireText,
-    cuda: Option<&WireText>,
+    version: &str,
+    arch: &str,
+    cuda: Option<&str>,
 ) -> Result<Selection, Raised> {
     let names = asset_name_refs(release)?;
     let patterns = WheelPatterns {
-        version: version.code_points().collect(),
-        arch: arch.code_points().collect(),
+        version: version.chars().map(u32::from).collect(),
+        arch: arch.chars().map(u32::from).collect(),
     };
     let (candidates, default_variants) = classify(&names, &patterns)?;
     if candidates.is_empty() && default_variants.is_empty() {
@@ -462,25 +469,25 @@ pub fn select(
             .iter()
             .map(|name| {
                 if let Record::String(text) = name {
-                    text.clone()
+                    asset_name(text).map(str::to_owned)
                 } else {
                     unreachable!("a non-text name already raised")
                 }
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
         return Ok(Selection::NoWheelAssets { assets });
     }
     let requested = cuda.filter(|text| !text.is_empty());
     let chosen = match requested {
         Some(requested) => match candidates
             .iter()
-            .find(|candidate| candidate.cuda.as_ref() == Some(requested))
+            .find(|candidate| candidate.cuda.as_deref() == Some(requested))
         {
             Some(exact) => exact.clone(),
             None => {
                 let nearest = nearest_candidates(requested, &candidates)?;
                 return Ok(Selection::NoExactCuda {
-                    requested: requested.clone(),
+                    requested: requested.to_owned(),
                     available: candidates,
                     default_variants,
                     nearest,
@@ -520,19 +527,19 @@ mod tests {
     }
 
     fn pick(names: &[&str], arch: &str, cuda: Option<&str>) -> Selection {
-        let cuda = cuda.map(wire_text);
+        let cuda = cuda.map(str::to_owned);
         select(
             &release(names),
-            &wire_text("0.32.0"),
-            &wire_text(arch),
-            cuda.as_ref(),
+            &("0.32.0").to_owned(),
+            &(arch).to_owned(),
+            cuda.as_deref(),
         )
         .expect("selected")
     }
 
     fn chosen_name(selection: &Selection) -> String {
         match selection {
-            Selection::Chosen { chosen, .. } => chosen.name.as_str().map(str::to_owned).unwrap(),
+            Selection::Chosen { chosen, .. } => chosen.name.to_owned(),
             other => panic!("not chosen: {other:?}"),
         }
     }
@@ -605,14 +612,7 @@ mod tests {
         };
         let order: Vec<String> = nearest
             .iter()
-            .map(|c| {
-                c.cuda
-                    .as_ref()
-                    .unwrap()
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap()
-            })
+            .map(|c| c.cuda.as_ref().unwrap().to_owned())
             .collect();
         // distance 1 (131), distance 1 (133), in input order, then the other major is absent
         assert_eq!(order, ["131", "133"]);
@@ -627,22 +627,22 @@ mod tests {
     fn isdigit_accepts_what_int_refuses() {
         let Err(raised) = select(
             &release(&[CU129]),
-            &wire_text("0.32.0"),
-            &wire_text("aarch64"),
-            Some(&wire_text("²3")),
+            &("0.32.0").to_owned(),
+            &("aarch64").to_owned(),
+            Some(&("²3").to_owned()),
         ) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::RequestedMajor);
         assert_eq!(
-            raised.error.message.as_str().map(str::to_owned).unwrap(),
+            raised.error.message.to_owned(),
             "invalid literal for int() with base 10: '²'"
         );
         let Err(raised) = select(
             &release(&[CU129]),
-            &wire_text("0.32.0"),
-            &wire_text("aarch64"),
-            Some(&wire_text("1²")),
+            &("0.32.0").to_owned(),
+            &("aarch64").to_owned(),
+            Some(&("1²").to_owned()),
         ) else {
             panic!("ValueError")
         };
@@ -661,8 +661,8 @@ mod tests {
         let Selection::Chosen { chosen, .. } = pick(&[arabic], "aarch64", None) else {
             panic!("chosen")
         };
-        assert_eq!(chosen.cuda, Some(wire_text("١٢٩")));
-        assert_eq!(chosen.manylinux, wire_text("manylinux_٢_٣٤"));
+        assert_eq!(chosen.cuda, Some(("١٢٩").to_owned()));
+        assert_eq!(chosen.manylinux, ("manylinux_٢_٣٤").to_owned());
         let with_feed = format!("{CU129}\n");
         assert_eq!(
             chosen_name(&pick(&[with_feed.as_str()], "aarch64", None)),
@@ -684,15 +684,15 @@ mod tests {
         let names = ["vllm-0.32.0+dev(1)+cu129-cp38-abi3-manylinux_2_34_arch.+().whl"];
         let selection = select(
             &release(&names),
-            &wire_text("0.32.0+dev(1)"),
-            &wire_text("arch.+()"),
+            &("0.32.0+dev(1)").to_owned(),
+            &("arch.+()").to_owned(),
             None,
         );
         assert!(matches!(selection, Ok(Selection::Chosen { .. })));
         let selection = select(
             &release(&["vllm-0X32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl"]),
-            &wire_text("0.32.0"),
-            &wire_text("aarch64"),
+            &("0.32.0").to_owned(),
+            &("aarch64").to_owned(),
             None,
         );
         assert!(matches!(selection, Ok(Selection::NoWheelAssets { .. })));
@@ -717,16 +717,7 @@ mod tests {
                 panic!("{message}")
             };
             assert_eq!(
-                (
-                    raised.site,
-                    raised
-                        .error
-                        .message
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap()
-                        .as_str()
-                ),
+                (raised.site, raised.error.message.to_owned().as_str()),
                 (site, message)
             );
         }
@@ -734,7 +725,7 @@ mod tests {
             panic!("TypeError")
         };
         assert_eq!(
-            raised.error.message.as_str().map(str::to_owned).unwrap(),
+            raised.error.message.to_owned(),
             "string indices must be integers, not 'str'"
         );
         let Err(raised) = asset_names(&fixture(r#"{"assets":[{}]}"#)) else {
@@ -743,27 +734,21 @@ mod tests {
         assert_eq!(
             (
                 raised.error.class(),
-                raised
-                    .error
-                    .message
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap()
-                    .as_str()
+                raised.error.message.to_owned().as_str()
             ),
             ("KeyError", "'name'")
         );
         let Err(raised) = select(
             &fixture(r#"{"assets":[{"name":7}]}"#),
-            &wire_text("1"),
-            &wire_text("a"),
+            &("1").to_owned(),
+            &("a").to_owned(),
             None,
         ) else {
             panic!("TypeError")
         };
         assert_eq!(raised.site, RaiseSite::NameMatch);
         assert_eq!(
-            raised.error.message.as_str().map(str::to_owned).unwrap(),
+            raised.error.message.to_owned(),
             "expected string or bytes-like object, got 'int'"
         );
     }
@@ -776,20 +761,14 @@ mod tests {
         );
         let Err(raised) = select(
             &release(&[long.as_str()]),
-            &wire_text("0.32.0"),
-            &wire_text("aarch64"),
+            &("0.32.0").to_owned(),
+            &("aarch64").to_owned(),
             None,
         ) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::HighestKey);
-        assert!(raised
-            .error
-            .message
-            .as_str()
-            .map(str::to_owned)
-            .unwrap()
-            .starts_with(
+        assert!(raised.error.message.to_owned().starts_with(
             "Exceeds the limit (4300 digits) for integer string conversion: value has 4301 digits"
         ));
     }

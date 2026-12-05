@@ -6,21 +6,18 @@
 //! path (frames of an uncaught exception name it and the default registry is `dirname(argv[0])/../failure_patterns.yaml`, read from the file system as
 //! the original reads it). `PYTHONIOENCODING` may be unset or `ascii:strict`.
 
-use crate::wire_text;
-
 use crate::classify_main::{main, script_file, ClassifyWorld, Stop, PROGRAM};
 use crate::live::LiveConsole;
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use crate::WireText;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 
-pub fn refusal_report(refusal: &Refusal) -> WireText {
-    wire_text(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console`, reading standard input through `read_stdin`.

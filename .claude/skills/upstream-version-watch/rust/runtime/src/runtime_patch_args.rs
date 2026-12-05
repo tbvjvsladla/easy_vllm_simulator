@@ -16,11 +16,8 @@
 //! `--topology`), argparse reports the one met first while consuming the arguments left to right; this port reports the option-grammar error
 //! first. Each error alone, and a missing argument with any other single error, are the argparse texts.
 
-use crate::wire_text;
-
 use crate::main_cmd::{intern, split_usage};
 use crate::runtime_patch_traceback::Action;
-use crate::WireText;
 use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{
     format_help, format_usage, terminal_width, Kind, Opt, Outcome, Positional, Spec, Value,
@@ -48,10 +45,10 @@ pub struct Arguments {
 pub struct Exit {
     pub status: i32,
     /// The help text (written to standard output), empty for an error.
-    pub help: WireText,
+    pub help: String,
     /// The usage and the one-line error (written to standard error), both empty for help.
-    pub usage: WireText,
-    pub error: WireText,
+    pub usage: String,
+    pub error: String,
 }
 
 /// `(flags, dest, is a choice)` in declaration order.
@@ -98,42 +95,24 @@ fn spec(program: &str, required: bool) -> Spec {
     }
 }
 
-fn replace_all(text: &WireText, from: &str, to: &str) -> WireText {
-    let from: Vec<u32> = from.chars().map(u32::from).collect();
-    let to: Vec<u32> = to.chars().map(u32::from).collect();
-    let points = text.code_points().collect::<Vec<_>>();
-    let mut fixed = Vec::with_capacity(points.len());
-    let mut at = 0;
-    while at < points.len() {
-        if points[at..].starts_with(&from) {
-            fixed.extend_from_slice(&to);
-            at += from.len();
-        } else {
-            fixed.push(points[at]);
-            at += 1;
-        }
-    }
-    WireText::from_code_points(fixed)
-}
-
-fn without_brackets(text: &WireText) -> WireText {
-    replace_all(text, &format!("[{POSITIONAL}]"), POSITIONAL)
+fn without_brackets(text: &str) -> String {
+    text.replace(&format!("[{POSITIONAL}]"), POSITIONAL)
 }
 
 /// The usage argparse formats: the model's text without the positional's brackets; a text the model wrapped only because of those two characters
 /// is the single line.
-fn usage_text(spec: &Spec, width: usize) -> WireText {
-    let one_line = without_brackets(&wire_text(&format_usage(spec, 100_000)));
-    let columns = one_line.code_points().count().saturating_sub(1);
+fn usage_text(spec: &Spec, width: usize) -> String {
+    let one_line = without_brackets(&(&format_usage(spec, 100_000)).to_owned());
+    let columns = one_line.chars().count().saturating_sub(1);
     if columns <= width {
         return one_line;
     }
-    without_brackets(&wire_text(&format_usage(spec, width)))
+    without_brackets(&(&format_usage(spec, width)).to_owned())
 }
 
 /// The common help formatter puts a description paragraph after the usage; this parser has none, so the four line breaks after the usage are two.
-fn without_extra_blank_line(help: &WireText) -> WireText {
-    replace_all(help, "\n\n\n\n", "\n\n")
+fn without_extra_blank_line(help: &str) -> String {
+    help.replace("\n\n\n\n", "\n\n")
 }
 
 fn text_of<'a>(values: &'a BTreeMap<&'static str, Value>, key: &str) -> Option<&'a OsStr> {
@@ -144,10 +123,10 @@ fn text_of<'a>(values: &'a BTreeMap<&'static str, Value>, key: &str) -> Option<&
 }
 
 /// The message an unrecognized-arguments error lists, and the arguments in it.
-fn unrecognized_in(message: &WireText) -> Vec<WireText> {
-    let text = message.as_str().map(str::to_owned).unwrap_or_default();
-    text.split_once("unrecognized arguments: ")
-        .map(|(_, list)| list.trim_end().split(' ').map(wire_text).collect())
+fn unrecognized_in(message: &str) -> Vec<&str> {
+    message
+        .split_once("unrecognized arguments: ")
+        .map(|(_, list)| list.trim_end().split(' ').collect())
         .unwrap_or_default()
 }
 
@@ -157,7 +136,10 @@ fn check(values: &BTreeMap<&'static str, Value>) -> Result<Arguments, String> {
         Some(action) if action == "stamp" => Some(Action::Stamp),
         Some(action) if action == "verify" => Some(Action::Verify),
         Some(action) => {
-            let shown = crate::gate_cli::option_text(action).repr();
+            let action = action
+                .to_str()
+                .ok_or("argument action: expected UTF-8 text")?;
+            let shown = agent_runtime_support::repr_text::repr_str(action);
             return Err(format!(
                 "argument action: invalid choice: {shown} (choose from 'stamp', 'verify')"
             ));
@@ -208,26 +190,22 @@ pub fn parse_arguments(
     let usage = usage_text(&required, width);
     let error_exit = |message: &str| Exit {
         status: 2,
-        help: WireText::default(),
+        help: String::default(),
         usage: usage.clone(),
-        error: wire_text(&format!("{program}: error: {message}\n")),
+        error: format!("{program}: error: {message}\n"),
     };
     let arguments = &argv[argv.len().min(1)..];
-    let relaxed_usage = wire_text(&format_usage(&relaxed, width));
+    let relaxed_usage = (&format_usage(&relaxed, width)).to_owned();
     let outcome = match parse(&relaxed, arguments, columns) {
         Outcome::Exit {
             status: 2, stderr, ..
         } => {
-            let (_, rest) = split_usage(&relaxed_usage, &stderr);
+            let (_, rest) = split_usage(&relaxed_usage, &stderr.to_string());
             // argparse reports a missing argument and an invalid choice before `unrecognized arguments`
             let unrecognized = unrecognized_in(&rest);
             let remaining: Vec<std::ffi::OsString> = arguments
                 .iter()
-                .filter(|argument| {
-                    !unrecognized
-                        .iter()
-                        .any(|word| word.as_str().is_some_and(|text| *argument == text))
-                })
+                .filter(|argument| !unrecognized.iter().any(|word| *argument == *word))
                 .cloned()
                 .collect();
             if !unrecognized.is_empty() {
@@ -244,7 +222,7 @@ pub fn parse_arguments(
             }
             return Err(Exit {
                 status: 2,
-                help: WireText::default(),
+                help: String::default(),
                 usage,
                 error: rest,
             });
@@ -256,11 +234,11 @@ pub fn parse_arguments(
         Outcome::Exit { status, .. } => Err(Exit {
             status,
             // the relaxed pass printed its own help; the program's help is the required spec's
-            help: without_extra_blank_line(&without_brackets(&wire_text(&format_help(
-                &required, width,
-            )))),
-            usage: WireText::default(),
-            error: WireText::default(),
+            help: without_extra_blank_line(&without_brackets(
+                &(&format_help(&required, width)).to_owned(),
+            )),
+            usage: String::default(),
+            error: String::default(),
         }),
     }
 }
@@ -314,11 +292,11 @@ mod tests {
         let exit = parse_arguments(&program_and(&[]), Some("80")).expect_err("exit");
         assert_eq!(exit.status, 2);
         assert_eq!(
-            exit.error.as_str().map(str::to_owned).unwrap(),
+            exit.error.to_owned(),
             "validate_runtime_patch.sh: error: the following arguments are required: action, --patch, --topology, --config-dir, --env-dir, --resolution\n"
         );
         assert_eq!(
-            exit.usage.as_str().map(str::to_owned).unwrap(),
+            exit.usage.to_owned(),
             "usage: validate_runtime_patch.sh [-h] --patch PATCH --topology {multi,single}\n                                 --config-dir CONFIG_DIR --env-dir ENV_DIR\n                                 --resolution RESOLUTION\n                                 {stamp,verify}\n"
         );
     }
@@ -328,7 +306,7 @@ mod tests {
         let exit = parse_arguments(&program_and(&["unknown", "--patch", "p"]), Some("80"))
             .expect_err("exit");
         assert_eq!(
-            exit.error.as_str().map(str::to_owned).unwrap(),
+            exit.error.to_owned(),
             "validate_runtime_patch.sh: error: argument action: invalid choice: 'unknown' (choose from 'stamp', 'verify')\n"
         );
     }
@@ -340,15 +318,12 @@ mod tests {
         let exit = parse_arguments(&program_and(&items), Some("80")).expect_err("exit");
         assert!(exit
             .error
-            .as_str()
-            .map(str::to_owned)
-            .unwrap()
+            .to_owned()
             .ends_with("unrecognized arguments: --unknown\n"));
         let exit = parse_arguments(&program_and(&["--unknown"]), Some("80")).expect_err("exit");
         assert!(exit
             .error
-            .as_str().map(str::to_owned)
-            .unwrap()
+            .to_owned()
             .ends_with("the following arguments are required: action, --patch, --topology, --config-dir, --env-dir, --resolution\n"));
     }
 
@@ -356,7 +331,7 @@ mod tests {
     fn help_is_the_usage_a_blank_line_and_the_argument_sections() {
         let exit = parse_arguments(&program_and(&["-h"]), Some("80")).expect_err("exit");
         assert_eq!(exit.status, 0);
-        let help = exit.help.as_str().map(str::to_owned).unwrap();
+        let help = exit.help.to_owned();
         assert!(help.starts_with("usage: validate_runtime_patch.sh [-h] --patch PATCH"));
         assert!(
             help.contains("\n\npositional arguments:\n  {stamp,verify}\n\noptions:\n  -h, --help")
@@ -366,14 +341,6 @@ mod tests {
     #[test]
     fn a_wide_terminal_prints_the_usage_on_one_line() {
         let exit = parse_arguments(&program_and(&[]), Some("400")).expect_err("exit");
-        assert_eq!(
-            exit.usage
-                .as_str()
-                .map(str::to_owned)
-                .unwrap()
-                .matches('\n')
-                .count(),
-            1
-        );
+        assert_eq!(exit.usage.to_owned().matches('\n').count(), 1);
     }
 }

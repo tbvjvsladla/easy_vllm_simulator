@@ -14,7 +14,6 @@
 //! `[:n]`), and the one shared object for the empty string and for a one-character Latin-1 string. [`Origin`] tracks exactly those rules through the
 //! string operations, so the public API can name the caller object a returned string *is*, without comparing values.
 
-use crate::wire_text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::http_direct::ErrorValue;
@@ -24,7 +23,6 @@ use crate::shell_json::strip;
 use crate::tagged::Argument;
 use crate::textfile::{StreamFailure, TextStream};
 use crate::unicode_escape::{decode, EscapeFailure, InvalidEscape};
-use crate::WireText;
 use fancy_regex::Regex;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
@@ -83,7 +81,7 @@ pub fn unicode_decode_exception(
     PyException {
         kind: ErrorKind::TextDecode,
         module: "builtins",
-        message: wire_text(&message),
+        message: (&message).to_owned(),
         args: vec![
             ErrorValue::text(encoding),
             ErrorValue::bytes(object.to_vec()),
@@ -140,8 +138,7 @@ fn form_group<'a>(form: &Regex, line: &'a str) -> Result<Option<&'a str>, Source
 
 #[derive(Debug)]
 pub struct PatternRecord {
-    // unicode_escape can yield lone surrogates that the typed API must echo.
-    pub(crate) signature: WireText,
+    pub(crate) signature: String,
     pub class: Option<String>,
     pub note: Option<String>,
     note_before_class: bool,
@@ -170,7 +167,7 @@ impl PatternRecord {
 
 /// Read the ordered records used by the classifier and the policy predicates.
 pub fn load_pattern_records(path: &str) -> Result<Vec<PatternRecord>, SourceFailure> {
-    Ok(load_registry(&wire_text(path))?.patterns)
+    Ok(load_registry(std::path::Path::new(path))?.patterns)
 }
 
 #[derive(Debug)]
@@ -181,9 +178,18 @@ pub(crate) struct Registry {
 }
 
 /// The path argument of `open`: a `str` here; the other types are told by their `TypeError` or named as outside the profile.
-fn open_path(path: &Argument) -> Result<&WireText, SourceFailure> {
+fn open_path(path: &Argument) -> Result<std::path::PathBuf, SourceFailure> {
     match path.peel() {
-        Argument::Str(text) => Ok(text),
+        Argument::Str(text) => {
+            use std::os::unix::ffi::OsStringExt;
+            let bytes = text.to_os_bytes().map_err(|_| {
+                out_of_scope(
+                    "path_encoding",
+                    "the path cannot be encoded for the file system",
+                )
+            })?;
+            Ok(std::ffi::OsString::from_vec(bytes.into_owned()).into())
+        }
         Argument::Bool(_) | Argument::Int(_) => Err(out_of_scope(
             "open_file_descriptor",
             "an integer path is a file descriptor for open(); not modelled",
@@ -199,20 +205,13 @@ fn open_path(path: &Argument) -> Result<&WireText, SourceFailure> {
     }
 }
 
-fn open_registry(name: &WireText) -> Result<std::fs::File, SourceFailure> {
-    let bytes = name.to_os_bytes().map_err(|_| {
-        out_of_scope(
-            "path_encoding",
-            "the path cannot be encoded for the file system",
-        )
-    })?;
-    if bytes.contains(&0) {
+fn open_registry(name: &std::path::Path) -> Result<std::fs::File, SourceFailure> {
+    use std::os::unix::ffi::OsStrExt;
+    if name.as_os_str().as_bytes().contains(&0) {
         return Err(raised(builtin(ErrorKind::Value, "embedded null byte")));
     }
-    use std::os::unix::ffi::OsStringExt;
-    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes.into_owned()));
     let file =
-        std::fs::File::open(&path).map_err(|error| match os_error_with_filename(&error, name) {
+        std::fs::File::open(name).map_err(|error| match os_error_with_filename(&error, name) {
             Some(exception) => raised(exception),
             None => out_of_scope("open_failure", error.to_string()),
         })?;
@@ -228,10 +227,10 @@ fn open_registry(name: &WireText) -> Result<std::fs::File, SourceFailure> {
 
 /// `load_patterns(path)`.
 pub(crate) fn load_patterns(path: &Argument) -> Result<Registry, SourceFailure> {
-    load_registry(open_path(path)?)
+    load_registry(&open_path(path)?)
 }
 
-pub(crate) fn load_registry(name: &WireText) -> Result<Registry, SourceFailure> {
+pub(crate) fn load_registry(name: &std::path::Path) -> Result<Registry, SourceFailure> {
     let file = open_registry(name)?;
     let mut stream = TextStream::from_reader(file);
     let forms = line_forms();
@@ -284,7 +283,14 @@ pub(crate) fn load_registry(name: &WireText) -> Result<Registry, SourceFailure> 
                 first_invalid_escape = decoded.first_invalid_escape;
             }
             current = Some(PatternRecord {
-                signature: decoded.text,
+                signature: decoded
+                    .points
+                    .into_iter()
+                    .map(char::from_u32)
+                    .collect::<Option<String>>()
+                    .ok_or_else(|| {
+                        out_of_scope("surrogate_signature", "a signature holds a lone surrogate")
+                    })?,
                 class: None,
                 note: None,
                 note_before_class: false,
@@ -382,18 +388,19 @@ enum Pattern {
     Bytes,
 }
 
-fn compile_text_pattern(pattern: &WireText) -> Result<Regex, SourceFailure> {
-    let source = pattern
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| out_of_scope("surrogate_pattern", "a pattern with a lone surrogate"))?;
-    Regex::new(&source)
+fn compile_text_pattern(source: &str) -> Result<Regex, SourceFailure> {
+    Regex::new(source)
         .map_err(|error| out_of_scope("pattern_compile", format!("{source:?}: {error}")))
 }
 
 fn compiled_pattern(pattern: &Argument) -> Result<Pattern, SourceFailure> {
     match pattern.peel() {
-        Argument::Str(text) => compile_text_pattern(text).map(Pattern::Text),
+        Argument::Str(text) => {
+            compile_text_pattern(text.as_str().ok_or_else(|| {
+                out_of_scope("surrogate_pattern", "a pattern with a lone surrogate")
+            })?)
+            .map(Pattern::Text)
+        }
         Argument::Bytes(_) => Ok(Pattern::Bytes),
         Argument::List(_) | Argument::Dict(_) => Err(type_error(&format!(
             "unhashable type: '{}'",
@@ -602,14 +609,14 @@ mod tests {
         assert_eq!(value(&two(Argument::int(5), Argument::int(0)).unwrap()), "");
         match two(Argument::Bool(true), Argument::Float(1.0)) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
-                error.message.as_str().map(str::to_owned).unwrap(),
+                error.message.to_owned(),
                 "slice indices must be integers or None or have an __index__ method"
             ),
             other => panic!("{other:?}"),
         }
         match two(Argument::str("2"), Argument::int(5)) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
-                error.message.as_str().map(str::to_owned).unwrap(),
+                error.message.to_owned(),
                 "'>=' not supported between instances of 'int' and 'str'"
             ),
             other => panic!("{other:?}"),
@@ -624,7 +631,7 @@ mod tests {
             &Argument::int(5),
             &Argument::int(1000),
         ) {
-            Err(SourceFailure::Raised(error)) => error.message.as_str().map(str::to_owned).unwrap(),
+            Err(SourceFailure::Raised(error)) => error.message.to_owned(),
             other => panic!("{other:?}"),
         };
         assert_eq!(
@@ -675,16 +682,13 @@ mod tests {
             .patterns
             .iter()
             .map(|record| {
-                std::iter::once((
-                    "signature",
-                    record.signature.as_str().map(str::to_owned).unwrap(),
-                ))
-                .chain(
-                    record
-                        .optional_fields()
-                        .map(|(key, value)| (key, value.to_owned())),
-                )
-                .collect()
+                std::iter::once(("signature", record.signature.clone()))
+                    .chain(
+                        record
+                            .optional_fields()
+                            .map(|(key, value)| (key, value.to_owned())),
+                    )
+                    .collect()
             })
             .collect()
     }
@@ -723,7 +727,7 @@ mod tests {
         let (dir4, path4) = registry(b"- signature: \"\\x0\"\nclass: arbitrary\n");
         match load_patterns(&path4) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
-                error.message.as_str().map(str::to_owned).unwrap(),
+                error.message.to_owned(),
                 "'unicodeescape' codec can't decode bytes in position 0-2: truncated \\xXX escape"
             ),
             other => panic!("{other:?}"),
@@ -750,7 +754,7 @@ mod tests {
         }
         match load_patterns(&Argument::None) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
-                error.message.as_str().map(str::to_owned).unwrap(),
+                error.message.to_owned(),
                 "expected str, bytes or os.PathLike object, not NoneType"
             ),
             other => panic!("{other:?}"),

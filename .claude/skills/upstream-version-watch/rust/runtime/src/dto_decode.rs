@@ -5,11 +5,12 @@
 //! writes them) plus the order a `for x in the_set` loop yields them, which is an input fact of the caller's live set (the iteration order of a
 //! Python `set` depends on hashes this program does not compute). `order` is a permutation of the member indexes or the string `"sorted"`.
 
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::{Error as OperationError, ErrorKind};
-use crate::WireText;
+
 use crate::dto::decode_hex;
 use crate::tagged::key_for;
-use crate::tagged::{Key, SpecialValue, ArgumentMap, Argument, SpecialKind};
+use crate::tagged::{Argument, ArgumentMap, Key, SpecialKind, SpecialValue};
 use agent_runtime_support::json::call::{Signature, Source};
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
@@ -84,7 +85,10 @@ fn decode_set(parts: &[Record]) -> Result<Argument, String> {
             "the members of a set are strictly ascending by their compact ASCII JSON",
         ));
     }
-    let decoded: Vec<Argument> = canonical.iter().map(decode_record).collect::<Result<_, _>>()?;
+    let decoded: Vec<Argument> = canonical
+        .iter()
+        .map(decode_record)
+        .collect::<Result<_, _>>()?;
     let mut identities: Vec<String> = Vec::with_capacity(decoded.len());
     for member in &decoded {
         let identity = member_identity(member)?;
@@ -102,7 +106,8 @@ fn decode_set(parts: &[Record]) -> Result<Argument, String> {
                     return Err(bad("the order of a set is integers"));
                 };
                 sequence.push(
-                    number.parse::<usize>()
+                    number
+                        .parse::<usize>()
                         .map_err(|_| bad("an index of the order of a set is out of range"))?,
                 );
             }
@@ -233,11 +238,21 @@ pub(crate) fn decode_kwargs_record(dto: &Record) -> Result<ArgumentMap, String> 
 }
 
 /// Reads positional arguments before keywords. Missing fields stand for empty collections.
-pub(crate) fn decode_optional_record_call(members: &Record) -> Result<(Vec<Argument>, ArgumentMap), String> {
-    let args = members.get("args_dto").map(decode_args_record).transpose()
-        .map_err(|problem| format!("args_dto: {problem}"))?.unwrap_or_default();
-    let kwargs = members.get("kwargs_dto").map(decode_kwargs_record).transpose()
-        .map_err(|problem| format!("kwargs_dto: {problem}"))?.unwrap_or_default();
+pub(crate) fn decode_optional_record_call(
+    members: &Record,
+) -> Result<(Vec<Argument>, ArgumentMap), String> {
+    let args = members
+        .get("args_dto")
+        .map(decode_args_record)
+        .transpose()
+        .map_err(|problem| format!("args_dto: {problem}"))?
+        .unwrap_or_default();
+    let kwargs = members
+        .get("kwargs_dto")
+        .map(decode_kwargs_record)
+        .transpose()
+        .map_err(|problem| format!("kwargs_dto: {problem}"))?
+        .unwrap_or_default();
     Ok((args, kwargs))
 }
 
@@ -254,7 +269,7 @@ pub(crate) fn bind_values<'a>(
         .map_err(|error| {
             OperationError::from_wire(
                 ErrorKind::Type,
-                WireText::from_code_points(error.message_points()),
+                Text::from_code_points(error.message_points()),
             )
         })?;
     Ok(signature
@@ -282,7 +297,7 @@ pub(crate) fn bind_required<'a, const N: usize>(
         .map_err(|error| {
             OperationError::from_wire(
                 ErrorKind::Type,
-                WireText::from_code_points(error.message_points()),
+                Text::from_code_points(error.message_points()),
             )
         })?
         .try_into()

@@ -133,7 +133,7 @@ fn chain_value(error: &Raised) -> Record {
                 let mut out = Record::Object(Vec::new());
                 out.set("type", string(&row.class));
                 out.set("module", string(&row.module));
-                out.set("message", Record::String(row.message.clone()));
+                out.set("message", string(&row.message));
                 out.set("suppress_context", Record::Bool(false));
                 out.set(
                     "relation",
@@ -175,7 +175,7 @@ pub fn record(
             row.set("kind", string("exception"));
             row.set("type", string(&error.rows[0].class));
             row.set("module", string(&error.rows[0].module));
-            row.set("message", Record::String(error.rows[0].message.clone()));
+            row.set("message", string(&error.rows[0].message));
             row.set("exception_chain", chain_value(&error));
         }
     }

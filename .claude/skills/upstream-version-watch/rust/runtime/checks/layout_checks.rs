@@ -9,9 +9,7 @@
 //! * `new_cases`: behaviour the saved cases do not pin (Unicode, line and end semantics of the key pattern, iteration of every kind of `keys`,
 //!   the config line and its quoting, the chunked config reads), expectations derived from the original source and CPython 3.12.
 
-use upstream_runtime::os_text;
-use upstream_runtime::wire_text;
-
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::model_files::PrivateDirectory;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -20,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use upstream_runtime::tagged::same_argument;
 use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
-use upstream_runtime::WireText;
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -31,11 +28,11 @@ fn load(relative: &str) -> Argument {
         .join("layout_reference")
         .join(relative);
     let bytes = std::fs::read(path).expect("saved data");
-    loads_text(&os_text(&bytes)).expect("saved JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
 }
 
 fn j(text: &str) -> Argument {
-    loads_text(&wire_text(text)).expect("JSON")
+    loads_text(&Text::from((text).to_string())).expect("JSON")
 }
 
 fn member<'a>(value: &'a Argument, key: &str) -> &'a Argument {
@@ -110,7 +107,7 @@ fn rebase_all(value: &Argument, root: &str) -> Argument {
                     at += 1;
                 }
             }
-            Argument::Str(WireText::from_code_points(out))
+            Argument::Str(Text::from_code_points(out))
         }
         Argument::List(entries) => {
             Argument::List(entries.iter().map(|each| rebase_all(each, root)).collect())
@@ -279,7 +276,7 @@ fn serve_lines(area: &Area, lines: &[String]) -> (std::process::Output, Vec<Argu
     let output = running.wait_with_output().expect("wait for the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&wire_text(line)).expect("a record"))
+        .map(|line| loads_text(&Text::from((line).to_string())).expect("a record"))
         .collect();
     (output, records)
 }
@@ -338,7 +335,7 @@ fn ok_ack(sequence: i64) -> String {
 /// What the parent saw and did.
 struct Session {
     /// `(sequence, stream, text)` of every write event, in order.
-    writes: Vec<(i64, String, WireText)>,
+    writes: Vec<(i64, String, Text<'static>)>,
     result: Option<Argument>,
     status: Option<i32>,
     stderr: String,
@@ -349,7 +346,7 @@ struct Session {
 fn session(
     area: &Area,
     request_line: &str,
-    mut ack_write: impl FnMut(i64, &str, &WireText) -> Option<String>,
+    mut ack_write: impl FnMut(i64, &str, &Text<'static>) -> Option<String>,
 ) -> Session {
     let (mut command, mut writer) = over_descriptor(
         env!("CARGO_BIN_EXE_upstream_layout_api"),
@@ -374,8 +371,8 @@ fn session(
         if lines.read_until(b'\n', &mut raw).expect("an event line") == 0 {
             break;
         }
-        let text = os_text(&raw);
-        let trimmed = WireText::from_code_points(
+        let text = Text::from_os_bytes(&raw).into_owned();
+        let trimmed = Text::from_code_points(
             text.code_points()
                 .filter(|&point| point != u32::from('\n'))
                 .collect(),
@@ -415,7 +412,7 @@ fn session(
     seen
 }
 
-fn accept_all(sequence: i64, _stream: &str, _text: &WireText) -> Option<String> {
+fn accept_all(sequence: i64, _stream: &str, _text: &Text<'static>) -> Option<String> {
     Some(ok_ack(sequence))
 }
 
@@ -472,7 +469,7 @@ fn tree_problems(work: &Prepared, id: &str) -> Vec<String> {
 
 fn read_control(path: &Path) -> Argument {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&os_text(&bytes)).expect("control JSON")
+    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
 }
 
 /// The last non-empty line of a stream: all that is compared of an uncaught exception's standard error (the interpreter's frames are OPEN_S1).
@@ -1059,7 +1056,7 @@ mod contract_cases {
             .output()
             .expect("run");
         assert_eq!(output.status.code(), Some(0));
-        let printed = loads_text(&os_text(&output.stdout)).expect("JSON");
+        let printed = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("JSON");
         assert!(same_argument(
             &dict(vec![("check_spec_layout", saved.clone())]),
             &printed
@@ -1650,7 +1647,7 @@ mod new_cases {
             [0, 1, 2, 3, 4, 5]
         );
         // the caller's stream failed at the first write: that exception is the outcome and nothing after it ran
-        let failing = |sequence: i64, _: &str, _: &WireText| {
+        let failing = |sequence: i64, _: &str, _: &Text<'static>| {
             Some(format!("{{\"event\": \"write_ack\", \"sequence\": {sequence}, \"kind\": \"exception\", \"type\": \"BrokenPipeError\", \"module\": \"builtins\", \"message\": \"[Errno 32] Broken pipe\", \"builtin_bases\": [\"BrokenPipeError\", \"ConnectionError\", \"OSError\", \"Exception\", \"BaseException\"]}}"))
         };
         let seen = session(&work, &line, failing);
@@ -2083,7 +2080,8 @@ mod stream_cases {
             child
         });
         assert_eq!(output.status.code(), Some(0));
-        let record = loads_text(&os_text(&output.stdout)).expect("a record");
+        let record =
+            loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("a record");
         assert!(same_argument(
             record_value(&record),
             &j("[\"str\", \"mtp\"]")
@@ -2215,14 +2213,14 @@ mod stage2_cases {
     }
 
     impl Sink for Counting {
-        fn out(&mut self, _: &WireText) -> Done<()> {
+        fn out_bytes(&mut self, _: &[u8]) -> Done<()> {
             Ok(())
         }
-        fn err(&mut self, _: &WireText) -> Done<()> {
+        fn err(&mut self, _: &str) -> Done<()> {
             Ok(())
         }
-        fn parser_help(&mut self, _: &WireText) {}
-        fn parser_error(&mut self, _: &WireText, _: &WireText) {}
+        fn parser_help(&mut self, _: &str) {}
+        fn parser_error(&mut self, _: &str, _: &str) {}
         fn tracing(&self) -> bool {
             self.asked.set(self.asked.get() + 1);
             self.traces
@@ -2243,9 +2241,8 @@ mod stage2_cases {
     }
 
     fn run_index(work: &Area, host: &mut Counting) -> Done<Argument> {
-        let argv = [wire_text("check_spec_layout.sh")];
-        let mut world =
-            LayoutWorld::new(host, upstream_runtime::gate_cli::Argv::Record(&argv), None);
+        let argv = [std::ffi::OsString::from("check_spec_layout.sh")];
+        let mut world = LayoutWorld::new(host, upstream_runtime::gate_cli::Argv(&argv), None);
         load_index_keys(
             &mut world,
             &Argument::str(&format!("{}/model", root_text(work))),
@@ -2253,9 +2250,8 @@ mod stage2_cases {
     }
 
     fn run_nextn(work: &Area, host: &mut Counting) -> Done<Argument> {
-        let argv = [wire_text("check_spec_layout.sh")];
-        let mut world =
-            LayoutWorld::new(host, upstream_runtime::gate_cli::Argv::Record(&argv), None);
+        let argv = [std::ffi::OsString::from("check_spec_layout.sh")];
+        let mut world = LayoutWorld::new(host, upstream_runtime::gate_cli::Argv(&argv), None);
         read_num_nextn(
             &mut world,
             &Argument::str(&format!("{}/model", root_text(work))),
@@ -2418,7 +2414,7 @@ mod stage2_cases {
         );
     }
 
-    fn expected_keys(keys: Vec<WireText>) -> Argument {
+    fn expected_keys(keys: Vec<Text<'static>>) -> Argument {
         Argument::Tuple(vec![
             Argument::List(keys.into_iter().map(Argument::Str).collect()),
             Argument::str(INDEX_NAME),
@@ -2426,7 +2422,7 @@ mod stage2_cases {
     }
 
     /// The `(keys, name)` the index must give for `weight_map` text and the keys that text spells (document order, first position).
-    fn assert_index_keys(work: &Area, weight_map: &str, keys: Vec<WireText>, what: &str) {
+    fn assert_index_keys(work: &Area, weight_map: &str, keys: Vec<Text<'static>>, what: &str) {
         index_text(work, &format!("{{\"weight_map\": {weight_map}}}"));
         let mut host = Counting::new(false);
         let got = run_index(work, &mut host).expect("a value");
@@ -2451,7 +2447,10 @@ mod stage2_cases {
             assert_index_keys(
                 &work,
                 &format!("{{{}}}", body.join(", ")),
-                names.iter().map(|name| wire_text(name)).collect(),
+                names
+                    .iter()
+                    .map(|name| Text::from((name).to_string()))
+                    .collect(),
                 &format!("size {size}"),
             );
         }
@@ -2462,12 +2461,12 @@ mod stage2_cases {
                 "{{\"a\\n\\t\\\"\\u00e9\": 1, \"\": 2, \"\\ud800\": 3, \"{long}\": 4, \"\\ud83d\\ude00\": 5, \"z\": 6}}"
             ),
             vec![
-                WireText::from_code_points(vec![0x61, 0x0a, 0x09, 0x22, 0xe9]),
-                WireText::from_code_points(vec![]),
-                WireText::from_code_points(vec![0xd800]),
-                wire_text(&long),
-                WireText::from_code_points(vec![0x1f600]),
-                wire_text("z"),
+                Text::from_code_points(vec![0x61, 0x0a, 0x09, 0x22, 0xe9]),
+                Text::from_code_points(vec![]),
+                Text::from_code_points(vec![0xd800]),
+                Text::from((&long).to_string()),
+                Text::from_code_points(vec![0x1f600]),
+                Text::from("z"),
             ],
             "escaped, empty, lone surrogate, long",
         );
@@ -2475,14 +2474,14 @@ mod stage2_cases {
         assert_index_keys(
             &work,
             "{\"b\": 1, \"a\": 2, \"b\": 3, \"c\": 4, \"a\": 5}",
-            vec![wire_text("b"), wire_text("a"), wire_text("c")],
+            vec![Text::from("b"), Text::from("a"), Text::from("c")],
             "duplicates",
         );
         // values of any shape are dropped without effect on the keys
         assert_index_keys(
             &work,
             "{\"x\": {\"n\": [1, {\"m\": null}]}, \"y\": [NaN, 1.5], \"w\": \"s\"}",
-            vec![wire_text("x"), wire_text("y"), wire_text("w")],
+            vec![Text::from("x"), Text::from("y"), Text::from("w")],
             "nested values",
         );
     }
@@ -2569,7 +2568,7 @@ mod stage2_cases {
         assert!(same_argument(&silent_value, &traced_value));
         assert!(same_argument(
             &traced_value,
-            &expected_keys(vec![wire_text("a"), wire_text("b"), wire_text("c")])
+            &expected_keys(vec![Text::from("a"), Text::from("b"), Text::from("c")])
         ));
         assert_eq!(silent.asked.get(), 5);
         assert_eq!(traced.asked.get(), 5);
@@ -2670,7 +2669,7 @@ mod stage2_cases {
         let value = run_index(&work, &mut host).expect("a value");
         assert!(same_argument(
             &value,
-            &expected_keys(vec![wire_text("a"), wire_text("\u{e9}")])
+            &expected_keys(vec![Text::from("a"), Text::from("\u{e9}")])
         ));
         let (name, fields) = &host.told[3];
         assert_eq!(name, "file_read_return");
@@ -2702,7 +2701,7 @@ mod owned_dto_cases {
 
     /// Values chosen from the type system's own cases (independent of how the owned encoder is written).
     fn values() -> Vec<(&'static str, Argument)> {
-        let surrogate = Argument::Str(WireText::from_code_points(vec![
+        let surrogate = Argument::Str(Text::from_code_points(vec![
             0xD800, 0x61, 0xDFFF, 0x1F600, 0xE9,
         ]));
         let mut keyless = ArgumentMap::new();
@@ -2963,7 +2962,7 @@ mod owned_dto_cases {
     #[test]
     fn a_fresh_text_is_moved_into_the_owned_dto_and_copied_by_the_borrowed_one() {
         let make = || {
-            Argument::List(vec![Argument::Str(WireText::from_code_points(
+            Argument::List(vec![Argument::Str(Text::from_code_points(
                 "a long enough key for its own buffer"
                     .chars()
                     .map(u32::from)

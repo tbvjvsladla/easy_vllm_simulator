@@ -1,14 +1,11 @@
 //! `main()` and `_self_test()` of `resolve_build_track.py`.
 
-use crate::wire_text;
-
 use crate::business::{
     map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, TrackProposal,
 };
 use crate::manifest::{is_file, load_manifest_value, World};
 use crate::tagged::Argument;
 use crate::thrown::{Done, Thrown};
-use crate::WireText;
 use agent_runtime_support::json;
 use agent_runtime_support::serde_json::json;
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
@@ -96,18 +93,10 @@ pub(crate) fn intern(name: &str) -> &'static str {
     leaked
 }
 
-/// `os.path.basename(path)`: what follows the last `/`.
-pub(crate) fn basename(path: &WireText) -> String {
-    let shown = path.as_str().map(str::to_owned).unwrap_or_else(|| {
-        String::from_utf8_lossy(&path.to_os_bytes().unwrap_or_default()).into_owned()
-    });
-    shown.rsplit('/').next().unwrap_or("").to_string()
-}
-
 /// `print(text)`: the text and then its newline, two writes, each of which can fail before the next step.
-fn print(world: &mut World<'_>, text: &WireText) -> Done<()> {
+fn print(world: &mut World<'_>, text: &str) -> Done<()> {
     world.host.out(text)?;
-    world.host.out(&wire_text("\n"))
+    world.host.out("\n")
 }
 
 pub(crate) fn exit_with(code: i32) -> Box<Thrown> {
@@ -116,12 +105,15 @@ pub(crate) fn exit_with(code: i32) -> Box<Thrown> {
 
 /// The `ArgumentError` behind a usage error whose message names an argument; the errors `parse_args` itself reports (`unrecognized arguments`)
 /// are not raised from one.
-pub(crate) fn argument_error(message: &WireText) -> Option<Raised> {
-    let shown = message.as_str().map(str::to_owned)?;
-    let detail = shown.trim_end_matches('\n').rsplit_once(": error: ")?.1;
-    detail
-        .starts_with("argument ")
-        .then(|| Raised::new("ArgumentError", "argparse", wire_text(detail)))
+pub(crate) fn argument_error(message: &str) -> Option<Raised> {
+    let detail = message.trim_end_matches('\n').rsplit_once(": error: ")?.1;
+    detail.starts_with("argument ").then(|| {
+        Raised::plain_kind(
+            recipe_runtime::error::ErrorKind::Argument,
+            "argparse",
+            detail.to_owned().into(),
+        )
+    })
 }
 
 /// `ap.parse_args()` over `sys.argv[1:]`: the values, or the `SystemExit` of help and of a usage error, with what argparse wrote.
@@ -138,14 +130,14 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
             status,
             stdout,
             stderr,
-        } => (status, wire_text(&stdout), WireText::from(stderr)),
+        } => (status, stdout, stderr.to_string()),
     };
     let mut message = None;
     if !stdout.is_empty() {
         world.host.parser_help(&stdout);
     }
     if !stderr.is_empty() {
-        let usage = wire_text(&format_usage(&spec, terminal_width(world.columns)));
+        let usage = format_usage(&spec, terminal_width(world.columns));
         let (head, rest) = split_usage(&usage, &stderr);
         world.host.parser_error(&head, &rest);
         message = Some(rest);
@@ -154,7 +146,7 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
     // in place of the `SystemExit`; raised inside the `except ArgumentError` handler it has that error as its implicit context.
     if let Some(mut failure) = world.host.take_parser_failure() {
         if failure.raised.cause.is_none() {
-            if let Some(context) = message.as_ref().and_then(argument_error) {
+            if let Some(context) = message.as_deref().and_then(argument_error) {
                 failure.raised.cause = Some(Box::new(context));
                 failure.raised.via_context = true;
             }
@@ -162,7 +154,7 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
         return Err(failure);
     }
     let mut raised = Raised::exit(status);
-    if let Some(context) = message.as_ref().and_then(argument_error) {
+    if let Some(context) = message.as_deref().and_then(argument_error) {
         raised.cause = Some(Box::new(context));
         raised.via_context = true;
     }
@@ -170,23 +162,11 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
 }
 
 /// The usage the parser put first in `report`, and the rest; no usage at the start means no usage part.
-pub(crate) fn split_usage(usage: &WireText, report: &WireText) -> (WireText, WireText) {
-    if let (Some(usage), Some(report)) = (usage.as_str(), report.as_str()) {
-        return match report.strip_prefix(usage) {
-            Some(rest) => (wire_text(usage), wire_text(rest)),
-            None => (WireText::default(), wire_text(report)),
-        };
+pub(crate) fn split_usage(usage: &str, report: &str) -> (String, String) {
+    match report.strip_prefix(usage) {
+        Some(rest) => (usage.to_owned(), rest.to_owned()),
+        None => (String::new(), report.to_owned()),
     }
-    let mut report_points = report.code_points();
-    for point in usage.code_points() {
-        if report_points.next() != Some(point) {
-            return (WireText::default(), report.clone());
-        }
-    }
-    (
-        usage.clone(),
-        WireText::from_code_points(report_points.collect()),
-    )
 }
 
 /// `_self_test()`: the same assertions through the same functions, then the one line it prints.
@@ -260,7 +240,7 @@ pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
     )?;
     print(
         world,
-        &wire_text("[build_track] self-test OK — track 제안(wheel/source) + torch_cuda_arch 결정론 매핑 정상"),
+        "[build_track] self-test OK — track 제안(wheel/source) + torch_cuda_arch 결정론 매핑 정상",
     )?;
     Ok(Argument::None)
 }
@@ -274,10 +254,9 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
     }
     let Some(torch_pin) = crate::gate_cli::text(&values, "torch_pin").filter(|pin| !pin.is_empty())
     else {
-        let line =
-            wire_text("{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}");
-        world.host.err(&line)?;
-        world.host.err(&wire_text("\n"))?;
+        let line = "{\"error\": \"--torch-pin 필요 (resolve_torch_pin.sh 의 torch_pin)\"}";
+        world.host.err(line)?;
+        world.host.err("\n")?;
         return Err(exit_with(2));
     };
     let (sm_arch, sm_source) = if let Some(arch) =
@@ -306,7 +285,7 @@ pub fn main(world: &mut World<'_>) -> Done<Argument> {
     };
     let (track, arch) = resolve_text(&torch_pin, sm_arch.as_deref())?;
     let shown = format_proposal(track, arch, sm_arch, sm_source);
-    print(world, &wire_text(&shown))?;
+    print(world, &shown)?;
     Ok(Argument::None)
 }
 

@@ -38,7 +38,15 @@ fn splitlines(text: &str) -> Vec<&str> {
     while let Some((i, c)) = chars.next() {
         let sep = matches!(
             c,
-            '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
         );
         if sep {
             out.push(&text[start..i]);
@@ -118,7 +126,9 @@ fn comment_or_blank(rest: &str) -> bool {
 /// `re.search(r"(?m)^KEY\s*:\s*(.+?)\s*(?:#.*)?$", text)` → the stripped, unquoted group.
 fn yaml_scalar(text: &str, key: &str) -> Option<String> {
     for s in line_starts(text) {
-        let Some(rest) = text[s..].strip_prefix(key) else { continue };
+        let Some(rest) = text[s..].strip_prefix(key) else {
+            continue;
+        };
         let at = skip_ws(text, text.len() - rest.len());
         if !text[at..].starts_with(':') {
             continue;
@@ -143,7 +153,12 @@ fn yaml_scalar(text: &str, key: &str) -> Option<String> {
             }
         }
         let captured = &line[..cut.unwrap_or(line.len())];
-        return Some(captured.trim().trim_matches(|c| c == '\'' || c == '"').to_string());
+        return Some(
+            captured
+                .trim()
+                .trim_matches(|c| c == '\'' || c == '"')
+                .to_string(),
+        );
     }
     None
 }
@@ -153,7 +168,9 @@ fn yaml_scalar(text: &str, key: &str) -> Option<String> {
 /// `slave_forward.read_env_first`: first match per key, first `=` splits, the raw value kept.
 pub(crate) fn read_env_first(path: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    let Some(bytes) = std::fs::read(path).ok() else { return out };
+    let Some(bytes) = std::fs::read(path).ok() else {
+        return out;
+    };
     for raw in splitlines(&String::from_utf8_lossy(&bytes)) {
         if let Some((k, v)) = env_line(raw) {
             out.entry(k.to_string()).or_insert_with(|| v.to_string());
@@ -224,7 +241,13 @@ fn parse_node(body: &str) -> Option<(String, String)> {
 }
 
 fn tree(text: &str) -> Vec<Node> {
-    let mut nodes = vec![Node { key: None, value: String::new(), children: vec![], indent: -1, item: false }];
+    let mut nodes = vec![Node {
+        key: None,
+        value: String::new(),
+        children: vec![],
+        indent: -1,
+        item: false,
+    }];
     let mut stack = vec![0usize];
     for raw in splitlines(text) {
         let line = strip_comment(raw);
@@ -237,7 +260,11 @@ fn tree(text: &str) -> Vec<Node> {
         if item {
             body = body[1..].trim().to_string();
         }
-        let parsed = if body.is_empty() { None } else { parse_node(&body) };
+        let parsed = if body.is_empty() {
+            None
+        } else {
+            parse_node(&body)
+        };
         let (key, value) = match parsed {
             Some((k, v)) => (Some(k), v.trim().to_string()),
             None => (None, body.trim().to_string()),
@@ -246,7 +273,13 @@ fn tree(text: &str) -> Vec<Node> {
             stack.pop();
         }
         let id = nodes.len();
-        nodes.push(Node { key, value, children: vec![], indent, item });
+        nodes.push(Node {
+            key,
+            value,
+            children: vec![],
+            indent,
+            item,
+        });
         let parent = *stack.last().unwrap();
         nodes[parent].children.push(id);
         stack.push(id);
@@ -256,7 +289,11 @@ fn tree(text: &str) -> Vec<Node> {
 
 fn child(nodes: &[Node], at: Option<usize>, key: &str) -> Option<usize> {
     let at = at?;
-    nodes[at].children.iter().copied().find(|&c| nodes[c].key.as_deref() == Some(key) && !nodes[c].item)
+    nodes[at]
+        .children
+        .iter()
+        .copied()
+        .find(|&c| nodes[c].key.as_deref() == Some(key) && !nodes[c].item)
 }
 
 /// `_REF.finditer`: `${NAME` or `$NAME`, not preceded by `$`; names kept once, in order.
@@ -298,23 +335,36 @@ fn value_of(nodes: &[Node], at: Option<usize>) -> String {
 fn compose_docker_keys(compose: &Path) -> Result<Vec<String>, Failure> {
     let fwd = |code: &str, msg: String| Failure::Forward(format!("{code}: {msg}"));
     let Some(text) = read_text(compose).filter(|_| compose.is_file()) else {
-        return Err(fwd("SF_COMPOSE_ABSENT", format!("compose 파일이 없다: {}", compose.display())));
+        return Err(fwd(
+            "SF_COMPOSE_ABSENT",
+            format!("compose 파일이 없다: {}", compose.display()),
+        ));
     };
     let nodes = tree(&text);
     let common = nodes[0].children.iter().copied().find(|&c| {
-        nodes[c].key.as_deref().is_some_and(|k| k.starts_with("x-")) && nodes[c].value.starts_with('&')
+        nodes[c].key.as_deref().is_some_and(|k| k.starts_with("x-"))
+            && nodes[c].value.starts_with('&')
     });
     let Some(common) = common else {
-        return Err(fwd("SF_COMPOSE_SHAPE", "공통 앵커 블록(x-…: &name)을 찾지 못했다".into()));
+        return Err(fwd(
+            "SF_COMPOSE_SHAPE",
+            "공통 앵커 블록(x-…: &name)을 찾지 못했다".into(),
+        ));
     };
     let anchor = nodes[common].value[1..].trim().to_string();
     let services = child(&nodes, Some(0), "services");
     let Some(slave) = child(&nodes, services, SLAVE_SERVICE) else {
-        return Err(fwd("SF_COMPOSE_SHAPE", format!("services.{SLAVE_SERVICE} 가 없다")));
+        return Err(fwd(
+            "SF_COMPOSE_SHAPE",
+            format!("services.{SLAVE_SERVICE} 가 없다"),
+        ));
     };
     let merge = child(&nodes, Some(slave), "<<");
     if merge.map(|m| nodes[m].value.clone()) != Some(format!("*{anchor}")) {
-        return Err(fwd("SF_COMPOSE_SHAPE", format!("{SLAVE_SERVICE} 가 공통 앵커 *{anchor} 를 병합하지 않는다")));
+        return Err(fwd(
+            "SF_COMPOSE_SHAPE",
+            format!("{SLAVE_SERVICE} 가 공통 앵커 *{anchor} 를 병합하지 않는다"),
+        ));
     }
     let build = child(&nodes, Some(common), "build");
     let image = child(&nodes, Some(common), "image");
@@ -322,7 +372,13 @@ fn compose_docker_keys(compose: &Path) -> Result<Vec<String>, Failure> {
     let selectors = refs(&[value_of(&nodes, image), value_of(&nodes, dockerfile)]);
     let args_node = child(&nodes, build, "args");
     let arg_values: Vec<String> = args_node
-        .map(|a| nodes[a].children.iter().map(|&c| nodes[c].value.clone()).collect())
+        .map(|a| {
+            nodes[a]
+                .children
+                .iter()
+                .map(|&c| nodes[c].value.clone())
+                .collect()
+        })
         .unwrap_or_default();
     let build_args = refs(&arg_values);
     let mut keys: Vec<String> = Vec::new();
@@ -343,12 +399,21 @@ fn read_app_models_host_token(compose: &Path, root: &str) -> Option<String> {
     for line in text.split_inclusive('\n') {
         for (p, _) in line.match_indices('-') {
             let rest = &line[skip_ws(line, p + 1)..];
-            let ends: Vec<usize> = rest.char_indices().map(|(i, _)| i).chain([rest.len()]).collect();
+            let ends: Vec<usize> = rest
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain([rest.len()])
+                .collect();
             for &k in ends.iter().rev() {
                 if k == 0 || rest[..k].chars().any(char::is_whitespace) {
                     continue;
                 }
-                let Some(tail) = rest[k..].strip_prefix(':').and_then(|t| t.strip_prefix(root)) else { continue };
+                let Some(tail) = rest[k..]
+                    .strip_prefix(':')
+                    .and_then(|t| t.strip_prefix(root))
+                else {
+                    continue;
+                };
                 if tail_ok(tail) {
                     return Some(rest[..k].to_string());
                 }
@@ -377,8 +442,12 @@ fn read_manifest_field(base: &Path, field: &str) -> Option<String> {
     }
     let text = read_text(&path)?;
     for line in text.split_inclusive('\n') {
-        let Some(rest) = line.trim_start().strip_prefix(field) else { continue };
-        let Some(rest) = rest.trim_start().strip_prefix(':') else { continue };
+        let Some(rest) = line.trim_start().strip_prefix(field) else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
         let rest = rest.trim_start();
         let token: String = rest.chars().take_while(|c| !c.is_whitespace()).collect();
         if !token.is_empty() {
@@ -421,7 +490,11 @@ fn mount_var(token: &str) -> Option<String> {
     }
 }
 
-fn map_container_path(compose: &Path, base: &Path, value: &str) -> Result<Option<(String, String)>, Failure> {
+fn map_container_path(
+    compose: &Path,
+    base: &Path,
+    value: &str,
+) -> Result<Option<(String, String)>, Failure> {
     let parts: Vec<&str> = value.split('/').collect();
     if parts.len() < 3 || !value.starts_with('/') {
         return Ok(None);
@@ -431,13 +504,25 @@ fn map_container_path(compose: &Path, base: &Path, value: &str) -> Result<Option
         return Ok(None);
     };
     let Some(var) = mount_var(&token) else {
-        return refuse(format!("{root} 의 compose 마운트 원천이 VAR 가 아니다({}) — manifest 로 사상할 수 없다", py_repr(&token)));
+        return refuse(format!(
+            "{root} 의 compose 마운트 원천이 VAR 가 아니다({}) — manifest 로 사상할 수 없다",
+            py_repr(&token)
+        ));
     };
     let field = var.to_lowercase();
     let Some(host_root) = read_manifest_field(base, &field).filter(|h| !h.is_empty()) else {
-        return refuse(format!("manifest.{field} 가 없다 — {root} 를 호스트로 사상할 수 없다(폴백 ✗)"));
+        return refuse(format!(
+            "manifest.{field} 가 없다 — {root} 를 호스트로 사상할 수 없다(폴백 ✗)"
+        ));
     };
-    Ok(Some((format!("{}{}", host_root.trim_end_matches('/'), &value[root.len()..]), format!("{root} → manifest.{field}"))))
+    Ok(Some((
+        format!(
+            "{}{}",
+            host_root.trim_end_matches('/'),
+            &value[root.len()..]
+        ),
+        format!("{root} → manifest.{field}"),
+    )))
 }
 
 fn py_repr(text: &str) -> String {
@@ -456,8 +541,12 @@ fn py_repr_opt(text: &Option<String>) -> String {
 fn has_ray_backend(text: &str) -> bool {
     const KEY: &str = "distributed-executor-backend";
     for s in line_starts(text) {
-        let Some(rest) = text[skip_ws(text, s)..].strip_prefix(KEY) else { continue };
-        let Some(rest) = rest.trim_start().strip_prefix(':') else { continue };
+        let Some(rest) = text[skip_ws(text, s)..].strip_prefix(KEY) else {
+            continue;
+        };
+        let Some(rest) = rest.trim_start().strip_prefix(':') else {
+            continue;
+        };
         if let Some(after) = rest.trim_start().strip_prefix("ray") {
             if !after.chars().next().is_some_and(is_word) {
                 return true;
@@ -470,25 +559,43 @@ fn has_ray_backend(text: &str) -> bool {
 /// `(?m)^(model\s*:\s*)(\S+)(.*)$` → (start, end, head, token, tail).
 fn find_model(text: &str) -> Option<(usize, usize, String, String, String)> {
     for s in line_starts(text) {
-        let Some(rest) = text[s..].strip_prefix("model") else { continue };
+        let Some(rest) = text[s..].strip_prefix("model") else {
+            continue;
+        };
         let colon = skip_ws(text, text.len() - rest.len());
         if !text[colon..].starts_with(':') {
             continue;
         }
         let tok_at = skip_ws(text, colon + 1);
-        let tok_end = tok_at + text[tok_at..].chars().take_while(|c| !c.is_whitespace()).map(char::len_utf8).sum::<usize>();
+        let tok_end = tok_at
+            + text[tok_at..]
+                .chars()
+                .take_while(|c| !c.is_whitespace())
+                .map(char::len_utf8)
+                .sum::<usize>();
         if tok_end == tok_at {
             continue;
         }
         let end = line_end(text, tok_end);
-        return Some((s, end, text[s..tok_at].to_string(), text[tok_at..tok_end].to_string(), text[tok_end..end].to_string()));
+        return Some((
+            s,
+            end,
+            text[s..tok_at].to_string(),
+            text[tok_at..tok_end].to_string(),
+            text[tok_end..end].to_string(),
+        ));
     }
     None
 }
 
 pub type Rendered = BTreeMap<String, String>;
 
-pub fn render(repo: &Path, topology: &str, source_cell: &str, cell: &str) -> Result<Rendered, Failure> {
+pub fn render(
+    repo: &Path,
+    topology: &str,
+    source_cell: &str,
+    cell: &str,
+) -> Result<Rendered, Failure> {
     if !safe_name(cell) || !safe_name(source_cell) {
         return refuse("셀 이름이 안전 문자 밖이다".into());
     }
@@ -516,21 +623,40 @@ pub fn render(repo: &Path, topology: &str, source_cell: &str, cell: &str) -> Res
             patch.file_name().and_then(|n| n.to_str()).unwrap_or("")
         ));
     }
-    let rel = |k: &str| src.iter().find(|(n, _)| *n == k).map(|(_, r)| r.clone()).unwrap();
+    let rel = |k: &str| {
+        src.iter()
+            .find(|(n, _)| *n == k)
+            .map(|(_, r)| r.clone())
+            .unwrap()
+    };
     let y_src = read_text(&repo.join(rel("yaml"))).unwrap_or_default();
     let e_src = read_text(&repo.join(rel("env"))).unwrap_or_default();
     let env = read_env_first(&repo.join(rel("env")));
     let env_get = |k: &str| env.get(k).cloned();
-    if env_get("TIKTOKEN_ENABLED").unwrap_or_else(|| "false".into()).trim().to_lowercase() == "true" {
-        return refuse("TIKTOKEN_ENABLED=true — native 평면 tiktoken 인코딩 배선은 미지원(fail-closed)".into());
+    if env_get("TIKTOKEN_ENABLED")
+        .unwrap_or_else(|| "false".into())
+        .trim()
+        .to_lowercase()
+        == "true"
+    {
+        return refuse(
+            "TIKTOKEN_ENABLED=true — native 평면 tiktoken 인코딩 배선은 미지원(fail-closed)".into(),
+        );
     }
     if !has_ray_backend(&y_src) {
         return refuse("원본 yaml 에 distributed-executor-backend: ray 가 없다(멀티 TP 필수 노브 · serve_runner 게이트와 같다)".into());
     }
     let y_port = yaml_scalar(&y_src, "port");
-    let e_port = env_get("SERVING_PORT").unwrap_or_default().trim().to_string();
+    let e_port = env_get("SERVING_PORT")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if y_port.as_deref().map_or(true, str::is_empty) || y_port.as_deref() != Some(e_port.as_str()) {
-        return refuse(format!("yaml port={} ≠ env SERVING_PORT={} — native 는 포트 사상이 없으므로 같아야 한다", py_repr_opt(&y_port), py_repr(&e_port)));
+        return refuse(format!(
+            "yaml port={} ≠ env SERVING_PORT={} — native 는 포트 사상이 없으므로 같아야 한다",
+            py_repr_opt(&y_port),
+            py_repr(&e_port)
+        ));
     }
     for need in ["SERVING_MODEL_NAME", "SERVING_PORT", "CONFIG_FILE"] {
         if env_get(need).unwrap_or_default().trim().is_empty() {
@@ -544,15 +670,27 @@ pub fn render(repo: &Path, topology: &str, source_cell: &str, cell: &str) -> Res
     };
     let unquoted = token.trim_matches(|c| c == '\'' || c == '"').to_string();
     let Some((model_host, model_src)) = map_container_path(&compose, &base, &unquoted)? else {
-        return refuse(format!("model: {token} 가 compose 마운트 대상이 아니다 — 호스트 경로로 사상할 수 없다"));
+        return refuse(format!(
+            "model: {token} 가 compose 마운트 대상이 아니다 — 호스트 경로로 사상할 수 없다"
+        ));
     };
-    let y_body = format!("{}{}{}{}{}", &y_src[..start], head, model_host, tail, &y_src[end..]);
+    let y_body = format!(
+        "{}{}{}{}{}",
+        &y_src[..start],
+        head,
+        model_host,
+        tail,
+        &y_src[end..]
+    );
     let prov = [
         format!("# ⚙ 렌더 산출물 — {TOOL} 가 Docker 트리플렛 {source_cell} 에서 결정론 파생(손저작 ✗ · plan_26092311 N-D3)."),
         format!("#   원본 {} sha256={} · 경로 사상 model: {model_src}", rel("yaml"), &sha256_text(&y_src)[..16]),
         "#   서빙 노브는 원본과 바이트 동일하다 — 고치려면 원본 Docker 트리플렛을 고치고 다시 렌더한다.".to_string(),
     ];
-    let yaml_out = format!("# 셀 {cell} — native(Docker 없음) 트리플렛 yaml\n{}\n{y_body}", prov.join("\n"));
+    let yaml_out = format!(
+        "# 셀 {cell} — native(Docker 없음) 트리플렛 yaml\n{}\n{y_body}",
+        prov.join("\n")
+    );
 
     // ② env
     let mut drop = compose_docker_keys(&compose)?;
@@ -561,8 +699,12 @@ pub fn render(repo: &Path, topology: &str, source_cell: &str, cell: &str) -> Res
             drop.push(k.clone());
         }
     }
-    let rules = ["slave_forward.candidates(compose): image_identity ∪ build_tuning", "이름 규칙: CONTAINER_NAME · *_CONTAINER_NAME · COMPOSE_*"];
-    let (mut out_lines, mut dropped, mut remapped): (Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![]);
+    let rules = [
+        "slave_forward.candidates(compose): image_identity ∪ build_tuning",
+        "이름 규칙: CONTAINER_NAME · *_CONTAINER_NAME · COMPOSE_*",
+    ];
+    let (mut out_lines, mut dropped, mut remapped): (Vec<String>, Vec<String>, Vec<String>) =
+        (vec![], vec![], vec![]);
     for raw in splitlines(&e_src) {
         let Some((key, val)) = env_line(raw) else {
             out_lines.push(raw.to_string());
@@ -626,11 +768,14 @@ pub fn render(repo: &Path, topology: &str, source_cell: &str, cell: &str) -> Res
     let dst = triplet_rel(topology, cell);
     let mut out = Rendered::new();
     for (k, r) in dst {
-        out.insert(r, match k {
-            "yaml" => yaml_out.clone(),
-            "sh" => sh_out.clone(),
-            _ => env_out.clone(),
-        });
+        out.insert(
+            r,
+            match k {
+                "yaml" => yaml_out.clone(),
+                "sh" => sh_out.clone(),
+                _ => env_out.clone(),
+            },
+        );
     }
     Ok(out)
 }
@@ -640,7 +785,9 @@ pub fn check(repo: &Path, rendered: &Rendered) -> Vec<String> {
     let mut bad = Vec::new();
     for (rel, text) in rendered {
         let p = repo.join(rel);
-        let is_link = std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+        let is_link = std::fs::symlink_metadata(&p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
         if is_link || !p.is_file() {
             bad.push(format!("{rel}: 부재"));
         } else if read_text(&p).as_deref() != Some(text.as_str()) {
@@ -655,7 +802,10 @@ pub fn apply(repo: &Path, rendered: &Rendered) -> Result<Vec<String>, Failure> {
     let mut wrote = Vec::new();
     for (rel, text) in rendered {
         let p = repo.join(rel);
-        if std::fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        if std::fs::symlink_metadata(&p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
             return refuse(format!("{rel} 가 symlink 다 — 쓰지 않는다"));
         }
         if p.is_file() && read_text(&p).as_deref() == Some(text.as_str()) {
@@ -668,7 +818,8 @@ pub fn apply(repo: &Path, rendered: &Rendered) -> Result<Vec<String>, Failure> {
         let tmp = p.with_file_name(format!("{name}.render-tmp"));
         std::fs::write(&tmp, text.as_bytes()).map_err(|e| Failure::Forward(e.to_string()))?;
         let mode = if rel.ends_with(".sh") { 0o755 } else { 0o644 };
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).map_err(|e| Failure::Forward(e.to_string()))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode))
+            .map_err(|e| Failure::Forward(e.to_string()))?;
         std::fs::rename(&tmp, &p).map_err(|e| Failure::Forward(e.to_string()))?;
         wrote.push(rel.clone());
     }
@@ -677,8 +828,20 @@ pub fn apply(repo: &Path, rendered: &Rendered) -> Result<Vec<String>, Failure> {
 
 // ── command line ────────────────────────────────────────────────────────────────────────────────────
 
-fn opt(flags: &'static [&'static str], dest: &'static str, kind: Kind, group: Option<usize>) -> Opt {
-    Opt { flags, dest, kind, help: None, required: false, group }
+fn opt(
+    flags: &'static [&'static str],
+    dest: &'static str,
+    kind: Kind,
+    group: Option<usize>,
+) -> Opt {
+    Opt {
+        flags,
+        dest,
+        kind,
+        help: None,
+        required: false,
+        group,
+    }
 }
 
 pub fn spec() -> Spec {
@@ -688,8 +851,8 @@ pub fn spec() -> Spec {
         options: vec![
             opt(&["-h", "--help"], "help", Kind::Help, None),
             opt(&["--self-test"], "self_test", Kind::Flag, None),
-            opt(&["--source-cell"], "source_cell", Kind::Text, None),
-            opt(&["--cell"], "cell", Kind::Text, None),
+            opt(&["--source-cell"], "source_cell", Kind::Utf8, None),
+            opt(&["--cell"], "cell", Kind::Utf8, None),
             opt(&["--topology"], "topology", Kind::Choice(&["multi"]), None),
             opt(&["--repo"], "repo", Kind::Text, None),
             opt(&["--apply"], "apply", Kind::Flag, Some(0)),
@@ -708,17 +871,26 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
     if gate_cli::flag(&values, "self_test") {
         return self_test();
     }
-    let (Some(source), Some(cell)) = (gate_cli::text(&values, "source_cell"), gate_cli::text(&values, "cell")) else {
-        gate_cli::write_err("사용: --source-cell <docker 셀> --cell <native 셀> [--apply|--check]\n");
+    let (Some(source), Some(cell)) = (
+        gate_cli::text(&values, "source_cell"),
+        gate_cli::text(&values, "cell"),
+    ) else {
+        gate_cli::write_err(
+            "사용: --source-cell <docker 셀> --cell <native 셀> [--apply|--check]\n",
+        );
         return 2;
     };
     let topology = gate_cli::text(&values, "topology").unwrap_or_else(|| "multi".into());
-    let repo: PathBuf = match gate_cli::text(&values, "repo") {
+    let repo: PathBuf = match gate_cli::path(&values, "repo") {
         Some(r) => std::fs::canonicalize(&r).unwrap_or_else(|_| PathBuf::from(r)),
         None => {
             // the scripts directory sits at <repo>/.claude/skills/upstream-version-watch/scripts
             let scripts = gate_cli::scripts_dir(script, "render_native_triplet");
-            scripts.ancestors().nth(4).map(Path::to_path_buf).unwrap_or(scripts)
+            scripts
+                .ancestors()
+                .nth(4)
+                .map(Path::to_path_buf)
+                .unwrap_or(scripts)
         }
     };
     match run_render(&repo, &topology, &source, &cell, &values) {
@@ -734,7 +906,13 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
     }
 }
 
-fn run_render(repo: &Path, topology: &str, source: &str, cell: &str, values: &Values) -> Result<i32, Failure> {
+fn run_render(
+    repo: &Path,
+    topology: &str,
+    source: &str,
+    cell: &str,
+    values: &Values,
+) -> Result<i32, Failure> {
     let out = render(repo, topology, source, cell)?;
     if gate_cli::flag(values, "check") {
         let drift = check(repo, &out);
@@ -745,12 +923,20 @@ fn run_render(repo: &Path, topology: &str, source: &str, cell: &str, values: &Va
     }
     if gate_cli::flag(values, "apply") {
         let wrote = apply(repo, &out)?;
-        let text = if wrote.is_empty() { "변경 없음(이미 렌더와 동일)".to_string() } else { format!("쓴 파일: {}", wrote.join(", ")) };
+        let text = if wrote.is_empty() {
+            "변경 없음(이미 렌더와 동일)".to_string()
+        } else {
+            format!("쓴 파일: {}", wrote.join(", "))
+        };
         gate_cli::write_out(&format!("[render-native] {text}\n"));
         return Ok(0);
     }
     for (rel, text) in &out {
-        gate_cli::write_out(&format!("[render-native] (dry) {rel} sha256={} {}B\n", &sha256_text(text)[..16], text.chars().count()));
+        gate_cli::write_out(&format!(
+            "[render-native] (dry) {rel} sha256={} {}B\n",
+            &sha256_text(text)[..16],
+            text.chars().count()
+        ));
     }
     Ok(0)
 }
@@ -820,45 +1006,95 @@ pub(crate) fn fixture_extra(root: &Path, manifest_extra: &str) -> PathBuf {
         std::fs::write(p, text).unwrap();
     };
     w("docker-compose.yaml", FX_COMPOSE);
-    w("manifest.yaml", &format!("quant_model_path: \"/fx/quant\"\nple_mmap_host_path: \"/fx/ple\"\n{manifest_extra}"));
+    w(
+        "manifest.yaml",
+        &format!(
+            "quant_model_path: \"/fx/quant\"\nple_mmap_host_path: \"/fx/ple\"\n{manifest_extra}"
+        ),
+    );
     w("configs/src.yaml", FX_YAML);
-    w("configs/src.sh", "#!/bin/bash\nvllm serve --config /app/configs/${CONFIG_FILE}.yaml\n");
+    w(
+        "configs/src.sh",
+        "#!/bin/bash\nvllm serve --config /app/configs/${CONFIG_FILE}.yaml\n",
+    );
     w("envs/.env.src", FX_ENV);
-    w("envs/.env.cluster", "RAY_PORT=6379\nMASTER_HOST_IP=198.51.100.1\n");
+    w(
+        "envs/.env.cluster",
+        "RAY_PORT=6379\nMASTER_HOST_IP=198.51.100.1\n",
+    );
     root.to_path_buf()
 }
 
 fn self_test() -> i32 {
     let mut bad: Vec<String> = Vec::new();
     let mut ck = |name: &str, cond: bool| {
-        gate_cli::write_out(&format!("{}{name}\n", if cond { "[PASS] " } else { "[FAIL] " }));
+        gate_cli::write_out(&format!(
+            "{}{name}\n",
+            if cond { "[PASS] " } else { "[FAIL] " }
+        ));
         if !cond {
             bad.push(name.to_string());
         }
     };
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("render-native-{}-{stamp}", std::process::id()));
     let repo = fixture(&dir.join("repo"));
     let ok = |r: Result<Rendered, Failure>| r.ok();
     let out = ok(render(&repo, "multi", "src", "src-native")).unwrap_or_default();
-    ck("결정론(두 번 같은 바이트)", Some(&out) == ok(render(&repo, "multi", "src", "src-native")).as_ref() && !out.is_empty());
+    ck(
+        "결정론(두 번 같은 바이트)",
+        Some(&out) == ok(render(&repo, "multi", "src", "src-native")).as_ref() && !out.is_empty(),
+    );
     let rel = triplet_rel("multi", "src-native");
-    let get = |k: &str| out.get(&rel.iter().find(|(n, _)| *n == k).unwrap().1).cloned().unwrap_or_default();
+    let get = |k: &str| {
+        out.get(&rel.iter().find(|(n, _)| *n == k).unwrap().1)
+            .cloned()
+            .unwrap_or_default()
+    };
     let (y, e, s) = (get("yaml"), get("env"), get("sh"));
-    ck("yaml model: 가 manifest.quant_model_path 로 사상", y.contains("\nmodel: /fx/quant/Org/Model-X\n"));
-    let body_src: Vec<&str> = FX_YAML.lines().filter(|l| !l.starts_with("model:") && !l.starts_with('#')).collect();
-    let body_out: Vec<&str> = y.lines().filter(|l| !l.starts_with('#') && !l.starts_with("model:")).collect();
+    ck(
+        "yaml model: 가 manifest.quant_model_path 로 사상",
+        y.contains("\nmodel: /fx/quant/Org/Model-X\n"),
+    );
+    let body_src: Vec<&str> = FX_YAML
+        .lines()
+        .filter(|l| !l.starts_with("model:") && !l.starts_with('#'))
+        .collect();
+    let body_out: Vec<&str> = y
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with("model:"))
+        .collect();
     ck("yaml 서빙 노브는 원본과 바이트 동일", body_src == body_out);
-    ck("yaml 머리말에 렌더 출처(원본 셀)", y.contains("Docker 트리플렛 src") && y.contains(TOOL));
+    ck(
+        "yaml 머리말에 렌더 출처(원본 셀)",
+        y.contains("Docker 트리플렛 src") && y.contains(TOOL),
+    );
     let _ = apply(&repo, &out);
     let envp = repo.join(&rel[2].1);
     let keys = read_env_first(&envp);
-    ck("★음성대조 — 렌더 env 에 IMAGE_TAG·BUILD_DOCKERFILE 키 없음", !keys.contains_key("IMAGE_TAG") && !keys.contains_key("BUILD_DOCKERFILE"));
+    ck(
+        "★음성대조 — 렌더 env 에 IMAGE_TAG·BUILD_DOCKERFILE 키 없음",
+        !keys.contains_key("IMAGE_TAG") && !keys.contains_key("BUILD_DOCKERFILE"),
+    );
     let orig = read_env_first(&repo.join("output/multi/envs/.env.src"));
-    ck("★음성대조 — 원본 env 에는 있었다(대조가 눈멀지 않았다)", orig.contains_key("IMAGE_TAG") && orig.contains_key("BUILD_DOCKERFILE"));
+    ck(
+        "★음성대조 — 원본 env 에는 있었다(대조가 눈멀지 않았다)",
+        orig.contains_key("IMAGE_TAG") && orig.contains_key("BUILD_DOCKERFILE"),
+    );
     ck(
         "빌드 인자·컨테이너 이름·compose 키 제거",
-        !["VLLM_REF", "BUILD_JOBS", "MASTER_CONTAINER_NAME", "SLAVE_CONTAINER_NAME", "COMPOSE_PROJECT_NAME"].iter().any(|k| keys.contains_key(*k)),
+        ![
+            "VLLM_REF",
+            "BUILD_JOBS",
+            "MASTER_CONTAINER_NAME",
+            "SLAVE_CONTAINER_NAME",
+            "COMPOSE_PROJECT_NAME",
+        ]
+        .iter()
+        .any(|k| keys.contains_key(*k)),
     );
     ck(
         "서빙 키 유지 + CONFIG_FILE=native 셀",
@@ -867,32 +1103,77 @@ fn self_test() -> i32 {
             && keys.get("CONFIG_FILE").map(String::as_str) == Some("src-native")
             && keys.get("VLLM_PLE_MMAP").map(String::as_str) == Some("1"),
     );
-    ck("PLE mmap 디렉터리 → manifest.ple_mmap_host_path", keys.get("VLLM_PLE_MMAP_DIR").map(String::as_str) == Some("/fx/ple/q"));
-    ck("env 머리말에 렌더 출처", e.contains("Docker 셀 env") && e.contains(TOOL));
+    ck(
+        "PLE mmap 디렉터리 → manifest.ple_mmap_host_path",
+        keys.get("VLLM_PLE_MMAP_DIR").map(String::as_str) == Some("/fx/ple/q"),
+    );
+    ck(
+        "env 머리말에 렌더 출처",
+        e.contains("Docker 셀 env") && e.contains(TOOL),
+    );
     ck(
         "sh = 호스트 venv vllm serve · 설정은 native yaml",
         s.contains("\"${NATIVE_VENV}/bin/vllm\" serve --config \"${HERE}/${CONFIG_FILE}.yaml\"")
-            && !s.split("set -euo pipefail").nth(1).unwrap_or("").contains("/app/"),
+            && !s
+                .split("set -euo pipefail")
+                .nth(1)
+                .unwrap_or("")
+                .contains("/app/"),
     );
     ck("--check: 쓴 직후 표류 0", check(&repo, &out).is_empty());
     let mut hand = read_text(&envp).unwrap_or_default();
     hand.push_str("IMAGE_TAG=hand\n");
     let _ = std::fs::write(&envp, hand);
-    ck("--check: 손편집(IMAGE_TAG 재삽입)을 표류로 잡는다", check(&repo, &out).iter().any(|b| b.contains("env")));
+    ck(
+        "--check: 손편집(IMAGE_TAG 재삽입)을 표류로 잡는다",
+        check(&repo, &out).iter().any(|b| b.contains("env")),
+    );
     let again = apply(&repo, &out).ok();
-    ck("apply 멱등(재적용 = 표류분만 쓴다)", again == Some(vec![rel[2].1.clone()]) && apply(&repo, &out).ok() == Some(vec![]));
+    ck(
+        "apply 멱등(재적용 = 표류분만 쓴다)",
+        again == Some(vec![rel[2].1.clone()]) && apply(&repo, &out).ok() == Some(vec![]),
+    );
     let negatives: [(&str, &str, String); 4] = [
-        ("manifest 필드 부재 → 폴백 ✗", "output/multi/manifest.yaml", "x: 1\n".into()),
-        ("런타임 패치 존재 → 거부", "output/multi/configs/src_patch.py", String::new()),
-        ("port ≠ SERVING_PORT → 거부", "output/multi/configs/src.yaml", FX_YAML.replace("port: 8080", "port: 9")),
-        ("tiktoken → 거부", "output/multi/envs/.env.src", FX_ENV.replace("TIKTOKEN_ENABLED=false", "TIKTOKEN_ENABLED=true")),
+        (
+            "manifest 필드 부재 → 폴백 ✗",
+            "output/multi/manifest.yaml",
+            "x: 1\n".into(),
+        ),
+        (
+            "런타임 패치 존재 → 거부",
+            "output/multi/configs/src_patch.py",
+            String::new(),
+        ),
+        (
+            "port ≠ SERVING_PORT → 거부",
+            "output/multi/configs/src.yaml",
+            FX_YAML.replace("port: 8080", "port: 9"),
+        ),
+        (
+            "tiktoken → 거부",
+            "output/multi/envs/.env.src",
+            FX_ENV.replace("TIKTOKEN_ENABLED=false", "TIKTOKEN_ENABLED=true"),
+        ),
     ];
     for (i, (what, rel_path, text)) in negatives.iter().enumerate() {
         let r2 = fixture(&dir.join(format!("neg{i}")));
         let _ = std::fs::write(r2.join(rel_path), text);
-        ck(&format!("★fail-closed — {what}"), matches!(render(&r2, "multi", "src", "src-native"), Err(Failure::Render(_))));
+        ck(
+            &format!("★fail-closed — {what}"),
+            matches!(
+                render(&r2, "multi", "src", "src-native"),
+                Err(Failure::Render(_))
+            ),
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
-    gate_cli::write_out(&format!("[render-native-triplet] {}\n", if bad.is_empty() { "PASS" } else { "FAIL" }));
-    if bad.is_empty() { 0 } else { 1 }
+    gate_cli::write_out(&format!(
+        "[render-native-triplet] {}\n",
+        if bad.is_empty() { "PASS" } else { "FAIL" }
+    ));
+    if bad.is_empty() {
+        0
+    } else {
+        1
+    }
 }

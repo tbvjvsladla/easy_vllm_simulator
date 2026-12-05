@@ -9,23 +9,20 @@
 //! The architecture default is the machine name of this host (`uname`), as `platform.machine()` returns it; `PYTHONIOENCODING` may be unset or
 //! `ascii:strict` (any other value is refused by name).
 
-use crate::wire_text;
-
 use crate::live::LiveConsole;
 use crate::ngc_cli::machine_name;
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
 use crate::wheel_fetch::fetch_json_process;
 use crate::wheel_main::{main, script_file, ReleaseFetcher, Stop, WheelWorld, PROGRAM};
-use crate::WireText;
 use std::os::unix::ffi::OsStrExt;
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> WireText {
-    wire_text(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console` and ends the streams as the interpreter does.
@@ -34,11 +31,12 @@ pub fn run(
     argv: &[std::ffi::OsString],
     columns: Option<&str>,
     profile: StdioProfile,
-    machine: WireText,
+    machine: String,
     fetch: ReleaseFetcher<'_>,
 ) -> i32 {
-    let args = crate::gate_cli::Argv::Process(argv);
-    let script = script_file(args.program_text().as_ref());
+    let args = crate::gate_cli::Argv(argv);
+    let script =
+        crate::gate_cli::display_path(std::path::Path::new(&script_file(args.program_path())));
     let mut world = WheelWorld {
         host: console,
         argv: args,
@@ -119,6 +117,6 @@ fn run_on_this_thread(
         columns,
         profile,
         machine_name(),
-        &fetch_json_process,
+        &|url| fetch_json_process(&url.to_owned().into()),
     )
 }

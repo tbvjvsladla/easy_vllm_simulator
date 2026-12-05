@@ -5,16 +5,11 @@
 //! closed at start is `None`: a `print` to it is a no-op, and `print(..., file=sys.stderr)` without a standard error goes to standard
 //! output. The exit flush of standard output can still fail: the "Exception ignored" report and status 120.
 
-use crate::wire_text;
-
 use crate::host::{parser_write_failure, Host, Sink, YamlProfile};
-use crate::thrown::{encode_thrown, write_thrown, Done, Thrown};
-use crate::WireText;
-use recipe_runtime::escalation::Raised;
-use recipe_runtime::memory_cli::write_real_stderr;
+use crate::thrown::{write_thrown, Done, Thrown};
 use recipe_runtime::memory_system::{startup_stdio, StdioAtStart};
 use recipe_runtime::stdio::{inherited_stdout, os_failure, TextStdout};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 
 pub struct LiveConsole {
     pub start: StdioAtStart,
@@ -57,9 +52,9 @@ impl LiveConsole {
     }
 
     /// The report of an exception nothing handled, on the real standard error (a failure to write it is ignored).
-    pub fn write_uncaught(&mut self, text: &WireText) {
+    pub fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
-            let _ = write_real_stderr(&text.clone());
+            let _ = std::io::stderr().write_all(text.as_bytes());
         }
     }
 
@@ -72,19 +67,19 @@ impl LiveConsole {
             Ok(()) => status,
             Err(error) => {
                 if self.start.stderr_open {
-                    let mut report = wire_text(
+                    let mut report = String::from(
                         "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n",
                     );
-                    report.push_text(&os_failure(&error).line());
+                    report.push_str(&os_failure(&error).to_string());
                     report.push_str("\n");
-                    let _ = write_real_stderr(&report.clone());
+                    let _ = std::io::stderr().write_all(report.as_bytes());
                 }
                 120
             }
         }
     }
 
-    fn parser_stdout(&mut self, text: &WireText) {
+    fn parser_stdout(&mut self, text: &str) {
         let outcome = self.out(text);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);
@@ -93,40 +88,39 @@ impl LiveConsole {
 }
 
 impl Sink for LiveConsole {
-    fn out(&mut self, text: &WireText) -> Done<()> {
+    fn out_bytes(&mut self, bytes: &[u8]) -> Done<()> {
         if !self.start.stdout_open {
             return Ok(());
         }
-        let bytes = text
-            .to_os_bytes()
-            .map_err(|failure| encode_thrown(text, &failure))?;
         match (self.stdout.as_mut(), self.open_error.as_ref()) {
-            (Some(stdout), _) => stdout.write(&bytes).map_err(|error| write_thrown(&error)),
+            (Some(stdout), _) => stdout.write(bytes).map_err(|error| write_thrown(&error)),
             (None, Some(error)) => Err(write_thrown(error)),
             (None, None) => Ok(()),
         }
     }
 
-    fn err(&mut self, text: &WireText) -> Done<()> {
+    fn err(&mut self, text: &str) -> Done<()> {
         if self.start.stderr_open {
-            write_real_stderr(&text.clone()).map_err(|failure| Thrown::plain(Raised::from(failure)))
+            std::io::stderr()
+                .write_all(text.as_bytes())
+                .map_err(|failure| write_thrown(&failure))
         } else {
             self.out(text)
         }
     }
 
-    fn parser_help(&mut self, help: &WireText) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
             self.parser_stdout(help);
         } else if self.start.stderr_open {
-            let _ = write_real_stderr(&help.clone());
+            let _ = std::io::stderr().write_all(help.as_bytes());
         }
     }
 
-    fn parser_error(&mut self, usage: &WireText, message: &WireText) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
-                let _ = write_real_stderr(&text.clone());
+                let _ = std::io::stderr().write_all(text.as_bytes());
             }
         } else if self.start.stdout_open && !usage.is_empty() {
             self.parser_stdout(usage);

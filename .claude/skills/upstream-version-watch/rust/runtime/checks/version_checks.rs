@@ -1,9 +1,8 @@
 //! Version normalization, ordering and the process JSONL entry point.
 
-
 use upstream_runtime::tagged::read as loads;
-use upstream_runtime::tagged::{Argument, ArgumentMap};
 use upstream_runtime::tagged::same_argument;
+use upstream_runtime::tagged::{Argument, ArgumentMap};
 use upstream_runtime::torch_pin::{norm_prefix, pick_bound};
 use upstream_runtime::version_api::answer;
 
@@ -31,13 +30,7 @@ mod source_contract {
     fn norm(value: Argument) -> Result<Argument, String> {
         norm_prefix(&[value], &ArgumentMap::new())
             .map(|returned| returned.value)
-            .map_err(|raised| {
-                raised.rows[0]
-                    .message
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_default()
-            })
+            .map_err(|raised| raised.rows[0].message.clone())
     }
 
     fn bound(items: &[&str], newest: bool) -> String {
@@ -47,14 +40,7 @@ mod source_contract {
                 Argument::Str(shown) => shown.as_str().map(str::to_owned).unwrap_or_default(),
                 other => other.repr(),
             },
-            Err(raised) => format!(
-                "raised {}",
-                raised.rows[0]
-                    .message
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_default()
-            ),
+            Err(raised) => format!("raised {}", raised.rows[0].message.clone()),
         }
     }
 

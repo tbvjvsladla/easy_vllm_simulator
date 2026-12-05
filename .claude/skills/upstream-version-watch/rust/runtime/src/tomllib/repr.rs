@@ -1,19 +1,16 @@
 //! The `repr()` spellings the parser's error messages embed: strings, single characters and key tuples. The quoting and escaping rules are those of
 //! `str.__repr__`, taken from the common package.
 
-use crate::wire_text;
-
 use super::flags::Key;
-use crate::WireText;
 
 /// `repr(text)` for a string given as code points.
 pub fn text_repr(points: &[u32]) -> String {
-    WireText::from_code_points(points.to_vec()).repr()
+    agent_runtime_support::repr_text::exact::repr_code_points(points.iter().copied(), 0)
 }
 
 /// `repr(text)` for a string literal of the parser (an expected delimiter).
 pub fn string_repr(text: &str) -> String {
-    wire_text(text).repr()
+    agent_runtime_support::repr_text::repr_str(text)
 }
 
 /// `repr(character)` for one code point.

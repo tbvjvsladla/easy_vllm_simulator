@@ -1,6 +1,5 @@
 //! Borrowed views of ordered shell JSON and exact open-record values.
 
-use crate::{wire_text, WireText};
 use agent_runtime_support::encoding;
 use agent_runtime_support::json::{
     self,
@@ -108,7 +107,7 @@ impl ShellJson {
             .map_err(Into::into)
     }
 
-    pub(crate) fn point_text(text: &WireText) -> Result<Self, LoadError> {
+    pub(crate) fn point_text(text: &Text<'static>) -> Result<Self, LoadError> {
         if let Some(text) = text.as_str().map(str::to_owned) {
             return Self::text(&text);
         }
@@ -215,7 +214,7 @@ impl ShellJson {
         }
     }
 
-    pub(crate) fn sorted_text(mut self, layout: Layout) -> Result<WireText, WriteError> {
+    pub(crate) fn sorted_text(mut self, layout: Layout) -> Result<Text<'static>, WriteError> {
         match &mut self {
             Self::Native(value) => {
                 value.sort_all_objects();
@@ -224,7 +223,7 @@ impl ShellJson {
                     Layout::Compact => json::python_default(value),
                     Layout::Tight => json::tight(value),
                 };
-                Ok(wire_text(&text))
+                Ok(Text::from((&text).to_string()))
             }
             Self::Wire(value) => {
                 sort_fields(value);
@@ -288,7 +287,7 @@ impl fmt::Display for WriteError {
     }
 }
 
-fn render(record: &Record, layout: Layout) -> Result<WireText, WriteError> {
+fn render(record: &Record, layout: Layout) -> Result<Text<'static>, WriteError> {
     crate::protocol_record::render(record, false, layout).map_err(|error| {
         if error.is_value_error() {
             WriteError::IntegerTooLong
@@ -423,7 +422,25 @@ impl<'a> Field<'a> {
     pub fn stripped_len(self) -> Option<usize> {
         match self {
             Self::Native(Value::String(text)) => Some(strip(text).chars().count()),
-            Self::Wire(Record::String(text)) => Some(crate::trim_wire(text).code_points().count()),
+            Self::Wire(Record::String(text)) => Some(text.as_str().map_or_else(
+                || {
+                    let mut len = 0;
+                    let mut trailing = 0;
+                    for point in text
+                        .code_points()
+                        .skip_while(|point| char::from_u32(*point).is_some_and(char::is_whitespace))
+                    {
+                        len += 1;
+                        if char::from_u32(point).is_some_and(char::is_whitespace) {
+                            trailing += 1;
+                        } else {
+                            trailing = 0;
+                        }
+                    }
+                    len - trailing
+                },
+                |text| text.trim().chars().count(),
+            )),
             _ if !self.truthy() => Some(0),
             _ => None,
         }
@@ -624,9 +641,9 @@ impl<'a> Field<'a> {
         ))
     }
 
-    pub(crate) fn code_point_text(self) -> Option<WireText> {
+    pub(crate) fn code_point_text(self) -> Option<Text<'static>> {
         match self {
-            Self::Native(Value::String(text)) => Some(wire_text(text)),
+            Self::Native(Value::String(text)) => Some(Text::from((text).to_string())),
             Self::Wire(Record::String(text)) => Some(code_points(text)),
             _ => None,
         }
@@ -681,7 +698,7 @@ fn numeric_order(
     }
 }
 
-pub(crate) fn code_points(text: &Text<'_>) -> WireText {
+pub(crate) fn code_points(text: &Text<'_>) -> Text<'static> {
     text.clone().into_owned()
 }
 

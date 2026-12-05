@@ -19,11 +19,11 @@
 //! ends); suggestions Python may print under an `AttributeError` in a traceback are not reproduced.
 
 use agent_runtime_support::decimal;
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::tagged::{equal, same_or_equal};
-use crate::wire_text;
-use crate::WireText;
+
 use agent_runtime_support::decimal::{int_from_points, NumberError};
 use recipe_runtime::operation_record::truthy;
 
@@ -76,7 +76,7 @@ pub enum Where {
 pub struct Row {
     pub class: &'static str,
     pub module: &'static str,
-    pub message: WireText,
+    pub message: String,
     pub args: Vec<Argument>,
     pub attributes: Vec<(&'static str, Argument)>,
     pub at: Where,
@@ -93,11 +93,11 @@ pub enum Raised {
 
 impl Raised {
     pub fn builtin(class: &'static str, message: &str, at: Where) -> Raised {
-        let message = wire_text(message);
+        let message = message.to_owned();
         Raised::Exception(Box::new(Row {
             class,
             module: "builtins",
-            args: vec![Argument::Str(message.clone())],
+            args: vec![Argument::str(&message)],
             message,
             attributes: Vec::new(),
             at,
@@ -117,11 +117,11 @@ impl Raised {
     }
 
     fn from_failure(failure: recipe_runtime::error::Error) -> Raised {
-        let message = failure.wire_message();
+        let message = failure.message().into_owned();
         Raised::Exception(Box::new(Row {
             class: failure.class(),
             module: "builtins",
-            args: vec![Argument::Str(message.clone())],
+            args: vec![Argument::str(&message)],
             message,
             attributes: Vec::new(),
             at: Where::Elsewhere,
@@ -146,8 +146,8 @@ fn conversion_error(error: NumberError, at: Where) -> Raised {
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 
 /// The integers of the leading release of `text` (`None`: the pattern does not match).
-pub fn release_of_text(text: &WireText) -> Call<Option<Vec<BigInt>>> {
-    let points = text.code_points().collect::<Vec<_>>();
+pub fn release_of_text(text: &str) -> Call<Option<Vec<BigInt>>> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut at = 0;
     while at < points.len() && char::from_u32(points[at]).is_some_and(char::is_whitespace) {
         at += 1;
@@ -187,7 +187,7 @@ pub fn release_of_text(text: &WireText) -> Call<Option<Vec<BigInt>>> {
 
 /// `release_tuple(v)` for any value: `str(v)` first.
 pub fn release_of(value: &Argument) -> Call<Option<Vec<BigInt>>> {
-    release_of_text(&value.display_text())
+    release_of_text(&value.display_text().to_string())
 }
 
 /// `".".join(map(str, release))`.
@@ -200,10 +200,10 @@ pub fn release_text(release: &[BigInt]) -> String {
 }
 
 /// `norm(v)` of a text the caller holds (`v` is a `str` here).
-pub fn norm_text(text: &WireText) -> Call<WireText> {
+pub fn norm_text(text: &str) -> Call<String> {
     Ok(match release_of_text(text)? {
-        Some(release) => wire_text(&release_text(&release)),
-        None => text.clone(),
+        Some(release) => release_text(&release),
+        None => text.to_owned(),
     })
 }
 
@@ -294,7 +294,7 @@ fn no_len(value: &Argument) -> Raised {
 /// `value[:count]`.
 fn leading(value: &Argument, count: usize) -> Call<Argument> {
     Ok(match value.peel() {
-        Argument::Str(text) => Argument::Str(WireText::from_code_points(
+        Argument::Str(text) => Argument::Str(Text::from_code_points(
             text.code_points().collect::<Vec<_>>()[..count].to_vec(),
         )),
         Argument::Bytes(bytes) => Argument::Bytes(bytes[..count].to_vec()),
@@ -360,9 +360,11 @@ fn two_digits(number: &BigInt) -> Call<String> {
     ))
 }
 
-fn start_text(start: &Argument) -> Call<&WireText> {
+fn start_text(start: &Argument) -> Call<&str> {
     match start.peel() {
-        Argument::Str(text) => Ok(text),
+        Argument::Str(text) => text
+            .as_str()
+            .ok_or_else(|| Raised::builtin("ValueError", "start must be UTF-8", Where::GenInt)),
         Argument::Bytes(_) => Err(Raised::builtin(
             "TypeError",
             "a bytes-like object is required, not 'str'",
@@ -373,14 +375,12 @@ fn start_text(start: &Argument) -> Call<&WireText> {
 }
 
 /// `yy, mm = (int(x) for x in start.split("."))`.
-fn year_and_month(start: &WireText) -> Call<(BigInt, BigInt)> {
-    let points: Vec<_> = start.code_points().collect();
-    let parts = points.split(|&point| point == u32::from('.'));
+fn year_and_month(start: &str) -> Call<(BigInt, BigInt)> {
     let mut numbers = Vec::with_capacity(2);
-    for (at, part) in parts.enumerate() {
-        let part = WireText::from_code_points(part.to_vec());
-        let number = int_from_points(&part.code_points().collect::<Vec<_>>())
-            .map_err(|error| conversion_error(error, Where::GenInt))?;
+    for (at, part) in start.split('.').enumerate() {
+        let points: Vec<_> = part.chars().map(u32::from).collect();
+        let number =
+            int_from_points(&points).map_err(|error| conversion_error(error, Where::GenInt))?;
         if at == 2 {
             return Err(Raised::builtin(
                 "ValueError",
@@ -438,7 +438,7 @@ fn candidates_of(start: &Argument, months: &Argument) -> Call<Vec<String>> {
 }
 
 pub struct CandidateRequest<'a> {
-    pub start: &'a WireText,
+    pub start: &'a str,
     pub months: &'a BigInt,
 }
 
@@ -482,51 +482,50 @@ pub(crate) fn gen_candidates_dto(args: &[Argument], kwargs: &ArgumentMap) -> Cal
 
 /// `["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Image}}"]` as the bytes the child receives (`None`: the argument
 /// cannot be encoded or holds a NUL, which `subprocess` refuses before it starts anything).
-fn docker_argv(tag: &WireText) -> Option<Vec<Vec<u8>>> {
-    let mut reference = wire_text(&format!("{IMAGE}:"));
-    reference.push_text(tag);
-    let mut argv = Vec::new();
-    for word in [
-        wire_text("docker"),
-        wire_text("buildx"),
-        wire_text("imagetools"),
-        wire_text("inspect"),
-        reference,
-        wire_text("--format"),
-        wire_text("{{json .Image}}"),
-    ] {
-        let bytes = word.to_os_bytes().ok()?;
-        if bytes.contains(&0) {
-            return None;
-        }
-        argv.push(bytes.into_owned());
+fn docker_argv(tag: &str) -> Option<Vec<std::ffi::OsString>> {
+    if tag.contains('\0') {
+        return None;
     }
-    Some(argv)
+    let reference = format!("{IMAGE}:{tag}");
+    Some(
+        [
+            "docker",
+            "buildx",
+            "imagetools",
+            "inspect",
+            &reference,
+            "--format",
+            "{{json .Image}}",
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from)
+        .collect(),
+    )
 }
 
 /// The environment variables of the image: everything after the successful JSON parse (unprotected in the original).
 #[derive(Default)]
-pub struct ImageEnvironment(Vec<(WireText, WireText)>);
+pub struct ImageEnvironment(Vec<(String, String)>);
 
 impl ImageEnvironment {
-    fn insert(&mut self, key: WireText, value: WireText) {
+    fn insert(&mut self, key: String, value: String) {
         match self.0.iter_mut().find(|(existing, _)| *existing == key) {
             Some((_, existing)) => *existing = value,
             None => self.0.push((key, value)),
         }
     }
 
-    pub fn get(&self, key: &str) -> Option<&WireText> {
+    pub fn get(&self, key: &str) -> Option<&str> {
         self.0
             .iter()
-            .find(|(name, _)| name.as_str() == Some(key))
-            .map(|(_, value)| value)
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.as_str())
     }
 
     fn into_dict(self) -> ArgumentMap {
         let mut dict = ArgumentMap::with_capacity(self.0.len());
         for (key, value) in self.0 {
-            dict.insert(key, Argument::Str(value));
+            dict.set(&key, Argument::str(&value));
         }
         dict
     }
@@ -536,15 +535,13 @@ fn record_attribute_error(object: &Record, name: &'static str, at: Where) -> Rai
     Raised::missing_attribute(&crate::dto::json_value(object), name, at)
 }
 
-fn environment_of(image: &Record, arch: &WireText) -> Call<ImageEnvironment> {
-    let Record::Object(root) = image else {
+fn environment_of(image: &Record, arch: &str) -> Call<ImageEnvironment> {
+    let Record::Object(_) = image else {
         return Err(record_attribute_error(image, "get", Where::ImgGet));
     };
-    let selector = "linux/".chars().map(u32::from).chain(arch.code_points());
-    let holder = root
-        .iter()
-        .find(|(key, _)| key.code_points().eq(selector.clone()))
-        .map(|(_, value)| value)
+    let selector = format!("linux/{arch}");
+    let holder = image
+        .get(&selector)
         .filter(|value| truthy(value))
         .unwrap_or(image);
     if !matches!(holder, Record::Object(_)) {
@@ -564,7 +561,7 @@ fn environment_of(image: &Record, arch: &WireText) -> Call<ImageEnvironment> {
         Record::Array(members) => {
             for member in members {
                 match member {
-                    Record::String(text) => insert_environment(&mut variables, text.code_points()),
+                    Record::String(text) => insert_environment(&mut variables, text.as_str())?,
                     Record::Array(items) if items.iter().any(equals_sign) => {
                         return Err(record_attribute_error(member, "split", Where::EnvSplit));
                     }
@@ -583,13 +580,13 @@ fn environment_of(image: &Record, arch: &WireText) -> Call<ImageEnvironment> {
             }
         }
         Record::String(text) => {
-            if text.code_points().any(|point| point == u32::from('=')) {
-                insert_environment(&mut variables, std::iter::once(u32::from('=')));
+            if text.as_str().is_some_and(|text| text.contains('=')) {
+                insert_environment(&mut variables, Some("="))?;
             }
         }
         Record::Object(fields) => {
             for (key, _) in fields {
-                insert_environment(&mut variables, key.code_points());
+                insert_environment(&mut variables, key.as_str())?;
             }
         }
         other => {
@@ -607,31 +604,37 @@ fn equals_sign(value: &Record) -> bool {
     value.text().is_some_and(|text| text.as_str() == Some("="))
 }
 
-fn insert_environment(
-    variables: &mut ImageEnvironment,
-    mut points: impl Iterator<Item = u32> + Clone,
-) {
-    if let Some(split) = points.clone().position(|point| point == u32::from('=')) {
-        let key = WireText::from_code_points(points.by_ref().take(split).collect());
-        variables.insert(key, WireText::from_code_points(points.skip(1).collect()));
+fn insert_environment(variables: &mut ImageEnvironment, value: Option<&str>) -> Call<()> {
+    let value = value.ok_or_else(|| {
+        Raised::builtin(
+            "ValueError",
+            "image environment must be UTF-8",
+            Where::EnvSplit,
+        )
+    })?;
+    if let Some((key, value)) = value.split_once('=') {
+        variables.insert(key.to_owned(), value.to_owned());
     }
+    Ok(())
 }
 
 /// `inspect_env(tag, arch)`: `Ok(None)` is the original's `None` (the run or the JSON failed inside its `try`).
 fn inspect_dto(docker: &dyn Docker, tag: &Argument, arch: &Argument) -> Call<Option<ArgumentMap>> {
-    inspect_env(
-        docker,
-        InspectRequest {
-            tag: &tag.display_text(),
-            arch: &arch.display_text(),
-        },
-    )
-    .map(|environment| environment.map(ImageEnvironment::into_dict))
+    let tag = tag.display_text();
+    let arch = arch.display_text();
+    let Some(tag) = tag.as_str() else {
+        return Ok(None);
+    };
+    let Some(arch) = arch.as_str() else {
+        return Ok(None);
+    };
+    inspect_env(docker, InspectRequest { tag, arch })
+        .map(|environment| environment.map(ImageEnvironment::into_dict))
 }
 
 pub struct InspectRequest<'a> {
-    pub tag: &'a WireText,
-    pub arch: &'a WireText,
+    pub tag: &'a str,
+    pub arch: &'a str,
 }
 
 pub fn inspect_env(
@@ -711,9 +714,7 @@ mod tests {
         assert_eq!(row.class, "ValueError");
         assert!(row
             .message
-            .as_str()
-            .map(str::to_owned)
-            .unwrap()
+            .to_owned()
             .starts_with("Exceeds the limit (4300 digits)"));
     }
 
@@ -721,7 +722,7 @@ mod tests {
     fn months_count_down_with_a_year_rollover_and_unvalidated_months() {
         let list = |start: &str, count: i64| {
             gen_candidates(CandidateRequest {
-                start: &wire_text(start),
+                start,
                 months: &BigInt::from(count),
             })
         };
@@ -738,7 +739,7 @@ mod tests {
     #[test]
     fn unpack_errors_follow_the_generator_order() {
         let message = |start: &str| match candidates_of(&text(start), &Argument::int(0)) {
-            Err(Raised::Exception(row)) => row.message.as_str().map(str::to_owned).unwrap(),
+            Err(Raised::Exception(row)) => row.message.to_owned(),
             other => panic!("{other:?}"),
         };
         assert_eq!(
@@ -774,9 +775,6 @@ mod tests {
         let Err(Raised::Exception(row)) = call(Argument::int(1), tuple(&[1])) else {
             panic!("len")
         };
-        assert_eq!(
-            row.message.as_str().map(str::to_owned).unwrap(),
-            "object of type 'int' has no len()"
-        );
+        assert_eq!(row.message.to_owned(), "object of type 'int' has no len()");
     }
 }

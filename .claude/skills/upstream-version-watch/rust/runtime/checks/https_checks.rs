@@ -1,5 +1,6 @@
 //! Owned loopback peers verify direct TLS, CONNECT, scope and typed errors.
 
+use agent_runtime_support::json::wire::Text;
 use recipe_runtime::tls_trust;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -18,7 +19,6 @@ use upstream_runtime::http_direct::{
     Dial, ErrorValue, FetchFailure, Link, ProxyEnvironment, TransportFailure, UreqDialer, Wire,
 };
 use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
-use upstream_runtime::WireText;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CONNECT_REPLY: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -404,8 +404,6 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
     assert_eq!((error.class(), error.module), ("URLError", "urllib.error"));
     assert!(error
         .message
-        .as_str()
-        .unwrap()
         .starts_with("<urlopen error [SSL: CERTIFICATE_VERIFY_FAILED]"));
     let Some(Link::Context(certificate)) = &error.link else {
         panic!("the certificate error is the URL error's context");
@@ -532,12 +530,7 @@ fn a_redirect_over_tls_is_followed_over_a_new_connection_not_refused() {
         panic!("a redirect loop is an HTTPError: {outcome:?}")
     };
     assert_eq!(error.class(), "HTTPError");
-    assert!(error
-        .message
-        .as_str()
-        .map(str::to_owned)
-        .unwrap()
-        .contains("would lead to an infinite loop"));
+    assert!(error.message.contains("would lead to an infinite loop"));
     let events = peer.finish();
     assert_eq!(events.iter().filter(|e| **e == Event::TcpAccept).count(), 5);
     // a 30x without a Location is the plain HTTPError of the shared handler
@@ -815,7 +808,7 @@ fn a_genuine_private_use_url_character_is_not_reinterpreted_as_a_surrogate() {
 fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kinds_apart() {
     let dialer = RecordingDialer::default();
     let environment = FetchEnvironment::default();
-    let text = |points: &[u32]| WireText::from_code_points(points.to_vec());
+    let text = |points: &[u32]| Text::from_code_points(points.to_vec());
     let prefix: Vec<u32> = "https://example.test/".chars().map(u32::from).collect();
     let url = |tail: &[u32]| text(&[prefix.clone(), tail.to_vec()].concat());
 
@@ -826,7 +819,7 @@ fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kind
         panic!("a lone surrogate cannot be encoded")
     };
     assert_eq!(
-        error.message.as_str().map(str::to_owned).unwrap(),
+        error.message,
         "'ascii' codec can't encode character '\\udcff' in position 5: ordinal not in range(128)"
     );
     // a surrogate next to a genuine U+F0000: one run of two characters, each kept as what it is
@@ -836,7 +829,7 @@ fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kind
         panic!("both characters cannot be encoded")
     };
     assert_eq!(
-        error.message.as_str().map(str::to_owned).unwrap(),
+        error.message,
         "'ascii' codec can't encode characters in position 5-6: ordinal not in range(128)"
     );
     let ErrorValue::Scalar(upstream_runtime::http_direct::ErrorScalar::Text(object)) =

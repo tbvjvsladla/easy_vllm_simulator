@@ -432,7 +432,7 @@ mod tests {
 
     fn message(error: &ZipError) -> String {
         match error {
-            ZipError::Raised(error) => error.message.as_str().map(str::to_owned).unwrap(),
+            ZipError::Raised(error) => error.message.to_owned(),
             ZipError::OutOfScope { boundary, .. } => format!("out of scope: {boundary}"),
         }
     }

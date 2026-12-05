@@ -9,16 +9,12 @@
 //! The architecture default is the machine name of this host (`uname`), mapped as the original maps `platform.machine()`; `PYTHONIOENCODING` may
 //! be unset or `ascii:strict` (any other value is refused by name).
 
-use crate::os_text;
-use crate::wire_text;
-
 use crate::live::LiveConsole;
 use crate::ngc_inspect::{Docker, ProcessDocker};
 use crate::ngc_main::{main, NgcWorld, Stop, PROGRAM};
 use crate::runtime_patch::StdioProfile;
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
 use crate::torch_traceback::render;
-use crate::WireText;
 use std::os::unix::ffi::OsStrExt;
 
 fn script_file(argv0: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
@@ -26,11 +22,11 @@ fn script_file(argv0: Option<&std::ffi::OsStr>) -> std::ffi::OsString {
 }
 
 /// The named report of an outcome this port does not decide.
-pub fn refusal_report(refusal: &Refusal) -> WireText {
-    wire_text(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 #[repr(C)]
@@ -43,20 +39,20 @@ extern "C" {
 }
 
 /// `platform.machine()`: the machine field of `uname` (empty when the call fails, as the module returns).
-pub fn machine_name() -> WireText {
+pub fn machine_name() -> String {
     let mut names = UtsName {
         fields: [[0; 65]; 6],
     };
     // SAFETY: `names` is a live, correctly sized and aligned `struct utsname` (six 65-byte fields on Linux); `uname` only writes into it.
     if unsafe { uname(&mut names) } != 0 {
-        return WireText::default();
+        return String::default();
     }
     let machine = &names.fields[4];
     let length = machine
         .iter()
         .position(|&byte| byte == 0)
         .unwrap_or(machine.len());
-    os_text(&machine[..length])
+    String::from_utf8_lossy(&machine[..length]).into_owned()
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console` and ends the streams as the interpreter does.
@@ -66,10 +62,11 @@ pub fn run(
     columns: Option<&str>,
     profile: StdioProfile,
     docker: &dyn Docker,
-    machine: WireText,
+    machine: String,
 ) -> i32 {
-    let script =
-        crate::gate_cli::option_text(&script_file(argv.first().map(|arg| arg.as_os_str())));
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        argv.first().map(|arg| arg.as_os_str()),
+    )));
     let mut world = NgcWorld {
         host: console,
         argv,

@@ -187,7 +187,11 @@ fn dict(entries: Vec<(&str, Record)>) -> Record {
     Record::Object(d)
 }
 fn sha256_hex(bytes: &[u8]) -> String {
-    digest(&SHA256, bytes).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 struct Fail(i32, String);
@@ -199,7 +203,9 @@ fn die_text(msg: &str) -> String {
 }
 
 fn norm_status(raw: Option<&str>) -> String {
-    let Some(r) = raw.filter(|r| !r.is_empty()) else { return "unknown".into() };
+    let Some(r) = raw.filter(|r| !r.is_empty()) else {
+        return "unknown".into();
+    };
     let first = r.chars().next().unwrap();
     let table = |c: char| match c {
         'M' => Some("modified"),
@@ -229,7 +235,18 @@ fn splitlines(text: &str) -> Vec<&str> {
     let mut start = 0;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
-        let sep = matches!(c, '\n' | '\r' | '\x0b' | '\x0c' | '\x1c' | '\x1d' | '\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        let sep = matches!(
+            c,
+            '\n' | '\r'
+                | '\x0b'
+                | '\x0c'
+                | '\x1c'
+                | '\x1d'
+                | '\x1e'
+                | '\u{85}'
+                | '\u{2028}'
+                | '\u{2029}'
+        );
         if sep {
             out.push(&text[start..i]);
             let mut next = i + c.len_utf8();
@@ -254,14 +271,20 @@ struct GitOut {
     stderr: Vec<u8>,
 }
 
-fn git_raw(cache: &str, args: &[&str]) -> Result<GitOut, String> {
+fn git_raw(cache: &Path, args: &[&str]) -> Result<GitOut, String> {
     let mut cmd = Command::new("git");
-    cmd.args(["-c", "core.quotePath=false", "-C", cache]).args(args);
+    cmd.args(["-c", "core.quotePath=false", "-C"])
+        .arg(cache)
+        .args(args);
     let p = cmd.output().map_err(|e| e.to_string())?;
-    Ok(GitOut { rc: p.status.code().unwrap_or(-1), stdout: p.stdout, stderr: p.stderr })
+    Ok(GitOut {
+        rc: p.status.code().unwrap_or(-1),
+        stdout: p.stdout,
+        stderr: p.stderr,
+    })
 }
 
-fn git(cache: &str, args: &[&str]) -> Result<GitOut, String> {
+fn git(cache: &Path, args: &[&str]) -> Result<GitOut, String> {
     let p = git_raw(cache, args)?;
     if p.rc != 0 {
         return Err(format!(
@@ -278,8 +301,8 @@ fn lossy(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn abspath(p: &str) -> String {
-    let base = if Path::new(p).is_absolute() {
+fn abspath(p: &Path) -> PathBuf {
+    let base = if p.is_absolute() {
         PathBuf::from(p)
     } else {
         std::env::current_dir().unwrap_or_default().join(p)
@@ -294,7 +317,7 @@ fn abspath(p: &str) -> String {
             other => out.push(other.as_os_str()),
         }
     }
-    out.to_string_lossy().into_owned()
+    out
 }
 
 struct Delta {
@@ -307,7 +330,7 @@ struct Delta {
     total_commits: Record,
 }
 
-fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta, String> {
+fn collect_delta_git(cache: &Path, from_ref: &str, to_ref: &str) -> Result<Delta, String> {
     let rev = |r: &str| -> Result<String, String> {
         let p = git(cache, &["rev-parse", &format!("{r}^{{commit}}")])?;
         Ok(lossy(&p.stdout).trim().to_string())
@@ -324,7 +347,10 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
     while i < toks.len() {
         let st = toks[i];
         if st.starts_with('R') || st.starts_with('C') {
-            let (old, new) = (toks.get(i + 1).ok_or("name-status 토큰 부족")?, toks.get(i + 2).ok_or("name-status 토큰 부족")?);
+            let (old, new) = (
+                toks.get(i + 1).ok_or("name-status 토큰 부족")?,
+                toks.get(i + 2).ok_or("name-status 토큰 부족")?,
+            );
             status_by_path.insert(new.to_string(), st.to_string());
             prev_by_path.insert(new.to_string(), old.to_string());
             i += 3;
@@ -354,7 +380,9 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
             if s == "-" {
                 Ok(Record::Null)
             } else {
-                s.parse::<i64>().map(int).map_err(|_| format!("invalid literal for int() with base 10: '{s}'"))
+                s.parse::<i64>()
+                    .map(int)
+                    .map_err(|_| format!("invalid literal for int() with base 10: '{s}'"))
             }
         };
         nums.insert(path, (conv(add)?, conv(dele)?));
@@ -381,7 +409,10 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
     paths.dedup();
     let mut files = Vec::new();
     for path in paths {
-        let (add, dele) = nums.get(path).cloned().unwrap_or((Record::Null, Record::Null));
+        let (add, dele) = nums
+            .get(path)
+            .cloned()
+            .unwrap_or((Record::Null, Record::Null));
         let raw_status = status_by_path.get(path).map(String::as_str);
         let mut rec = Members::new();
         rec.set("path", pstr(path));
@@ -389,7 +420,10 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
         rec.set("status_raw", raw_status.map(pstr).unwrap_or(Record::Null));
         rec.set("additions", add);
         rec.set("deletions", dele);
-        rec.set("hunks", hunks.get(path).map(|h| int(*h)).unwrap_or(Record::Null));
+        rec.set(
+            "hunks",
+            hunks.get(path).map(|h| int(*h)).unwrap_or(Record::Null),
+        );
         if let Some(old) = prev_by_path.get(path) {
             rec.set("previous_path", pstr(old));
         }
@@ -400,7 +434,7 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
         from_sha: Some(from_sha),
         to_sha: Some(to_sha),
         delta_source: pstr("git-local"),
-        delta_source_detail: pstr(&abspath(cache)),
+        delta_source_detail: gate_cli::path_record(&abspath(cache)),
         ahead_by: Record::Null,
         total_commits: Record::Null,
     })
@@ -408,7 +442,7 @@ fn collect_delta_git(cache: &str, from_ref: &str, to_ref: &str) -> Result<Delta,
 
 // ── upstream blob lookup ─────────────────────────────────────────────────────────────────────────────
 struct BlobReader<'a> {
-    cache: Option<&'a str>,
+    cache: Option<&'a Path>,
     recorded: Option<&'a Record>,
     to_sha_hint: Option<String>,
 }
@@ -424,7 +458,10 @@ impl BlobReader<'_> {
         if let Some(rec) = self.recorded.filter(|r| operation_record::truthy(r)) {
             let table = dget(rec, reference);
             return match table.and_then(|t| dget(t, path)) {
-                None => ("error", Some(format!("fixture 에 {reference}:{path} 기록 없음"))),
+                None => (
+                    "error",
+                    Some(format!("fixture 에 {reference}:{path} 기록 없음")),
+                ),
                 Some(Record::Null) => ("absent", None),
                 Some(v) => ("ok", Some(display(v))),
             };
@@ -440,7 +477,10 @@ impl BlobReader<'_> {
                 },
             };
         }
-        ("error", Some("raw: raw.githubusercontent.com 조회는 이식되지 않았다(--repo-cache 필요)".into()))
+        (
+            "error",
+            Some("raw: raw.githubusercontent.com 조회는 이식되지 않았다(--repo-cache 필요)".into()),
+        )
     }
 
     fn source_label(&self) -> &'static str {
@@ -464,9 +504,13 @@ struct ClassifiedFile {
 fn classify_files(delta_files: &[Record]) -> Result<Vec<ClassifiedFile>, Fail> {
     let mut out = Vec::new();
     for rec in delta_files {
-        let path = dget(rec, "path").and_then(sval).ok_or_else(|| Fail(1, "KeyError: 'path'".into()))?;
+        let path = dget(rec, "path")
+            .and_then(sval)
+            .ok_or_else(|| Fail(1, "KeyError: 'path'".into()))?;
         let (plane, glob) = classify_plane(&path);
-        let Record::Object(d) = rec else { return Err(Fail(1, "delta file record is not an object".into())) };
+        let Record::Object(d) = rec else {
+            return Err(Fail(1, "delta file record is not an object".into()));
+        };
         let mut report = d.clone();
         report.set("plane", pstr(plane));
         report.set("plane_source", pstr("closed-enum"));
@@ -498,7 +542,11 @@ fn axis_a(files: &[ClassifiedFile]) -> (Axis, Vec<String>) {
     } else {
         Verdict::NoImpact
     };
-    let checked: Vec<String> = PLANE_RULES.iter().filter(|(_, p)| *p == "BUILD_INPUT").map(|(g, _)| g.to_string()).collect();
+    let checked: Vec<String> = PLANE_RULES
+        .iter()
+        .filter(|(_, p)| *p == "BUILD_INPUT")
+        .map(|(g, _)| g.to_string())
+        .collect();
     let note = if !unknown.is_empty() {
         "열거 밖 경로가 있어 빌드입력 무영향을 주장할 수 없다(계획 E6)."
     } else {
@@ -507,7 +555,10 @@ fn axis_a(files: &[ClassifiedFile]) -> (Axis, Vec<String>) {
     let evidence = vec![
         ("delta", list_s(&delta)),
         ("checked", list_s(&checked)),
-        ("checked_source", pstr("closed-enum(PLANE_RULES BUILD_INPUT)")),
+        (
+            "checked_source",
+            pstr("closed-enum(PLANE_RULES BUILD_INPUT)"),
+        ),
         ("unknown_plane_paths", list_s(&unknown)),
         ("note", pstr(note)),
     ];
@@ -614,7 +665,9 @@ fn axis_b(
         let mut bsrc = Record::Null;
         if let Some(root) = bundle_files_root {
             let fp = root.join(path);
-            let is_link = std::fs::symlink_metadata(&fp).map(|m| m.file_type().is_symlink()).unwrap_or(false);
+            let is_link = std::fs::symlink_metadata(&fp)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false);
             if fp.is_file() && !is_link {
                 if let Ok(bytes) = std::fs::read(&fp) {
                     bundle_sha = Some(pstr(&sha256_hex(&bytes)));
@@ -624,7 +677,11 @@ fn axis_b(
         }
         if bundle_sha.is_none() {
             let declared = scope.field(path).cloned().unwrap_or(Record::Null);
-            bundle_sha = if matches!(declared, Record::Null) { None } else { Some(declared) };
+            bundle_sha = if matches!(declared, Record::Null) {
+                None
+            } else {
+                Some(declared)
+            };
             bsrc = pstr("provenance-declared");
         }
         entry.set("bundle_sha", bundle_sha.clone().unwrap_or(Record::Null));
@@ -643,7 +700,11 @@ fn axis_b(
         } else if st_to == "error" || st_from == "error" {
             (
                 ProbeVerdict::Undetermined,
-                format!("상류 조회 실패(to={st_to}:{} from={st_from}:{})", none_txt(&sha_to), none_txt(&sha_from)),
+                format!(
+                    "상류 조회 실패(to={st_to}:{} from={st_from}:{})",
+                    none_txt(&sha_to),
+                    none_txt(&sha_from)
+                ),
             )
         } else if st_to == "absent" {
             (
@@ -674,20 +735,31 @@ fn axis_b(
         };
         entry.set("verdict", pstr(verdict.label()));
         entry.set("reason", pstr(&reason));
-        entry.set("bundle_equals_upstream_from", Record::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_from))));
-        entry.set("bundle_equals_upstream_to", Record::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_to))));
+        entry.set(
+            "bundle_equals_upstream_from",
+            Record::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_from))),
+        );
+        entry.set(
+            "bundle_equals_upstream_to",
+            Record::Bool(bundle_sha.as_ref().is_some_and(|b| str_eq(b, &sha_to))),
+        );
         entry.set("bundle_base_tag", base_tag.clone());
         entry.set("bundle_base_sha", base_sha.clone());
-        entry.set("bundle_base_source", pstr("PROVENANCE.source (선언 · 미검증)"));
-        let base_is_to_ref = if !(operation_record::truthy(&base_tag) || operation_record::truthy(&base_sha)) {
-            Record::Null
-        } else {
-            let to_ref_opt = Some(to_ref.to_string());
-            Record::Bool(
-                str_eq(&base_tag, &to_ref_opt)
-                    || (!matches!(base_sha, Record::Null) && str_eq(&base_sha, &reader.to_sha_hint)),
-            )
-        };
+        entry.set(
+            "bundle_base_source",
+            pstr("PROVENANCE.source (선언 · 미검증)"),
+        );
+        let base_is_to_ref =
+            if !(operation_record::truthy(&base_tag) || operation_record::truthy(&base_sha)) {
+                Record::Null
+            } else {
+                let to_ref_opt = Some(to_ref.to_string());
+                Record::Bool(
+                    str_eq(&base_tag, &to_ref_opt)
+                        || (!matches!(base_sha, Record::Null)
+                            && str_eq(&base_sha, &reader.to_sha_hint)),
+                )
+            };
         let is_true = matches!(base_is_to_ref, Record::Bool(true));
         entry.set("bundle_base_is_to_ref", base_is_to_ref);
         if verdict == ProbeVerdict::WouldRevert && is_true {
@@ -797,7 +869,11 @@ fn audit_manual_block(
     else {
         return Ok(None);
     };
-    let block = rd.field(key).filter(|b| operation_record::truthy(b)).cloned().unwrap_or_else(|| Record::Object(Members::new()));
+    let block = rd
+        .field(key)
+        .filter(|b| operation_record::truthy(b))
+        .cloned()
+        .unwrap_or_else(|| Record::Object(Members::new()));
     let mut measured: Vec<(&str, &Members)> = Vec::new();
     for f in files {
         let p = f.path.as_str();
@@ -815,7 +891,10 @@ fn audit_manual_block(
     for d in &detail {
         let path_v = dget(d, "file").cloned().unwrap_or(Record::Null);
         let path = sval(&path_v);
-        let m = path.as_ref().and_then(|p| measured.iter().find(|(k, _)| k == p)).map(|(_, f)| *f);
+        let m = path
+            .as_ref()
+            .and_then(|p| measured.iter().find(|(k, _)| k == p))
+            .map(|(_, f)| *f);
         let Some(m) = m else {
             disc.push(dict(vec![
                 ("path", path_v),
@@ -826,10 +905,8 @@ fn audit_manual_block(
             ]));
             continue;
         };
-        let add = m.field("additions").cloned()
-            .unwrap_or(Record::Null);
-        let del = m.field("deletions").cloned()
-            .unwrap_or(Record::Null);
+        let add = m.field("additions").cloned().unwrap_or(Record::Null);
+        let del = m.field("deletions").cloned().unwrap_or(Record::Null);
         let meas = format!("+{}/-{}", display(&add), display(&del));
         let delta_v = dget(d, "delta").cloned();
         let delta_txt = delta_v.as_ref().map(display).unwrap_or_default();
@@ -855,7 +932,10 @@ fn audit_manual_block(
             }
         }
     }
-    let manual_files: Vec<Option<String>> = detail.iter().map(|d| dget(d, "file").and_then(sval)).collect();
+    let manual_files: Vec<Option<String>> = detail
+        .iter()
+        .map(|d| dget(d, "file").and_then(sval))
+        .collect();
     for (path, _) in &measured {
         if !manual_files.iter().any(|m| m.as_deref() == Some(*path)) {
             disc.push(dict(vec![
@@ -882,12 +962,18 @@ fn audit_manual_block(
     let note = if disc.is_empty() {
         "손저작 블록이 실측과 일치".to_string()
     } else {
-        format!("손저작 블록에서 {}건 불일치 검출 — 스크립트 산출로 대체해야 한다", disc.len())
+        format!(
+            "손저작 블록에서 {}건 불일치 검출 — 스크립트 산출로 대체해야 한다",
+            disc.len()
+        )
     };
     let found_match = disc.is_empty();
     Ok(Some(dict(vec![
         ("manual_key", pstr(key)),
-        ("manual_source", dget(&block, "_source").cloned().unwrap_or(Record::Null)),
+        (
+            "manual_source",
+            dget(&block, "_source").cloned().unwrap_or(Record::Null),
+        ),
         ("discrepancies", Record::Array(disc)),
         ("match", Record::Bool(found_match)),
         ("note", pstr(&note)),
@@ -929,7 +1015,10 @@ fn synthesize(
             ("note", pstr("P3(D3 MCPS 폐포 + D4 심볼 교차) 미구현 — 별도 승인 대기(plan_26082112 §6 P3, advisory-only 착수 예정). **C축 미구현은 '기능 무영향'을 뜻하지 않는다**; 그 판정은 이 attestation 밖에 있다.")),
         ]),
     );
-    out.set("axes_in_global", list_s(&["axis_A_build_input".into(), "axis_B_port_scope".into()]));
+    out.set(
+        "axes_in_global",
+        list_s(&["axis_A_build_input".into(), "axis_B_port_scope".into()]),
+    );
     out.set("verdict", pstr(verdict.label()));
     out.set("unknown", list_s(&unknown));
     out.set(
@@ -955,7 +1044,7 @@ struct Inputs<'a> {
     from_ref: &'a str,
     to_ref: &'a str,
     generated_kst: &'a Record,
-    repo_cache: Option<&'a str>,
+    repo_cache: Option<&'a Path>,
     provenance: Option<&'a Record>,
     bundle_files_root: Option<&'a Path>,
     resolved: Option<&'a Record>,
@@ -977,12 +1066,18 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
             files,
             from_sha: None,
             to_sha: None,
-            delta_source: dget(rp, "delta_source").cloned().unwrap_or_else(|| pstr("unknown")),
+            delta_source: dget(rp, "delta_source")
+                .cloned()
+                .unwrap_or_else(|| pstr("unknown")),
             delta_source_detail: g("delta_source_detail"),
             ahead_by: g("ahead_by"),
             total_commits: g("total_commits"),
         };
-        reader = BlobReader { cache: None, recorded: dget(rp, "upstream_blob_sha"), to_sha_hint: dget(rp, "to_sha").and_then(sval) };
+        reader = BlobReader {
+            cache: None,
+            recorded: dget(rp, "upstream_blob_sha"),
+            to_sha_hint: dget(rp, "to_sha").and_then(sval),
+        };
     } else {
         let Some(cache) = i.repo_cache else {
             return Err(Fail(3, die_text("델타 수집 실패 — --repo-cache 가 없다. GitHub compare API 폴백은 이식되지 않았다(Python judge_version_delta.sh 사용). **추정하지 않는다**(계획 D0/R4).")));
@@ -990,23 +1085,45 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
         match collect_delta_git(cache, i.from_ref, i.to_ref) {
             Ok(d) => delta = d,
             Err(e) => {
-                gate_cli::write_err(&format!("[judge] WARN git-local 델타 수집 실패 → API 폴백: {e}\n"));
+                gate_cli::write_err(&format!(
+                    "[judge] WARN git-local 델타 수집 실패 → API 폴백: {e}\n"
+                ));
                 return Err(Fail(3, die_text(&format!("델타 수집 실패 — 로컬 clone 실패, GitHub compare API 폴백은 이식되지 않았다. **추정하지 않는다**(계획 D0/R4). git-local: {e}"))));
             }
         }
-        reader = BlobReader { cache: Some(cache), recorded: None, to_sha_hint: delta.to_sha.clone() };
+        reader = BlobReader {
+            cache: Some(cache),
+            recorded: None,
+            to_sha_hint: delta.to_sha.clone(),
+        };
     }
     let (from_sha_v, to_sha_v) = match i.replay {
-        Some(rp) => (dget(rp, "from_sha").cloned().unwrap_or(Record::Null), dget(rp, "to_sha").cloned().unwrap_or(Record::Null)),
+        Some(rp) => (
+            dget(rp, "from_sha").cloned().unwrap_or(Record::Null),
+            dget(rp, "to_sha").cloned().unwrap_or(Record::Null),
+        ),
         None => (opt_s(&delta.from_sha), opt_s(&delta.to_sha)),
     };
 
     let files = classify_files(&delta.files)?;
     let (ax_a, unknown_a) = axis_a(&files);
-    let (ax_b, unk_b) = axis_b(&files, i.provenance, i.bundle_files_root, &reader, i.from_ref, i.to_ref, i.scope_origin, i.scope_path);
-    let mut unknown: Vec<String> = unknown_a.iter().map(|p| format!("UNKNOWN_PLANE: {p}")).collect();
+    let (ax_b, unk_b) = axis_b(
+        &files,
+        i.provenance,
+        i.bundle_files_root,
+        &reader,
+        i.from_ref,
+        i.to_ref,
+        i.scope_origin,
+        i.scope_path,
+    );
+    let mut unknown: Vec<String> = unknown_a
+        .iter()
+        .map(|p| format!("UNKNOWN_PLANE: {p}"))
+        .collect();
     unknown.extend(unk_b);
-    let src_is_git = matches!(&delta.delta_source, Record::String(s) if s.as_str() == Some("git-local"));
+    let src_is_git =
+        matches!(&delta.delta_source, Record::String(s) if s.as_str() == Some("git-local"));
     if !src_is_git && files.len() >= 300 {
         unknown.push("INCOMPLETE_DELTA: 300 or more files from GitHub compare or an unverified source cannot establish completeness — use --repo-cache with a complete SHA-bound git diff".into());
     }
@@ -1054,7 +1171,11 @@ fn deep_diff(a: &Record, b: &Record, path: &str) -> Vec<String> {
     let (a, b) = (a, b);
     let same_type = std::mem::discriminant(a) == std::mem::discriminant(b);
     if !same_type && !(is_num(a) && is_num(b)) {
-        return vec![format!("{path}: 타입 불일치 {} vs {}", type_name(a), type_name(b))];
+        return vec![format!(
+            "{path}: 타입 불일치 {} vs {}",
+            type_name(a),
+            type_name(b)
+        )];
     }
     let mut out = Vec::new();
     match (a, b) {
@@ -1069,9 +1190,17 @@ fn deep_diff(a: &Record, b: &Record, path: &str) -> Vec<String> {
             for k in keys {
                 let name = k.as_str().unwrap_or_default();
                 match (da.field(name), db.field(name)) {
-                    (None, Some(vb)) => out.push(format!("{path}.{name}: expected 에만 있음 → {}", json_short(vb))),
-                    (Some(va), None) => out.push(format!("{path}.{name}: actual 에만 있음 → {}", json_short(va))),
-                    (Some(va), Some(vb)) => out.extend(deep_diff(va, vb, &format!("{path}.{name}"))),
+                    (None, Some(vb)) => out.push(format!(
+                        "{path}.{name}: expected 에만 있음 → {}",
+                        json_short(vb)
+                    )),
+                    (Some(va), None) => out.push(format!(
+                        "{path}.{name}: actual 에만 있음 → {}",
+                        json_short(va)
+                    )),
+                    (Some(va), Some(vb)) => {
+                        out.extend(deep_diff(va, vb, &format!("{path}.{name}")))
+                    }
                     (None, None) => {}
                 }
             }
@@ -1111,7 +1240,9 @@ fn strip_volatile(v: &Record) -> Record {
 fn replay_from_fixture(fx: &Record) -> Result<Decision, Fail> {
     let inp = dget(fx, "inputs").ok_or_else(|| Fail(1, "KeyError: 'inputs'".into()))?;
     let need = |k: &str| dget(inp, k).ok_or_else(|| Fail(1, format!("KeyError: '{k}'")));
-    let repo = dget(inp, "repo").and_then(sval).unwrap_or_else(|| DEFAULT_REPO.into());
+    let repo = dget(inp, "repo")
+        .and_then(sval)
+        .unwrap_or_else(|| DEFAULT_REPO.into());
     let from_ref = sval(need("from_ref")?).unwrap_or_default();
     let to_ref = sval(need("to_ref")?).unwrap_or_default();
     let generated = need("generated_kst")?;
@@ -1137,8 +1268,14 @@ fn replay_from_fixture(fx: &Record) -> Result<Decision, Fail> {
             "replay_of",
             dict(vec![
                 ("fixture", dget(fx, "case").cloned().unwrap_or(Record::Null)),
-                ("recorded_kst", dget(fx, "recorded_kst").cloned().unwrap_or(Record::Null)),
-                ("note", pstr("이 실행은 fixture 기록 사실을 재생한 것이다(재측정 아님).")),
+                (
+                    "recorded_kst",
+                    dget(fx, "recorded_kst").cloned().unwrap_or(Record::Null),
+                ),
+                (
+                    "note",
+                    pstr("이 실행은 fixture 기록 사실을 재생한 것이다(재측정 아님)."),
+                ),
             ]),
         );
     }
@@ -1147,7 +1284,14 @@ fn replay_from_fixture(fx: &Record) -> Result<Decision, Fail> {
 
 // ── command line ─────────────────────────────────────────────────────────────────────────────────────
 fn opt(flags: &'static [&'static str], dest: &'static str, kind: Kind, help: &'static str) -> Opt {
-    Opt { flags, dest, kind, help: Some(help), required: false, group: None }
+    Opt {
+        flags,
+        dest,
+        kind,
+        help: Some(help),
+        required: false,
+        group: None,
+    }
 }
 
 pub fn spec() -> Spec {
@@ -1155,21 +1299,88 @@ pub fn spec() -> Spec {
         prog: PROGRAM,
         description: "judge_version_delta.sh — 버전 델타 영향판정 Judge (P1:D0+D1 · P2:D2)",
         options: vec![
-            Opt { flags: &["-h", "--help"], dest: "help", kind: Kind::Help, help: None, required: false, group: None },
-            opt(&["--repo"], "repo", Kind::Text, "상류 리포 owner/name"),
-            opt(&["--from-ref"], "from_ref", Kind::Text, "기준 ref (예 v0.27.0)"),
-            opt(&["--to-ref"], "to_ref", Kind::Text, "대상 ref (예 v0.27.1)"),
-            opt(&["--generated-kst"], "generated_kst", Kind::Text, "발행 시각 YYMMDDHH (주입 필수 — 벽시계 금지)"),
-            opt(&["--repo-cache"], "repo_cache", Kind::Text, "로컬 vLLM clone (1차 권위). 없으면 compare API 폴백"),
-            opt(&["--provenance"], "provenance", Kind::Text, "이식 번들 PROVENANCE.json (이식 트랙일 때만)"),
-            opt(&["--bundle-root"], "bundle_root", Kind::Text, "build_patches_src 루트(기본=--provenance 의 디렉터리)"),
-            opt(&["--provenance-origin"], "provenance_origin", Kind::Text, "PROVENANCE 의 출처 라벨(예 'git:<sha>:<path>') — in-tree 경로가 아닐 때 기재"),
-            opt(&["--no-bundle-files"], "no_bundle_files", Kind::Flag, "번들 실파일을 읽지 않고 PROVENANCE 선언 sha 만 쓴다"),
-            opt(&["--resolved"], "resolved", Kind::Text, "resolved.json — 손저작 블록 감사/대체 대상"),
-            opt(&["--write-resolved"], "write_resolved", Kind::Flag, "resolved.json 에 upstream_delta 를 써넣는다(손저작 블록은 _superseded_ 로 보존)"),
-            opt(&["--emit-fixture"], "emit_fixture", Kind::Text, "이번 실행을 골든 fixture 로 기록"),
-            opt(&["--fixture"], "fixture", Kind::Text, "fixture 재생(판정만 출력)"),
-            opt(&["--check-fixture"], "check_fixture", Kind::Text, "fixture 재생 후 expected 와 대조 (0=PASS)"),
+            Opt {
+                flags: &["-h", "--help"],
+                dest: "help",
+                kind: Kind::Help,
+                help: None,
+                required: false,
+                group: None,
+            },
+            opt(&["--repo"], "repo", Kind::Utf8, "상류 리포 owner/name"),
+            opt(
+                &["--from-ref"],
+                "from_ref",
+                Kind::Utf8,
+                "기준 ref (예 v0.27.0)",
+            ),
+            opt(&["--to-ref"], "to_ref", Kind::Utf8, "대상 ref (예 v0.27.1)"),
+            opt(
+                &["--generated-kst"],
+                "generated_kst",
+                Kind::Utf8,
+                "발행 시각 YYMMDDHH (주입 필수 — 벽시계 금지)",
+            ),
+            opt(
+                &["--repo-cache"],
+                "repo_cache",
+                Kind::Text,
+                "로컬 vLLM clone (1차 권위). 없으면 compare API 폴백",
+            ),
+            opt(
+                &["--provenance"],
+                "provenance",
+                Kind::Text,
+                "이식 번들 PROVENANCE.json (이식 트랙일 때만)",
+            ),
+            opt(
+                &["--bundle-root"],
+                "bundle_root",
+                Kind::Text,
+                "build_patches_src 루트(기본=--provenance 의 디렉터리)",
+            ),
+            opt(
+                &["--provenance-origin"],
+                "provenance_origin",
+                Kind::Utf8,
+                "PROVENANCE 의 출처 라벨(예 'git:<sha>:<path>') — in-tree 경로가 아닐 때 기재",
+            ),
+            opt(
+                &["--no-bundle-files"],
+                "no_bundle_files",
+                Kind::Flag,
+                "번들 실파일을 읽지 않고 PROVENANCE 선언 sha 만 쓴다",
+            ),
+            opt(
+                &["--resolved"],
+                "resolved",
+                Kind::Text,
+                "resolved.json — 손저작 블록 감사/대체 대상",
+            ),
+            opt(
+                &["--write-resolved"],
+                "write_resolved",
+                Kind::Flag,
+                "resolved.json 에 upstream_delta 를 써넣는다(손저작 블록은 _superseded_ 로 보존)",
+            ),
+            opt(
+                &["--emit-fixture"],
+                "emit_fixture",
+                Kind::Text,
+                "이번 실행을 골든 fixture 로 기록",
+            ),
+            opt(
+                &["--fixture"],
+                "fixture",
+                Kind::Text,
+                "fixture 재생(판정만 출력)",
+            ),
+            opt(
+                &["--check-fixture"],
+                "check_fixture",
+                Kind::Text,
+                "fixture 재생 후 expected 와 대조 (0=PASS)",
+            ),
             opt(&["--self-test"], "self_test", Kind::Flag, ""),
         ],
         group_required: false,
@@ -1178,9 +1389,15 @@ pub fn spec() -> Spec {
 }
 
 fn load_json(path: &Path) -> Result<Record, Fail> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| Fail(1, format!("FileNotFoundError: {error}: '{}'", path.display())))?;
-    ShellJson::file(&bytes).map(ShellJson::into_record).map_err(|error| Fail(1, error.to_string()))
+    let bytes = std::fs::read(path).map_err(|error| {
+        Fail(
+            1,
+            format!("FileNotFoundError: {error}: '{}'", path.display()),
+        )
+    })?;
+    ShellJson::file(&bytes)
+        .map(ShellJson::into_record)
+        .map_err(|error| Fail(1, error.to_string()))
 }
 
 fn pretty(value: &Record) -> String {
@@ -1210,26 +1427,38 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
 
 fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, Fail> {
     let not_ported = |what: &str| {
-        Err(Fail(2, format!("[judge] {what} 는 Rust 로 이식되지 않았다 — judge_version_delta.sh 를 사용한다")))
+        Err(Fail(
+            2,
+            format!(
+                "[judge] {what} 는 Rust 로 이식되지 않았다 — judge_version_delta.sh 를 사용한다"
+            ),
+        ))
     };
     if gate_cli::flag(values, "self_test") {
         return Ok(selftest::run_selftest());
     }
-    let fixture = gate_cli::text(values, "fixture");
-    let check_fixture = gate_cli::text(values, "check_fixture");
+    let fixture = gate_cli::path(values, "fixture");
+    let check_fixture = gate_cli::path(values, "check_fixture");
     if fixture.is_some() || check_fixture.is_some() {
         let path = fixture.or_else(|| check_fixture.clone()).unwrap();
-        let fx = load_json(Path::new(&path))?;
+        let fx = load_json(&path)?;
         let out = replay_from_fixture(&fx)?;
         if check_fixture.is_some() {
-            let expected = dget(&fx, "expected").ok_or_else(|| Fail(1, "KeyError: 'expected'".into()))?;
+            let expected =
+                dget(&fx, "expected").ok_or_else(|| Fail(1, "KeyError: 'expected'".into()))?;
             let diffs = deep_diff(&strip_volatile(&out.report), &strip_volatile(expected), "$");
             let report = dict(vec![
-                ("fixture", pstr(&path)),
+                ("fixture", gate_cli::path_record(&path)),
                 ("case", dget(&fx, "case").cloned().unwrap_or(Record::Null)),
-                ("result", pstr(if diffs.is_empty() { "PASS" } else { "FAIL" })),
+                (
+                    "result",
+                    pstr(if diffs.is_empty() { "PASS" } else { "FAIL" }),
+                ),
                 ("diff_count", int(diffs.len() as i64)),
-                ("diffs", Record::Array(diffs.iter().take(60).map(|d| pstr(d)).collect())),
+                (
+                    "diffs",
+                    Record::Array(diffs.iter().take(60).map(|d| pstr(d)).collect()),
+                ),
             ]);
             print_json(&report);
             return Ok(if diffs.is_empty() { 0 } else { 1 });
@@ -1238,29 +1467,39 @@ fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, F
         return Ok(out.verdict.exit_code());
     }
 
-    for (key, flag) in [("from_ref", "--from-ref"), ("to_ref", "--to-ref"), ("generated_kst", "--generated-kst")] {
+    for (key, flag) in [
+        ("from_ref", "--from-ref"),
+        ("to_ref", "--to-ref"),
+        ("generated_kst", "--generated-kst"),
+    ] {
         if gate_cli::text(values, key).is_none() {
-            return Err(Fail(2, die_text(&format!("{flag} 필요 (벽시계·추정 금지)"))));
+            return Err(Fail(
+                2,
+                die_text(&format!("{flag} 필요 (벽시계·추정 금지)")),
+            ));
         }
     }
-    if gate_cli::text(values, "emit_fixture").is_some() {
+    if gate_cli::path(values, "emit_fixture").is_some() {
         return not_ported("--emit-fixture");
     }
     let repo = gate_cli::text(values, "repo").unwrap_or_else(|| DEFAULT_REPO.into());
     let from_ref = gate_cli::text(values, "from_ref").unwrap();
     let to_ref = gate_cli::text(values, "to_ref").unwrap();
     let generated = pstr(&gate_cli::text(values, "generated_kst").unwrap());
-    let repo_cache = gate_cli::text(values, "repo_cache");
-    let provenance_arg = gate_cli::text(values, "provenance");
+    let repo_cache = gate_cli::path(values, "repo_cache");
+    let provenance_arg = gate_cli::path(values, "provenance");
 
     let mut provenance: Option<Record> = None;
     let mut bundle_root: Option<PathBuf> = None;
     if let Some(p) = &provenance_arg {
-        provenance = Some(load_json(Path::new(p))?);
+        provenance = Some(load_json(p)?);
         if !gate_cli::flag(values, "no_bundle_files") {
-            let root = match gate_cli::text(values, "bundle_root") {
-                Some(r) => PathBuf::from(r),
-                None => PathBuf::from(abspath(p)).parent().map(Path::to_path_buf).unwrap_or_default(),
+            let root = match gate_cli::path(values, "bundle_root") {
+                Some(r) => r,
+                None => abspath(p)
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default(),
             };
             let cand = root.join("files");
             if cand.is_dir() {
@@ -1268,7 +1507,7 @@ fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, F
             }
         }
     }
-    let resolved_path = gate_cli::text(values, "resolved");
+    let resolved_path = gate_cli::path(values, "resolved");
     let resolved_obj = match &resolved_path {
         Some(p) => Some(load_json(Path::new(p))?),
         None => None,
@@ -1277,9 +1516,13 @@ fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, F
     let scope_path: Record = match &provenance_arg {
         Some(p) => {
             let scripts = gate_cli::scripts_dir(script, "judge_version_delta");
-            let base = scripts.ancestors().nth(3).map(Path::to_path_buf).unwrap_or(scripts);
-            match PathBuf::from(abspath(p)).strip_prefix(&base) {
-                Ok(rel) => pstr(&rel.to_string_lossy()),
+            let base = scripts
+                .ancestors()
+                .nth(3)
+                .map(Path::to_path_buf)
+                .unwrap_or(scripts);
+            match abspath(p).strip_prefix(&base) {
+                Ok(rel) => gate_cli::path_record(rel),
                 Err(_) => Record::Null,
             }
         }
@@ -1288,7 +1531,10 @@ fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, F
     let origin = gate_cli::text(values, "provenance_origin").map(|o| pstr(&o));
 
     if gate_cli::flag(values, "write_resolved") && resolved_path.is_none() {
-        return Err(Fail(2, die_text("--write-resolved 는 --resolved 가 필요하다")));
+        return Err(Fail(
+            2,
+            die_text("--write-resolved 는 --resolved 가 필요하다"),
+        ));
     }
     let out = run_pipeline(&Inputs {
         repo: &repo,
@@ -1321,15 +1567,36 @@ fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, F
             }
         }
         for m in &moved {
-            nd.set(&format!("_superseded_manual_{m}"), rd.field(m).cloned().unwrap_or(Record::Null));
+            nd.set(
+                &format!("_superseded_manual_{m}"),
+                rd.field(m).cloned().unwrap_or(Record::Null),
+            );
         }
         nd.set("upstream_delta", out.report.clone());
         let text = operation_record::render(&Record::Object(nd), false, Layout::Pretty(2))
-            .map_err(|error| Fail(1, if error.is_value_error() { "IntegerTooLong" } else { "TooDeep" }.into()))?;
+            .map_err(|error| {
+                Fail(
+                    1,
+                    if error.is_value_error() {
+                        "IntegerTooLong"
+                    } else {
+                        "TooDeep"
+                    }
+                    .into(),
+                )
+            })?;
         let mut bytes = text.into_utf8().unwrap_or_default().into_bytes();
         bytes.push(b'\n');
-        std::fs::write(&path, bytes).map_err(|e| Fail(1, format!("OSError: {e}: '{path}'")))?;
-        gate_cli::write_err(&format!("[judge] resolved.json 갱신: {path}#upstream_delta\n"));
+        std::fs::write(&path, bytes).map_err(|e| {
+            Fail(
+                1,
+                format!("OSError: {e}: '{}'", gate_cli::display_path(&path)),
+            )
+        })?;
+        gate_cli::write_err(&format!(
+            "[judge] resolved.json 갱신: {}#upstream_delta\n",
+            gate_cli::display_path(&path)
+        ));
     }
     print_json(&out.report);
     Ok(out.verdict.exit_code())

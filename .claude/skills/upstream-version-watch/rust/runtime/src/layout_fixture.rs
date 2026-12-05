@@ -4,10 +4,6 @@
 //! A case is `{id, owner: "check_spec_layout", kind, function, args_dto, kwargs_dto, argv?, files?, label?}`; `@CASE@` in any text of the DTOs or `argv`
 //! becomes the case root. `files` describes what the CALLER prepared and is never read. The program reads real files under the root.
 
-use agent_runtime_support::json::wire::Record;
-use recipe_runtime::error::Error as OperationError;
-use crate::protocol_record::read_points;
-use recipe_runtime::operation_record::{integer, string};
 use crate::api::Capture;
 use crate::cli::{exit_status, End};
 use crate::dto::{encode_record, wire_tag};
@@ -20,8 +16,12 @@ use crate::layout_files::LayoutWorld;
 use crate::layout_main::PROGRAM;
 use crate::live::LiveConsole;
 use crate::thrown::{Done, Thrown};
-use crate::WireText;
-use crate::tagged::{ArgumentMap, Argument};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
+use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::operation_record::{integer, string};
+
+use crate::tagged::{Argument, ArgumentMap};
 use recipe_runtime::escalation::Raised;
 
 pub const OWNER: &str = "check_spec_layout";
@@ -29,7 +29,7 @@ pub const OWNER: &str = "check_spec_layout";
 /// A case read from its JSON text.
 pub struct Case {
     pub id: Record,
-    function: Option<WireText>,
+    function: Option<Text<'static>>,
     args: Record,
     kwargs: Record,
     argv: Vec<Record>,
@@ -37,13 +37,14 @@ pub struct Case {
 }
 
 impl Case {
-    pub fn parse(text: &WireText) -> Result<Case, OperationError> {
-        let members @ Record::Object(_) = read_points(text)
+    pub fn parse(bytes: &[u8]) -> Result<Case, OperationError> {
+        let members @ Record::Object(_) = crate::protocol_record::read_line(bytes)
             .map_err(|error| spec_error(&format!("the spec is not JSON: {error}")))?
         else {
             return Err(spec_error("the spec is not an object"));
         };
-        if !matches!(members.get("owner"), Some(Record::String(owner)) if owner.as_str() == Some(OWNER)) {
+        if !matches!(members.get("owner"), Some(Record::String(owner)) if owner.as_str() == Some(OWNER))
+        {
             return Err(spec_error("the owner is check_spec_layout"));
         }
         let function = match members.get("function") {
@@ -58,12 +59,14 @@ impl Case {
         Ok(Case {
             id: members.get("id").cloned().unwrap_or(Record::Null),
             function,
-            args: members.get("args_dto").cloned().unwrap_or_else(|| {
-                wire_tag("list", Record::Array(Vec::new()))
-            }),
-            kwargs: members.get("kwargs_dto").cloned().unwrap_or_else(|| {
-                wire_tag("dict", Record::Array(Vec::new()))
-            }),
+            args: members
+                .get("args_dto")
+                .cloned()
+                .unwrap_or_else(|| wire_tag("list", Record::Array(Vec::new()))),
+            kwargs: members
+                .get("kwargs_dto")
+                .cloned()
+                .unwrap_or_else(|| wire_tag("dict", Record::Array(Vec::new()))),
             argv,
             cli: matches!(members.get("kind"), Some(Record::String(kind)) if kind.as_str() == Some("cli")),
         })
@@ -73,11 +76,13 @@ impl Case {
         self.cli
     }
 
-    fn argv(&self, root: &WireText) -> Result<Vec<WireText>, OperationError> {
+    fn argv(&self, root: &Text<'static>) -> Result<Vec<std::ffi::OsString>, OperationError> {
         self.argv
             .iter()
             .map(|item| match rebase(item, root) {
-                Record::String(text) => Ok(text.clone()),
+                Record::String(text) => {
+                    crate::gate_cli::record_arg(&text).map_err(|error| spec_error(&error))
+                }
                 _ => Err(spec_error("argv holds text only")),
             })
             .collect()
@@ -96,13 +101,13 @@ impl Case {
                     "module '{MODULE}' has no attribute {}",
                     self.function
                         .as_ref()
-                        .map_or_else(|| "None".to_string(), WireText::repr)
+                        .map_or_else(|| "None".to_string(), Text::repr)
                 ),
             )),
         }
     }
 
-    fn arguments(&self, root: &WireText) -> Result<(Vec<Argument>, ArgumentMap), String> {
+    fn arguments(&self, root: &Text<'static>) -> Result<(Vec<Argument>, ArgumentMap), String> {
         Ok((
             decode_args_record(&rebase(&self.args, root))?,
             decode_kwargs_record(&rebase(&self.kwargs, root))?,
@@ -115,7 +120,10 @@ fn globals_of() -> Record {
 }
 
 /// Runs one API case: the control record in the original collector's format.
-pub fn run_api_case(case: &Case, root: &WireText, columns: Option<&str>) -> Record {
+pub fn run_api_case(case: &Case, root: &std::path::Path, columns: Option<&str>) -> Record {
+    use std::os::unix::ffi::OsStrExt;
+    let root_text = Text::from_os_bytes(root.as_os_str().as_bytes()).into_owned();
+    let root = &root_text;
     let mut row = Record::Object(Vec::new());
     row.set("id", case.id.clone());
     row.set("owner", string(OWNER));
@@ -142,7 +150,7 @@ pub fn run_api_case(case: &Case, root: &WireText, columns: Option<&str>) -> Reco
         Err(raised) => Err(Thrown::plain(raised)),
         Ok(function) => call(
             function,
-            &mut LayoutWorld::new(&mut capture, crate::gate_cli::Argv::Record(&argv), columns),
+            &mut LayoutWorld::new(&mut capture, crate::gate_cli::Argv(&argv), columns),
             &args,
             &kwargs,
         ),
@@ -160,13 +168,21 @@ pub fn run_api_case(case: &Case, root: &WireText, columns: Option<&str>) -> Reco
         encode_record(&Argument::Dict(kwargs)).unwrap_or(Record::Null),
     );
     row.set("argv_after", argv_value(&argv));
-    row.set("stdout", Record::String(capture.stdout.clone()));
-    row.set("stderr", Record::String(capture.stderr.clone()));
+    row.set(
+        "stdout",
+        Record::String(
+            agent_runtime_support::json::wire::Text::from_os_bytes(&capture.stdout).into_owned(),
+        ),
+    );
+    row.set("stderr", string(&capture.stderr));
     row
 }
 
 /// Runs one command-line case (the standard streams are the real ones): the exit status and the control record.
-pub fn run_cli_case(case: &Case, root: &WireText, columns: Option<&str>) -> (i32, Record) {
+pub fn run_cli_case(case: &Case, root: &std::path::Path, columns: Option<&str>) -> (i32, Record) {
+    use std::os::unix::ffi::OsStrExt;
+    let root_text = Text::from_os_bytes(root.as_os_str().as_bytes()).into_owned();
+    let root = &root_text;
     let mut row = Record::Object(Vec::new());
     row.set("id", case.id.clone());
     row.set("owner", string(OWNER));
@@ -182,7 +198,7 @@ pub fn run_cli_case(case: &Case, root: &WireText, columns: Option<&str>) -> (i32
         live: LiveConsole::for_streams(),
         trace: Vec::new(),
     };
-    let ran = run(&mut console, crate::gate_cli::Argv::Record(&argv), columns);
+    let ran = run(&mut console, crate::gate_cli::Argv(&argv), columns);
     let status = match &ran.end {
         End::Returned => {
             put_outcome(&mut row, true, &Ok(Argument::None));

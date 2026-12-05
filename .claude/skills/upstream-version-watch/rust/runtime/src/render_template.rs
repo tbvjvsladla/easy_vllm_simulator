@@ -606,9 +606,9 @@ fn json_list(items: &[String]) -> String {
     )
 }
 
-fn ledger_dockerfile_name(template_path: &str) -> String {
-    let name = Path::new(template_path).file_name().map_or_else(
-        || template_path.to_string(),
+fn ledger_dockerfile_name(template_path: &Path) -> String {
+    let name = template_path.file_name().map_or_else(
+        || gate_cli::display_path(template_path),
         |n| n.to_string_lossy().into_owned(),
     );
     name.strip_suffix(".template")
@@ -629,8 +629,8 @@ fn json_load_error(error: &LoadError) -> Raised {
     }
 }
 
-fn read_text(path: &str) -> Result<String, Raised> {
-    let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
+fn read_text(path: &Path) -> Result<String, Raised> {
+    let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, path))?;
     agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(std::borrow::Cow::into_owned)
         .map_err(|error| Raised {
@@ -639,7 +639,7 @@ fn read_text(path: &str) -> Result<String, Raised> {
         })
 }
 
-fn load_json(path: &str) -> Result<V, Raised> {
+fn load_json(path: &Path) -> Result<V, Raised> {
     let text = read_text(path)?;
     let value = ShellJson::text(&text).map_err(|e| json_load_error(&e))?;
     Ok(match value {
@@ -649,7 +649,7 @@ fn load_json(path: &str) -> Result<V, Raised> {
 }
 
 fn render(
-    template_path: &str,
+    template_path: &Path,
     manifest: &V,
     resolution: &V,
     allow_unvalidated: bool,
@@ -696,12 +696,11 @@ fn load_shared_resolution(skill_root: &Path, track: Option<&str>) -> Result<V, R
     let path = skill_root
         .join("assets")
         .join("current-production-resolution.json");
-    let path_s = path.to_string_lossy().into_owned();
     let unreadable = |e: Raised| Raised {
         kind: ErrorKind::Value,
         message: format!("shared production resolution unreadable: {}", e.message),
     };
-    let mut value = load_json(&path_s).map_err(unreadable)?;
+    let mut value = load_json(&path).map_err(unreadable)?;
     if !matches!(value, V::Dict(_)) {
         return value_error("shared production resolution is not an object".into());
     }
@@ -758,18 +757,13 @@ fn render_shared(
         });
     }
     let resolution = load_shared_resolution(skill_root, kind_track(kind))?;
-    render(
-        &path.to_string_lossy(),
-        manifest,
-        &resolution,
-        allow_unvalidated,
-    )
+    render(&path, manifest, &resolution, allow_unvalidated)
 }
 
 // ── Flag gate · COPY context dirs ──────────────────────────────────────────────────────────────────
 
-fn load_manifest(path: &str) -> Result<Value, Raised> {
-    let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
+fn load_manifest(path: &Path) -> Result<Value, Raised> {
+    let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, path))?;
     match yaml::from_slice(&bytes) {
         Ok(v) => Ok(v),
         Err(error) => Err(Raised {
@@ -780,8 +774,8 @@ fn load_manifest(path: &str) -> Result<Value, Raised> {
 }
 
 /// `_require_terraform_flag`: `Some(status)` ends the program, `None` lets the render go on.
-fn require_terraform_flag(manifest_path: &str) -> Result<Option<i32>, Raised> {
-    if !Path::new(manifest_path).is_file() {
+fn require_terraform_flag(manifest_path: &Path) -> Result<Option<i32>, Raised> {
+    if !manifest_path.is_file() {
         gate_cli::write_err("[render] FAIL: manifest 부재 — 테라포밍 미완(fail-closed).\n");
         return Ok(Some(4));
     }
@@ -908,8 +902,8 @@ fn copy_context_dirs(rendered: &str) -> BTreeSet<String> {
     found
 }
 
-fn ensure_copy_context_dirs(rendered: &str, out_path: &str) -> Result<(), Raised> {
-    let abs: PathBuf = if Path::new(out_path).is_absolute() {
+fn ensure_copy_context_dirs(rendered: &str, out_path: &Path) -> Result<(), Raised> {
+    let abs: PathBuf = if out_path.is_absolute() {
         PathBuf::from(out_path)
     } else {
         std::env::current_dir().unwrap_or_default().join(out_path)
@@ -934,15 +928,19 @@ fn non_empty(values: &Values, key: &str) -> Option<String> {
     gate_cli::text(values, key).filter(|s| !s.is_empty())
 }
 
+fn non_empty_path(values: &Values, key: &str) -> Option<PathBuf> {
+    gate_cli::path(values, key).filter(|path| !path.as_os_str().is_empty())
+}
+
 /// `--canonical-kind` / `--template`: `None` when neither is given (the caller falls through to the self-test message).
 pub fn run_render(
     values: &Values,
     scripts: &Path,
-    manifest_path: &str,
+    manifest_path: &Path,
     allow_unvalidated: bool,
 ) -> Result<Option<i32>, Raised> {
     let kind = non_empty(values, "canonical_kind");
-    let template = non_empty(values, "template");
+    let template = non_empty_path(values, "template");
     if kind.is_none() && template.is_none() {
         return Ok(None);
     }
@@ -959,7 +957,8 @@ pub fn run_render(
     };
     let out = if let Some(kind) = kind {
         let topology = non_empty(values, "topology");
-        if topology.is_none() || template.is_some() || non_empty(values, "resolved").is_some() {
+        if topology.is_none() || template.is_some() || non_empty_path(values, "resolved").is_some()
+        {
             gate_cli::write_err("[render] FAIL: --canonical-kind requires --topology and forbids --template/--resolved\n");
             return Ok(Some(2));
         }
@@ -972,8 +971,9 @@ pub fn run_render(
         )?
     } else {
         let manifest = load_render_manifest()?;
-        let resolved =
-            load_json(&non_empty(values, "resolved").unwrap_or_else(|| "resolved.json".into()))?;
+        let resolved = load_json(
+            &non_empty_path(values, "resolved").unwrap_or_else(|| "resolved.json".into()),
+        )?;
         render(
             &template.unwrap_or_default(),
             &manifest,
@@ -981,12 +981,12 @@ pub fn run_render(
             allow_unvalidated,
         )?
     };
-    match non_empty(values, "out") {
+    match non_empty_path(values, "out") {
         Some(path) => {
-            std::fs::write(&path, out.as_bytes())
-                .map_err(|e| os_error("open", &e, Path::new(&path)))?;
+            std::fs::write(&path, out.as_bytes()).map_err(|e| os_error("open", &e, &path))?;
             gate_cli::write_err(&format!(
-                "[render] deterministic render → {path} ({} bytes)\n",
+                "[render] deterministic render → {} ({} bytes)\n",
+                gate_cli::display_path(&path),
                 out.chars().count()
             ));
             ensure_copy_context_dirs(&out, &path)?;

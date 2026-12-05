@@ -448,10 +448,7 @@ mod tests {
             panic!("expected the ValueError");
         };
         assert_eq!(error.class(), "ValueError");
-        assert_eq!(
-            error.message.as_str().map(str::to_owned).unwrap(),
-            "unknown url type: 'x/y'"
-        );
+        assert_eq!(error.message.to_owned(), "unknown url type: 'x/y'");
     }
 
     #[test]

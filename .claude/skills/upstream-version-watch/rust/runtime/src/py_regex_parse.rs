@@ -9,7 +9,6 @@
 //!
 //! Position arithmetic follows the original: the tokenizer's `index` is the offset after the current token and `tell()` is `index - len(next)`.
 
-use crate::{wire_text, WireText};
 use std::collections::BTreeMap;
 
 pub const MAXREPEAT: u64 = 4_294_967_295;
@@ -105,7 +104,7 @@ pub enum Node {
 /// `re.error(msg, pattern, pos)`: `pos` is `None` only for the compile-time look-behind check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReError {
-    pub msg: WireText,
+    pub msg: String,
     pub pattern: Option<Pattern>,
     pub pos: Option<i64>,
     /// How many `_parse_sub` frames the error passed out of (the traceback depth of the raise), counted while it propagates.
@@ -211,8 +210,8 @@ impl Token {
     }
 }
 
-fn text_of(points: &[u32]) -> WireText {
-    WireText::from_code_points(points.to_vec())
+fn text_repr(points: &[u32]) -> String {
+    agent_runtime_support::repr_text::exact::repr_code_points(points.iter().copied(), 0)
 }
 
 struct Source {
@@ -253,7 +252,7 @@ impl Source {
             index += 1;
             let Some(&follow) = self.chars.get(index) else {
                 return Err(ReError {
-                    msg: wire_text("bad escape (end of pattern)"),
+                    msg: "bad escape (end of pattern)".to_owned(),
                     pattern: Some(self.pattern()),
                     pos: Some(self.chars.len() as i64 - 1),
                     sub_depth: 0,
@@ -306,20 +305,14 @@ impl Source {
     }
 
     fn error(&self, msg: &str, offset: i64) -> ParseFailure {
-        self.error_text(&wire_text(msg), offset)
+        self.error_text(msg, offset)
     }
 
-    fn error_text(&self, msg: &WireText, offset: i64) -> ParseFailure {
+    fn error_text(&self, msg: &str, offset: i64) -> ParseFailure {
         let msg = if self.is_text {
-            msg.clone()
+            msg.to_owned()
         } else {
-            // msg.encode('ascii', 'backslashreplace').decode('ascii')
-            WireText::from_code_points(
-                msg.to_backslashreplace_bytes()
-                    .into_iter()
-                    .map(u32::from)
-                    .collect(),
-            )
+            escape_non_ascii(msg)
         };
         ParseFailure::Re(ReError {
             msg,
@@ -363,7 +356,7 @@ impl Source {
             if !self.is_text {
                 let shown = name_ascii_repr(name);
                 return Err(self.error_text(
-                    &wire_text(&format!("bad character in group name {shown}")),
+                    &format!("bad character in group name {shown}"),
                     name.len() as i64 + offset,
                 ));
             }
@@ -377,9 +370,9 @@ impl Source {
                 .iter()
                 .all(|&c| c == 95 || is_ascii_letter(c) || is_digit(c));
         if !identifier {
-            let shown = text_of(name).repr();
+            let shown = text_repr(name);
             return Err(self.error_text(
-                &wire_text(&format!("bad character in group name {shown}")),
+                &format!("bad character in group name {shown}"),
                 name.len() as i64 + offset,
             ));
         }
@@ -388,10 +381,12 @@ impl Source {
 }
 
 fn name_ascii_repr(name: &[u32]) -> String {
-    // `%a` of a name: the repr with non-ASCII characters escaped
-    let repr = text_of(name).repr();
+    escape_non_ascii(&text_repr(name))
+}
+
+fn escape_non_ascii(text: &str) -> String {
     let mut out = String::new();
-    for c in repr.chars() {
+    for c in text.chars() {
         if (c as u32) < 128 {
             out.push(c);
         } else if (c as u32) < 256 {
@@ -1173,7 +1168,7 @@ fn parse(
                         source.check_group_name(&n, 1)?;
                         let Some(gid) = state.group_named(&n) else {
                             return Err(source.error_text(
-                                &wire_text(&format!("unknown group name {}", text_of(&n).repr())),
+                                &format!("unknown group name {}", text_repr(&n)),
                                 n.len() as i64 + 1,
                             ));
                         };
@@ -1252,10 +1247,7 @@ fn parse(
                         source.check_group_name(&condname, 1)?;
                         let Some(found) = state.group_named(&condname) else {
                             return Err(source.error_text(
-                                &wire_text(&format!(
-                                    "unknown group name {}",
-                                    text_of(&condname).repr()
-                                )),
+                                &format!("unknown group name {}", text_repr(&condname)),
                                 condname.len() as i64 + 1,
                             ));
                         };
@@ -1336,10 +1328,10 @@ fn parse(
                 if let Some(name) = &name {
                     if let Some(old) = state.group_named(name) {
                         return Err(source.error_text(
-                            &wire_text(&format!(
+                            &format!(
                                 "redefinition of group name {} as group {gid}; was group {old}",
-                                text_of(name).repr()
-                            )),
+                                text_repr(name)
+                            ),
                             name.len() as i64 + 1,
                         ));
                     }
@@ -1386,11 +1378,10 @@ fn parse(
 
 fn range_error(source: &Source, this: Token, that: Token) -> ParseFailure {
     source.error_text(
-        &wire_text(&format!(
+        &format!(
             "bad character range {}-{}",
-            escape_text(&this.points()),
-            escape_text(&that.points())
-        )),
+            escape_text(&this.points(), escape_text(&that.points()))
+        ),
         (this.len() + 1 + that.len()) as i64,
     )
 }
@@ -1404,7 +1395,7 @@ fn check_lookbehind(seq: &[Node], widths: &[Option<(u128, u128)>]) -> Result<(),
                     let (lo, hi) = width_of(body, widths);
                     if lo != hi {
                         return Err(ReError {
-                            msg: wire_text("look-behind requires fixed-width pattern"),
+                            msg: "look-behind requires fixed-width pattern".to_owned(),
                             pattern: None,
                             pos: None,
                             sub_depth: 0,
@@ -1481,7 +1472,7 @@ pub fn parse_pattern(chars: Vec<u32>, is_text: bool, flags: u32) -> Parsed<Parse
     for (group, pos) in &state.grouprefpos {
         if *group >= groups {
             return Err(ReError {
-                msg: wire_text(&format!("invalid group reference {group}")),
+                msg: format!("invalid group reference {group}"),
                 pattern: Some(source.pattern()),
                 pos: Some(*pos),
                 sub_depth: 0,

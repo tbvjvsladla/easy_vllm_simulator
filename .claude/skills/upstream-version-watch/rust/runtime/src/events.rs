@@ -10,7 +10,6 @@ use crate::dto::decode_hex;
 use crate::host::{parser_write_failure, Host, Sink};
 use crate::protocol_record::ascii;
 use crate::thrown::{Ctor, Done, Thrown};
-use crate::WireText;
 use agent_runtime_support::json::wire::{self, Record, Text};
 use recipe_runtime::error::ErrorKind;
 use recipe_runtime::escalation::Raised;
@@ -23,7 +22,7 @@ enum Stream {
 }
 
 enum Event<'a> {
-    Write(Stream, &'a WireText),
+    Write(Stream, &'a [u8]),
     ImportYaml,
 }
 
@@ -49,8 +48,11 @@ impl Event<'_> {
                     Stream::Stdout => "stdout",
                     Stream::Stderr => "stderr",
                 };
-                let quoted = ascii(&Record::String((*text).clone()), Layout::Tight)
-                    .expect("a wire string has an ASCII JSON representation");
+                let quoted = ascii(
+                    &Record::String(Text::from_os_bytes(text).into_owned()),
+                    Layout::Tight,
+                )
+                .expect("a wire string has an ASCII JSON representation");
                 format!(
                     r#"{{"event": "write", "sequence": {sequence}, "stream": "{stream}", "text": {quoted}}}"#
                 )
@@ -396,17 +398,17 @@ fn parse_import_ack(ack: &Record) -> Result<Acknowledgement, String> {
 }
 
 impl Sink for EventHost<'_> {
-    fn out(&mut self, text: &WireText) -> Done<()> {
-        self.exchange(Event::Write(Stream::Stdout, text))
+    fn out_bytes(&mut self, bytes: &[u8]) -> Done<()> {
+        self.exchange(Event::Write(Stream::Stdout, bytes))
     }
 
-    fn err(&mut self, text: &WireText) -> Done<()> {
-        self.exchange(Event::Write(Stream::Stderr, text))
+    fn err(&mut self, text: &str) -> Done<()> {
+        self.exchange(Event::Write(Stream::Stderr, text.as_bytes()))
     }
 
     /// argparse's usage and error writes (`_print_message`): announced one after the other; an `AttributeError` or `OSError` (by the
     /// acknowledged ancestry) is swallowed and the next write follows, any other exception stops the parser at that write.
-    fn parser_error(&mut self, usage: &WireText, message: &WireText) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
             let outcome = self.err(text);
             if let Some(failure) = parser_write_failure(outcome) {
@@ -416,7 +418,7 @@ impl Sink for EventHost<'_> {
         }
     }
 
-    fn parser_help(&mut self, help: &WireText) {
+    fn parser_help(&mut self, help: &str) {
         let outcome = self.out(help);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);

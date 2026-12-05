@@ -1,18 +1,15 @@
 //! The command line `node_role_contract.py` as a process: `main()` over `sys.argv`, the status the interpreter would end with. Standard output goes
 //! through CPython's finite checked buffering ([`LiveConsole`]); the exit flush of a closed pipe is the interpreter's status 120.
 
-use crate::wire_text;
-
 use crate::live::LiveConsole;
 use crate::role_main::{main, RoleWorld, PROGRAM};
 use crate::torch_main::{Refusal, REFUSAL_STATUS};
-use crate::WireText;
 
-pub fn refusal_report(refusal: &Refusal) -> WireText {
-    wire_text(&format!(
+pub fn refusal_report(refusal: &Refusal) -> String {
+    format!(
         "{PROGRAM}: not decided by this port ({}): {}\n",
         refusal.boundary, refusal.detail
-    ))
+    )
 }
 
 /// Runs the program over `argv` (the whole `sys.argv`) on `console`.

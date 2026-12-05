@@ -270,7 +270,7 @@ fn py_strip(s: &str) -> &str {
     s.trim()
 }
 
-fn load_manifest(path: &str) -> Result<V, Raised> {
+fn load_manifest(path: &Path) -> Result<V, Raised> {
     let bytes = std::fs::read(path).map_err(|e| Raised {
         kind: if e.kind() == std::io::ErrorKind::NotFound {
             ErrorKind::FileNotFound
@@ -278,7 +278,10 @@ fn load_manifest(path: &str) -> Result<V, Raised> {
             ErrorKind::Io
         },
         message: if e.kind() == std::io::ErrorKind::NotFound {
-            format!("[Errno 2] No such file or directory: {}", py_repr_str(path))
+            format!(
+                "[Errno 2] No such file or directory: {}",
+                crate::py_errors::path_repr(path)
+            )
         } else {
             e.to_string()
         },
@@ -697,15 +700,7 @@ pub(crate) fn materialize_configs(
     Ok(copied)
 }
 
-fn join_path(base: &str, leaf: &str) -> String {
-    if base.is_empty() || base.ends_with('/') {
-        format!("{base}{leaf}")
-    } else {
-        format!("{base}/{leaf}")
-    }
-}
-
-fn materialize_env(repo: &str, topology: &str, manifest: &V) -> Result<PathBuf, Raised> {
+fn materialize_env(repo: &Path, topology: &str, manifest: &V) -> Result<PathBuf, Raised> {
     let nas = py_strip(&get_str(manifest, "nas_model_path", "")).to_string();
     if nas.is_empty() {
         return value_error(format!(
@@ -721,7 +716,7 @@ fn materialize_env(repo: &str, topology: &str, manifest: &V) -> Result<PathBuf, 
     let tiktoken = {
         let t = or_str("tiktoken_host_path");
         if t.is_empty() {
-            join_path(repo, "tiktoken_cache")
+            gate_cli::display_path(&repo.join("tiktoken_cache"))
         } else {
             t
         }
@@ -737,7 +732,7 @@ fn materialize_env(repo: &str, topology: &str, manifest: &V) -> Result<PathBuf, 
             "[render] WARN: manifest.quant_model_path 부재 — QUANT_MODEL_PATH 를 nas_model_path({nas}) 로 폴백한다.\n[render]   양자화 모델(/app/quant_models/...)을 쓰면 이 노드에서 경로가 해소되지 않는다. manifest 를 채울 것.\n"
         ));
     }
-    let dst_dir = Path::new(repo).join("output").join(topology);
+    let dst_dir = repo.join("output").join(topology);
     std::fs::create_dir_all(&dst_dir).map_err(|e| os_error("makedirs", &e, &dst_dir))?;
     let dst = dst_dir.join(".env");
     let ple_mmap = or_str("ple_mmap_host_path");
@@ -804,7 +799,7 @@ pub fn spec() -> Spec {
             opt(&["-o", "--out"], "out", Kind::Text),
             opt(&["--allow-unvalidated"], "allow_unvalidated", Kind::Flag),
             // new in the port (the original exposes `env_tier` only as a function): the tier of one env key as a JSON line
-            opt(&["--env-tier"], "env_tier", Kind::Text),
+            opt(&["--env-tier"], "env_tier", Kind::Utf8),
         ],
         group_required: false,
         positional: None,
@@ -822,10 +817,10 @@ pub(crate) fn report(raised: Raised) -> i32 {
 }
 
 fn write_envfile(values: &Values, label: &str, text: &str) -> i32 {
-    match gate_cli::text(values, "out") {
+    match gate_cli::path(values, "out") {
         Some(out) => {
             if let Err(e) = std::fs::write(&out, text) {
-                return report(os_error("open", &e, Path::new(&out)));
+                return report(os_error("open", &e, &out));
             }
             let keys: BTreeSet<&str> = text
                 .lines()
@@ -833,7 +828,11 @@ fn write_envfile(values: &Values, label: &str, text: &str) -> i32 {
                 .filter(|l| !l.is_empty() && !l.starts_with('#'))
                 .map(|l| l.split_once('=').map_or(l, |(k, _)| k).trim())
                 .collect();
-            gate_cli::write_err(&format!("[render] {label} → {out} ({} keys)\n", keys.len()));
+            gate_cli::write_err(&format!(
+                "[render] {label} → {} ({} keys)\n",
+                gate_cli::display_path(&out),
+                keys.len()
+            ));
         }
         None => gate_cli::write_out(text),
     }
@@ -849,7 +848,7 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
         gate_cli::write_err("[render] --allow-unvalidated: source-build 가드 WARN 강등(HITL 시도-빌드 — testlog 기록 의무)\n");
     }
     let manifest_path =
-        gate_cli::text(&values, "manifest").unwrap_or_else(|| "manifest.yaml".into());
+        gate_cli::path(&values, "manifest").unwrap_or_else(|| "manifest.yaml".into());
     let topology = gate_cli::text(&values, "topology");
     let scripts = gate_cli::scripts_dir(script, "render_dockerfile");
     let result: Result<i32, Raised> = (|| {
@@ -873,14 +872,13 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
             let text = render_cluster_envfile(&load_manifest(&manifest_path)?)?;
             return Ok(write_envfile(&values, "cluster envfile", &text));
         }
-        let repo = || -> String {
-            gate_cli::text(&values, "repo").unwrap_or_else(|| {
-                let root = scripts
+        let repo = || {
+            gate_cli::path(&values, "repo").unwrap_or_else(|| {
+                scripts
                     .ancestors()
                     .nth(4)
                     .map(Path::to_path_buf)
-                    .unwrap_or_else(|| scripts.clone());
-                root.to_string_lossy().into_owned()
+                    .unwrap_or_else(|| scripts.clone())
             })
         };
         if gate_cli::flag(&values, "materialize_configs") {
@@ -894,7 +892,7 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
                 .parent()
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| scripts.clone());
-            for c in materialize_configs(&skill_root, Path::new(&repo()), topology)? {
+            for c in materialize_configs(&skill_root, &repo(), topology)? {
                 gate_cli::write_err(&format!("[render] materialize → {}\n", c.display()));
             }
             return Ok(0);

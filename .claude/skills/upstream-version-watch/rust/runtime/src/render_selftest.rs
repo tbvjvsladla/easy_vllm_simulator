@@ -703,7 +703,7 @@ fn ledger_self_test(tdp: &Path, skill_root: &Path) -> R {
     for (tname, res, dname) in cases {
         let tpath = tdir.join(tname);
         let ttext = read(&tpath)?;
-        let out = render(&tpath.to_string_lossy(), &man, res, false).map_err(raised)?;
+        let out = render(&tpath, &man, res, false).map_err(raised)?;
         let (_idx, body, body_end) = ledger_stanza_of(&out)?;
         let args = ledger_build_args(&ttext);
         req(
@@ -746,9 +746,7 @@ fn ledger_self_test(tdp: &Path, skill_root: &Path) -> R {
         ),
     )
     .map_err(|e| e.to_string())?;
-    let (_, body2, _) = ledger_stanza_of(
-        &render(&probe.to_string_lossy(), &man, &res_src, false).map_err(raised)?,
-    )?;
+    let (_, body2, _) = ledger_stanza_of(&render(&probe, &man, &res_src, false).map_err(raised)?)?;
     req(
         body2.contains("\"SELFTEST_NEW_ARG\""),
         "새 ARG 가 원장 목록에 자동으로 들어가지 않았다(손목록 회귀)",
@@ -759,9 +757,7 @@ fn ledger_self_test(tdp: &Path, skill_root: &Path) -> R {
 
 fn loop_self_test(tdp: &Path, tdir: &Path, man: &V, res_src: &V) -> R {
     let out = render(
-        &tdir
-            .join("Dockerfile.source-build.template")
-            .to_string_lossy(),
+        &tdir.join("Dockerfile.source-build.template"),
         man,
         res_src,
         false,

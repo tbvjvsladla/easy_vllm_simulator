@@ -16,7 +16,6 @@
 //! The self-test is the source's own checks run on the native pieces: its mocks of `importlib.metadata` and `urlretrieve` become inputs of the
 //! shared helpers (`identity_of`, `wheel_metadata_via` with a file copy), so the temporary directories it creates really exist and are removed.
 
-use crate::wire_text;
 use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::FetchEnvironment;
@@ -39,11 +38,10 @@ use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
 use crate::zip_archive::write_stored_archive;
-use crate::WireText;
 use recipe_runtime::cliparse::parse;
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
 use std::collections::BTreeMap;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::OsStrExt;
 
 pub const PROGRAM: &str = "regen_requirements.sh";
 const INSTALLED_SOURCE: &str = "importlib.metadata.distribution('vllm').metadata (container)";
@@ -122,12 +120,12 @@ pub enum Stop {
         site: Site,
     },
     /// A report already in its final text (a failed `print`, a failed write of argparse's output).
-    Rendered(WireText),
+    Rendered(String),
     Refused(Refusal),
 }
 
 impl Stop {
-    pub fn report(&self, script: &WireText) -> Option<WireText> {
+    pub fn report(&self, script: &str) -> Option<String> {
         match self {
             Stop::Raised { error, site } => Some(report(error, site, script)),
             Stop::Rendered(text) => Some(text.clone()),
@@ -175,7 +173,7 @@ pub fn spec(prog: &str) -> Spec {
             option(
                 &["--from-wheel-url"],
                 "from_wheel_url",
-                Kind::Text,
+                Kind::Utf8,
                 Some("wheel URL (호스트, 빌드 전 1차 생성)"),
                 Some(0),
             ),
@@ -203,20 +201,17 @@ pub fn spec(prog: &str) -> Spec {
 /// The parsed command line.
 struct Arguments {
     mode: Mode,
-    out: WireText,
+    out: std::path::PathBuf,
 }
 
 enum Mode {
-    Wheel(WireText),
+    Wheel(String),
     Installed,
     SelfTest,
 }
 
 fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
-    let text = |dest: &str| match values.get(dest) {
-        Some(Value::Text(text)) => Some(crate::gate_cli::option_text(text)),
-        _ => None,
-    };
+    let text = |dest| crate::gate_cli::text(values, dest);
     let mode = if values.contains_key("self_test") {
         Mode::SelfTest
     } else if values.contains_key("use_installed") {
@@ -226,7 +221,7 @@ fn arguments_of(values: &BTreeMap<&'static str, Value>) -> Arguments {
     };
     Arguments {
         mode,
-        out: text("out").unwrap_or_else(|| wire_text("requirements.txt")),
+        out: crate::gate_cli::path(values, "out").unwrap_or_else(|| "requirements.txt".into()),
     }
 }
 
@@ -236,7 +231,7 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
         |path| crate::gate_cli::program_name(path),
     );
     let spec = spec(&program);
-    let usage = wire_text(&format_usage(&spec, terminal_width(world.columns)));
+    let usage = (&format_usage(&spec, terminal_width(world.columns))).to_owned();
     let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[1..], world.columns) {
         Outcome::Values(values) => return Ok(arguments_of(&values)),
         Outcome::Exit {
@@ -244,8 +239,8 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
-            let stdout = WireText::from(crate::gate_cli::compact_help(&stdout));
-            let stderr = WireText::from(stderr);
+            let stdout = String::from(crate::gate_cli::compact_help(&stdout));
+            let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
         }
@@ -260,12 +255,12 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
     }
     if let Some(mut failure) = world.host.take_parser_failure() {
         if failure.raised.cause.is_none() {
-            if let Some(context) = message.as_ref().and_then(argument_error) {
+            if let Some(context) = message.as_deref().and_then(argument_error) {
                 failure.raised.cause = Some(Box::new(context));
                 failure.raised.via_context = true;
             }
         }
-        return Err(Stop::Rendered(WireText::from(failure.raised.report())));
+        return Err(Stop::Rendered(failure.raised.report().to_string()));
     }
     Err(Stop::Exit(status))
 }
@@ -276,12 +271,8 @@ pub(crate) fn script_file(argv0: Option<&std::ffi::OsStr>) -> std::ffi::OsString
     crate::gate_cli::script_path(argv0, PROGRAM, false)
 }
 
-fn scheme_of(url: &WireText) -> Scheme {
-    let text = url
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
+fn scheme_of(url: &str) -> Scheme {
+    let text = url.to_ascii_lowercase();
     match text.split_once(':').map(|(scheme, _)| scheme) {
         Some("http") => Scheme::Http,
         Some("https") => Scheme::Https,
@@ -311,26 +302,32 @@ fn flow_failure(error: FlowError, site: impl Fn(Stage) -> Site) -> Stop {
 }
 
 /// `print(text)` for one report line of the run.
-fn print_line(
+fn print_line(world: &mut RegenWorld<'_>, text: &str, site: PrintSite, script: &str) -> Flow<()> {
+    print_line_bytes(world, text.as_bytes(), site, script)
+}
+
+fn print_line_bytes(
     world: &mut RegenWorld<'_>,
-    text: &WireText,
+    text: &[u8],
     site: PrintSite,
-    script: &WireText,
+    script: &str,
 ) -> Flow<()> {
     use crate::regen_traceback::print_report;
     if world.profile == StdioProfile::AsciiStrict {
-        if let Some(block) = ascii_encode_error(text) {
+        if let Some(block) =
+            ascii_encode_error(agent_runtime_support::encoding::surrogateescaped(text))
+        {
             return Err(Stop::Rendered(print_report(site, &block, script)));
         }
     }
     let written: Done<()> = world
         .host
-        .out(text)
-        .and_then(|()| world.host.out(&wire_text("\n")));
+        .out_bytes(text)
+        .and_then(|()| world.host.out(&("\n").to_owned()));
     written.map_err(|failure| {
         Stop::Rendered(print_report(
             site,
-            &WireText::from(failure.raised.report()),
+            &failure.raised.report().to_string(),
             script,
         ))
     })
@@ -338,20 +335,15 @@ fn print_line(
 
 /// The header text and report lines of a finished read.
 struct Report {
-    header: WireText,
+    header: String,
     exemption_printed: bool,
 }
 
-fn build_header(
-    source: &WireText,
-    version: &str,
-    requirements: &[String],
-    parsed: &Parsed<String>,
-) -> Report {
-    let mut header = wire_text(
-        "# vLLM 런타임 의존성 — wheel 의 Requires-Dist(METADATA) 기준(권위 소스).\n# source: ",
-    );
-    header.push_text(source);
+fn build_header(source: &str, version: &str, requirements: &[String], parsed: &Parsed) -> Report {
+    let mut header =
+        ("# vLLM 런타임 의존성 — wheel 의 Requires-Dist(METADATA) 기준(권위 소스).\n# source: ")
+            .to_owned();
+    header.push_str(source);
     header.push_str("\n# distribution METADATA Version: ");
     header.push_str(version);
     header.push_str(
@@ -368,7 +360,7 @@ fn build_header(
     }
     // line 180 of the original asks the RENDERED header, not the condition that wrote the note: any header text that carries the marker counts,
     // the `# source:` line included
-    let exemption_printed = exact_version && contains_text(&header, EXEMPTION_MARKER);
+    let exemption_printed = exact_version && header.contains(EXEMPTION_MARKER);
     Report {
         header,
         exemption_printed,
@@ -376,38 +368,23 @@ fn build_header(
 }
 
 /// `needle in text` for code points.
-fn contains_text(text: &WireText, needle: &str) -> bool {
-    let needle: Vec<u32> = needle.chars().map(u32::from).collect();
-    text.code_points()
-        .collect::<Vec<_>>()
-        .windows(needle.len())
-        .any(|window| window == needle)
-}
-
 /// `open(a.out, "w", encoding="utf-8")` and the one write of `text`: the file is created or truncated in place (links followed).
-fn write_output(out: &WireText, text: &WireText) -> Flow<()> {
+fn write_output(out: &std::path::Path, text: &str) -> Flow<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let site = Site::OpenOutput;
-    let name = out.to_os_bytes().map_err(|_| {
-        refusal(
-            "output_name",
-            "the output name cannot be encoded for the file system",
-        )
-    })?;
-    if name.contains(&0) {
+    if out.as_os_str().as_bytes().contains(&0) {
         return Err(Stop::Raised {
             error: Box::new(builtin(ErrorKind::Value, "embedded null byte")),
             site,
         });
     }
-    let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(name.into_owned()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(true)
         .mode(0o666)
-        .open(&path)
+        .open(out)
         .map_err(|error| match os_error_with_filename(&error, out) {
             Some(raised) => Stop::Raised {
                 error: Box::new(raised),
@@ -415,13 +392,7 @@ fn write_output(out: &WireText, text: &WireText) -> Flow<()> {
             },
             None => refusal("output_open", error.to_string()),
         })?;
-    let Some(encoded) = text.as_str().map(str::to_owned) else {
-        return Err(refusal(
-            "utf8_output",
-            "the text holds a lone surrogate, which a strict UTF-8 write refuses; not modelled",
-        ));
-    };
-    file.write_all(encoded.as_bytes())
+    file.write_all(text.as_bytes())
         .map_err(|error| refusal("output_write", error.to_string()))
 }
 
@@ -478,8 +449,7 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
                 std::fs::copy(&source, destination)
                     .map(|_| ())
                     .map_err(|error| {
-                        let shown = wire_text(&destination.to_string_lossy());
-                        os_error_with_filename(&error, &shown)
+                        os_error_with_filename(&error, destination)
                             .map(PyException::into)
                             .unwrap_or(FlowError::OutOfScope {
                                 boundary: "self_test_copy".to_string(),
@@ -503,19 +473,21 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
     ] {
         check(identity_of(bad).is_err(), "invalid metadata accepted")?;
     }
-    let script =
-        crate::gate_cli::option_text(&script_file(world.argv.first().map(|arg| arg.as_os_str())));
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        world.argv.first().map(|arg| arg.as_os_str()),
+    )));
     print_line(
         world,
-        &wire_text(SELF_TEST_PASS),
+        &(SELF_TEST_PASS).to_owned(),
         PrintSite::Written,
         &script,
     )
 }
 
 pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
-    let script =
-        crate::gate_cli::option_text(&script_file(world.argv.first().map(|arg| arg.as_os_str())));
+    let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
+        world.argv.first().map(|arg| arg.as_os_str()),
+    )));
     let arguments = parse_arguments(world)?;
     let (metadata, source) = match arguments.mode {
         Mode::SelfTest => return self_test(world),
@@ -524,7 +496,7 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
                 .map_err(|failure| refusal("installed_profile", format!("{failure:?}")))?;
             let metadata = read_installed_metadata(&profile, &mut world.provenance)
                 .map_err(|error| flow_failure(error, |stage| Site::Installed { stage }))?;
-            (metadata, wire_text(INSTALLED_SOURCE))
+            (metadata, (INSTALLED_SOURCE).to_owned())
         }
         Mode::Wheel(url) => {
             let scheme = scheme_of(&url);
@@ -552,26 +524,28 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
     body.push_str(&parsed.lines.join("\n"));
     body.push_str("\n");
     write_output(&arguments.out, &body)?;
-    let mut written = wire_text("[regen] ");
-    written.push_text(&arguments.out);
-    written.push_str(&format!(" : {} packages (source: ", parsed.lines.len()));
-    written.push_text(&source);
-    written.push_str(")");
-    print_line(world, &written, PrintSite::Written, &script)?;
-    let mut shown_version = wire_text("[regen] distribution METADATA Version: ");
+    let suffix = format!(" : {} packages (source: {source})", parsed.lines.len());
+    let written = [
+        b"[regen] ".as_slice(),
+        arguments.out.as_os_str().as_bytes(),
+        suffix.as_bytes(),
+    ]
+    .concat();
+    print_line_bytes(world, &written, PrintSite::Written, &script)?;
+    let mut shown_version = ("[regen] distribution METADATA Version: ").to_owned();
     shown_version.push_str(&version);
     print_line(world, &shown_version, PrintSite::Version, &script)?;
     if exemption_printed {
         print_line(
             world,
-            &wire_text(EXEMPTION_PRINT),
+            &(EXEMPTION_PRINT).to_owned(),
             PrintSite::Exemption,
             &script,
         )?;
     }
     if !parsed.applied.is_empty() {
         let text = format!("[regen] ⚠ KNOWN_INCOMPAT 천장 적용: {} — S1 게이트서 재평가/만료 확인(KNOWN_INCOMPAT).", parsed.applied.join(", "));
-        print_line(world, &wire_text(&text), PrintSite::Ceilings, &script)?;
+        print_line(world, &(&text).to_owned(), PrintSite::Ceilings, &script)?;
     }
     Ok(())
 }
@@ -584,11 +558,8 @@ mod header_tests {
     fn render(source: &str, version: &str, requirements: &[&str]) -> (String, bool) {
         let requirements: Vec<_> = requirements.iter().map(|item| (*item).to_owned()).collect();
         let parsed = parse_utf8_requirements(&requirements, version);
-        let report = build_header(&wire_text(source), version, &requirements, &parsed);
-        (
-            report.header.as_str().map(str::to_owned).unwrap(),
-            report.exemption_printed,
-        )
+        let report = build_header(&(source).to_owned(), version, &requirements, &parsed);
+        (report.header.to_owned(), report.exemption_printed)
     }
 
     const NOTE_LINE: &str = "# KNOWN_INCOMPAT exemption: transformers<5.15.0 omitted for exact METADATA Version 0.32.0; compatibility and smoke unverified.\n";
