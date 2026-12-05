@@ -164,7 +164,7 @@ pub(super) fn run(io: &mut Streams<'_>) -> i32 {
     match outcome {
         Ok(count) => {
             let line = format!("[{PROGRAM}] self-test OK — {count} checks of the real operations on a private directory");
-            match io.print(&wire_text(&line)) {
+            match io.print(&line) {
                 Ok(()) => 0,
                 Err(failure) => crate::cli::print_failed(io, &failure, ""),
             }
@@ -174,7 +174,7 @@ pub(super) fn run(io: &mut Streams<'_>) -> i32 {
             for problem in &problems {
                 text.push_str(&format!("  - {problem}\n"));
             }
-            write_stderr(io, &wire_text(&text));
+            write_stderr(io, &text);
             1
         }
     }

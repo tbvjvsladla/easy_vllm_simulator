@@ -24,7 +24,7 @@ pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<
     let Some(context) = context else {
         write_stderr(
             io,
-            &wire_text("[conformance_full_superset_lite] ERROR CONFORMANCE_SCRIPTS_DIR 이 없고 실행파일이 설치 경로(rust/target/release) 안에 있지 않아 스크립트 디렉터리를 알 수 없다\n"),
+            "[conformance_full_superset_lite] ERROR CONFORMANCE_SCRIPTS_DIR 이 없고 실행파일이 설치 경로(rust/target/release) 안에 있지 않아 스크립트 디렉터리를 알 수 없다\n",
         );
         return io.finish(2);
     };
@@ -37,12 +37,12 @@ pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<
         Err(raised) if raised.is_system_exit() => {
             let mut text = raised.failure().message().clone();
             text.push('\n');
-            write_stderr(console.io, &crate::wire_text::wire_text(&text));
+            write_stderr(console.io, &text);
             1
         }
         Err(raised) => {
-            let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&traceback_line(&raised));
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&traceback_line(&raised).to_string().as_str());
             text.push_str("\n");
             write_stderr(console.io, &text);
             1

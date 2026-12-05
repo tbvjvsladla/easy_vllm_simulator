@@ -394,7 +394,7 @@ pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
 
 fn dispatch(args: &[WireText], io: &mut Streams<'_>) -> i32 {
     let Some(first) = args.first() else {
-        write_stderr(io, &wire_text(USAGE));
+        write_stderr(io, USAGE);
         return 2;
     };
     if first.matches_text("--self-test") && args.len() == 1 {
@@ -404,9 +404,7 @@ fn dispatch(args: &[WireText], io: &mut Streams<'_>) -> i32 {
         let shown = first.to_utf8().unwrap_or_default();
         write_stderr(
             io,
-            &wire_text(&format!(
-                "{USAGE}[{PROGRAM}] ERROR 알 수 없는 연산: {shown}\n"
-            )),
+            &format!("{USAGE}[{PROGRAM}] ERROR 알 수 없는 연산: {shown}\n"),
         );
         return 2;
     };
@@ -447,10 +445,10 @@ fn read_stdin(reader: &mut dyn std::io::Read) -> Result<WireText, Failure> {
 pub(crate) fn emit(io: &mut Streams<'_>, console: &Console, ended: Ending) -> i32 {
     let mut stderr_so_far = console.errors.clone();
     for line in &console.lines {
-        if let Err(failure) = io.print(line) {
+        if let Err(failure) = io.print_wire(line) {
             stderr_so_far.push_str(TRACEBACK_HEADER);
             stderr_so_far.push_str(&format!("{}\n", failure.line()));
-            write_stderr(io, &stderr_so_far);
+            crate::cli::write_stderr_wire(io, &stderr_so_far);
             return 1;
         }
     }
@@ -468,7 +466,7 @@ pub(crate) fn emit(io: &mut Streams<'_>, console: &Console, ended: Ending) -> i3
             1
         }
     };
-    write_stderr(io, &stderr_so_far);
+    crate::cli::write_stderr_wire(io, &stderr_so_far);
     status
 }
 

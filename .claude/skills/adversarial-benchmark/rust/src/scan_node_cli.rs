@@ -455,11 +455,11 @@ pub fn run(arguments: &[OsString], io: &mut Streams<'_>, world: &World<'_>) -> i
             return io.finish(0);
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 SCAN_NODE.usage(terminal::columns()),
                 SCAN_NODE.prog
-            ));
+            );
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -469,14 +469,14 @@ pub fn run(arguments: &[OsString], io: &mut Streams<'_>, world: &World<'_>) -> i
     let (build_method, docker_capable) = match parse_install_method(&matches) {
         Ok(options) => options,
         Err(error) => {
-            write_stderr(io, &wire_text(&format!("[scan_node] {error}\n")));
+            write_stderr(io, &format!("[scan_node] {error}\n"));
             return io.finish(role_contract::EXIT_USAGE);
         }
     };
     if matches.flag(args::SELF_TEST) {
         let clock = world.clock;
         let (text, status) = role_contract::scan_node_selftest::run(world.host, world.files, clock);
-        if let Err(failure) = io.write_plain(&b(&wire_text(&text))) {
+        if let Err(failure) = io.write_plain(&text) {
             return crate::cli::print_failed(io, &failure, "");
         }
         return io.finish(status);
@@ -491,9 +491,9 @@ pub fn run(arguments: &[OsString], io: &mut Streams<'_>, world: &World<'_>) -> i
     // first stdout write (checked on the original main). Here both are collected, so the order of the original is restored by writing the
     // stderr text FIRST: on a terminal, a merged pipe and a large output that overruns the stdout block buffer alike. A failing `print` then
     // ends the program after the diagnostics, exactly as the original's traceback follows them.
-    write_stderr(io, &b(&finished.stderr));
+    crate::cli::write_stderr_wire(io, &finished.stderr);
     for chunk in &finished.stdout {
-        if let Err(failure) = io.write_plain(&b(chunk)) {
+        if let Err(failure) = io.write_wire(&b(chunk)) {
             return crate::cli::print_failed(io, &failure, "");
         }
     }

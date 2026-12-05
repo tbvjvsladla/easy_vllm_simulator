@@ -79,11 +79,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 LITE_METRICS.usage(terminal::columns()),
                 LITE_METRICS.prog
-            ));
+            );
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -98,12 +98,12 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let judge = matches.flag(lite_args::JUDGE);
     let finished = on_large_stack(move || process(&raw_path, as_json, judge));
     for line in &finished.prints {
-        if let Err(failure) = io.print(line) {
+        if let Err(failure) = io.print_wire(line) {
             let so_far = finished.stderr.to_utf8().unwrap_or_default();
             return print_failed(io, &failure, &so_far);
         }
     }
-    write_stderr(io, &finished.stderr);
+    crate::cli::write_stderr_wire(io, &finished.stderr);
     finished.exit_code
 }
 

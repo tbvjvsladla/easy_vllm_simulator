@@ -17,8 +17,7 @@
 //! the traceback and status 1 of CPython, a failure when the buffered rest is flushed is its status 120. Status 2 outside argparse
 //! usage errors is this helper's private domain (unsupported text profile, a retired flag, a sidecar that cannot be created).
 
-use crate::wire_text::{wire_text, os_text};
-use crate::cli::{write_stderr, Streams};
+use crate::cli::{write_stderr, PrintFailure, Streams};
 use crate::repeat_api_cli::print_failed;
 use role_contract::pyprofile::TextProfile;
 use role_contract::topology_cli::{run as run_native, Environment};
@@ -26,7 +25,11 @@ use std::os::unix::ffi::OsStrExt;
 
 const DEFAULT_OWNER: &[u8] = b".claude/policies/runtime/topology_parity.py";
 /// Private flags of the retired compatibility route: refused by name.
-const RETIRED_FLAGS: [&[u8]; 3] = [b"--compat-owner", b"--compat-python", b"--compat-deadline-ms"];
+const RETIRED_FLAGS: [&[u8]; 3] = [
+    b"--compat-owner",
+    b"--compat-python",
+    b"--compat-deadline-ms",
+];
 
 #[derive(Default)]
 struct Private {
@@ -39,7 +42,9 @@ struct Private {
 fn split_private(mut args: Vec<Vec<u8>>) -> (Private, Vec<Vec<u8>>) {
     let mut private = Private::default();
     loop {
-        let Some(first) = args.first().cloned() else { break };
+        let Some(first) = args.first().cloned() else {
+            break;
+        };
         if RETIRED_FLAGS.contains(&first.as_slice()) {
             private.retired = Some(first);
             break;
@@ -75,7 +80,7 @@ fn write_sidecar(path: &[u8], fields: &[(&str, String)]) -> Result<(), String> {
 }
 
 fn private_error(io: &mut Streams<'_>, text: &str) -> i32 {
-    write_stderr(io, &wire_text(&format!("topology_parity: {text}\n")));
+    write_stderr(io, &format!("topology_parity: {text}\n"));
     io.finish(2)
 }
 
@@ -86,7 +91,7 @@ fn deliver(io: &mut Streams<'_>, stdout: &[u8], stderr: &[u8], status: i32) -> i
         return 120;
     }
     if !stdout.is_empty() {
-        if let Err(failure) = io.write_plain(&os_text(stdout)) {
+        if let Err(failure) = io.write_encoded(stdout).map_err(PrintFailure::Write) {
             let status = print_failed(io, &failure);
             return io.finish(status);
         }

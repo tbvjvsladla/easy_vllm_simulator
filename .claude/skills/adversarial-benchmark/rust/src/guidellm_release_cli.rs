@@ -34,8 +34,8 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(Failure::Exit(status)) => status & 0xff,
         Err(Failure::ExitReason(_)) => 1,
         Err(failure) => {
-            let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&traceback_line(&failure));
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&traceback_line(&failure).to_string());
             text.push_str("\n");
             write_stderr(console.io, &text);
             1

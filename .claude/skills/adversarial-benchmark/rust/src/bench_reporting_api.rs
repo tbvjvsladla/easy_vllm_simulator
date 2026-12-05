@@ -72,7 +72,7 @@ fn run_command(command: Option<&str>, io: &mut Streams<'_>) -> i32 {
         }
         Some("native-help") => print_lines(io, NATIVE_HELP),
         _ => {
-            write_stderr(io, &wire_text(NATIVE_HELP));
+            write_stderr(io, NATIVE_HELP);
             2
         }
     };
@@ -477,20 +477,14 @@ fn evaluate_row(row: RequestRow<'_>) -> Record {
 fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &wire_text(&format!("[bench_reporting_api] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &format!("[bench_reporting_api] ERROR stdin: {error}\n"));
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
     let text = match decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[bench_reporting_api] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &format!("[bench_reporting_api] ERROR stdin: {error}\n"));
             return 2;
         }
     };

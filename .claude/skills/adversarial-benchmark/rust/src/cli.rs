@@ -24,7 +24,7 @@ use crate::selftest::run_self_test;
 use crate::stdout::{OutputFailure, StdoutModel, StdoutProfile, EXIT_FLUSH_FAILED};
 use crate::terminal;
 use crate::utc::parse_utc_field;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use agent_runtime_support::json::wire::{self, Text};
@@ -62,7 +62,7 @@ impl<'a> Streams<'a> {
     }
 
     /// `print(text)`: the text, then a newline, as two writes. `text` carries no trailing newline of its own.
-    pub(crate) fn print(&mut self, text: &WireText) -> Result<(), PrintFailure> {
+    pub(crate) fn print_wire(&mut self, text: &Text<'_>) -> Result<(), PrintFailure> {
         let bytes = text.os_bytes().map_err(PrintFailure::Encode)?;
         self.model
             .write(self.stdout, &bytes)
@@ -72,8 +72,19 @@ impl<'a> Streams<'a> {
             .map_err(PrintFailure::Write)
     }
 
+    /// Print UTF-8 text, then a newline, in two writes.
+    pub(crate) fn print(&mut self, text: &str) -> Result<(), PrintFailure> {
+        self.print_encoded(text.as_bytes())
+    }
+
+    /// Write UTF-8 text with no added newline.
+    pub(crate) fn write_plain(&mut self, text: &str) -> Result<(), PrintFailure> {
+        self.write_encoded(text.as_bytes())
+            .map_err(PrintFailure::Write)
+    }
+
     /// `sys.stdout.write(text)`: one write, no newline added.
-    pub(crate) fn write_plain(&mut self, text: &WireText) -> Result<(), PrintFailure> {
+    pub(crate) fn write_wire(&mut self, text: &Text<'_>) -> Result<(), PrintFailure> {
         let bytes = text.os_bytes().map_err(PrintFailure::Encode)?;
         self.model
             .write(self.stdout, &bytes)
@@ -96,26 +107,18 @@ impl<'a> Streams<'a> {
     }
 
     /// One `print` of a text whose last character is the newline `print` would add.
-    pub(crate) fn print_body(&mut self, text: &WireText) -> Result<(), PrintFailure> {
+    pub(crate) fn print_json_body(&mut self, text: &Text<'_>) -> Result<(), PrintFailure> {
         let mut points: Vec<_> = text.code_points().collect();
         if points.last() == Some(&u32::from('\n')) {
             points.pop();
         }
-        self.print(&WireText::from_code_points(points))
+        self.print_wire(&Text::from_code_points(points))
     }
 
-    /// One `print` per line of a text made of newline-terminated lines (a transcript).
-    pub(crate) fn print_lines(&mut self, text: &WireText) -> Result<(), PrintFailure> {
-        let newline = u32::from('\n');
-        let points = text.code_points().collect::<Vec<_>>();
-        let mut points = points.as_slice();
-        while !points.is_empty() {
-            let end = points
-                .iter()
-                .position(|&c| c == newline)
-                .unwrap_or(points.len());
-            self.print(&WireText::from_code_points(points[..end].to_vec()))?;
-            points = &points[(end + 1).min(points.len())..];
+    /// Print each line of a UTF-8 transcript.
+    pub(crate) fn print_lines(&mut self, text: &str) -> Result<(), PrintFailure> {
+        for line in text.split_terminator('\n') {
+            self.print(line)?;
         }
         Ok(())
     }
@@ -124,7 +127,7 @@ impl<'a> Streams<'a> {
     /// `OSError` there), and that goes to stderr when `sys.stdout` is `None`.
     pub(crate) fn print_help(&mut self, text: &str) {
         if self.model.is_absent() {
-            write_stderr(self, &wire_text(text));
+            write_stderr(self, text);
             return;
         }
         let _ = self.model.write(self.stdout, text.as_bytes());
@@ -158,7 +161,7 @@ impl<'a> Streams<'a> {
                 let text = format!(
                     "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='{codec}'>\n{failure}\n"
                 );
-                write_stderr(self, &wire_text(&text));
+                write_stderr(self, &text);
                 EXIT_FLUSH_FAILED
             }
         }
@@ -205,7 +208,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     match (first, args.len()) {
         (Some("report"), _) => run_report(&args[1..], io),
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
-        (Some("native-help"), 1) => match io.print_lines(&wire_text(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -237,8 +240,12 @@ pub fn on_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
 
 // ── output ──────────────────────────────────────────────────────────────────────
 
-pub(crate) fn write_stderr(io: &mut Streams<'_>, text: &WireText) {
-    let _ = io.stderr.write_all(&text.to_backslashreplace_bytes());
+pub(crate) fn write_stderr(io: &mut Streams<'_>, text: &str) {
+    let _ = io.stderr.write_all(text.as_bytes());
+}
+
+pub(crate) fn write_stderr_wire(io: &mut Streams<'_>, text: &Text<'_>) {
+    write_stderr(io, &text.to_string());
 }
 
 /// An `OSError` message: `[Errno N] <strerror>: '<path>'`.
@@ -267,7 +274,7 @@ pub(crate) fn print_failed(
     stderr_so_far: &str,
 ) -> i32 {
     let text = format!("{stderr_so_far}{TRACEBACK_HEADER}{}\n", failure.line());
-    write_stderr(io, &wire_text(&text));
+    write_stderr(io, &text);
     1
 }
 
@@ -278,7 +285,7 @@ pub(crate) fn raise(
     error: &agent_runtime_support::decimal::NumberError,
 ) -> i32 {
     let text = format!("{stderr_so_far}{TRACEBACK_HEADER}{error}\n");
-    write_stderr(io, &wire_text(&text));
+    write_stderr(io, &text);
     1
 }
 
@@ -330,10 +337,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Parsed::Error(message) => {
-            let mut text = wire_text(&format!(
-                "{}{PROG}: error: ",
-                argv::usage(terminal::columns())
-            ));
+            let mut text = format!("{}{PROG}: error: ", argv::usage(terminal::columns()));
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -342,10 +346,10 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     };
     if self_test {
         let report = run_self_test();
-        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
+        if let Err(failure) = io.print_lines(&report.stdout) {
             return print_failed(io, &failure, "");
         }
-        write_stderr(io, &wire_text(&report.stderr));
+        write_stderr(io, &report.stderr);
         return report.exit_code;
     }
     let (Some(state), Some(now_utc)) = (
@@ -354,7 +358,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     ) else {
         write_stderr(
             io,
-            &wire_text("[sweep_stop] ERROR --state 와 --now-utc 는 필수다(--self-test 제외)\n"),
+            "[sweep_stop] ERROR --state 와 --now-utc 는 필수다(--self-test 제외)\n",
         );
         return 2;
     };
@@ -374,9 +378,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(message) => {
             write_stderr(
                 io,
-                &wire_text(&format!(
-                    "[sweep_stop] ERROR 상태를 읽을 수 없다: {message}\n"
-                )),
+                &format!("[sweep_stop] ERROR 상태를 읽을 수 없다: {message}\n"),
             );
             return 2;
         }
@@ -384,11 +386,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 
     let finished = on_large_stack(move || judge(&bytes, from_stdin, now_utc));
     if let Some(output) = &finished.stdout {
-        if let Err(failure) = io.print_body(output) {
+        if let Err(failure) = io.print_json_body(output) {
             return print_failed(io, &failure, &finished.stderr);
         }
     }
-    write_stderr(io, &wire_text(&finished.stderr));
+    write_stderr(io, &finished.stderr);
     finished.exit_code
 }
 
@@ -444,14 +446,11 @@ fn judge(bytes: &[u8], from_stdin: bool, now_utc: String) -> Finished {
 fn run_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let usage = "usage: sweep_stop report (stopped-by|status-line) --stop-json PATH | report declared-repeats --state PATH\n";
     let [kind, flag, path] = args else {
-        write_stderr(io, &wire_text(usage));
+        write_stderr(io, usage);
         return 2;
     };
     let (Some(kind), Some(flag)) = (kind.to_str(), flag.to_str()) else {
-        write_stderr(
-            io,
-            &wire_text("report operation and option must be valid UTF-8\n"),
-        );
+        write_stderr(io, "report operation and option must be valid UTF-8\n");
         return 2;
     };
     let path = Path::new(path);
@@ -460,7 +459,7 @@ fn run_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         ("status-line", "--stop-json") => on_large_stack(|| report::status_line(path)),
         ("declared-repeats", "--state") => on_large_stack(|| report::declared_repeats_line(path)),
         _ => {
-            write_stderr(io, &wire_text(usage));
+            write_stderr(io, usage);
             return 2;
         }
     };
@@ -470,10 +469,7 @@ fn run_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             Err(failure) => print_failed(io, &failure, ""),
         },
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[sweep_stop] ERROR report {kind}: {error}\n")),
-            );
+            write_stderr(io, &format!("[sweep_stop] ERROR report {kind}: {error}\n"));
             1
         }
     }
@@ -482,25 +478,19 @@ fn run_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &wire_text(&format!("[sweep_stop] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &format!("[sweep_stop] ERROR stdin: {error}\n"));
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
     let text = match decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[sweep_stop] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &format!("[sweep_stop] ERROR stdin: {error}\n"));
             return 2;
         }
     };
     let output = on_large_stack(|| evaluate_lines(&text));
-    match io.print_lines(&wire_text(&output)) {
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure, ""),
     }

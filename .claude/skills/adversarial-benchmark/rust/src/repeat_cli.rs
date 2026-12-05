@@ -146,7 +146,7 @@ fn parse_command_line(args: &[OsString]) -> Parsed {
 // ── running ─────────────────────────────────────────────────────────────────────
 
 fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
-    let mut text = wire_text(TRACEBACK_HEADER);
+    let mut text = TRACEBACK_HEADER.to_owned();
     text.push_str(&failure.line());
     text.push_str("\n");
     write_stderr(io, &text);
@@ -160,7 +160,7 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Parsed::Failed(spec, message) => {
-            let mut text = wire_text(spec.usage(terminal::columns()));
+            let mut text = spec.usage(terminal::columns()).to_owned();
             text.push_str(spec.prog);
             text.push_str(": error: ");
             text.push_str(&message);
@@ -172,10 +172,10 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     };
     if self_test {
         let report = on_large_stack(|| run_self_test(&runtime.repo_root, &runtime.owner));
-        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
+        if let Err(failure) = io.print_lines(&report.stdout) {
             return print_failed(io, &failure);
         }
-        write_stderr(io, &wire_text(&report.stderr));
+        write_stderr(io, &report.stderr);
         return report.exit_code;
     }
     let Some(command) = command else {
@@ -183,20 +183,20 @@ fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         return 2;
     };
     match on_large_stack(|| execute(&command, runtime)) {
-        Ok(line) => match io.print(&line) {
+        Ok(line) => match io.print_wire(&line) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         Err(failure @ Failure::RepeatAxis(_)) => {
-            let mut text = wire_text("[repeat_axis] ERROR ");
-            text.push_text(&crate::wire_text::wire_text(&failure.message()));
+            let mut text = "[repeat_axis] ERROR ".to_owned();
+            text.push_str(&failure.message());
             text.push_str("\n");
             write_stderr(io, &text);
             2
         }
         Err(failure) => {
-            let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&traceback_line(&failure));
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&traceback_line(&failure).to_string());
             text.push_str("\n");
             write_stderr(io, &text);
             1

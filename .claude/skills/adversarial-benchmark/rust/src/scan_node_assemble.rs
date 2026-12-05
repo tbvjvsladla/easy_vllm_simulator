@@ -14,7 +14,6 @@ use crate::scan_node_build_method::{
     initialize_at, parse_capability, CAPABILITY_FLAG, METHOD_FLAG,
 };
 use crate::scan_node_cli::World;
-use crate::wire_text::wire_text;
 use agent_runtime_support::yaml::to_block_text;
 use agent_runtime_support::{
     json,
@@ -105,7 +104,7 @@ fn parse(arguments: &[OsString]) -> Result<Options, String> {
 }
 
 fn fail(io: &mut crate::cli::Streams<'_>, code: i32, message: &str) -> i32 {
-    crate::cli::write_stderr(io, &wire_text(&format!("[scan_node] {message}\n")));
+    crate::cli::write_stderr(io, &format!("[scan_node] {message}\n"));
     io.finish(code)
 }
 
@@ -323,7 +322,7 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
 fn emit(io: &mut crate::cli::Streams<'_>, report: &Value) -> i32 {
     let mut rendered = json::pretty(report);
     rendered.push('\n');
-    if let Err(failure) = io.write_plain(&wire_text(&rendered)) {
+    if let Err(failure) = io.write_plain(&rendered) {
         return crate::cli::print_failed(io, &failure, "");
     }
     io.finish(EXIT_OK)

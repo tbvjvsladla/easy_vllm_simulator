@@ -51,12 +51,12 @@ pub fn run_with(args: &[String], context: Option<&Context>, io: &mut Streams<'_>
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &wire_text(NATIVE_HELP));
+            write_stderr(io, NATIVE_HELP);
             2
         }
     };
@@ -221,9 +221,7 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
         write_stderr(
             io,
-            &wire_text(&format!(
-                "[conformance_full_superset_lite_api] ERROR stdin: {error}\n"
-            )),
+            &format!("[conformance_full_superset_lite_api] ERROR stdin: {error}\n"),
         );
         return 2;
     }
@@ -233,15 +231,13 @@ fn run_jsonl(io: &mut Streams<'_>, context: Option<&Context>) -> i32 {
         Err(error) => {
             write_stderr(
                 io,
-                &wire_text(&format!(
-                    "[conformance_full_superset_lite_api] ERROR stdin: {error}\n"
-                )),
+                &format!("[conformance_full_superset_lite_api] ERROR stdin: {error}\n"),
             );
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, context)));
-    match io.print_lines(&wire_text(&output)) {
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

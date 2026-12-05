@@ -64,7 +64,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
         (Some("spec-source"), _) => run_spec_source(&args[1..], io),
         (Some("bench-tool"), 1) => print_text(io, BENCH_TOOL),
-        (Some("native-help"), 1) => match io.print_lines(&wire_text(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, &WireText::default()),
         },
@@ -73,7 +73,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 }
 
 fn print_text(io: &mut Streams<'_>, text: &str) -> i32 {
-    match io.print(&wire_text(text)) {
+    match io.print(text) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure, &WireText::default()),
     }
@@ -85,7 +85,7 @@ fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure, stderr_so_far: &Wi
     text.push_str(TRACEBACK_HEADER);
     text.push_str(&failure.line());
     text.push_str("\n");
-    write_stderr(io, &text);
+    crate::cli::write_stderr_wire(io, &text);
     1
 }
 
@@ -236,11 +236,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 PARSE_GUIDELLM.usage(terminal::columns()),
                 PARSE_GUIDELLM.prog
-            ));
+            );
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -249,10 +249,10 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     };
     if matches.flag(arg::SELF_TEST) {
         let report = run_self_test();
-        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
+        if let Err(failure) = io.print_lines(&report.stdout) {
             return print_failed(io, &failure, &WireText::default());
         }
-        write_stderr(io, &wire_text(&report.stderr));
+        write_stderr(io, &report.stderr);
         return report.exit_code;
     }
     let given = |action: usize| {
@@ -262,15 +262,12 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             .map(Path::to_path_buf)
     };
     let Some(benchmarks_json) = given(arg::BENCHMARKS_JSON) else {
-        write_stderr(
-            io,
-            &wire_text("[parse_guidellm] ERROR --benchmarks-json 은 필수다\n"),
-        );
+        write_stderr(io, "[parse_guidellm] ERROR --benchmarks-json 은 필수다\n");
         return 2;
     };
     let accept_len_src = given(arg::ACCEPT_LEN_SRC);
     if accept_len_src.is_some() == matches.flag(arg::SPEC_AXIS_ABSENT) {
-        write_stderr(io, &wire_text(SPEC_AXIS_REQUIRED));
+        write_stderr(io, SPEC_AXIS_REQUIRED);
         return 2;
     }
     let options = Options {
@@ -287,11 +284,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     };
     let finished = on_large_stack(move || execute(&options));
     if let Some(output) = &finished.stdout {
-        if let Err(failure) = io.print_body(output) {
+        if let Err(failure) = io.print_json_body(output) {
             return print_failed(io, &failure, &finished.stderr);
         }
     }
-    write_stderr(io, &finished.stderr);
+    crate::cli::write_stderr_wire(io, &finished.stderr);
     finished.exit_code
 }
 
@@ -454,25 +451,19 @@ fn evaluate_row(row: RequestRow<'_>) -> Record {
 fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &wire_text(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &format!("[parse_guidellm] ERROR stdin: {error}\n"));
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
     let text = match decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[parse_guidellm] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &format!("[parse_guidellm] ERROR stdin: {error}\n"));
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
-    match io.print_lines(&wire_text(&output)) {
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure, &WireText::default()),
     }
@@ -647,28 +638,28 @@ fn read_json_bytes(
 
 fn run_spec_source(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let [flag, path] = args else {
-        write_stderr(io, &wire_text(SPEC_SOURCE_USAGE));
+        write_stderr(io, SPEC_SOURCE_USAGE);
         return 2;
     };
     if flag != "--lite-raw" {
-        write_stderr(io, &wire_text(SPEC_SOURCE_USAGE));
+        write_stderr(io, SPEC_SOURCE_USAGE);
         return 2;
     }
     let path = PathBuf::from(path);
     match on_large_stack(move || spec_source(&path)) {
-        Ok(warm) => match io.print(&warm) {
+        Ok(warm) => match io.print_wire(&warm) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, &WireText::default()),
         },
         Err(SpecSourceStop::Exit(failure)) => {
             let mut text = failure.line();
             text.push('\n');
-            write_stderr(io, &crate::wire_text::wire_text(&text));
+            write_stderr(io, &text);
             1
         }
         Err(SpecSourceStop::Crash(failure)) => {
-            let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&crate::wire_text::wire_text(&failure.line()));
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&failure.line());
             text.push_str("\n");
             write_stderr(io, &text);
             1

@@ -104,11 +104,11 @@ fn run_legacy(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 CLASSIFY_CELL.usage(terminal::columns()),
                 CLASSIFY_CELL.prog
-            ));
+            );
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -117,9 +117,9 @@ fn run_legacy(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     };
     if matches.flag(arg::SELF_TEST) {
         let report = on_large_stack(|| run_self_test(owners));
-        return match io.print_lines(&wire_text(&report.stdout)) {
+        return match io.print_lines(&report.stdout) {
             Ok(()) => {
-                write_stderr(io, &wire_text(&report.stderr));
+                write_stderr(io, &report.stderr);
                 report.exit_code
             }
             Err(failure) => print_failed(io, &failure, &report.stderr),
@@ -129,12 +129,12 @@ fn run_legacy(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let owners_for_worker = owners.clone();
     let finished = on_large_stack(move || process(&parsed, &owners_for_worker));
     for line in &finished.prints {
-        if let Err(failure) = io.print(line) {
+        if let Err(failure) = io.print_wire(line) {
             let so_far = finished.stderr.to_utf8().unwrap_or_default();
             return print_failed(io, &failure, &so_far);
         }
     }
-    write_stderr(io, &finished.stderr);
+    crate::cli::write_stderr_wire(io, &finished.stderr);
     finished.exit_code
 }
 

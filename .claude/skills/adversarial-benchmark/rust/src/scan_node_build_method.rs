@@ -1,5 +1,4 @@
 use crate::cli::{print_failed, write_stderr, Streams};
-use crate::wire_text::wire_text;
 use role_contract::build_method::{self, BuildMethod, Error, ManifestPolicy};
 use role_contract::scan_node_files::Files;
 use std::os::unix::ffi::OsStrExt;
@@ -85,14 +84,11 @@ pub(crate) fn run_resolver(arguments: &[std::ffi::OsString], io: &mut Streams<'_
     let method = match resolve(arguments) {
         Ok(method) => method,
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[scan_node] {RESOLVE_FLAG}: {error}\n")),
-            );
+            write_stderr(io, &format!("[scan_node] {RESOLVE_FLAG}: {error}\n"));
             return io.finish(role_contract::EXIT_USAGE);
         }
     };
-    if let Err(failure) = io.write_plain(&wire_text(&format!("{}\n", method.as_str()))) {
+    if let Err(failure) = io.write_plain(&format!("{}\n", method.as_str())) {
         return print_failed(io, &failure, "");
     }
     io.finish(0)

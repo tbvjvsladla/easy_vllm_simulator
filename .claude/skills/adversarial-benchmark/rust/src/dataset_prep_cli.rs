@@ -13,7 +13,7 @@ use crate::argv::{
     dataset_synthetic_args as synthetic, Known, Spec, DATASET_PREPARE, DATASET_PREPARE_NATIVE,
     DATASET_SLICE, DATASET_SYNTHETIC_SIDECAR, DATASET_TOP,
 };
-use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
+use crate::cli::{Streams, TRACEBACK_HEADER};
 use crate::dataset_commands::{
     cmd_prepare, cmd_prepare_native, cmd_slice, cmd_synthetic_sidecar, Namespace,
 };
@@ -48,7 +48,7 @@ fn print_failure(failure: &crate::cli::PrintFailure) -> Failure {
 impl Console for StreamsConsole<'_, '_> {
     fn print(&mut self, line: &WireText) -> Result<(), Failure> {
         self.io
-            .print(line)
+            .print_wire(line)
             .map_err(|failure| print_failure(&failure))?;
         self.io
             .flush_if_terminal()
@@ -58,7 +58,7 @@ impl Console for StreamsConsole<'_, '_> {
     /// `sys.stdout.write(text)`: on a terminal the stream is line-buffered, so text with a line break goes out at once.
     fn write(&mut self, text: &WireText) -> Result<(), Failure> {
         self.io
-            .write_plain(text)
+            .write_wire(text)
             .map_err(|failure| print_failure(&failure))?;
         let breaks_line = text
             .code_points()
@@ -84,7 +84,7 @@ impl Console for StreamsConsole<'_, '_> {
     }
 
     fn error(&mut self, text: &WireText) {
-        write_stderr(self.io, text);
+        crate::cli::write_stderr_wire(self.io, text);
     }
 }
 

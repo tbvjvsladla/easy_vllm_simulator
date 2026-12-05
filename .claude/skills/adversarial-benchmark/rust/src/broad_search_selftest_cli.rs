@@ -18,7 +18,6 @@ use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
 use crate::verify_fixture::resolve_repo_root;
-use crate::wire_text::wire_text;
 use std::ffi::OsString;
 use std::path::Path;
 
@@ -50,12 +49,12 @@ fn run_verifier(verifier: Verifier, io: &mut Streams<'_>) -> i32 {
         Err(raised) if raised.is_system_exit() => {
             let mut text = raised.failure().message().clone();
             text.push('\n');
-            write_stderr(console.io, &crate::wire_text::wire_text(&text));
+            write_stderr(console.io, &text);
             1
         }
         Err(raised) => {
-            let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&traceback_line(&raised));
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&traceback_line(&raised).to_string().as_str());
             text.push_str("\n");
             write_stderr(console.io, &text);
             1

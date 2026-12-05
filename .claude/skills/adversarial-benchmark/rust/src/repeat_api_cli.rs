@@ -45,12 +45,12 @@ pub fn run(args: &[String], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &wire_text(NATIVE_HELP));
+            write_stderr(io, NATIVE_HELP);
             2
         }
     };
@@ -58,14 +58,14 @@ pub fn run(args: &[String], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
 }
 
 pub(crate) fn print_text(io: &mut Streams<'_>, text: &str) -> i32 {
-    match io.print(&wire_text(text)) {
+    match io.print(text) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }
 }
 
 pub(crate) fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
-    let mut text = wire_text(TRACEBACK_HEADER);
+    let mut text = TRACEBACK_HEADER.to_owned();
     text.push_str(&failure.line());
     text.push_str("\n");
     write_stderr(io, &text);
@@ -656,24 +656,18 @@ fn evaluate_row(row: RequestRow<'_>, runtime: &Runtime) -> Record {
 fn run_jsonl(runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &wire_text(&format!("[repeat_axis_api] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &format!("[repeat_axis_api] ERROR stdin: {error}\n"));
         return 2;
     }
     let text = match agent_runtime_support::encoding::decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[repeat_axis_api] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &format!("[repeat_axis_api] ERROR stdin: {error}\n"));
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, |row| evaluate_row(row, runtime)));
-    match io.print_lines(&wire_text(&output)) {
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

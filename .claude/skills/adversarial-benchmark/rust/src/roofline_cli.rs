@@ -25,10 +25,10 @@ pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
 fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     if args.len() == 1 && args[0] == "self-test" {
         let report = crate::roofline_selftest::run_self_test();
-        if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
+        if let Err(failure) = io.print_lines(&report.stdout) {
             return print_failed(io, &failure, "");
         }
-        write_stderr(io, &wire_text(&report.stderr));
+        write_stderr(io, &report.stderr);
         return report.exit_code;
     }
     if args.len() == 2 && args[0] == "yaml-load" {
@@ -41,7 +41,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         return run_aggregate(&args[1..], io);
     }
     if args.len() == 1 && args[0] == "native-help" {
-        return match io.print_lines(&wire_text(NATIVE_HELP)) {
+        return match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         };
@@ -53,11 +53,11 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 ROOFLINE.usage(terminal::columns()),
                 ROOFLINE.prog
-            ));
+            );
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -96,13 +96,13 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         (stderr, result.map(|result| result.dumps_cli_pretty()))
     });
     let (stderr, rendered) = finished;
-    write_stderr(io, &wire_text(&stderr));
+    write_stderr(io, &stderr);
     match rendered {
         Err(Stop::Die(message)) => {
             let mut text = wire_text("[roofline] ERROR: ");
             text.push_text(&message);
             text.push_str("\n");
-            write_stderr(io, &text);
+            crate::cli::write_stderr_wire(io, &text);
             2
         }
         Err(Stop::Raise(error)) => raise(io, "", &error),
@@ -122,7 +122,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 ),
             )
         }
-        Ok(Ok(json)) => match io.print(&json) {
+        Ok(Ok(json)) => match io.print_wire(&json) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -147,25 +147,25 @@ fn run_aggregate(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 at += 2;
             }
             _ => {
-                write_stderr(io, &wire_text(AGGREGATE_USAGE));
+                write_stderr(io, AGGREGATE_USAGE);
                 return 2;
             }
         }
     }
     let [Some(dir), Some(experts), Some(per_token)] = values else {
-        write_stderr(io, &wire_text(AGGREGATE_USAGE));
+        write_stderr(io, AGGREGATE_USAGE);
         return 2;
     };
     let dir = PathBuf::from(dir);
     let (Some(experts), Some(per_token)) = (experts.to_str(), per_token.to_str()) else {
-        write_stderr(io, &wire_text("expert counts must be valid UTF-8\n"));
+        write_stderr(io, "expert counts must be valid UTF-8\n");
         return 2;
     };
     let (Ok(experts), Ok(per_token)) = (
         agent_runtime_support::decimal::int_from_code_points(experts.chars().map(u32::from)),
         agent_runtime_support::decimal::int_from_code_points(per_token.chars().map(u32::from)),
     ) else {
-        write_stderr(io, &wire_text(AGGREGATE_USAGE));
+        write_stderr(io, AGGREGATE_USAGE);
         return 2;
     };
     let computed = on_large_stack(move || {
@@ -207,7 +207,7 @@ fn run_aggregate(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             let mut text = wire_text("[roofline] ERROR: ");
             text.push_text(&message);
             text.push_str("\n");
-            write_stderr(io, &text);
+            crate::cli::write_stderr_wire(io, &text);
             2
         }
         Err(Stop::Raise(error)) => raise(io, "", &error),
@@ -219,7 +219,7 @@ fn run_aggregate(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 crate::campaign_record::encode_error_text(error),
             ),
         ),
-        Ok(Ok(json)) => match io.print(&json) {
+        Ok(Ok(json)) => match io.print_wire(&json) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -238,12 +238,12 @@ fn run_yaml_load(path: &Path, io: &mut Streams<'_>) -> i32 {
         }
     });
     match outcome {
-        Ok(text) => match io.print(&wire_text(&text)) {
+        Ok(text) => match io.print(&text) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
         Err(text) => {
-            let _ = io.print(&wire_text(&text));
+            let _ = io.print(&text);
             1
         }
     }
@@ -268,7 +268,7 @@ fn run_yaml_depth(path: &Path, io: &mut Streams<'_>) -> i32 {
         .to_string())
     });
     match outcome {
-        Ok(text) | Err(text) => match io.print(&wire_text(&text)) {
+        Ok(text) | Err(text) => match io.print(&text) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },

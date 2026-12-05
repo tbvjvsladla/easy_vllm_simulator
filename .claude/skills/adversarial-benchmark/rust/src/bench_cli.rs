@@ -20,7 +20,7 @@ use crate::cli::{
 };
 use crate::parse_bench::measure_record;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText};
+use crate::wire_text::WireText;
 use agent_runtime_support::json::wire::Error;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -45,13 +45,13 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     match (first, args.len()) {
         (Some("self-test"), 1) => {
             let report = run_self_test();
-            if let Err(failure) = io.print_lines(&wire_text(&report.stdout)) {
+            if let Err(failure) = io.print_lines(&report.stdout) {
                 return print_failed(io, &failure, "");
             }
-            write_stderr(io, &wire_text(&report.stderr));
+            write_stderr(io, &report.stderr);
             report.exit_code
         }
-        (Some("native-help"), 1) => match io.print_lines(&wire_text(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -67,11 +67,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 PARSE_BENCH.usage(terminal::columns()),
                 PARSE_BENCH.prog
-            ));
+            );
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -90,20 +90,17 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let bytes = match read_path(bench_path) {
         Ok(bytes) => bytes,
         Err(message) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[parse_bench] ERROR bench-json: {message}\n")),
-            );
+            write_stderr(io, &format!("[parse_bench] ERROR bench-json: {message}\n"));
             return 2;
         }
     };
     let finished = on_large_stack(move || process(&bytes, engine_path));
     if let Some(output) = &finished.stdout {
-        if let Err(failure) = io.print_body(output) {
+        if let Err(failure) = io.print_json_body(output) {
             return print_failed(io, &failure, &finished.stderr);
         }
     }
-    write_stderr(io, &wire_text(&finished.stderr));
+    write_stderr(io, &finished.stderr);
     finished.exit_code
 }
 

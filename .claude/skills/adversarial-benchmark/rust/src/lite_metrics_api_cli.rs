@@ -46,20 +46,20 @@ pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
         }
         Some("self-test") if args.len() == 1 => {
             let report = run_self_test(std::env::var_os("LITE_METRICS_FIXTURE"));
-            match io.print_lines(&wire_text(&report.stdout)) {
+            match io.print_lines(&report.stdout) {
                 Ok(()) => {
-                    write_stderr(io, &wire_text(&report.stderr));
+                    write_stderr(io, &report.stderr);
                     report.exit_code
                 }
                 Err(failure) => print_failed(io, &failure),
             }
         }
-        Some("native-help") if args.len() == 1 => match io.print_lines(&wire_text(NATIVE_HELP)) {
+        Some("native-help") if args.len() == 1 => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure),
         },
         _ => {
-            write_stderr(io, &wire_text(NATIVE_HELP));
+            write_stderr(io, NATIVE_HELP);
             2
         }
     };
@@ -237,25 +237,19 @@ fn evaluate_row(row: RequestRow<'_>) -> Record {
 fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(
-            io,
-            &wire_text(&format!("[lite_metrics_api] ERROR stdin: {error}\n")),
-        );
+        write_stderr(io, &format!("[lite_metrics_api] ERROR stdin: {error}\n"));
         return 2;
     }
     // The transport is deliberately strict UTF-8 in and ASCII out; it is not the legacy stream behaviour.
     let text = match agent_runtime_support::encoding::decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[lite_metrics_api] ERROR stdin: {error}\n")),
-            );
+            write_stderr(io, &format!("[lite_metrics_api] ERROR stdin: {error}\n"));
             return 2;
         }
     };
     let output = on_large_stack(|| record_operation_lines(&text, evaluate_row));
-    match io.print_lines(&wire_text(&output)) {
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure),
     }

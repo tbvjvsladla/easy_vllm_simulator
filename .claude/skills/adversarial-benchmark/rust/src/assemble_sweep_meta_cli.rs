@@ -51,7 +51,7 @@ pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
                 "{USAGE}{PROGRAM}: error: unrecognized arguments: {}\n",
                 args.join(" ")
             );
-            write_stderr(io, &wire_text(&text));
+            write_stderr(io, &text);
             2
         }
     }
@@ -59,19 +59,19 @@ pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
 
 fn produce(env: &dyn EnvSource, io: &mut Streams<'_>) -> i32 {
     let produced = assemble(env, &current_utc_text);
-    write_stderr(io, &produced.stderr);
+    crate::cli::write_stderr_wire(io, &produced.stderr);
     let status = match produced.ending {
-        Ending::Done(line) => match io.print(&line) {
+        Ending::Done(line) => match io.print_wire(&line) {
             Ok(()) => 0,
             Err(failure) => crate::cli::print_failed(io, &failure, ""),
         },
         Ending::Status(status) => status,
         Ending::Reason(reason) => {
-            write_stderr(io, &cat!(reason, "\n"));
+            crate::cli::write_stderr_wire(io, &cat!(reason, "\n"));
             1
         }
         Ending::Uncaught(failure) => {
-            write_stderr(io, &cat!(TRACEBACK_HEADER, traceback_line(&failure), "\n"));
+            write_stderr(io, &format!("{TRACEBACK_HEADER}{}\n", failure.line()));
             1
         }
     };
@@ -131,7 +131,7 @@ fn self_test(io: &mut Streams<'_>) -> i32 {
             let line = format!(
                 "[{PROGRAM}] self-test OK — {count} checks of the real producer on a private cell"
             );
-            match io.print(&wire_text(&line)) {
+            match io.print(&line) {
                 Ok(()) => io.finish(0),
                 Err(failure) => {
                     let status = crate::cli::print_failed(io, &failure, "");
@@ -144,7 +144,7 @@ fn self_test(io: &mut Streams<'_>) -> i32 {
             for problem in &problems {
                 text.push_str(&format!("  - {problem}\n"));
             }
-            write_stderr(io, &wire_text(&text));
+            write_stderr(io, &text);
             io.finish(1)
         }
     }

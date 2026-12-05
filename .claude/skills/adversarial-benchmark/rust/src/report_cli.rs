@@ -11,7 +11,7 @@ use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::report_support::Diagnostics;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText};
+use crate::wire_text::WireText;
 use std::ffi::OsString;
 
 /// One write to `sys.stdout`.
@@ -49,7 +49,7 @@ fn status_of(run: &mut Run, failure: &Failure) -> i32 {
     match failure {
         Failure::Exit(status) => return *status,
         Failure::ExitReason(reason) => {
-            run.diagnostics.write(crate::wire_text::wire_text(reason));
+            run.diagnostics.write_str(reason);
             run.diagnostics.write_str("\n");
             return 1;
         }
@@ -63,8 +63,7 @@ fn status_of(run: &mut Run, failure: &Failure) -> i32 {
     ) {
         run.diagnostics.write_str("doc_naming.");
     }
-    run.diagnostics
-        .write(crate::wire_text::wire_text(&failure.line()));
+    run.diagnostics.write_str(&failure.line());
     run.diagnostics.write_str("\n");
     1
 }
@@ -78,8 +77,8 @@ pub fn finish(run: Run, outcome: Result<i32, Failure>, io: &mut Streams<'_>) -> 
     };
     for write in &run.stdout {
         let result = match write {
-            StdoutWrite::Plain(text) => io.write_plain(text),
-            StdoutWrite::Line(text) => io.print(text),
+            StdoutWrite::Plain(text) => io.write_wire(text),
+            StdoutWrite::Line(text) => io.print_wire(text),
         };
         if let Err(failure) = result {
             let so_far = run.diagnostics.text();
@@ -104,11 +103,7 @@ pub fn parse_or_finish(
             Err(io.finish(0))
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
-                "{}{}: error: ",
-                spec.usage(terminal::columns()),
-                spec.prog
-            ));
+            let mut text = format!("{}{}: error: ", spec.usage(terminal::columns()), spec.prog);
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -118,11 +113,11 @@ pub fn parse_or_finish(
 }
 
 /// `parser.error(message)` after a successful parse: usage, `prog: error: message`, status 2.
-pub fn parser_error(spec: &Spec, message: &str) -> (WireText, i32) {
+pub fn parser_error(spec: &Spec, message: &str) -> (String, i32) {
     let text = format!(
         "{}{}: error: {message}\n",
         spec.usage(terminal::columns()),
         spec.prog
     );
-    (wire_text(&text), 2)
+    (text, 2)
 }

@@ -19,7 +19,6 @@ use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
 use crate::verify_fixture::resolve_repo_root;
-use crate::wire_text::wire_text;
 use crate::{
     selftest_judge_bench, selftest_lite_gate, selftest_lite_report, selftest_sweep_meta,
     selftest_sweep_repeats,
@@ -80,13 +79,13 @@ fn run_verifier(
             SystemExitOutcome::Message(reason) => {
                 let mut text = reason;
                 text.push_str("\n");
-                write_stderr(console.io, &text);
+                crate::cli::write_stderr_wire(console.io, &text);
                 1
             }
         },
         Err(raised) => {
-            let mut text = wire_text(TRACEBACK_HEADER);
-            text.push_text(&traceback_line(&raised));
+            let mut text = TRACEBACK_HEADER.to_owned();
+            text.push_str(&traceback_line(&raised).to_string().as_str());
             text.push_str("\n");
             write_stderr(console.io, &text);
             1

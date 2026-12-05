@@ -51,7 +51,7 @@ fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
         (Some("spec-row"), _) => run_spec_row(&args[1..], io),
         (Some("authority-check"), _) => run_authority_check(&args[1..], io),
-        (Some("native-help"), 1) => match io.print_lines(&wire_text(NATIVE_HELP)) {
+        (Some("native-help"), 1) => match io.print_lines(NATIVE_HELP) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -80,11 +80,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             return 0;
         }
         Outcome::Error(message) => {
-            let mut text = wire_text(&format!(
+            let mut text = format!(
                 "{}{}: error: ",
                 VERDICT_RULE.usage(terminal::columns()),
                 VERDICT_RULE.prog
-            ));
+            );
             text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
@@ -94,11 +94,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     if matches.flag(arg::SELF_TEST) {
         let report = run_self_test();
         if !report.stdout.is_empty() {
-            if let Err(failure) = io.write_plain(&wire_text(&report.stdout)) {
+            if let Err(failure) = io.write_plain(&report.stdout) {
                 return print_failed(io, &failure, "");
             }
         }
-        write_stderr(io, &wire_text(&report.stderr));
+        write_stderr(io, &report.stderr);
         return report.exit_code;
     }
     let measured_path = matches
@@ -110,7 +110,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let (Some(measured_path), Some(roofline_path)) = (measured_path, roofline_path) else {
         write_stderr(
             io,
-            &wire_text("[verdict] ERROR --measured 와 --roofline 은 필수다(--self-test 제외)\n"),
+            "[verdict] ERROR --measured 와 --roofline 은 필수다(--self-test 제외)\n",
         );
         return 2;
     };
@@ -140,7 +140,7 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
         Err(error) => return raise(io, "", &error),
     };
     if !errors.is_empty() {
-        let mut text = WireText::default();
+        let mut text = String::new();
         for message in &errors {
             text.push_str("[verdict] ERROR ");
             text.push_str(message);
@@ -187,14 +187,11 @@ fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     );
     match finished {
         Err((label, message)) => {
-            write_stderr(
-                io,
-                &wire_text(&format!("[verdict] ERROR {label}: {message}\n")),
-            );
+            write_stderr(io, &format!("[verdict] ERROR {label}: {message}\n"));
             2
         }
         Ok(Err(error)) => raise(io, "", &error),
-        Ok(Ok(json)) => match io.print(&json) {
+        Ok(Ok(json)) => match io.print_wire(&json) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -313,13 +310,13 @@ fn evaluate_row(row: crate::campaign_record::CampaignField<'_>) -> Record {
 fn run_jsonl(io: &mut Streams<'_>) -> i32 {
     let mut bytes = Vec::new();
     if let Err(error) = io.stdin.read_to_end(&mut bytes) {
-        write_stderr(io, &wire_text(&format!("[verdict] ERROR stdin: {error}\n")));
+        write_stderr(io, &format!("[verdict] ERROR stdin: {error}\n"));
         return 2;
     }
     let text = match agent_runtime_support::encoding::decode_file_utf8(&bytes) {
         Ok(text) => text,
         Err(error) => {
-            write_stderr(io, &wire_text(&format!("[verdict] ERROR stdin: {error}\n")));
+            write_stderr(io, &format!("[verdict] ERROR stdin: {error}\n"));
             return 2;
         }
     };
@@ -347,7 +344,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
         }
         out
     });
-    match io.print_lines(&wire_text(&output)) {
+    match io.print_lines(&output) {
         Ok(()) => 0,
         Err(failure) => print_failed(io, &failure, ""),
     }
@@ -371,20 +368,17 @@ fn run_spec_row(args: &[OsString], io: &mut Streams<'_>) -> i32 {
                 at += 2;
             }
             _ => {
-                write_stderr(io, &wire_text(SPEC_ROW_USAGE));
+                write_stderr(io, SPEC_ROW_USAGE);
                 return 2;
             }
         }
     }
     let [Some(index), Some(measured), Some(human), Some(level_rel)] = values else {
-        write_stderr(io, &wire_text(SPEC_ROW_USAGE));
+        write_stderr(io, SPEC_ROW_USAGE);
         return 2;
     };
     let (Some(human), Some(level_rel)) = (human.to_str(), level_rel.to_str()) else {
-        write_stderr(
-            io,
-            &wire_text("human-value and level-rel must be valid UTF-8\n"),
-        );
+        write_stderr(io, "human-value and level-rel must be valid UTF-8\n");
         return 2;
     };
     match on_large_stack(move || {
@@ -395,7 +389,7 @@ fn run_spec_row(args: &[OsString], io: &mut Streams<'_>) -> i32 {
             &wire_text(level_rel),
         )
     }) {
-        Ok(line) => match io.print(&line) {
+        Ok(line) => match io.print_wire(&line) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
@@ -519,48 +513,40 @@ fn spec_row(
 /// The snippet of `broad_search.sh`: `(json.load(state) or {}).get("rubric_authority")` must be an authority.
 fn run_authority_check(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let [flag, path] = args else {
-        write_stderr(
-            io,
-            &wire_text("usage: verdict_rule authority-check --state PATH\n"),
-        );
+        write_stderr(io, "usage: verdict_rule authority-check --state PATH\n");
         return 2;
     };
     if flag != "--state" {
-        write_stderr(
-            io,
-            &wire_text("usage: verdict_rule authority-check --state PATH\n"),
-        );
+        write_stderr(io, "usage: verdict_rule authority-check --state PATH\n");
         return 2;
     }
     let path = PathBuf::from(path);
-    let checked = on_large_stack(
-        move || -> Result<Result<Authority, WireText>, NumberError> {
-            let document = json_record(&crate::wire_text::path_text(&path))?;
-            let empty = JsonRecord::object();
-            let document = if document.value().truthy() {
-                document.value()
-            } else {
-                empty.value()
-            };
-            let authority = json_field(document, "rubric_authority")?;
-            if let Some(selected) = Authority::read(|name| authority.text_is(name)) {
-                return Ok(Ok(selected));
-            }
-            let mut message = wire_text("[broad_search] ERROR 상태 파일의 rubric_authority=");
-            message.push_str(&authority.repr());
-            message.push_str(" 가 없거나 값역 ");
-            message.push_str(&AUTHORITIES.join("|"));
-            message.push_str(" 밖이다 — 권한 없이 판정하지 않는다(기본값을 넣지 않는다)\n");
-            Ok(Err(message))
-        },
-    );
+    let checked = on_large_stack(move || -> Result<Result<Authority, String>, NumberError> {
+        let document = json_record(&crate::wire_text::path_text(&path))?;
+        let empty = JsonRecord::object();
+        let document = if document.value().truthy() {
+            document.value()
+        } else {
+            empty.value()
+        };
+        let authority = json_field(document, "rubric_authority")?;
+        if let Some(selected) = Authority::read(|name| authority.text_is(name)) {
+            return Ok(Ok(selected));
+        }
+        let mut message = "[broad_search] ERROR 상태 파일의 rubric_authority=".to_owned();
+        message.push_str(&authority.repr());
+        message.push_str(" 가 없거나 값역 ");
+        message.push_str(&AUTHORITIES.join("|"));
+        message.push_str(" 밖이다 — 권한 없이 판정하지 않는다(기본값을 넣지 않는다)\n");
+        Ok(Err(message))
+    });
     match checked {
         Err(error) => raise(io, "", &error),
         Ok(Err(message)) => {
             write_stderr(io, &message);
             2
         }
-        Ok(Ok(authority)) => match io.print(&wire_text(authority.as_str())) {
+        Ok(Ok(authority)) => match io.print(authority.as_str()) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },
