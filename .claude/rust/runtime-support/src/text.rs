@@ -1,25 +1,5 @@
 //! Text decoding and the Unicode 15.0 classifications used by compatibility boundaries.
 
-mod compat;
-mod diagnostic;
-mod points;
-
-pub use compat::sort_with;
-pub use diagnostic::Failure;
-pub use points::{CodePointString, EncodeFailure};
-
-/// A `PyStr` for text fixed in the source, converted once for this use site and a plain pointer copy afterwards.
-#[macro_export]
-macro_rules! lit {
-    ($text:expr) => {{
-        static CELL: std::sync::OnceLock<&'static [u32]> = std::sync::OnceLock::new();
-        $crate::text::CodePointString::from_static(
-            *CELL.get_or_init(|| $crate::text::CodePointString::static_points($text)),
-        )
-    }};
-}
-pub use crate::lit;
-
 pub use crate::encoding::{
     DecodeError, DecodeReason, decode_ascii, decode_file_utf8, decode_utf8, surrogateescaped,
 };

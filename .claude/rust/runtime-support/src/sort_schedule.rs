@@ -4,8 +4,6 @@
 //! The callers supply comparisons so missing order (such as NaN) and
 //! the first failing comparison are preserved.
 
-pub use crate::text::sort_with;
-
 type Less<'a, E> = &'a dyn Fn(usize, usize) -> Result<bool, E>;
 
 /// `MIN_GALLOP`: galloping mode starts when one run wins this many times in a row.
