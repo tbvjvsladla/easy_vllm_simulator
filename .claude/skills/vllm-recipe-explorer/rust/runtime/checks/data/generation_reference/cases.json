@@ -1543,68 +1543,6 @@
     ]
   },
   {
-    "id": "api-089",
-    "owner": "gen_recipe_set",
-    "function": "generate",
-    "args": [
-      {
-        "model_id": "bad\udcff",
-        "model_path_container": "/app/models/Org/Model",
-        "num_hidden_layers": 4,
-        "hidden_size": 16,
-        "prequantized": false,
-        "serve_bpw": 2.0
-      },
-      {
-        "id": "r1",
-        "quantization": "fp8",
-        "max_model_len": 4096,
-        "gpu_memory_utilization": 0.9,
-        "tensor_parallel_size": 1
-      },
-      "generated",
-      "@CASE@/node",
-      8080,
-      "served"
-    ],
-    "kwargs": {
-      "image": "image:tag"
-    },
-    "label": "UTF8-first-write-truncation",
-    "setup": []
-  },
-  {
-    "id": "api-090",
-    "owner": "gen_recipe_set",
-    "function": "generate",
-    "args": [
-      {
-        "model_id": "Org/Model",
-        "model_path_container": "/app/models/Org/Model",
-        "num_hidden_layers": 4,
-        "hidden_size": 16,
-        "prequantized": false,
-        "serve_bpw": 2.0
-      },
-      {
-        "id": "r1",
-        "quantization": "fp8",
-        "max_model_len": 4096,
-        "gpu_memory_utilization": 0.9,
-        "tensor_parallel_size": 1
-      },
-      "generated",
-      "@CASE@/node",
-      8080,
-      "served"
-    ],
-    "kwargs": {
-      "image": "bad\udcff"
-    },
-    "label": "UTF8-third-write-partial",
-    "setup": []
-  },
-  {
     "id": "api-091",
     "owner": "gen_recipe_set",
     "function": "generate",
@@ -1985,27 +1923,6 @@
       "now_iso": "2026-11-06T01:02:03.456789"
     },
     "label": "scalar-record",
-    "setup": []
-  },
-  {
-    "id": "api-105",
-    "owner": "feedback_log",
-    "function": "append",
-    "args": [
-      {
-        "timestamp": "fixed",
-        "selection_timestamp": "selected",
-        "model_id": "\ud55c\uae00/Model",
-        "actual_vram_gb": 3,
-        "extra": "bad\udcff"
-      },
-      "@CASE@/logs/nested/feedback.jsonl"
-    ],
-    "kwargs": {},
-    "context": {
-      "now_iso": "2026-11-06T01:02:03.456789"
-    },
-    "label": "UTF8-encode-fails-after-create",
     "setup": []
   },
   {

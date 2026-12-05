@@ -9,15 +9,15 @@
 //! answers on 127.0.0.1:30067 when that port is free (else on a free port, and then the base URL of the saved context and rows is
 //! rebased to it), and the requests it received are compared with the saved ones.
 
-use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse_str as loads;
-use recipe_runtime::operation_record::Members;
-use recipe_runtime::operation_record::string as wire_string;
-use recipe_runtime::operation_record::ObjectFields;
 use super::record_checks::InspectRecord;
-use recipe_runtime::operation_record::render_line as render;
+use agent_runtime_support::json::wire::Record;
 use recipe_runtime::model_api::answer;
 use recipe_runtime::observe::same_record;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::render_line as render;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
 use std::io::Read;
 use std::process::{Command, Stdio};
 
@@ -65,7 +65,7 @@ fn the_174_saved_function_calls_are_reproduced_whole() {
         let line = Record::Object(request)
             .dumps_unicode()
             .expect("a request line");
-        let actual = render(&answer(&line.to_os_bytes().unwrap())).expect("every record renders");
+        let actual = render(&answer(line.as_bytes())).expect("every record renders");
         let actual = loads(&actual).expect("JSON reply");
         if !same_record(&expected, &actual) {
             failures.push(format!(

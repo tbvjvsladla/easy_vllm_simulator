@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(minus_one(&Argument::Float(2.5)).unwrap().repr(), "1.5");
         let error = minus_one(&Argument::str("2")).unwrap_err();
         assert_eq!(
-            error.raised.message.as_str().map(str::to_owned).unwrap(),
+            error.raised.message,
             "unsupported operand type(s) for -: 'str' and 'int'"
         );
     }

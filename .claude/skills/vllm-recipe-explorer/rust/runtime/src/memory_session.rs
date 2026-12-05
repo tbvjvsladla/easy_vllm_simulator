@@ -27,12 +27,11 @@
 //! further machine operation, and the service ends with the `aborted` record (`reason`: `abort`, `eof`, `malformed_ack`, or
 //! `write` when the event could not be delivered). The service ends after the final record in every case.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::memory::{gate, gate_for_system, DropSystem, Host, LogChoice, MeminfoSource, Provider};
 use crate::memory_api::{resolve, response, Environment, GateCall, Machine};
-use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::memory_system::System;
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
@@ -69,7 +68,7 @@ impl<M: Machine> Session<'_, M> {
             Ok(0) | Err(_) => return Err(aborted("eof")),
             Ok(_) => {}
         }
-        match acknowledgement(&Text::from_os_bytes(&reply).into_owned(), sequence) {
+        match acknowledgement(&reply, sequence) {
             Some(Acknowledgement::Continue) => Ok(()),
             Some(Acknowledgement::Abort) => Err(aborted("abort")),
             None => Err(aborted("malformed_ack")),
@@ -89,15 +88,14 @@ enum Acknowledgement {
 }
 
 /// Only accepts an acknowledgement for the emitted sequence.
-fn acknowledgement(line: &Text<'static>, sequence: u64) -> Option<Acknowledgement> {
-    let Record::Object(members) = operation_record::parse(line).ok()? else {
+fn acknowledgement(line: &[u8], sequence: u64) -> Option<Acknowledgement> {
+    let Record::Object(members) = operation_record::parse_bytes(line).ok()? else {
         return None;
     };
     if members.len() != 2 {
         return None;
     }
-    let numbered =
-        matches!(members.field("ack"), Some(Record::Integer(number)) if number.parse::<u64>() == Ok(sequence));
+    let numbered = matches!(members.field("ack"), Some(Record::Integer(number)) if number.parse::<u64>() == Ok(sequence));
     match members.field("action") {
         Some(Record::String(action)) if numbered && action.as_str() == Some("continue") => {
             Some(Acknowledgement::Continue)
@@ -167,8 +165,8 @@ fn descriptor(members: &Members) -> Result<Option<LogChoice>, Error> {
 }
 
 fn write_final(output: &mut dyn Write, row: &Record) -> std::io::Result<()> {
-    let line = operation_record::render_line(row)
-        .map_err(|error| std::io::Error::other(error.line().into_utf8().unwrap_or_default()))?;
+    let line =
+        operation_record::render_line(row).map_err(|error| std::io::Error::other(error.line()))?;
     writeln!(output, "{line}")?;
     output.flush()
 }
@@ -198,7 +196,7 @@ fn serve_with<M: Machine>(
         0 => Err(response(
             Record::Null,
             Err(Error::new(ErrorKind::Request, "no request")),
-            &Text::default(),
+            "",
             Vec::new(),
             Members::new(),
         )),
@@ -240,13 +238,7 @@ fn serve_with<M: Machine>(
             row.set("seq", integer(sequence));
             Record::Object(row)
         }
-        other => response(
-            request.id,
-            other,
-            &Text::default(),
-            request.args,
-            request.kwargs,
-        ),
+        other => response(request.id, other, "", request.args, request.kwargs),
     };
     write_final(output, &row)
 }

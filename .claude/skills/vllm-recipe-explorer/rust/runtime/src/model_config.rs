@@ -4,17 +4,17 @@
 //! functions of [`crate::quant_table`]. Inputs are borrowed; warnings lists are written to in place.
 
 use agent_runtime_support::decimal;
+use std::path::{Path, PathBuf};
 
 use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{
-    compare_text, contains, ends_with, int_over_float, is_os_value_or_struct_error,
-    is_type_or_value_error, lstrip_slashes, round_to_int, rstrip_slashes, s, starts_with,
-    tail_from, KeyMap, Message, ModelKey, Warnings,
+    compare_text, int_over_float, is_os_value_or_struct_error, is_type_or_value_error,
+    round_to_int, KeyMap, Message, ModelKey, Warnings,
 };
 use crate::model_files::{
     basename, entries_ending_with, exists, file_size, handle_size, is_dir, is_file, join,
-    loads_header_unique, lower, model_json_from_utf8, model_path, open_binary, read_model_json,
-    read_unbounded_header, read_unique_model_json, read_up_to, ModelJson, ModelObject, ModelText,
+    loads_header_unique, model_json_from_utf8, model_path, open_binary, read_model_json,
+    read_unbounded_header, read_unique_model_json, read_up_to, ModelJson, ModelObject, ModelString,
     ModelValue,
 };
 use crate::operation_record::{
@@ -23,7 +23,6 @@ use crate::operation_record::{
 use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{Map, Value};
 use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
@@ -177,7 +176,7 @@ fn resolve_text_config<M: Copy>(
     }
 }
 
-fn remapped_layer_name(name: ModelText<'_>) -> Option<&'static str> {
+fn remapped_layer_name(name: ModelString<'_>) -> Option<&'static str> {
     LEGACY_LAYER_TYPE_REMAP
         .iter()
         .find(|(old, _)| name.as_str().eq(&Some(old)))
@@ -211,8 +210,8 @@ pub struct KvLayers {
     pub num_full: Option<BigInt>,
     pub is_hybrid: bool,
     /// Layer type counts in order of first appearance (`None` when `layer_types` is absent or empty).
-    pub counts: Option<Vec<(Text<'static>, usize)>>,
-    pub warnings: Vec<Text<'static>>,
+    pub counts: Option<Vec<(String, usize)>>,
+    pub warnings: Vec<String>,
 }
 
 impl KvLayers {
@@ -226,7 +225,7 @@ impl KvLayers {
                 Record::Array(
                     self.warnings
                         .into_iter()
-                        .map(|warning| Record::String(text(&warning)))
+                        .map(|warning| crate::operation_record::string(&warning))
                         .collect(),
                 ),
             ]),
@@ -234,12 +233,12 @@ impl KvLayers {
     }
 }
 
-fn layer_counts_record(counts: Option<Vec<(Text<'static>, usize)>>) -> Record {
+fn layer_counts_record(counts: Option<Vec<(String, usize)>>) -> Record {
     counts.map_or(Record::Null, |counts| {
         Record::Object(
             counts
                 .into_iter()
-                .map(|(name, count)| (text(&name), integer(count)))
+                .map(|(name, count)| (text(&name.to_owned().into()), integer(count)))
                 .collect(),
         )
     })
@@ -265,7 +264,7 @@ fn resolve_kv_layers_for(
     full_attention_interval: ModelValue<'_>,
     remap_legacy_names: bool,
 ) -> Res<KvLayers> {
-    let mut warnings: Vec<Text<'static>> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
     let Some(types) = layer_types.array().filter(|types| types.len() != 0) else {
         return Ok(KvLayers {
             num_full: None,
@@ -275,13 +274,13 @@ fn resolve_kv_layers_for(
         });
     };
     let layer_count = types.len();
-    let mut counts: Vec<(Text<'static>, usize)> = Vec::new();
+    let mut counts: Vec<(String, usize)> = Vec::new();
     for item in types {
         let key = match item.text() {
             Some(name) if remap_legacy_names => {
-                remapped_layer_name(name).map_or_else(|| Text::from(name), s)
+                remapped_layer_name(name).map_or_else(|| String::from(name), str::to_owned)
             }
-            Some(name) => Text::from(name),
+            Some(name) => String::from(name),
             None => item.display_text(),
         };
         match counts.iter_mut().find(|(name, _)| *name == key) {
@@ -289,29 +288,25 @@ fn resolve_kv_layers_for(
             None => counts.push((key, 1)),
         }
     }
-    let is_free = |name: &Text<'static>| {
-        KV_FREE_LAYER_TYPES
-            .iter()
-            .any(|free| name.as_str().eq(&Some(free)))
-    };
+    let is_free = |name: &str| KV_FREE_LAYER_TYPES.contains(&name);
     let kv_bearing: usize = counts
         .iter()
         .filter(|(name, _)| !is_free(name))
         .map(|(_, count)| *count)
         .sum();
-    let mut unknown: Vec<Text<'static>> = counts
+    let mut unknown: Vec<String> = counts
         .iter()
-        .filter(|(name, _)| !is_free(name) && !name.as_str().eq(&Some(KV_FULL_LAYER_TYPE)))
+        .filter(|(name, _)| !is_free(name) && name != KV_FULL_LAYER_TYPE)
         .map(|(name, _)| name.clone())
         .collect();
-    unknown.sort_by(compare_text);
+    unknown.sort();
     if !unknown.is_empty() {
-        let mut joined = Text::default();
+        let mut joined = String::new();
         for (index, name) in unknown.iter().enumerate() {
             if index > 0 {
                 joined.push_str(", ");
             }
-            joined.push_text(name);
+            joined.push_str(name);
         }
         warnings.push(
             Message::new()
@@ -341,9 +336,10 @@ fn resolve_kv_layers_for(
         });
     }
     if kv_bearing == 0 {
-        warnings.push(s(
-            "layer_types 에 KV 보유층이 0 개 → 층수 인지 포기, 전층 폴백(과소추정 방지)",
-        ));
+        warnings.push(
+            ("layer_types 에 KV 보유층이 0 개 → 층수 인지 포기, 전층 폴백(과소추정 방지)")
+                .to_owned(),
+        );
         return Ok(KvLayers {
             num_full: None,
             is_hybrid: false,
@@ -392,11 +388,10 @@ fn resolve_kv_layers_for(
     })
 }
 
-/// A value on which the model operation calls a string method.
-fn text_of(value: &Record, method: &str) -> Res<Text<'static>> {
-    value
-        .text()
-        .map(|text| text.clone().into_owned())
+/// A value on which the model operation calls a path method.
+fn path_of(value: &Record, method: &str) -> Res<PathBuf> {
+    crate::operation_record::os_operand(value)?
+        .map(PathBuf::from)
         .ok_or_else(|| {
             Error::new(
                 ErrorKind::Attribute,
@@ -405,57 +400,61 @@ fn text_of(value: &Record, method: &str) -> Res<Text<'static>> {
         })
 }
 
-/// Maps a container model path to its host path when it is under the NAS root.
 pub fn resolve_host_path(
     model: &Record,
     nas_host_root: &Record,
     nas_container_root: &Record,
-) -> Res<Text<'static>> {
-    let prefix = rstrip_slashes(&text_of(nas_container_root, "rstrip")?);
-    let path = text_of(model, "startswith")?;
+) -> Res<PathBuf> {
+    let prefix = path_of(nas_container_root, "rstrip")?;
+    let path = path_of(model, "startswith")?;
     match relative_model_path(&path, &prefix) {
         Some(relative) => Ok(join(
             &model_path(ModelValue::Wire(nas_host_root), true)?,
-            &relative,
+            relative,
         )),
         None => Ok(path),
     }
 }
 
-fn relative_model_path(path: &Text<'static>, prefix: &Text<'static>) -> Option<Text<'static>> {
-    if path == prefix {
-        return Some(Text::default());
+fn relative_model_path<'a>(path: &'a Path, prefix: &Path) -> Option<&'a Path> {
+    use std::os::unix::ffi::OsStrExt;
+    let trim_slashes = |bytes: &[u8]| bytes.iter().rposition(|&b| b != b'/').map_or(0, |i| i + 1);
+    let prefix = prefix.as_os_str().as_bytes();
+    let prefix = &prefix[..trim_slashes(prefix)];
+    let path = path.as_os_str().as_bytes();
+    let tail = path.strip_prefix(prefix)?;
+    if tail.is_empty() {
+        return Some(Path::new(""));
     }
-    let mut with_slash = prefix.clone();
-    with_slash.push_str("/");
-    starts_with(path, &with_slash)
-        .then(|| lstrip_slashes(&tail_from(path, prefix.code_points().count())))
+    let tail = tail.strip_prefix(b"/")?;
+    let start = tail.iter().position(|&b| b != b'/').unwrap_or(tail.len());
+    Some(Path::new(std::ffi::OsStr::from_bytes(&tail[start..])))
 }
 
-/// `_model_id_from_path(model_path)`: the last two path components as `<Org>/<Name>`, else the last one, else the path.
-pub fn model_id_from_path(model_path: &Record) -> Res<Text<'static>> {
-    Ok(model_id_of(&text_of(model_path, "rstrip")?))
+/// `_model_id_from_path(model_path)`: use the last two components as `<Org>/<Name>`.
+pub fn model_id_from_path(model_path: &Record) -> Res<Record> {
+    Ok(crate::operation_record::os_value(model_id_of(&path_of(
+        model_path, "rstrip",
+    )?)))
 }
 
-fn model_id_of(path: &Text<'static>) -> Text<'static> {
-    let norm = rstrip_slashes(path);
-    let slash = u32::from('/');
-    let points = norm.code_points().collect::<Vec<_>>();
-    let parts: Vec<&[u32]> = points
-        .split(|&c| c == slash)
-        .filter(|part| !part.is_empty())
-        .collect();
-    let piece = |points: &[u32]| Text::from_code_points(points.to_vec());
-    if parts.len() >= 2 {
-        let mut id = piece(parts[parts.len() - 2]);
-        id.push_str("/");
-        id.push_text(&piece(parts[parts.len() - 1]));
-        return id;
+fn model_id_of(path: &Path) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStrExt;
+    let value = path.as_os_str();
+    let mut parts = value
+        .as_bytes()
+        .rsplit(|&byte| byte == b'/')
+        .filter(|part| !part.is_empty());
+    match (parts.next(), parts.next()) {
+        (Some(name), Some(org)) => {
+            let mut id = std::ffi::OsStr::from_bytes(org).to_owned();
+            id.push("/");
+            id.push(std::ffi::OsStr::from_bytes(name));
+            id
+        }
+        (Some(name), None) => std::ffi::OsStr::from_bytes(name).to_owned(),
+        _ => value.to_owned(),
     }
-    if let Some(last) = parts.last() {
-        return piece(last);
-    }
-    path.clone()
 }
 
 /// `_read_safetensors_header(st_path)`: the header JSON of a safetensors file, or `None` for any problem reading it
@@ -466,7 +465,7 @@ pub fn read_safetensors_header(st_path: &Record) -> Res<Option<Record>> {
         .map(|header| header.map(ModelJson::into_record))
 }
 
-fn read_header_value(path: &Text<'static>) -> Res<Option<ModelJson>> {
+fn read_header_value(path: &Path) -> Res<Option<ModelJson>> {
     let soft = |failure: Error| {
         if is_os_value_or_struct_error(failure.kind()) {
             Ok(None)
@@ -525,7 +524,7 @@ pub fn measure_disk_dtype(st_path: &Record) -> Res<(Option<Record>, Option<f64>)
     measure_disk_dtype_at(&model_path(ModelValue::Wire(st_path), false)?)
 }
 
-fn measure_disk_dtype_at(st_path: &Text<'static>) -> Res<(Option<Record>, Option<f64>)> {
+fn measure_disk_dtype_at(st_path: &Path) -> Res<(Option<Record>, Option<f64>)> {
     let Some(header) = read_header_value(st_path)? else {
         return Ok((None, None));
     };
@@ -573,7 +572,7 @@ pub(crate) const INDEX_NAME: &str = "model.safetensors.index.json";
 
 /// The weight map of an index file, as `idx.get("weight_map")` after `json.load` (the index itself may be any JSON value;
 /// a value that is not an object has no `get`).
-pub(crate) fn read_shard_index(path: &Text<'static>) -> Res<ModelJson> {
+pub(crate) fn read_shard_index(path: &Path) -> Res<ModelJson> {
     let index = read_model_json(path)?;
     index.value().mapping("get")?;
     Ok(index)
@@ -589,15 +588,12 @@ fn weight_map_of(index: &ModelJson) -> Option<ModelObject<'_>> {
         .filter(|map| !map.is_empty())
 }
 
-fn distinct_shard_names(weight_map: ModelObject<'_>) -> Res<Vec<Text<'static>>> {
+fn distinct_shard_names(weight_map: ModelObject<'_>) -> Res<Vec<PathBuf>> {
     if let ModelObject::Native(map) = weight_map {
         if let Some(mut shards) = map.values().map(Value::as_str).collect::<Option<Vec<_>>>() {
             shards.sort_unstable();
             shards.dedup();
-            return Ok(shards
-                .into_iter()
-                .map(|text| Text::from(text.to_owned()))
-                .collect());
+            return Ok(shards.into_iter().map(PathBuf::from).collect());
         }
     }
     // Malformed indexes exposed hashing and sorting errors before path validation.
@@ -617,7 +613,7 @@ fn distinct_shard_names(weight_map: ModelObject<'_>) -> Res<Vec<Text<'static>>> 
 
 fn model_key_less(left: ModelValue<'_>, right: ModelValue<'_>) -> Res<bool> {
     if let (Some(left), Some(right)) = (left.text(), right.text()) {
-        return Ok(compare_text(&Text::from(left), &Text::from(right)).is_lt());
+        return Ok(compare_text(&String::from(left), &String::from(right)).is_lt());
     }
     match (
         left.integer(),
@@ -650,17 +646,14 @@ fn model_key_less(left: ModelValue<'_>, right: ModelValue<'_>) -> Res<bool> {
     }
 }
 
-fn sorted_texts(mut items: Vec<Text<'static>>) -> Vec<Text<'static>> {
-    items.sort_by(compare_text);
+fn sorted_paths(mut items: Vec<PathBuf>) -> Vec<PathBuf> {
+    items.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
     items
 }
 
 /// The ordered, deduplicated joined paths used for ordinary header counts
 /// and dtype inspection. Callers choose whether every path must exist.
-pub(crate) fn indexed_shard_paths(
-    dir: &Text<'static>,
-    index: &Text<'static>,
-) -> Res<Option<Vec<Text<'static>>>> {
+pub(crate) fn indexed_shard_paths(dir: &Path, index: &Path) -> Res<Option<Vec<PathBuf>>> {
     let index = read_shard_index(index)?;
     let Some(map) = weight_map_of(&index) else {
         return Ok(None);
@@ -668,14 +661,14 @@ pub(crate) fn indexed_shard_paths(
     let mut paths = Vec::new();
     for (_, shard) in map.iter() {
         let path = match shard.text() {
-            Some(text) => join(dir, &Text::from(text)),
+            Some(_) => join(dir, model_path(shard, true)?),
             None => join(dir, &model_path(shard, true)?),
         };
         if !paths.contains(&path) {
             paths.push(path);
         }
     }
-    Ok(Some(sorted_texts(paths)))
+    Ok(Some(sorted_paths(paths)))
 }
 
 fn caught_by_reader(failure: &Error) -> bool {
@@ -693,10 +686,10 @@ pub fn native_weight_bytes(host_path: &Record, warnings: &mut Warnings<'_>) -> R
 }
 
 pub(crate) fn native_weight_bytes_at(
-    host: &Text<'static>,
-    mut warn: impl FnMut(Text<'static>) -> Res<()>,
+    host: &Path,
+    mut warn: impl FnMut(String) -> Res<()>,
 ) -> Res<Option<BigInt>> {
-    let index_path = join(host, &s(INDEX_NAME));
+    let index_path = join(host, INDEX_NAME);
     if is_file(&index_path) {
         let attempt = (|| -> Res<Option<BigInt>> {
             let index = read_shard_index(&index_path)?;
@@ -704,8 +697,8 @@ pub(crate) fn native_weight_bytes_at(
                 return Ok(None);
             };
             let shards = distinct_shard_names(map)?;
-            let paths: Vec<Text<'static>> = shards.iter().map(|shard| join(host, shard)).collect();
-            let missing: Vec<&Text<'static>> = shards
+            let paths: Vec<PathBuf> = shards.iter().map(|shard| join(host, shard)).collect();
+            let missing: Vec<_> = shards
                 .iter()
                 .zip(&paths)
                 .filter(|(_, path)| !is_file(path))
@@ -717,7 +710,7 @@ pub(crate) fn native_weight_bytes_at(
                         .lit("index weight_map 참조 샤드 ")
                         .count(missing.len())
                         .lit("개 부재(예: ")
-                        .text(missing[0])
+                        .text(&(missing[0]).to_string_lossy())
                         .lit(") → 글롭 폴백")
                         .done(),
                 )?;
@@ -770,21 +763,21 @@ pub(crate) fn native_weight_bytes_at(
             Ok(Some(real)) => return Ok(Some(real)),
             Ok(None) => {}
             Err(failure) if caught_by_reader(&failure) => {
-                warn(s(
-                    "model.safetensors.index.json 읽기 실패 → 파일 크기 합으로 폴백",
-                ))?;
+                warn(
+                    ("model.safetensors.index.json 읽기 실패 → 파일 크기 합으로 폴백").to_owned(),
+                )?;
             }
             Err(failure) => return Err(failure),
         }
     }
-    let sum_sizes = |paths: &[Text<'static>]| -> Res<BigInt> {
+    let sum_sizes = |paths: &[PathBuf]| -> Res<BigInt> {
         let mut total = BigInt::zero();
         for path in paths {
             total += file_size(path)?;
         }
         Ok(total)
     };
-    let safetensors = sorted_texts(entries_ending_with(host, ".safetensors"));
+    let safetensors = sorted_paths(entries_ending_with(host, ".safetensors"));
     if !safetensors.is_empty() {
         match sum_sizes(&safetensors) {
             Ok(total) => return Ok(Some(total)),
@@ -792,14 +785,14 @@ pub(crate) fn native_weight_bytes_at(
                 warn(
                     Message::new()
                         .lit("*.safetensors 크기 합 실패: ")
-                        .text(&failure.wire_message())
+                        .text(&failure.message())
                         .done(),
                 )?;
             }
             Err(failure) => return Err(failure),
         }
     }
-    let bins = sorted_texts(entries_ending_with(host, ".bin"));
+    let bins = sorted_paths(entries_ending_with(host, ".bin"));
     if !bins.is_empty() {
         match sum_sizes(&bins) {
             Ok(total) => return Ok(Some(total)),
@@ -807,29 +800,30 @@ pub(crate) fn native_weight_bytes_at(
                 warn(
                     Message::new()
                         .lit("*.bin 크기 합 실패: ")
-                        .text(&failure.wire_message())
+                        .text(&failure.message())
                         .done(),
                 )?;
             }
             Err(failure) => return Err(failure),
         }
     }
-    warn(s(
-        "weight 파일(*.safetensors/*.bin/index.json)을 찾지 못함 → native_weight_bytes=None",
-    ))?;
+    warn(
+        ("weight 파일(*.safetensors/*.bin/index.json)을 찾지 못함 → native_weight_bytes=None")
+            .to_owned(),
+    )?;
     Ok(None)
 }
 
 /// `'%.{places}f' % number`.
-pub fn fixed(number: f64, places: u32) -> Text<'static> {
-    Text::from((agent_runtime_support::repr_text::format_fixed_decimal(number, places)).to_string())
+pub fn fixed(number: f64, places: u32) -> String {
+    (agent_runtime_support::repr_text::format_fixed_decimal(number, places)).to_string()
 }
 
 /// Whether `name` matches the original's pattern for `mechanism` anywhere (`re.search`): the pattern's literal head, for
 /// `ple_mmap` one or more Unicode decimal digits and `.weight`, for `engram_file` `weight` or `scale`, then `$` (the end, or
 /// before a final newline).
-pub fn matches_offload_pattern(mechanism: &str, name: &Text<'static>) -> bool {
-    let points = name.code_points().collect::<Vec<_>>();
+pub fn matches_offload_pattern(mechanism: &str, name: &str) -> bool {
+    let points = name.chars().map(u32::from).collect::<Vec<_>>();
     let literal = |text: &str| -> Vec<u32> { text.chars().map(u32::from).collect() };
     let at_end = |index: usize| {
         index == points.len() || (index + 1 == points.len() && points[index] == 0x0A)
@@ -895,11 +889,9 @@ pub fn offloadable_weight_bytes(
         return Ok(None);
     };
     let host = model_path(ModelValue::Wire(host_path), true)?;
-    let index_path = join(&host, &s(INDEX_NAME));
+    let index_path = join(&host, INDEX_NAME);
     if !is_file(&index_path) {
-        warnings.push(s(
-            "index.json 부재 → mmap 오프로드 바이트 산출 불가(보정 ✗)",
-        ))?;
+        warnings.push(("index.json 부재 → mmap 오프로드 바이트 산출 불가(보정 ✗)").to_owned())?;
         return Ok(None);
     }
     let index = match read_shard_index(&index_path) {
@@ -911,7 +903,7 @@ pub fn offloadable_weight_bytes(
             warnings.push(
                 Message::new()
                     .lit("index.json 읽기 실패 → mmap 오프로드 산출 불가: ")
-                    .text(&failure.wire_message())
+                    .text(&failure.message())
                     .done(),
             )?;
             return Ok(None);
@@ -919,12 +911,12 @@ pub fn offloadable_weight_bytes(
         Err(failure) => return Err(failure),
     };
     let Some(map) = weight_map_of(&index) else {
-        warnings.push(s("weight_map 이 비었다 → mmap 오프로드 산출 불가(보정 ✗)"))?;
+        warnings.push("weight_map 이 비었다 → mmap 오프로드 산출 불가(보정 ✗)".to_owned())?;
         return Ok(None);
     };
     let mut by_shard = KeyMap::new();
     for (name, shard) in map.iter() {
-        let name = Text::from(name);
+        let name = String::from(name);
         if matches_offload_pattern(known, &name) {
             let key = ModelKey::from_open_json(shard)?;
             by_shard
@@ -948,7 +940,7 @@ pub fn offloadable_weight_bytes(
                         .lit("샤드 헤더 읽기 실패(")
                         .field(*shard)
                         .lit(") → mmap 오프로드 산출 불가: ")
-                        .text(&failure.wire_message())
+                        .text(&failure.message())
                         .done(),
                 )?;
                 return Ok(None);
@@ -960,7 +952,7 @@ pub fn offloadable_weight_bytes(
                 header
                     .value()
                     .mapping("get")?
-                    .get_text(name)
+                    .get(name)
                     .filter(|value| value.is_truthy())
             };
             let offsets = match entry {
@@ -992,16 +984,16 @@ pub fn offloadable_weight_bytes(
 }
 
 /// `_largest_safetensors(host_path)`: the largest `*.safetensors` file in directory order (the first of equals), or `None`.
-pub fn largest_safetensors(host_path: &Record) -> Res<Option<Text<'static>>> {
+pub fn largest_safetensors(host_path: &Record) -> Res<Option<PathBuf>> {
     largest_safetensors_at(&model_path(ModelValue::Wire(host_path), true)?)
 }
 
-fn largest_safetensors_at(host: &Text<'static>) -> Res<Option<Text<'static>>> {
+fn largest_safetensors_at(host: &Path) -> Res<Option<PathBuf>> {
     let files = entries_ending_with(host, ".safetensors");
     if files.is_empty() {
         return Ok(None);
     }
-    let mut best: Option<(u64, &Text<'static>)> = None;
+    let mut best: Option<(u64, &PathBuf)> = None;
     for file in &files {
         match file_size(file) {
             Ok(size) => {
@@ -1022,9 +1014,9 @@ pub fn count_params_from_headers(host_path: &Record) -> Res<Option<BigInt>> {
     count_params_from_headers_at(&model_path(ModelValue::Wire(host_path), true)?)
 }
 
-fn count_params_from_headers_at(host: &Text<'static>) -> Res<Option<BigInt>> {
-    let index_path = join(host, &s(INDEX_NAME));
-    let mut referenced: Option<Vec<Text<'static>>> = None;
+fn count_params_from_headers_at(host: &Path) -> Res<Option<BigInt>> {
+    let index_path = join(host, INDEX_NAME);
+    let mut referenced: Option<Vec<PathBuf>> = None;
     if is_file(&index_path) {
         referenced = match indexed_shard_paths(host, &index_path) {
             Ok(files) => files,
@@ -1034,7 +1026,7 @@ fn count_params_from_headers_at(host: &Text<'static>) -> Res<Option<BigInt>> {
     }
     let files = match referenced {
         Some(files) if !files.is_empty() => files,
-        _ => sorted_texts(entries_ending_with(host, ".safetensors")),
+        _ => sorted_paths(entries_ending_with(host, ".safetensors")),
     };
     if files.is_empty() {
         return Ok(None);
@@ -1067,37 +1059,29 @@ fn count_params_from_headers_at(host: &Text<'static>) -> Res<Option<BigInt>> {
     })
 }
 
-fn mxfp4_failure(reason: &Text<'static>) -> Error {
-    let mut message = s("MXFP4_HEADER_LAYOUT_UNSUPPORTED: ");
-    message.push_text(reason);
-    Error::from_wire(ErrorKind::Value, message)
+fn mxfp4_failure(reason: &str) -> Error {
+    let mut message = "MXFP4_HEADER_LAYOUT_UNSUPPORTED: ".to_owned();
+    message.push_str(reason);
+    Error::new(ErrorKind::Value, message)
 }
 
 /// `fail(f"{prefix}{exc}")` for a caught exception.
-fn mxfp4_rewrap(prefix: &Text<'static>, caught: &Error) -> Error {
-    let mut reason = prefix.clone();
-    reason.push_text(&caught.wire_message());
+fn mxfp4_rewrap(prefix: &str, caught: &Error) -> Error {
+    let mut reason = prefix.to_owned();
+    reason.push_str(&caught.message());
     mxfp4_failure(&reason)
 }
 
 struct Tensor {
-    name: Text<'static>,
+    name: String,
     dtype: &'static str,
     shape: Vec<BigInt>,
     numel: BigInt,
 }
 
-pub(crate) fn is_expert_tensor(name: ModelText<'_>) -> bool {
-    match name {
-        ModelText::Native(text) if text.is_ascii() => {
-            let lower = text.to_ascii_lowercase();
-            lower.contains("expert") && !lower.contains("shared")
-        }
-        _ => {
-            let lower = lower(&Text::from(name));
-            contains(&lower, "expert") && !contains(&lower, "shared")
-        }
-    }
+pub(crate) fn is_expert_tensor(name: ModelString<'_>) -> bool {
+    let lower = name.to_string().to_lowercase();
+    lower.contains("expert") && !lower.contains("shared")
 }
 
 pub(crate) struct Mxfp4Count {
@@ -1147,12 +1131,12 @@ pub fn count_mxfp4_params(host_path: &Record) -> Res<Members> {
     count_mxfp4_at(&model_path(ModelValue::Wire(host_path), true)?).map(Mxfp4Count::into_record)
 }
 
-pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
-    let index_path = join(host, &s(INDEX_NAME));
+pub(crate) fn count_mxfp4_at(host: &Path) -> Res<Mxfp4Count> {
+    let index_path = join(host, INDEX_NAME);
     let float_types = ["BF16", "F16", "F32", "F64"];
     let mut weight_map = None;
     let index;
-    let files: Vec<Text<'static>> = if exists(&index_path) {
+    let files: Vec<PathBuf> = if exists(&index_path) {
         let loaded = read_unique_model_json(&index_path).and_then(|index| {
             index.value().mapping("get")?;
             Ok(index)
@@ -1164,37 +1148,40 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
                     || crate::model_dyn::is_value_error(failure.kind())
                     || failure.kind() == ErrorKind::Attribute =>
             {
-                return Err(mxfp4_rewrap(&s("index 읽기 실패: "), &failure));
+                return Err(mxfp4_rewrap("index 읽기 실패: ", &failure));
             }
             Err(failure) => return Err(failure),
         };
         let Some(map) = weight_map_of(&index) else {
-            return Err(mxfp4_failure(&s("index weight_map 부재/부정합")));
+            return Err(mxfp4_failure("index weight_map 부재/부정합"));
         };
         let mut shards = Vec::new();
         for (key, value) in map.iter() {
-            let shard = value
-                .text()
-                .map(Text::from)
-                .filter(|name| basename(name) == *name && ends_with(name, ".safetensors"));
+            let shard = model_path(value, true).ok().filter(|name| {
+                basename(name) == name.as_os_str()
+                    && name
+                        .as_os_str()
+                        .as_encoded_bytes()
+                        .ends_with(b".safetensors")
+            });
             let Some(shard) = shard.filter(|_| !key.as_str().eq(&Some(""))) else {
-                return Err(mxfp4_failure(&s("index 텐서/샤드 이름 부정합")));
+                return Err(mxfp4_failure("index 텐서/샤드 이름 부정합"));
             };
             shards.push(shard);
         }
         weight_map = Some(map);
-        shards.sort_unstable_by(compare_text);
+        shards.sort_unstable_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
         shards.dedup();
         shards
     } else {
-        let listed: Vec<Text<'static>> = entries_ending_with(host, ".safetensors")
+        let listed: Vec<PathBuf> = entries_ending_with(host, ".safetensors")
             .iter()
-            .map(basename)
+            .map(|path| PathBuf::from(basename(path)))
             .collect();
-        sorted_texts(listed)
+        sorted_paths(listed)
     };
     if files.is_empty() {
-        return Err(mxfp4_failure(&s("정본 safetensors 샤드 부재")));
+        return Err(mxfp4_failure("정본 safetensors 샤드 부재"));
     }
     let mut tensors: Vec<Tensor> = Vec::new();
     let mut positions = std::collections::HashMap::new();
@@ -1203,7 +1190,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
     for shard in &files {
         let path = join(host, shard);
         let prefix = {
-            let mut text = shard.clone();
+            let mut text = shard.to_string_lossy().into_owned();
             text.push_str(": 헤더 읽기 실패: ");
             text
         };
@@ -1221,7 +1208,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
             if n > SAFETENSORS_MAX_HEADER || size < 8 || n > size - 8 {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(shard)
+                        .text(&(shard).to_string_lossy())
                         .lit(": 헤더가 크기 상한/파일 경계를 초과")
                         .done(),
                 ));
@@ -1238,7 +1225,10 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
         };
         let Some(header) = header.value().object() else {
             return Err(mxfp4_failure(
-                &Message::new().text(shard).lit(": 헤더 객체 부재").done(),
+                &Message::new()
+                    .text(&(shard).to_string_lossy())
+                    .lit(": 헤더 객체 부재")
+                    .done(),
             ));
         };
         let limit = i128::from(size) - 8 - i128::from(n);
@@ -1247,11 +1237,10 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
             if name.as_str().eq(&Some("__metadata__")) {
                 continue;
             }
-            let name = Text::from(name);
-            let Some(meta) = meta
-                .object()
-                .filter(|_| !positions.contains_key(&name.code_points().collect::<Vec<_>>()))
-            else {
+            let name = String::from(name);
+            let Some(meta) = meta.object().filter(|_| {
+                !positions.contains_key(&name.chars().map(u32::from).collect::<Vec<_>>())
+            }) else {
                 return Err(mxfp4_failure(
                     &Message::new()
                         .text(&name)
@@ -1261,9 +1250,9 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
             };
             if let Some(weight_map) = weight_map {
                 if !weight_map
-                    .get_text(&name)
+                    .get(&name)
                     .and_then(ModelValue::text)
-                    .is_some_and(|held| Text::from(held) == *shard)
+                    .is_some_and(|held| String::from(held) == *shard)
                 {
                     return Err(mxfp4_failure(
                         &Message::new()
@@ -1338,7 +1327,10 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
             };
             spans.push(span);
             storage_numel += &numel;
-            positions.insert(name.code_points().collect::<Vec<_>>(), tensors.len());
+            positions.insert(
+                name.chars().map(u32::from).collect::<Vec<_>>(),
+                tensors.len(),
+            );
             tensors.push(Tensor {
                 name,
                 dtype: dt,
@@ -1352,7 +1344,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
             if start != end {
                 return Err(mxfp4_failure(
                     &Message::new()
-                        .text(shard)
+                        .text(&(shard).to_string_lossy())
                         .lit(": payload 중복/빈 구간")
                         .done(),
                 ));
@@ -1362,7 +1354,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
         if end.to_i128() != Some(limit) {
             return Err(mxfp4_failure(
                 &Message::new()
-                    .text(shard)
+                    .text(&(shard).to_string_lossy())
                     .lit(": payload와 헤더 크기 불일치")
                     .done(),
             ));
@@ -1373,10 +1365,11 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
     if let Some(map) = weight_map {
         let declared_all_present = map.len() == tensors.len()
             && map.iter().all(|(key, _)| {
-                positions.contains_key(&Text::from(key).code_points().collect::<Vec<_>>())
+                positions
+                    .contains_key(&String::from(key).chars().map(u32::from).collect::<Vec<_>>())
             });
         if !declared_all_present {
-            return Err(mxfp4_failure(&s("index가 선언한 텐서 누락")));
+            return Err(mxfp4_failure("index가 선언한 텐서 누락"));
         }
     }
     let (mut unpacked, mut packed, mut scales) = (BigInt::zero(), BigInt::zero(), BigInt::zero());
@@ -1385,13 +1378,13 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
     for tensor in &tensors {
         let suffix = ["_blocks", ".blocks"]
             .into_iter()
-            .find(|suffix| ends_with(&tensor.name, suffix));
+            .find(|suffix| (tensor.name).ends_with(suffix));
         let Some(suffix) = suffix else {
             continue;
         };
-        let stem_end = tensor.name.code_points().count() - suffix.len();
-        let mut scale_name = Text::from_code_points(
-            tensor.name.code_points().collect::<Vec<_>>()[..stem_end].to_vec(),
+        let stem_end = tensor.name.chars().map(u32::from).count() - suffix.len();
+        let mut scale_name = crate::pyexpr::points_to_text(
+            tensor.name.chars().map(u32::from).collect::<Vec<_>>()[..stem_end].to_vec(),
         );
         scale_name.push_str(if suffix == "_blocks" {
             "_scales"
@@ -1399,7 +1392,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
             ".scales"
         });
         let scale = positions
-            .get(&scale_name.code_points().collect::<Vec<_>>())
+            .get(&scale_name.chars().map(u32::from).collect::<Vec<_>>())
             .map(|&at| &tensors[at]);
         let paired = tensor.dtype == "U8"
             && tensor.shape.len() >= 2
@@ -1420,18 +1413,18 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
         packed += &tensor.numel;
         scales += &scale.numel;
         pairs += 1;
-        expert_pairs += usize::from(is_expert_tensor(ModelText::Wire(&tensor.name)));
+        expert_pairs += usize::from(is_expert_tensor(ModelString::Native(&tensor.name)));
     }
     if pairs == 0 {
-        return Err(mxfp4_failure(&s("지원하는 blocks/scales 쌍 부재")));
+        return Err(mxfp4_failure("지원하는 blocks/scales 쌍 부재"));
     }
     for tensor in &tensors {
         if consumed.contains(&tensor.name) {
             continue;
         }
         if !float_types.contains(&tensor.dtype)
-            || ends_with(&tensor.name, "_scales")
-            || ends_with(&tensor.name, ".scales")
+            || (tensor.name).ends_with("_scales")
+            || (tensor.name).ends_with(".scales")
         {
             return Err(mxfp4_failure(
                 &Message::new()
@@ -1458,8 +1451,8 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
 }
 
 pub(crate) struct ParsedModel {
-    host_path: Text<'static>,
-    pub(crate) model_id: Text<'static>,
+    host_path: PathBuf,
+    pub(crate) model_id: String,
     model_type: ModelJson,
     architectures: ModelJson,
     is_moe: bool,
@@ -1484,7 +1477,7 @@ pub(crate) struct ParsedModel {
     pub(crate) num_params: Option<BigInt>,
     weight_basis: Option<&'static str>,
     parameter_count: Option<Mxfp4Count>,
-    pub(crate) warnings: Vec<Text<'static>>,
+    pub(crate) warnings: Vec<String>,
 }
 
 impl ParsedModel {
@@ -1497,10 +1490,19 @@ impl ParsedModel {
     }
 
     pub(crate) fn into_record(self, model_path: Record) -> Members {
+        let model_id = match crate::operation_record::os_operand(&model_path) {
+            Ok(Some(path)) if path.to_str().is_none() => {
+                crate::operation_record::os_value(model_id_of(Path::new(&path)))
+            }
+            _ => string(&self.model_id),
+        };
         let mut out = Members::new();
         out.set("model_path_container", model_path);
-        out.set("model_path_host", Record::String(text(&self.host_path)));
-        out.set("model_id", Record::String(text(&self.model_id)));
+        out.set(
+            "model_path_host",
+            crate::operation_record::path_value(&self.host_path),
+        );
+        out.set("model_id", model_id);
         out.set("model_type", self.model_type.into_record());
         out.set("architectures", self.architectures.into_record());
         out.set("is_moe", Record::Bool(self.is_moe));
@@ -1558,7 +1560,7 @@ impl ParsedModel {
             Record::Array(
                 self.warnings
                     .into_iter()
-                    .map(|warning| Record::String(text(&warning)))
+                    .map(|warning| crate::operation_record::string(&warning))
                     .collect(),
             ),
         );
@@ -1574,19 +1576,18 @@ pub fn parse(
     nas_container_root: &Record,
 ) -> Res<Members> {
     let host_path = resolve_host_path(model_path, nas_host_root, nas_container_root)?;
-    let result = parse_config_at(&text_of(model_path, "startswith")?, host_path)?;
+    let result = parse_config_at(&path_of(model_path, "startswith")?, host_path)?;
     Ok(result.into_record(model_path.clone()))
 }
 
 pub(crate) fn parse_at(
-    model_path: &Text<'static>,
-    nas_host_root: &Text<'static>,
-    nas_container_root: &Text<'static>,
+    model_path: &Path,
+    nas_host_root: &Path,
+    nas_container_root: &Path,
 ) -> Res<ParsedModel> {
-    let prefix = rstrip_slashes(nas_container_root);
-    let host_path = relative_model_path(model_path, &prefix).map_or_else(
-        || model_path.clone(),
-        |relative| join(nas_host_root, &relative),
+    let host_path = relative_model_path(model_path, nas_container_root).map_or_else(
+        || model_path.to_owned(),
+        |relative| join(nas_host_root, relative),
     );
     parse_config_at(model_path, host_path)
 }
@@ -1595,50 +1596,39 @@ pub(crate) fn parse_for_serving(
     model_path: ModelValue<'_>,
     nas_host_root: ModelValue<'_>,
     nas_container_root: ModelValue<'_>,
-) -> Res<(Text<'static>, ParsedModel)> {
-    if let (Some(path), Some(host), Some(container)) = (
-        model_path.text(),
-        nas_host_root.text(),
-        nas_container_root.text(),
-    ) {
-        let path = Text::from(path);
-        let model = parse_at(&path, &Text::from(host), &Text::from(container))?;
-        return Ok((path, model));
-    }
-
-    // An invalid NAS root matters only when the container path is under that root.
-    let model_path = model_path.to_record();
-    let host_path = resolve_host_path(
-        &model_path,
+) -> Res<(PathBuf, ParsedModel)> {
+    let model = model_path.to_record();
+    let path = path_of(&model, "startswith")?;
+    let host = resolve_host_path(
+        &model,
         &nas_host_root.to_record(),
         &nas_container_root.to_record(),
     )?;
-    let path = text_of(&model_path, "startswith")?;
-    let model = parse_config_at(&path, host_path)?;
-    Ok((path.clone(), model))
+    let parsed = parse_config_at(&path, host)?;
+    Ok((path, parsed))
 }
-fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<ParsedModel> {
+fn parse_config_at(model_path: &Path, host_path: PathBuf) -> Res<ParsedModel> {
     let mut warnings = Vec::new();
     let mut note = |text| warnings.push(text);
     if !is_dir(&host_path) {
-        return Err(Error::from_wire(
+        return Err(Error::new(
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("모델 디렉토리 없음: ")
-                .text(&host_path)
+                .text(&host_path.to_string_lossy())
                 .lit(" (컨테이너 경로 ")
-                .text(model_path)
+                .text(&(model_path).to_string_lossy())
                 .lit("). 폐쇄망 — 모델 자체 다운로드 금지. NAS에 사전 배치 후 재시도.")
                 .done(),
         ));
     }
-    let config_path = join(&host_path, &s("config.json"));
+    let config_path = join(&host_path, "config.json");
     if !is_file(&config_path) {
-        return Err(Error::from_wire(
+        return Err(Error::new(
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("config.json 없음: ")
-                .text(&config_path)
+                .text(&config_path.to_string_lossy())
                 .lit(". 폐쇄망 — 다운로드 금지. 중단·보고.")
                 .done(),
         ));
@@ -1684,7 +1674,7 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
         if let Some(items) = blocks.array().filter(|items| items.len() != 0) {
             let count = items.len();
             layer_types = blocks;
-            note(s("layer_types ← layers_block_type (transformers NemotronH attribute_map · configuration_nemotron_h.py:84)"));
+            note("layer_types ← layers_block_type (transformers NemotronH attribute_map · configuration_nemotron_h.py:84)".to_owned());
             if num_hidden_layers.is_null() {
                 inferred_layer_count = Value::from(count);
                 num_hidden_layers = ModelValue::Native(&inferred_layer_count);
@@ -1700,21 +1690,19 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
     }
     let num_attention_heads = field("num_attention_heads");
     if hidden_size.is_null() {
-        note(s("hidden_size 누락 (필수)"));
+        note("hidden_size 누락 (필수)".to_owned());
     }
     if num_hidden_layers.is_null() {
-        note(s("num_hidden_layers 누락 (필수)"));
+        note("num_hidden_layers 누락 (필수)".to_owned());
     }
     if num_attention_heads.is_null() {
-        note(s("num_attention_heads 누락 (필수)"));
+        note("num_attention_heads 누락 (필수)".to_owned());
     }
     let mut num_key_value_heads = field("num_key_value_heads");
     if num_key_value_heads.is_null() {
         num_key_value_heads = num_attention_heads;
         if !num_attention_heads.is_null() {
-            note(s(
-                "num_key_value_heads 누락 → num_attention_heads 사용 (MHA 가정)",
-            ));
+            note(("num_key_value_heads 누락 → num_attention_heads 사용 (MHA 가정)").to_owned());
         }
     }
     let qk_nope_head_dim = field("qk_nope_head_dim");
@@ -1759,12 +1747,10 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
                         .done(),
                 );
             } else {
-                note(s("head_dim 누락 → hidden_size // num_attention_heads 사용"));
+                note("head_dim 누락 → hidden_size // num_attention_heads 사용".to_owned());
             }
         } else {
-            note(s(
-                "head_dim 누락 + hidden_size/num_attention_heads 부족 → 산출 불가",
-            ));
+            note(("head_dim 누락 + hidden_size/num_attention_heads 부족 → 산출 불가").to_owned());
         }
     }
 
@@ -1781,11 +1767,11 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
 
     let vocab_size = field("vocab_size");
     if vocab_size.is_null() {
-        note(s("vocab_size 누락"));
+        note("vocab_size 누락".to_owned());
     }
     let max_position_embeddings = field("max_position_embeddings");
     if max_position_embeddings.is_null() {
-        note(s("max_position_embeddings 누락"));
+        note("max_position_embeddings 누락".to_owned());
     }
     let truthy_text_or_config = |key| {
         from_text(key)
@@ -1808,13 +1794,13 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
     let native_dtype = match native_dtype {
         Some(dtype) if !dtype.is_null() => dtype,
         _ => {
-            note(s("torch_dtype/dtype 누락 → 'bfloat16' 기본 가정"));
+            note("torch_dtype/dtype 누락 → 'bfloat16' 기본 가정".to_owned());
             ModelValue::Native(&default_dtype)
         }
     };
     let (serve_bpw, dtype_warn) = quant_table::dtype_bpw_field(native_dtype)?;
     if let Some(warning) = dtype_warn {
-        note(s(&warning));
+        note((warning).to_owned());
     }
     let quant_config = from_config("quantization_config")
         .object()
@@ -1856,9 +1842,9 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
     let disk_bpw = match measured_bpw {
         Some(bpw) => bpw,
         None => {
-            note(s(
-                "safetensors 헤더에서 disk dtype 실측 실패 → disk_bpw=serve_bpw 폴백",
-            ));
+            note(
+                ("safetensors 헤더에서 disk dtype 실측 실패 → disk_bpw=serve_bpw 폴백").to_owned(),
+            );
             serve_bpw
         }
     };
@@ -1951,15 +1937,13 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
         };
         (Some(count), Some(basis))
     } else {
-        note(s(
-            "native_weight_bytes 부재 → num_params=None (estimate 단계 에러표시)",
-        ));
+        note(("native_weight_bytes 부재 → num_params=None (estimate 단계 에러표시)").to_owned());
         (None, None)
     };
 
     Ok(ParsedModel {
         host_path,
-        model_id: model_id_of(model_path),
+        model_id: model_id_of(model_path).to_string_lossy().into_owned(),
         model_type: model_type.to_owned(),
         architectures: architectures.to_owned(),
         is_moe,
@@ -2085,7 +2069,7 @@ mod text_config_tests {
             ("full_attention", None),
             ("sliding_attention", None),
         ] {
-            assert_eq!(remapped_layer_name(ModelText::Native(source)), expected);
+            assert_eq!(remapped_layer_name(ModelString::Native(source)), expected);
         }
     }
 

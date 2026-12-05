@@ -1,10 +1,9 @@
-use agent_runtime_support::json::wire::Text;
+use super::record_checks::InspectRecord;
 use super::support::{items, member, text_of, Fixture, Pki, Scratch};
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
-use super::record_checks::InspectRecord;
 
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
@@ -54,7 +53,7 @@ fn rebased(value: &Record, replacements: &[(&str, String)]) -> Record {
 }
 
 fn parse_json(text: &str) -> Record {
-    recipe_runtime::operation_record::parse(&Text::from(text.to_string())).expect("saved JSON")
+    recipe_runtime::operation_record::parse_str(text).expect("saved JSON")
 }
 
 fn ask(request: &Record, environment: &[(&str, &Path)]) -> Record {
@@ -74,7 +73,7 @@ fn ask(request: &Record, environment: &[(&str, &Path)]) -> Record {
         use std::io::Write;
         let mut input = child.stdin.take().expect("stdin");
         input
-            .write_all(line.as_str().map(str::to_owned).expect("text").as_bytes())
+            .write_all(line.as_bytes())
             .and_then(|()| input.write_all(b"\n"))
             .expect("send the request");
     }
@@ -168,9 +167,6 @@ mod api_cases {
             Record::Object(body)
                 .dumps_unicode()
                 .expect("a body")
-                .as_str()
-                .map(str::to_owned)
-                .expect("text")
                 .into_bytes(),
         )];
         let plain = Fixture::start_with(routes);
@@ -816,12 +812,7 @@ mod tls_chains {
             let want_reason = format!("네트워크 오류: {message}({}/check)", server.base);
             let want = record(&format!(
                 "{{\"ok\": false, \"reason\": {}}}",
-                wire_string(&want_reason)
-                    .dumps_unicode()
-                    .expect("text")
-                    .as_str()
-                    .map(str::to_owned)
-                    .expect("text")
+                wire_string(&want_reason).dumps_unicode().expect("text")
             ));
             if !same_record(&want, &got) {
                 wrong.push(format!(

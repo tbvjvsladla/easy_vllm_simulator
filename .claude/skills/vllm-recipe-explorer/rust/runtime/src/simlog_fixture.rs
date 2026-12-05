@@ -12,38 +12,11 @@ use crate::operation_record::{self, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::simlog::{call, profile_value, Function, Host, MODULE};
 use crate::simlog_api::exception_fields;
-use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::json::wire::Record;
+use std::path::Path;
 
-fn rebase(value: &Record, root: &Text<'static>) -> Record {
-    match value {
-        Record::String(text) => {
-            let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-            let points: Vec<_> = text.code_points().collect();
-            let mut out = Vec::with_capacity(points.len());
-            let mut at = 0;
-            while at < points.len() {
-                if points[at..].starts_with(&marker) {
-                    out.extend(root.code_points());
-                    at += marker.len();
-                } else {
-                    out.push(points[at]);
-                    at += 1;
-                }
-            }
-            Record::String(Text::from_code_points(out))
-        }
-        Record::Array(items) => {
-            Record::Array(items.iter().map(|item| rebase(item, root)).collect())
-        }
-        Record::Object(map) => {
-            let mut copy = Members::new();
-            for (key, item) in map.iter() {
-                copy.push((key.clone(), rebase(item, root)));
-            }
-            Record::Object(copy)
-        }
-        other => other.clone(),
-    }
+fn rebase(value: &Record, root: &Path) -> Record {
+    crate::operation_record::rebase_records(value, &[("@CASE@", root.as_os_str())])
 }
 
 fn spec_error(message: &str) -> Error {
@@ -53,20 +26,16 @@ fn spec_error(message: &str) -> Error {
 /// A case read from its JSON text.
 pub struct Case {
     pub id: Record,
-    function: Text<'static>,
+    function: String,
     args: Vec<Record>,
     kwargs: Members,
     yaml_enabled: bool,
 }
 
 impl Case {
-    pub fn parse(text: &Text<'static>) -> Res<Case> {
-        let Record::Object(members) = operation_record::parse(text).map_err(|error| {
-            spec_error(&format!(
-                "the spec is not JSON: {}",
-                error.wire_message().into_utf8().unwrap_or_default()
-            ))
-        })?
+    pub fn parse(text: &[u8]) -> Res<Case> {
+        let Record::Object(members) = operation_record::parse_bytes(text)
+            .map_err(|error| spec_error(&format!("the spec is not JSON: {}", error.message())))?
         else {
             return Err(spec_error("the spec is not an object"));
         };
@@ -94,7 +63,7 @@ impl Case {
         Ok(Case {
             id: members.field("id").cloned().unwrap_or(Record::Null),
             function: match members.field("function") {
-                Some(Record::String(name)) => (name).clone().into_owned(),
+                Some(Record::String(name)) => ((name).clone().into_owned()).to_string(),
                 _ => return Err(spec_error("the spec names no function")),
             },
             args: list("args"),
@@ -129,7 +98,7 @@ impl Host for Recorder {
 }
 
 /// Runs one case in `root`: the control record in the original collector's format.
-pub fn run_case(case: &Case, root: &Text<'static>) -> Record {
+pub fn run_case(case: &Case, root: &Path) -> Record {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
@@ -141,21 +110,15 @@ pub fn run_case(case: &Case, root: &Text<'static>) -> Record {
         unreachable!("a dict stays a dict")
     };
     let mut recorder = Recorder { trace: Vec::new() };
-    let function = case
-        .function
-        .as_str()
-        .map(str::to_owned)
-        .as_deref()
-        .and_then(Function::named)
-        .ok_or_else(|| {
-            crate::simlog::Thrown::plain(Raised::plain(
-                "AttributeError",
-                &format!(
-                    "module '{MODULE}' has no attribute {}",
-                    case.function.repr()
-                ),
-            ))
-        });
+    let function = Function::named(&case.function).ok_or_else(|| {
+        crate::simlog::Thrown::plain(Raised::plain(
+            "AttributeError",
+            &format!(
+                "module '{MODULE}' has no attribute {}",
+                agent_runtime_support::repr_text::exact::repr_str(&case.function)
+            ),
+        ))
+    });
     let outcome = function
         .and_then(|function| call(function, &mut recorder, case.yaml_enabled, &args, &kwargs));
     match outcome {

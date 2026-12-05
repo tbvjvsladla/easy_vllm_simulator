@@ -4,10 +4,8 @@
 //! Width follows `COLUMNS` (default 80) minus two, as `shutil.get_terminal_size` does without a terminal.
 
 use agent_runtime_support::decimal::{float_from_points, int_from_points};
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
@@ -55,55 +53,40 @@ pub struct Spec {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Value<T = OsString> {
-    Text(T),
-    Texts(Vec<T>),
+pub enum Value {
+    Text(OsString),
+    Texts(Vec<OsString>),
+    Utf8(String),
+    Utf8s(Vec<String>),
     Int(BigInt),
     Float(f64),
     Flag,
 }
 
 /// What a parse ended with: values by destination, or the text and status of an early exit.
-pub enum Outcome<T = OsString> {
-    Values(BTreeMap<&'static str, Value<T>>),
+pub enum Outcome {
+    Values(BTreeMap<&'static str, Value>),
     Exit {
         status: i32,
         stdout: String,
-        stderr: Text<'static>,
+        stderr: String,
     },
-}
-
-/// The same with a message that is text of the program's own arguments (it may hold surrogate escapes).
-pub fn exit_with_text(spec: &Spec, width: usize, message: &Text<'_>) -> Outcome {
-    exit_text(spec, width, message)
-}
-
-fn exit_text<T>(spec: &Spec, width: usize, message: &Text<'_>) -> Outcome<T> {
-    let usage = format_usage(spec, width);
-    let mut stderr = Text::from(format!("{usage}{}: error: ", spec.prog));
-    stderr.push_text(message);
-    stderr.push_str("\n");
-    Outcome::Exit {
-        status: 2,
-        stdout: String::new(),
-        stderr,
-    }
 }
 
 pub fn exit_with(spec: &Spec, width: usize, message: &str) -> Outcome {
     exit(spec, width, message)
 }
 
-fn exit<T>(spec: &Spec, width: usize, message: &str) -> Outcome<T> {
+fn exit(spec: &Spec, width: usize, message: &str) -> Outcome {
     let usage = format_usage(spec, width);
     Outcome::Exit {
         status: 2,
         stdout: String::new(),
-        stderr: Text::from(format!("{usage}{}: error: {message}\n", spec.prog)),
+        stderr: format!("{usage}{}: error: {message}\n", spec.prog),
     }
 }
 
-fn argument_error<T>(spec: &Spec, width: usize, option: &Opt, message: &str) -> Outcome<T> {
+fn argument_error(spec: &Spec, width: usize, option: &Opt, message: &str) -> Outcome {
     exit(
         spec,
         width,
@@ -156,12 +139,12 @@ fn option_strings(spec: &Spec) -> Vec<(&'static str, usize)> {
 
 /// `_parse_optional`: how one argument reads (`Ok(None)` = a positional-looking string). `original` is the argument as given,
 /// used only where its own text is written into a message.
-fn classify<T: Argument>(
+fn classify(
     spec: &Spec,
     width: usize,
     arg: &str,
-    original: &T,
-) -> Result<Option<Hit>, Outcome<T>> {
+    original: &OsStr,
+) -> Result<Option<Hit>, Outcome> {
     let strings = option_strings(spec);
     if arg.is_empty() || !arg.starts_with('-') {
         return Ok(None);
@@ -223,10 +206,10 @@ fn classify<T: Argument>(
     }
     if tuples.len() > 1 {
         let names: Vec<&str> = tuples.iter().map(|hit| hit.text.as_str()).collect();
-        let mut message = Text::from(("ambiguous option: ").to_string());
-        message.push_text(&original.wire());
+        let mut message = String::from("ambiguous option: ");
+        message.push_str(&original.to_string_lossy());
         message.push_str(&format!(" could match {}", names.join(", ")));
-        return Err(exit_text(spec, width, &message));
+        return Err(exit(spec, width, &message));
     }
     if let Some(hit) = tuples.pop() {
         return Ok(Some(hit));
@@ -260,106 +243,50 @@ enum Refusal {
     Choice,
 }
 
-/// The value of an option as it was given: text keeps every character (a byte that is not UTF-8 survives as a surrogate escape).
-fn convert<T: Argument>(option: &Opt, source: &T) -> Result<Value<T>, Refusal> {
+/// Parse numeric and text operands after the OS argument has been classified.
+fn convert(option: &Opt, source: &OsString) -> Result<Value, Refusal> {
+    let utf8 = || source.to_str().ok_or(Refusal::Utf8);
+    let points = || utf8().map(|text| text.chars().map(u32::from).collect::<Vec<_>>());
     match option.kind {
-        Kind::Int => int_from_points(&source.wire().code_points().collect::<Vec<_>>())
+        Kind::Int => int_from_points(&points()?)
             .map(Value::Int)
             .map_err(|_| Refusal::Type("int")),
-        Kind::Float => float_from_points(&source.wire().code_points().collect::<Vec<_>>())
+        Kind::Float => float_from_points(&points()?)
             .map(Value::Float)
             .map_err(|_| Refusal::Type("float")),
-        Kind::Utf8 | Kind::Utf8Append if source.utf8().is_none() => Err(Refusal::Utf8),
-        Kind::Choice(choices)
-            if !source
-                .utf8()
-                .is_some_and(|source| choices.contains(&source)) =>
-        {
-            Err(Refusal::Choice)
+        Kind::Utf8 | Kind::Utf8Append => Ok(Value::Utf8(utf8()?.to_owned())),
+        Kind::Choice(choices) => {
+            let value = utf8()?;
+            if choices.contains(&value) {
+                Ok(Value::Utf8(value.to_owned()))
+            } else {
+                Err(Refusal::Choice)
+            }
         }
         _ => Ok(Value::Text(source.clone())),
     }
 }
 
-pub(crate) trait Argument: Clone {
-    fn utf8(&self) -> Option<&str>;
-    fn syntax_view(&self) -> Cow<'_, str>;
-    fn wire(&self) -> Text<'_>;
-    fn explicit(&self) -> Self;
+fn explicit_value(argument: &OsStr) -> OsString {
+    let bytes = argument.as_bytes();
+    let start = bytes
+        .iter()
+        .position(|&byte| byte == b'=')
+        .map_or(2, |at| at + 1);
+    OsString::from_vec(bytes[start.min(bytes.len())..].to_vec())
 }
 
-impl Argument for OsString {
-    fn utf8(&self) -> Option<&str> {
-        self.to_str()
-    }
-
-    fn syntax_view(&self) -> Cow<'_, str> {
-        self.to_string_lossy()
-    }
-
-    fn wire(&self) -> Text<'_> {
-        Text::from_os_bytes(self.as_bytes())
-    }
-
-    fn explicit(&self) -> Self {
-        let bytes = self.as_bytes();
-        let start = bytes
-            .iter()
-            .position(|&byte| byte == b'=')
-            .map_or(2, |at| at + 1);
-        OsString::from_vec(bytes[start.min(bytes.len())..].to_vec())
-    }
-}
-
-// A JSON fixture or event caller can send a literal surrogate that has no OS byte.
-impl Argument for Text<'static> {
-    fn utf8(&self) -> Option<&str> {
-        self.as_str()
-    }
-
-    fn syntax_view(&self) -> Cow<'_, str> {
-        self.as_str().map_or_else(
-            || {
-                Cow::Owned(
-                    self.code_points()
-                        .map(|point| char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER))
-                        .collect(),
-                )
-            },
-            Cow::Borrowed,
-        )
-    }
-
-    fn wire(&self) -> Text<'_> {
-        self.clone()
-    }
-
-    fn explicit(&self) -> Self {
-        if let Some(text) = self.as_str() {
-            if let Some((_, value)) = text.split_once('=') {
-                return value.to_owned().into();
-            }
-            return text.chars().skip(2).collect::<String>().into();
-        }
-        let start = self
-            .code_points()
-            .position(|point| point == u32::from('='))
-            .map_or(2, |at| at + 1);
-        Text::from_code_points(self.code_points().skip(start).collect())
-    }
+fn argument_repr(argument: &OsStr) -> String {
+    let points = agent_runtime_support::encoding::surrogateescaped(argument.as_bytes());
+    agent_runtime_support::repr_text::exact::repr_code_points(points, argument.len())
 }
 
 pub fn parse(spec: &Spec, args: &[OsString], columns: Option<&str>) -> Outcome {
-    parse_arguments(spec, args, columns)
-}
-
-pub(crate) fn parse_arguments<T: Argument>(
-    spec: &Spec,
-    args: &[T],
-    columns: Option<&str>,
-) -> Outcome<T> {
     let width = terminal_width(columns);
-    let texts: Vec<_> = args.iter().map(Argument::syntax_view).collect();
+    let texts: Vec<_> = args
+        .iter()
+        .map(|argument| argument.to_string_lossy())
+        .collect();
     let mut hits: Vec<Option<Hit>> = Vec::new();
     // `--` ends the options: the first one is a marker, every argument after it reads as a positional.
     let mut marker: Option<usize> = None;
@@ -376,10 +303,10 @@ pub(crate) fn parse_arguments<T: Argument>(
             }
         }
     }
-    let mut values: BTreeMap<&'static str, Value<T>> = BTreeMap::new();
+    let mut values: BTreeMap<&'static str, Value> = BTreeMap::new();
     let mut seen: Vec<usize> = Vec::new();
     // Arguments no option took, in order, with whether each reads as a positional (and where it was).
-    let mut extras: Vec<(&T, bool, usize)> = Vec::new();
+    let mut extras: Vec<(&OsString, bool, usize)> = Vec::new();
     let mut at = 0;
     while at < texts.len() {
         let Some(hit) = &hits[at] else {
@@ -406,9 +333,9 @@ pub(crate) fn parse_arguments<T: Argument>(
                 | Kind::Float
                 | Kind::Choice(_)
         );
-        let value_text: Option<T> = if let Some(explicit) = &hit.explicit {
+        let value_text: Option<OsString> = if let Some(explicit) = &hit.explicit {
             if takes_value {
-                let value = args[at].explicit();
+                let value = explicit_value(&args[at]);
                 at += 1;
                 Some(value)
             } else if hit.text.chars().nth(1) != Some('-')
@@ -419,12 +346,12 @@ pub(crate) fn parse_arguments<T: Argument>(
                 at += 1;
                 None
             } else {
-                let given = args[at].explicit();
+                let given = explicit_value(&args[at]);
                 return argument_error(
                     spec,
                     width,
                     option,
-                    &format!("ignored explicit argument {}", given.wire().repr()),
+                    &format!("ignored explicit argument {}", argument_repr(&given)),
                 );
             }
         } else if takes_value {
@@ -444,7 +371,7 @@ pub(crate) fn parse_arguments<T: Argument>(
             return Outcome::Exit {
                 status: 0,
                 stdout: format_help(spec, width),
-                stderr: Text::from(""),
+                stderr: String::new(),
             };
         }
         let value = match &value_text {
@@ -455,7 +382,7 @@ pub(crate) fn parse_arguments<T: Argument>(
                         spec,
                         width,
                         option,
-                        &format!("invalid {name} value: {}", text.wire().repr()),
+                        &format!("invalid {name} value: {}", argument_repr(text)),
                     );
                 }
                 Err(Refusal::Utf8) => {
@@ -473,7 +400,7 @@ pub(crate) fn parse_arguments<T: Argument>(
                         option,
                         &format!(
                             "invalid choice: {} (choose from {})",
-                            text.wire().repr(),
+                            argument_repr(text),
                             shown.join(", ")
                         ),
                     );
@@ -498,15 +425,22 @@ pub(crate) fn parse_arguments<T: Argument>(
             }
         }
         seen.push(index);
-        if let (Kind::TextAppend | Kind::Utf8Append, Value::Text(given)) = (option.kind, &value) {
-            match values.get_mut(option.dest) {
-                Some(Value::Texts(list)) => list.push(given.clone()),
+        match (option.kind, value) {
+            (Kind::TextAppend, Value::Text(value)) => match values.get_mut(option.dest) {
+                Some(Value::Texts(list)) => list.push(value),
                 _ => {
-                    values.insert(option.dest, Value::Texts(vec![given.clone()]));
+                    values.insert(option.dest, Value::Texts(vec![value]));
                 }
+            },
+            (Kind::Utf8Append, Value::Utf8(value)) => match values.get_mut(option.dest) {
+                Some(Value::Utf8s(list)) => list.push(value),
+                _ => {
+                    values.insert(option.dest, Value::Utf8s(vec![value]));
+                }
+            },
+            (_, value) => {
+                values.insert(option.dest, value);
             }
-        } else {
-            values.insert(option.dest, value);
         }
     }
     if let Some(positional) = &spec.positional {
@@ -549,14 +483,14 @@ pub(crate) fn parse_arguments<T: Argument>(
         );
     }
     if !extras.is_empty() {
-        let mut message = Text::from(("unrecognized arguments: ").to_string());
+        let mut message = String::from("unrecognized arguments: ");
         for (position, (text, _, _)) in extras.iter().enumerate() {
             if position > 0 {
-                message.push_str(" ");
+                message.push(' ');
             }
-            message.push_text(&text.wire());
+            message.push_str(&text.to_string_lossy());
         }
-        return exit_text(spec, width, &message);
+        return exit(spec, width, &message);
     }
     Outcome::Values(values)
 }
@@ -922,23 +856,4 @@ pub fn format_help(spec: &Spec, width: usize) -> String {
         entry(&mut out, header, help);
     }
     out
-}
-
-pub(crate) fn argument_text(argument: &OsStr) -> Text<'static> {
-    Text::from_os_bytes(argument.as_bytes()).into_owned()
-}
-
-/// Recover the OS arguments represented by an open JSON record.
-pub(crate) fn wire_arguments(arguments: &[Text<'_>]) -> Result<Vec<OsString>, crate::error::Error> {
-    arguments
-        .iter()
-        .map(|argument| {
-            argument
-                .to_os_bytes()
-                .map(|bytes| OsString::from_vec(bytes.into_owned()))
-                .map_err(|error| {
-                    crate::error::Error::new(crate::error::ErrorKind::TextEncode, error.to_string())
-                })
-        })
-        .collect()
 }

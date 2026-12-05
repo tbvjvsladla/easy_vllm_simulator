@@ -8,7 +8,7 @@
 
 use crate::gate_cli::{self, Values};
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::cliparse::{exit_with_text, Kind, Opt, Positional, Spec};
+use recipe_runtime::cliparse::{exit_with, Kind, Opt, Positional, Spec};
 use recipe_runtime::memory::{self, GateArguments, Host, LogChoice, Provider};
 use recipe_runtime::memory_system::System;
 use recipe_runtime::operation_record::{integer, string, ObjectFields};
@@ -645,12 +645,12 @@ fn run_inner(
     };
     let Some(config_name) = gate_cli::text(&values, "config_name") else {
         let columns = gate_cli::columns();
-        if let recipe_runtime::cliparse::Outcome::Exit { stderr, .. } = exit_with_text(
+        if let recipe_runtime::cliparse::Outcome::Exit { stderr, .. } = exit_with(
             &spec(),
             recipe_runtime::cliparse::terminal_width(Some(&columns)),
-            &"the following arguments are required: config_name".into(),
+            "the following arguments are required: config_name",
         ) {
-            gate_cli::write_err(&stderr.to_string());
+            gate_cli::write_err(&stderr);
         }
         return 2;
     };

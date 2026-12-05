@@ -200,7 +200,7 @@ impl ShellJson {
         if sorted {
             sort_fields(&mut record);
         }
-        operation_record::render(&record, true, Layout::Compact)
+        operation_record::render_wire(&record, true, Layout::Compact)
             .map(|text| text.into_utf8().expect("ASCII record output"))
     }
 

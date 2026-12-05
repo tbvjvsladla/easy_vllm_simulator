@@ -118,6 +118,7 @@ fn without_extra_blank_line(help: &str) -> String {
 fn text_of<'a>(values: &'a BTreeMap<&'static str, Value>, key: &str) -> Option<&'a OsStr> {
     match values.get(key) {
         Some(Value::Text(text)) => Some(text),
+        Some(Value::Utf8(text)) => Some(OsStr::new(text)),
         _ => None,
     }
 }

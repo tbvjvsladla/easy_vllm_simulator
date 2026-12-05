@@ -8,27 +8,25 @@ use crate::model_config::{
     count_mxfp4_at, fixed, indexed_shard_paths, is_expert_tensor, Mxfp4Count, INDEX_NAME,
 };
 use crate::model_dyn::{
-    compare_text, contains, ends_with, int_over_float, int_over_int, is_os_error, is_value_error,
-    rstrip_slashes, s, KeyMap, Message, ModelKey,
+    int_over_float, int_over_int, is_os_error, is_value_error, KeyMap, Message, ModelKey,
 };
 use crate::model_files::{
-    basename, entries_ending_with, exists, is_dir, is_file, join, lower, model_json_from_utf8,
-    model_path, read_model_json, read_text_replacing, read_unbounded_header, ModelJson,
-    ModelObject, ModelText, ModelValue,
+    entries_ending_with, exists, is_dir, is_file, join, model_json_from_utf8, model_path,
+    read_model_json, read_text_replacing, read_unbounded_header, ModelJson, ModelObject,
+    ModelString, ModelValue,
 };
-use crate::operation_record::trim_wire;
 use crate::operation_record::{
     display, ensure_hashable, float_gt, get, int_of, integer, item, items, mapping, string,
-    subtract, text, truthy, Members, ObjectFields,
+    subtract, truthy, Members, ObjectFields,
 };
 use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::decimal::round_to_places;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::Zero;
+use std::path::{Path, PathBuf};
 
 /// `HF_API_BASE`: the public Hugging Face model API.
 pub const HF_API_BASE: &str = "https://huggingface.co/api/models";
@@ -62,9 +60,7 @@ pub const HIGH_DTYPES: [&str; 6] = ["BF16", "F16", "F32", "FLOAT16", "BFLOAT16",
 pub const INTPACK_DTYPES: [&str; 6] = ["I8", "U8", "UINT8", "INT8", "I4", "U4"];
 
 fn in_set(value: &ModelKey, set: &[&str]) -> bool {
-    value
-        .text()
-        .is_some_and(|text| set.iter().any(|name| text.as_str().eq(&Some(name))))
+    value.text().is_some_and(|text| set.contains(&text))
 }
 
 // ── the original's regular expressions, as matchers ─────────────────────────────────────────────
@@ -158,20 +154,20 @@ fn precision_keyword_at(points: &[u32], at: usize) -> Option<usize> {
 }
 
 /// `_PREC_KEYWORDS.search(text)` as a yes/no.
-fn has_precision_keyword(text: &Text<'static>) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
+fn has_precision_keyword(text: &str) -> bool {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     (0..points.len()).any(|at| precision_keyword_at(&points, at).is_some())
 }
 
 /// The texts `_PREC_KEYWORDS.finditer(text)` finds (non-overlapping, left to right).
-fn precision_keywords(text: &Text<'_>) -> Vec<Text<'static>> {
-    let points = text.code_points().collect::<Vec<_>>();
+fn precision_keywords(text: &str) -> Vec<String> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut found = Vec::new();
     let mut at = 0;
     while at < points.len() {
         match precision_keyword_at(&points, at) {
             Some(end) => {
-                found.push(Text::from_code_points(points[at..end].to_vec()));
+                found.push(crate::pyexpr::points_to_text(points[at..end].to_vec()));
                 at = if end > at { end } else { at + 1 };
             }
             None => at += 1,
@@ -181,17 +177,18 @@ fn precision_keywords(text: &Text<'_>) -> Vec<Text<'static>> {
 }
 
 /// `re.sub(r"\W", "", text)`: only the word characters stay.
-fn remove_non_word(text: &Text<'_>) -> String {
+fn remove_non_word(text: &str) -> String {
     // Surrogates are never word characters.
-    text.code_points()
+    text.chars()
+        .map(u32::from)
         .filter_map(char::from_u32)
         .filter(|&character| character == '_' || character.is_alphanumeric())
         .collect()
 }
 
 /// `re.search(r"FP4\s*\+\s*FP8[^\n]*?(expert[^\n]*?FP4[^\n]*)", card, re.I)`: `group(0)` of the leftmost match.
-fn mixed_note_match(card: &Text<'_>) -> Option<Text<'static>> {
-    let points = card.code_points().collect::<Vec<_>>();
+fn mixed_note_match(card: &str) -> Option<String> {
+    let points = card.chars().map(u32::from).collect::<Vec<_>>();
     for start in 0..points.len() {
         let Some(after_fp4) = ci_literal(&points, start, "FP4") else {
             continue;
@@ -217,15 +214,17 @@ fn mixed_note_match(card: &Text<'_>) -> Option<Text<'static>> {
         let has_fp4 = (after_expert..=line_end)
             .any(|at| ci_literal(&points, at, "FP4").is_some_and(|end| end <= line_end));
         if has_fp4 {
-            return Some(Text::from_code_points(points[start..line_end].to_vec()));
+            return Some(crate::pyexpr::points_to_text(
+                points[start..line_end].to_vec(),
+            ));
         }
     }
     None
 }
 
 /// `re.search(r"\b1\s*M(illion)?\b|1,?048,?576|one million", text, re.I)` as a yes/no.
-fn mentions_one_million(text: &Text<'static>) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
+fn mentions_one_million(text: &str) -> bool {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     (0..points.len()).any(|at| {
         // \b1\s*M(illion)?\b
         let first = boundary(&points, at) && points[at] == code('1') && {
@@ -263,8 +262,8 @@ fn mentions_one_million(text: &Text<'static>) -> bool {
 }
 
 /// `re.search(r"reasoning effort|thinking budget|<think>|reasoning mode", text, re.I)` as a yes/no.
-fn mentions_reasoning(text: &Text<'static>) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
+fn mentions_reasoning(text: &str) -> bool {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     (0..points.len()).any(|at| {
         [
             "reasoning effort",
@@ -278,27 +277,12 @@ fn mentions_reasoning(text: &Text<'static>) -> bool {
 }
 
 /// `re.search(r"\b" + re.escape(keyword) + r"\b", text, re.I)` as a yes/no.
-fn mentions_word(text: &Text<'static>, keyword: &str) -> bool {
-    let points = text.code_points().collect::<Vec<_>>();
+fn mentions_word(text: &str, keyword: &str) -> bool {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     (0..points.len()).any(|at| {
         boundary(&points, at)
             && ci_literal(&points, at, keyword).is_some_and(|end| boundary(&points, end))
     })
-}
-
-fn contains_text(haystack: &Text<'_>, needle: &Text<'_>) -> bool {
-    if let (Some(haystack), Some(needle)) = (haystack.as_str(), needle.as_str()) {
-        return haystack.contains(needle);
-    }
-    let needle = needle.code_points().collect::<Vec<_>>();
-    if needle.is_empty() {
-        return true;
-    }
-    haystack
-        .code_points()
-        .collect::<Vec<_>>()
-        .windows(needle.len())
-        .any(|window| window == needle)
 }
 
 fn attribute_error(value: &Record, name: &str) -> Error {
@@ -308,25 +292,26 @@ fn attribute_error(value: &Record, name: &str) -> Error {
     )
 }
 
-fn text_arg(value: &Record, method: &str) -> Res<Text<'static>> {
+fn text_arg(value: &Record, method: &str) -> Res<String> {
     match value {
-        Record::String(text) => Ok((text).clone().into_owned()),
+        Record::String(text) => Ok(((text).clone().into_owned()).to_string()),
         other => Err(attribute_error(other, method)),
     }
 }
 
 /// `os.path.isdir(x)` / `isfile(x)` of a value: a non-path is the `TypeError` of `os.stat`.
-fn stat_path(value: &Record) -> Res<Text<'static>> {
-    match value {
-        Record::String(text) => Ok((text).clone().into_owned()),
-        other => Err(Error::new(
-            ErrorKind::Type,
-            format!(
-                "stat: path should be string, bytes, os.PathLike or integer, not {}",
-                other.type_name()
-            ),
-        )),
-    }
+fn stat_path(value: &Record) -> Res<PathBuf> {
+    crate::operation_record::os_operand(value)?
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            Error::new(
+                ErrorKind::Type,
+                format!(
+                    "stat: path should be string, bytes, os.PathLike or integer, not {}",
+                    value.type_name()
+                ),
+            )
+        })
 }
 
 fn item_of(dict: &Record, key: &str) -> Res<Record> {
@@ -342,27 +327,31 @@ pub fn read_st_header(path: &Record) -> Res<Record> {
     read_unbounded_header(&model_path(ModelValue::Wire(path), false)?).map(ModelJson::into_record)
 }
 
-fn sorted_texts(mut items: Vec<Text<'static>>) -> Vec<Text<'static>> {
-    items.sort_by(compare_text);
+fn sorted_texts(mut items: Vec<String>) -> Vec<String> {
+    items.sort();
     items
 }
 
 /// `_canonical_shards(model_dir)`: the shards the loader reads (the index's, when all exist), else every `*.safetensors`.
-pub fn canonical_shards(model_dir: &Record) -> Res<Vec<Text<'static>>> {
+pub fn canonical_shards(model_dir: &Record) -> Res<Vec<PathBuf>> {
     canonical_shards_at(&model_path(ModelValue::Wire(model_dir), true)?)
 }
 
-fn canonical_shards_at(dir: &Text<'static>) -> Res<Vec<Text<'static>>> {
-    let index_path = join(dir, &s(INDEX_NAME));
+fn canonical_shards_at(dir: &Path) -> Res<Vec<PathBuf>> {
+    let index_path = join(dir, INDEX_NAME);
     if is_file(&index_path) {
         match indexed_shard_paths(dir, &index_path) {
-            Ok(Some(reference)) if reference.iter().all(is_file) => return Ok(reference),
+            Ok(Some(reference)) if reference.iter().all(|path| is_file(path)) => {
+                return Ok(reference)
+            }
             Ok(_) => {}
             Err(failure) if caught_in_reader(&failure) => {}
             Err(failure) => return Err(failure),
         }
     }
-    Ok(sorted_texts(entries_ending_with(dir, ".safetensors")))
+    let mut paths = entries_ending_with(dir, ".safetensors");
+    paths.sort_by(|a, b| a.as_os_str().cmp(b.as_os_str()));
+    Ok(paths)
 }
 
 enum OffsetBytes {
@@ -463,8 +452,8 @@ fn offset_bytes(offsets: Option<ModelValue<'_>>) -> Res<OffsetBytes> {
         return Ok(OffsetBytes::zero());
     }
     let length = match offsets.text() {
-        Some(ModelText::Native(text)) => text.chars().count(),
-        Some(ModelText::Wire(text)) => text.code_points().count(),
+        Some(ModelString::Native(text)) => text.chars().count(),
+        Some(ModelString::Wire(text)) => text.code_points().count(),
         None => {
             return Err(Error::new(
                 ErrorKind::Type,
@@ -551,10 +540,7 @@ pub fn scan_dtypes(model_dir: &Record, mxfp4: &Record) -> Res<Members> {
     Ok(dtype_scan_value(scan, mxfp4.cloned()))
 }
 
-fn scan_dtypes_at(
-    dir: &Text<'static>,
-    mxfp4: Option<LayoutEvidence<'_>>,
-) -> Res<Option<DtypeScan>> {
+fn scan_dtypes_at(dir: &Path, mxfp4: Option<LayoutEvidence<'_>>) -> Res<Option<DtypeScan>> {
     let shards = canonical_shards_at(dir)?;
     if shards.is_empty() {
         return Ok(None);
@@ -648,35 +634,36 @@ fn scan_dtypes_at(
 }
 
 /// `config_precision(cfg)`: the config's declared precision as text.
-pub fn config_precision(cfg: &Record) -> Res<Text<'static>> {
+pub fn config_precision(cfg: &Record) -> Res<String> {
     declared_precision(ModelValue::Wire(cfg))
 }
 
 /// The config's declared precision for a native JSON configuration.
 pub fn config_precision_value(cfg: &Value) -> Res<String> {
     declared_precision(ModelValue::Native(cfg))
-        .map(|text| text.into_utf8().expect("native config precision is UTF-8"))
 }
 
-fn declared_precision(cfg: ModelValue<'_>) -> Res<Text<'static>> {
+fn declared_precision(cfg: ModelValue<'_>) -> Res<String> {
     let map = cfg.mapping("get")?;
     let quant = map.get("quantization_config").and_then(ModelValue::object);
     config_precision_of(map, quant)
 }
 
-fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> Res<Text<'static>> {
+fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> Res<String> {
     let display = |value: ModelValue<'_>| {
         value
             .text()
-            .map_or_else(|| value.display_text(), Text::from)
+            .map_or_else(|| value.display_text(), String::from)
     };
     let Some(quant) = quant else {
-        return Ok(map.get("torch_dtype").map_or_else(|| s("?"), display));
+        return Ok(map
+            .get("torch_dtype")
+            .map_or_else(|| "?".to_owned(), display));
     };
     let pick = |key| quant.get(key).filter(|value| value.is_truthy());
     let mut text = pick("quant_method")
         .or_else(|| pick("quant_algo"))
-        .map_or_else(|| s("?"), display);
+        .map_or_else(|| "?".to_owned(), display);
     if let Some(format) = pick("fmt").or_else(|| pick("weight_dtype")) {
         let Some(suffix) = format.text() else {
             return Err(Error::new(
@@ -687,8 +674,8 @@ fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> 
                 ),
             ));
         };
-        text.push_str("/");
-        text.push_text(&Text::from(suffix));
+        text.push('/');
+        text.push_str(&String::from(suffix));
     }
     Ok(text)
 }
@@ -710,85 +697,60 @@ pub fn card_precision(card: &Record, model_name: &Record) -> Res<Members> {
 
 #[derive(Default)]
 struct CardPrecision {
-    table_row: Option<Text<'static>>,
-    keywords: Vec<Text<'static>>,
-    mixed_note: Option<Text<'static>>,
+    table_row: Option<String>,
+    keywords: Vec<String>,
+    mixed_note: Option<String>,
 }
 
 /// Whether the card supplies a precision table cell or a mixed precision definition.
 pub fn card_has_precision_evidence(card: &str, model_name: &str) -> bool {
-    let precision = card_precision_of(&Text::from(card), &Text::from(model_name));
+    let precision = card_precision_of(&String::from(card), &String::from(model_name));
     precision.table_row.is_some_and(|row| !row.is_empty())
         || precision.mixed_note.is_some_and(|note| !note.is_empty())
 }
 
-fn card_precision_of(card: &Text<'_>, name: &Text<'_>) -> CardPrecision {
-    let base = crate::model_files::basename(name);
-    let nbase = remove_non_word(&base).to_lowercase();
-    let base_lower = crate::pyexpr::lower(&base);
-    let mut candidates: Vec<(u8, Text<'static>)> = Vec::new();
+fn card_precision_of(card: &str, name: &str) -> CardPrecision {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let nbase = remove_non_word(base).to_lowercase();
+    let base_lower = base.to_lowercase();
+    let mut candidates: Vec<(u8, String)> = Vec::new();
     for line in crate::model_files::splitlines(card) {
-        if !contains_text(&line, &Text::from("|"))
-            || !contains_text(&crate::pyexpr::lower(&line), &base_lower)
-        {
+        if !line.contains('|') || !line.to_lowercase().contains(&base_lower) {
             continue;
         }
-        let trimmed = strip_bars(&trim_wire(&line));
-        let cells: Vec<Text<'static>> = trimmed
-            .code_points()
-            .collect::<Vec<_>>()
-            .split(|&c| c == code('|'))
-            .map(|piece| trim_wire(&Text::from_code_points(piece.to_vec())))
+        let cells: Vec<&str> = line
+            .trim()
+            .trim_matches('|')
+            .split('|')
+            .map(str::trim)
             .collect();
-        let precs: Vec<&Text<'static>> = cells
-            .iter()
-            .filter(|cell| has_precision_keyword(cell))
-            .collect();
-        let Some(first) = precs.first() else {
+        let Some(first) = cells.iter().find(|cell| has_precision_keyword(cell)) else {
             continue;
         };
         let exact = cells
             .iter()
             .any(|cell| remove_non_word(cell).to_lowercase() == nbase);
-        candidates.push((if exact { 0 } else { 1 }, (*first).clone()));
+        candidates.push((if exact { 0 } else { 1 }, (*first).to_owned()));
     }
     let table_row = candidates
         .into_iter()
         .min_by_key(|(rank, _)| *rank)
         .map(|(_, row)| row);
-    let mut keywords: Vec<Text<'static>> = Vec::new();
+    let mut keywords: Vec<String> = Vec::new();
     for keyword in precision_keywords(card) {
         if !keywords.contains(&keyword) {
             keywords.push(keyword);
         }
     }
     let mixed_note = mixed_note_match(card).map(|note| {
-        let points: Vec<u32> = note.code_points().take(200).collect();
-        Text::from_code_points(points)
+        let points: Vec<u32> = note.chars().map(u32::from).take(200).collect();
+        crate::pyexpr::points_to_text(points)
     });
     CardPrecision {
         table_row,
         keywords: sorted_texts(keywords),
         mixed_note,
     }
-}
-
-/// `text.strip("|")`.
-fn strip_bars(text: &Text<'static>) -> Text<'static> {
-    if let Some(text) = text.as_str() {
-        return text.trim_matches('|').to_owned().into();
-    }
-    let points = text.code_points().collect::<Vec<_>>();
-    let bar = code('|');
-    let start = points
-        .iter()
-        .position(|&c| c != bar)
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&c| c != bar)
-        .map_or(start, |at| at + 1);
-    Text::from_code_points(points[start..end.max(start)].to_vec())
 }
 
 /// `read_inference_deps(model_dir)`: the non-comment lines of `inference/requirements.txt` and `requirements.txt` with the
@@ -815,10 +777,10 @@ pub fn read_inference_deps(model_dir: &Record) -> Res<Vec<Record>> {
         .collect())
 }
 
-fn read_inference_deps_at(dir: &Text<'static>) -> Res<Vec<InferenceDependency>> {
+fn read_inference_deps_at(dir: &Path) -> Res<Vec<InferenceDependency>> {
     let mut deps = Vec::new();
     for source in [INFERENCE_REQUIREMENTS, "requirements.txt"] {
-        let path = join(dir, &s(source));
+        let path = join(dir, source);
         if !is_file(&path) {
             continue;
         }
@@ -857,13 +819,13 @@ pub fn fetch_hf_safetensors_total(
     origin: &Origin<'_>,
 ) -> Res<Record> {
     if !truthy(repo_id) {
-        return Ok(HfLookup::Unavailable(s("repo_id 미지정")).wire());
+        return Ok(HfLookup::Unavailable("repo_id 미지정".to_owned()).wire());
     }
     fetch_hf_total(&display(repo_id), timeout, origin).map(HfLookup::wire)
 }
 
 pub(crate) enum HfLookup {
-    Unavailable(Text<'static>),
+    Unavailable(String),
     Total {
         total: BigInt,
         parameters: Option<ModelJson>,
@@ -890,33 +852,30 @@ impl HfLookup {
 }
 
 pub(crate) fn fetch_hf_total(
-    repo_id: &Text<'static>,
+    repo_id: &str,
     timeout: &Record,
     origin: &Origin<'_>,
 ) -> Res<HfLookup> {
-    let mut url = Text::from(origin.api_base.to_string());
-    url.push_str("/");
-    url.push_text(repo_id);
+    let mut url = origin.api_base.to_string();
+    url.push('/');
+    url.push_str(repo_id);
     let body = match crate::hf_http::get_json_bytes(&url, timeout) {
         Ok(body) => body,
         Err(crate::hf_http::HttpFailure::Raised(failure)) => return Err(failure),
         Err(crate::hf_http::HttpFailure::Value(message)) => {
-            let mut reason = s("응답 파싱 실패: ");
-            reason.push_text(&message);
+            let mut reason = "응답 파싱 실패: ".to_owned();
+            reason.push_str(&message.to_string());
             return Ok(HfLookup::Unavailable(reason));
         }
         Err(crate::hf_http::HttpFailure::Status(code)) => {
-            return Ok(HfLookup::Unavailable(s(&format!(
-                "HTTP {code}({})",
-                url.as_str().map(str::to_owned).unwrap_or_default()
-            ))));
+            return Ok(HfLookup::Unavailable(format!("HTTP {code}({})", url)));
         }
         Err(crate::hf_http::HttpFailure::Network(message)) => {
-            let mut reason = s("네트워크 오류: ");
-            reason.push_text(&message);
-            reason.push_str("(");
-            reason.push_text(&url);
-            reason.push_str(")");
+            let mut reason = "네트워크 오류: ".to_owned();
+            reason.push_str(&message.to_string());
+            reason.push('(');
+            reason.push_str(&url);
+            reason.push(')');
             return Ok(HfLookup::Unavailable(reason));
         }
     };
@@ -928,17 +887,17 @@ pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
     let data = match parsed {
         Ok(data) => data,
         Err(failure) if is_value_error(failure.kind()) => {
-            let mut reason = s("응답 파싱 실패: ");
-            reason.push_text(&failure.wire_message());
+            let mut reason = "응답 파싱 실패: ".to_owned();
+            reason.push_str(&failure.message());
             return Ok(HfLookup::Unavailable(reason));
         }
         Err(failure) => return Err(failure),
     };
     let st = data.value().get("safetensors")?.object();
     let Some(total) = st.and_then(|st| st.get("total")) else {
-        return Ok(HfLookup::Unavailable(s(
-            "응답에 safetensors.total 필드 없음(비공개/게이트/구형 포맷 가능)",
-        )));
+        return Ok(HfLookup::Unavailable(
+            ("응답에 safetensors.total 필드 없음(비공개/게이트/구형 포맷 가능)").to_owned(),
+        ));
     };
     let total = total.int()?;
     let parameters = data
@@ -949,7 +908,7 @@ pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
 }
 
 /// `f"{value:,}"` for a number.
-pub fn with_commas(value: &Record) -> Res<Text<'static>> {
+pub fn with_commas(value: &Record) -> Res<String> {
     let group = |digits: &str| -> String {
         let (sign, digits) = match digits.strip_prefix('-') {
             Some(rest) => ("-", rest),
@@ -965,15 +924,15 @@ pub fn with_commas(value: &Record) -> Res<Text<'static>> {
         format!("{sign}{out}")
     };
     Ok(match value {
-        Record::Integer(digits) => Text::from(group(digits).to_string()),
-        Record::Bool(flag) => Text::from((if *flag { "1" } else { "0" }).to_owned()),
+        Record::Integer(digits) => group(digits).to_string(),
+        Record::Bool(flag) => (if *flag { "1" } else { "0" }).to_owned(),
         Record::Float(number) => {
             let text = Record::Float(*number).repr();
             if text.contains('e') || text.contains("inf") || text.contains("nan") {
-                Text::from(text.to_string())
+                text.to_string()
             } else {
                 let (integer, fraction) = text.split_once('.').unwrap_or((text.as_str(), ""));
-                Text::from(format!("{}.{fraction}", group(integer)))
+                format!("{}.{fraction}", group(integer))
             }
         }
         other => {
@@ -1055,7 +1014,7 @@ pub(crate) enum ExternalReport {
         local: Record,
         total: Record,
         relative_diff: f64,
-        note: Text<'static>,
+        note: String,
     },
 }
 
@@ -1168,9 +1127,7 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
         let mut sum = 0.0;
         for (dtype, count) in parameters.value().mapping("items")?.iter() {
             let (bpw, _) = quant_table::dtype_bpw_field(crate::model_files::ModelValue::Wire(
-                &agent_runtime_support::json::wire::Record::String(crate::operation_record::text(
-                    &Text::from(dtype),
-                )),
+                &string(&dtype.to_string()),
             ))?;
             sum += crate::pyexpr::float_of_int(&count.int()?)? * bpw;
         }
@@ -1276,15 +1233,15 @@ fn check(entries: impl IntoIterator<Item = (&'static str, Record)>) -> Record {
     Record::Object(ordered_dict(entries))
 }
 
-fn point_text(value: Text<'static>) -> Record {
-    Record::String(text(&value))
+fn point_text(value: String) -> Record {
+    crate::operation_record::string(&value)
 }
 
-fn text_list(items: Vec<Text<'static>>) -> Record {
+fn text_list(items: Vec<String>) -> Record {
     Record::Array(items.into_iter().map(point_text).collect())
 }
 
-fn optional_text(text: Option<Text<'static>>) -> Record {
+fn optional_text(text: Option<String>) -> Record {
     text.map_or(Record::Null, point_text)
 }
 
@@ -1337,18 +1294,20 @@ impl ExternalCheck {
         }
     }
 
-    fn recommendation(&self) -> Option<Text<'static>> {
+    fn recommendation(&self) -> Option<String> {
         match self {
-            Self::LocalParseFailed { .. } => Some(s(
-                "로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).",
-            )),
+            Self::LocalParseFailed { .. } => Some(
+                ("로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).")
+                    .to_owned(),
+            ),
             Self::Compared {
                 report: ExternalReport::Unavailable { reason, .. },
                 ..
             } if matches!(reason, Record::String(text) if text.as_str() == Some("local_parse_failed")) => {
-                Some(s(
-                    "로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).",
-                ))
+                Some(
+                    ("로컬 파라미터 관측 실패를 먼저 해소한다(외부 사전추정으로 대체하지 않음).")
+                        .to_owned(),
+                )
             }
             Self::Compared {
                 report:
@@ -1395,10 +1354,10 @@ impl ExternalCheck {
 }
 
 struct PrecisionCheck {
-    config: Text<'static>,
+    config: String,
     card: CardPrecision,
     verdict: Verdict,
-    note: Text<'static>,
+    note: String,
 }
 
 impl PrecisionCheck {
@@ -1416,20 +1375,20 @@ struct FlaggedDependency {
 }
 
 pub(crate) struct CrosscheckReport {
-    model: Text<'static>,
+    model: String,
     config: ModelJson,
     readme: bool,
     inference_requirements: bool,
     dtype_scan: Option<DtypeScan>,
     mxfp4: Option<Mxfp4Count>,
-    layout_error: Option<Text<'static>>,
+    layout_error: Option<String>,
     precision: PrecisionCheck,
     flagged: Vec<FlaggedDependency>,
     million_context: bool,
-    arch_keywords: Vec<Text<'static>>,
+    arch_keywords: Vec<String>,
     reasoning: bool,
     external: ExternalCheck,
-    recommendations: Vec<Text<'static>>,
+    recommendations: Vec<String>,
 }
 
 impl CrosscheckReport {
@@ -1563,17 +1522,17 @@ impl CrosscheckReport {
         ])
     }
 
-    pub(crate) fn human(&self) -> Text<'static> {
+    pub(crate) fn human(&self) -> String {
         let mut lines = vec![
-            human_heading(&self.model, &s(self.verdict().text())),
-            s(&format!(
+            human_heading(&self.model, self.verdict().text()),
+            format!(
                 "  sources: {}",
                 self.sources()
                     .into_iter()
                     .filter_map(|(source, read)| read.then_some(source))
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
+            ),
         ];
         if let Some(reason) = &self.layout_error {
             lines.push(
@@ -1600,7 +1559,7 @@ impl CrosscheckReport {
             );
         }
         if self.flagged.is_empty() {
-            lines.push(s("  · special-deps: 없음"));
+            lines.push("  · special-deps: 없음".to_owned());
         }
         for flagged in &self.flagged {
             let dep = &flagged.dependency;
@@ -1648,36 +1607,36 @@ impl CrosscheckReport {
 }
 
 pub(crate) fn crosscheck_at(
-    dir: &Text<'static>,
+    dir: &Path,
     external_check: impl FnOnce() -> Res<ExternalCheck>,
 ) -> Res<CrosscheckReport> {
     if !is_dir(dir) {
-        return Err(Error::from_wire(
+        return Err(Error::new(
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("모델 디렉토리 부재(다운로드 금지): ")
-                .text(dir)
+                .text(&dir.to_string_lossy())
                 .done(),
         ));
     }
-    let cfg_path = join(dir, &s("config.json"));
+    let cfg_path = join(dir, "config.json");
     if !is_file(&cfg_path) {
-        return Err(Error::from_wire(
+        return Err(Error::new(
             ErrorKind::FileNotFound,
             Message::new()
                 .lit("config.json 부재(다운로드 금지): ")
-                .text(&cfg_path)
+                .text(&cfg_path.to_string_lossy())
                 .done(),
         ));
     }
     let config = read_model_json(&cfg_path)?;
     let card_path = ["README.md", "readme.md", "MODEL_CARD.md"]
         .iter()
-        .map(|name| join(dir, &s(name)))
-        .find(is_file);
+        .map(|name| join(dir, name))
+        .find(|path| is_file(path));
     let card = match &card_path {
-        Some(path) => read_text_replacing(path)?.into(),
-        None => Text::default(),
+        Some(path) => read_text_replacing(path)?,
+        None => String::new(),
     };
     let cfg_map = config.value().mapping("get")?;
     let quant = cfg_map
@@ -1694,7 +1653,7 @@ pub(crate) fn crosscheck_at(
         match count_mxfp4_at(dir) {
             Ok(counts) => mxfp4 = Some(counts),
             Err(failure) if is_value_error(failure.kind()) => {
-                layout_error = Some(failure.wire_message())
+                layout_error = Some(failure.message().into_owned())
             }
             Err(failure) => return Err(failure),
         }
@@ -1705,7 +1664,13 @@ pub(crate) fn crosscheck_at(
         None
     };
     let deps = read_inference_deps_at(dir)?;
-    let model = basename(&rstrip_slashes(dir));
+    let shown = dir.as_os_str().to_string_lossy();
+    let model = shown
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
     let card_precision = if card.is_empty() {
         CardPrecision::default()
     } else {
@@ -1722,21 +1687,17 @@ pub(crate) fn crosscheck_at(
     if precision.verdict == Verdict::Mismatch
         && dtype_scan.as_ref().is_some_and(DtypeScan::is_mixed)
     {
-        recommendations.push(s(
-            "정밀도 = 실측 dtype·카드 기준으로 확정(config coarse 라벨 신뢰 금지). 메모리/적합성 재산정.",
-        ));
+        recommendations.push(("정밀도 = 실측 dtype·카드 기준으로 확정(config coarse 라벨 신뢰 금지). 메모리/적합성 재산정.").to_owned());
     }
 
     let inference_requirements = deps.iter().any(|dep| dep.source == INFERENCE_REQUIREMENTS);
     let flagged = flag_dependencies(deps, &card);
     if !flagged.is_empty() {
-        recommendations.push(s(
-            "novel-arch special-dep 발견 → serving 전 **vLLM dry-init(모델 클래스 import) + 해당 op 가용성** 확인(예: DSA SparseAttnIndexer→DeepGEMM). 분류(3+1+1 따름정리): **native lib/커널 = 빌드-바깥** → upstream-version-watch `build_patches/`(patch.py ✗ — 몽키패치로 native 설치 불가) · **Python 코드불일치 = `<model>_patch.py`**. 빌드-바깥은 recipe-explorer 발견·핸드오프만.",
-        ));
+        recommendations.push(("novel-arch special-dep 발견 → serving 전 **vLLM dry-init(모델 클래스 import) + 해당 op 가용성** 확인(예: DSA SparseAttnIndexer→DeepGEMM). 분류(3+1+1 따름정리): **native lib/커널 = 빌드-바깥** → upstream-version-watch `build_patches/`(patch.py ✗ — 몽키패치로 native 설치 불가) · **Python 코드불일치 = `<model>_patch.py`**. 빌드-바깥은 recipe-explorer 발견·핸드오프만.").to_owned());
     }
 
     let million_context = mentions_one_million(&card);
-    let card_lower = lower(&card);
+    let card_lower = card.to_lowercase();
     let arch_keywords = sorted_texts(
         [
             "MoE",
@@ -1747,13 +1708,13 @@ pub(crate) fn crosscheck_at(
             "Multi-Token",
         ]
         .into_iter()
-        .filter(|keyword| !card.is_empty() && contains_text(&card_lower, &lower(&s(keyword))))
-        .map(s)
+        .filter(|keyword| !card.is_empty() && card_lower.contains(&keyword.to_lowercase()))
+        .map(str::to_owned)
         .collect(),
     );
     let reasoning = !card.is_empty() && mentions_reasoning(&card);
     if reasoning {
-        recommendations.push(s("reasoning 모델 — 스모크 max_tokens 충분히(finish_reason=stop) · reasoning-parser 검토."));
+        recommendations.push("reasoning 모델 — 스모크 max_tokens 충분히(finish_reason=stop) · reasoning-parser 검토.".to_owned());
     }
     let external = external_check()?;
     recommendations.extend(external.recommendation());
@@ -1777,7 +1738,7 @@ pub(crate) fn crosscheck_at(
 }
 
 fn check_precision(
-    config: Text<'static>,
+    config: String,
     card: CardPrecision,
     scan: Option<&DtypeScan>,
     has_quant: bool,
@@ -1787,20 +1748,18 @@ fn check_precision(
         config,
         card,
         verdict: Verdict::Info,
-        note: Text::default(),
+        note: String::new(),
     };
     let Some(scan) = scan else { return result };
     let row = result.card.table_row.as_ref();
     let mixed_note = result.card.mixed_note.as_ref();
-    let card_says_mixed = mixed_note.is_some() || row.is_some_and(|text| contains(text, "+"));
+    let card_says_mixed = mixed_note.is_some() || row.is_some_and(|text| (text).contains("+"));
     let config = &result.config;
-    let coarse_single = (!contains(config, "/") && {
-        let lowered = lower(config);
-        ["fp8", "fp16", "bf16"]
-            .iter()
-            .any(|name| lowered.as_str().eq(&Some(name)))
-    }) || (has_quant && !contains(config, "+"));
-    let classes = Text::from(scan.classes_value().repr().to_string());
+    let coarse_single = (!(config).contains("/") && {
+        let lowered = config.to_lowercase();
+        ["fp8", "fp16", "bf16"].iter().any(|name| lowered == *name)
+    }) || (has_quant && !(config).contains("+"));
+    let classes = scan.classes_value().repr().to_string();
     result.note = if scan.is_mixed() && coarse_single && !has_mxfp4 {
         result.verdict = Verdict::Mismatch;
         let mut message = Message::new()
@@ -1819,7 +1778,7 @@ fn check_precision(
         result.verdict = Verdict::Mismatch;
         Message::new()
             .lit("카드는 혼합정밀도('")
-            .text(&row.cloned().unwrap_or_else(|| s("None")))
+            .text(&row.cloned().unwrap_or_else(|| "None".to_owned()))
             .lit("') 인데 실측 dtype 단일(")
             .text(&classes)
             .lit(") — 다운로드본 변형 의심.")
@@ -1842,10 +1801,7 @@ fn check_precision(
     result
 }
 
-fn flag_dependencies(
-    deps: Vec<InferenceDependency>,
-    card: &Text<'static>,
-) -> Vec<FlaggedDependency> {
+fn flag_dependencies(deps: Vec<InferenceDependency>, card: &str) -> Vec<FlaggedDependency> {
     let mentioned: Vec<_> = KNOWN_SPECIAL_DEPS
         .iter()
         .copied()
@@ -1879,7 +1835,7 @@ fn flag_dependencies(
     flagged
 }
 
-fn human_heading(model: &Text<'static>, verdict: &Text<'static>) -> Text<'static> {
+fn human_heading(model: &str, verdict: &str) -> String {
     Message::new()
         .lit("# 모델카드 교차검증: ")
         .text(model)
@@ -1892,7 +1848,7 @@ fn human_check(mark: &str, label: &str) -> Message {
     Message::new().lit("  ").lit(mark).lit(" ").lit(label)
 }
 
-fn human_dependency(package: &str, spec: &str, source: &str, why: &str) -> Text<'static> {
+fn human_dependency(package: &str, spec: &str, source: &str, why: &str) -> String {
     human_check(Verdict::Warn.mark(), "special-dep: ")
         .lit(package)
         .lit(" (")
@@ -1904,30 +1860,27 @@ fn human_dependency(package: &str, spec: &str, source: &str, why: &str) -> Text<
         .done()
 }
 
-fn append_recommendations(
-    lines: &mut Vec<Text<'static>>,
-    recommendations: impl Iterator<Item = Text<'static>>,
-) {
+fn append_recommendations(lines: &mut Vec<String>, recommendations: impl Iterator<Item = String>) {
     let mut recommendations = recommendations.peekable();
     if recommendations.peek().is_some() {
-        lines.push(s("  권고:"));
+        lines.push("  권고:".to_owned());
     }
     lines.extend(recommendations.map(|note| Message::new().lit("   → ").text(&note).done()));
 }
 
-fn join_human_lines(lines: Vec<Text<'static>>) -> Text<'static> {
-    let mut out = Text::default();
+fn join_human_lines(lines: Vec<String>) -> String {
+    let mut out = String::new();
     for (index, line) in lines.iter().enumerate() {
         if index > 0 {
-            out.push_str("\n");
+            out.push('\n');
         }
-        out.push_text(line);
+        out.push_str(line);
     }
     out
 }
 
 /// `_human(r)`: the report as text.
-pub fn human(report: &Record) -> Res<Text<'static>> {
+pub fn human(report: &Record) -> Res<String> {
     let mut lines = vec![human_heading(
         &display(&item_of(report, "model")?),
         &display(&item_of(report, "verdict")?),
@@ -1936,23 +1889,23 @@ pub fn human(report: &Record) -> Res<Text<'static>> {
     let Record::Object(sources) = sources else {
         return Err(attribute_error(&sources, "items"));
     };
-    let mut read: Vec<Text<'static>> = Vec::new();
+    let mut read: Vec<String> = Vec::new();
     for (key, value) in sources.iter() {
-        if truthy(&value) {
-            read.push((key).clone().into_owned());
+        if truthy(value) {
+            read.push(((key).clone().into_owned()).to_string());
         }
     }
-    let mut joined = Text::default();
+    let mut joined = String::new();
     for (index, key) in read.iter().enumerate() {
         if index > 0 {
             joined.push_str(", ");
         }
-        joined.push_text(key);
+        joined.push_str(key);
     }
     lines.push(Message::new().lit("  sources: ").text(&joined).done());
     let checks = item_of(report, "checks")?;
     for entry in items(&checks)?.iter() {
-        let verdict = dict_get_value(&entry, "verdict")?;
+        let verdict = dict_get_value(entry, "verdict")?;
         ensure_hashable(&verdict)?;
         let mark = match &verdict {
             Record::String(text) if text.as_str() == Some("OK") => Verdict::Ok,
@@ -1961,35 +1914,35 @@ pub fn human(report: &Record) -> Res<Text<'static>> {
             _ => Verdict::Info,
         }
         .mark();
-        let name = item_of(&entry, "name")?;
+        let name = item_of(entry, "name")?;
         let name_is =
             |text: &str| matches!(&name, Record::String(own) if own.as_str() == Some(text));
         if name_is("precision") {
             lines.push(
                 human_check(mark, "precision: config=")
-                    .record(&item_of(&entry, "config")?)
+                    .record(&item_of(entry, "config")?)
                     .lit(" | 실측=")
-                    .record(&item_of(&entry, "dtype_evidence")?)
+                    .record(&item_of(entry, "dtype_evidence")?)
                     .lit(" | 카드=")
-                    .record(&item_of(&entry, "card")?)
+                    .record(&item_of(entry, "card")?)
                     .done(),
             );
-            if truthy(&dict_get_value(&entry, "note")?) {
+            if truthy(&dict_get_value(entry, "note")?) {
                 lines.push(
                     Message::new()
                         .lit("       ")
-                        .record(&item_of(&entry, "note")?)
+                        .record(&item_of(entry, "note")?)
                         .done(),
                 );
             }
         } else if name_is("mxfp4_layout") {
             lines.push(
                 human_check(mark, "mxfp4_layout: ")
-                    .record(&item_of(&entry, "reason")?)
+                    .record(&item_of(entry, "reason")?)
                     .done(),
             );
         } else if name_is("special_deps") {
-            let flagged = item_of(&entry, "flagged")?;
+            let flagged = item_of(entry, "flagged")?;
             if truthy(&flagged) {
                 for dep in items(&flagged)?.iter() {
                     lines.push(
@@ -2005,38 +1958,38 @@ pub fn human(report: &Record) -> Res<Text<'static>> {
                     );
                 }
             } else {
-                lines.push(s("  · special-deps: 없음"));
+                lines.push("  · special-deps: 없음".to_owned());
             }
         } else if name_is("context") {
             lines.push(
                 Message::new()
                     .lit("  · context: config=")
-                    .record(&item_of(&entry, "config_max_position_embeddings")?)
+                    .record(&item_of(entry, "config_max_position_embeddings")?)
                     .lit(" | 카드=")
-                    .record(&item_of(&entry, "card")?)
+                    .record(&item_of(entry, "card")?)
                     .done(),
             );
         } else if name_is("arch") {
             lines.push(
                 Message::new()
                     .lit("  · arch: ")
-                    .record(&item_of(&entry, "config")?)
+                    .record(&item_of(entry, "config")?)
                     .lit(" / ")
-                    .record(&item_of(&entry, "model_type")?)
+                    .record(&item_of(entry, "model_type")?)
                     .lit(" | 카드=")
-                    .record(&item_of(&entry, "card_keywords")?)
+                    .record(&item_of(entry, "card_keywords")?)
                     .done(),
             );
         } else if name_is("reasoning") {
             lines.push(
                 Message::new()
                     .lit("  · reasoning: ")
-                    .record(&item_of(&entry, "is_reasoning")?)
+                    .record(&item_of(entry, "is_reasoning")?)
                     .done(),
             );
         } else if name_is("external_vram") {
             let info = matches!(&verdict, Record::String(text) if text.as_str() == Some("INFO"));
-            let reason = dict_get_value(&entry, "reason")?;
+            let reason = dict_get_value(entry, "reason")?;
             if info && truthy(&reason) {
                 lines.push(
                     Message::new()
@@ -2063,21 +2016,21 @@ pub fn human(report: &Record) -> Res<Text<'static>> {
     }
     let recommendations = item_of(report, "recommendations")?;
     if truthy(&recommendations) {
-        lines.push(s("  권고:"));
+        lines.push("  권고:".to_owned());
         for recommendation in items(&recommendations)?.iter() {
-            lines.push(Message::new().lit("   → ").record(&recommendation).done());
+            lines.push(Message::new().lit("   → ").record(recommendation).done());
         }
     }
     Ok(join_human_lines(lines))
 }
 
 /// `str.endswith` convenience for callers outside this module.
-pub fn text_ends_with(text: &Text<'static>, suffix: &str) -> bool {
-    ends_with(text, suffix)
+pub fn text_ends_with(text: &str, suffix: &str) -> bool {
+    (text).ends_with(suffix)
 }
 
 /// Whether a path exists (kept public for the command line).
-pub fn path_exists(path: &Text<'static>) -> bool {
+pub fn path_exists(path: &Path) -> bool {
     exists(path)
 }
 

@@ -6,7 +6,7 @@
 use crate::error::{Error, ErrorKind};
 use crate::pyexpr::Res;
 use agent_runtime_support::json;
-use agent_runtime_support::json::wire::{self, Record, Text};
+use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::repr_text::exact::repr_value;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use num_bigint::BigInt;
@@ -37,7 +37,7 @@ fn os_error_kind(errno: Option<i32>) -> ErrorKind {
 
 /// `str(OSError)` for an operating-system failure, with the file name when there is one: `[Errno 2] No such file or
 /// directory: 'path'`.
-pub fn os_failure(error: &std::io::Error, path: Option<&Text<'_>>) -> Error {
+pub fn os_failure(error: &std::io::Error, path: Option<&Path>) -> Error {
     let class = os_error_kind(error.raw_os_error());
     let detail = error.to_string();
     let strerror = detail
@@ -51,37 +51,29 @@ pub fn os_failure(error: &std::io::Error, path: Option<&Text<'_>>) -> Error {
     };
     if let Some(path) = path {
         message.push_str(": ");
-        message.push_str(&path.repr());
+        message.push_str(&path_repr(path));
     }
     Error::new(class, &message)
 }
 
-pub(crate) fn path_text(path: &Path) -> Text<'static> {
-    Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned()
-}
-
-/// The bytes Python hands to the operating system for a `str` path (`os.fsencode`: UTF-8 with `surrogateescape`).
-pub fn path_bytes(path: &Text<'_>) -> Res<Vec<u8>> {
-    path.to_os_bytes()
-        .map(std::borrow::Cow::into_owned)
-        .map_err(|error| Error::new(ErrorKind::TextEncode, error.to_string()))
-}
-
-/// The path as the operating system sees it. An embedded NUL is the `ValueError` of the system call wrappers.
-pub(crate) fn os_path(path: &Text<'_>) -> Res<PathBuf> {
-    let bytes = path_bytes(path)?;
-    if bytes.contains(&0) {
+/// Check the path passed to a system call before Rust translates the OS error.
+pub(crate) fn checked_path(path: &Path) -> Res<&Path> {
+    if path.as_os_str().as_bytes().contains(&0) {
         return Err(Error::new(ErrorKind::Value, "embedded null byte"));
     }
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+    Ok(path)
 }
 
-/// `os.fspath(value)` for the places that take a path: only `str` is a path here (JSON has no `bytes` or path objects).
-pub fn record_path(value: &Record, joining: bool) -> Res<Text<'static>> {
-    match value {
-        Record::String(text) => Ok((text).clone().into_owned()),
-        other => Err(path_type_failure(other.type_name(), joining)),
-    }
+fn path_repr(path: &Path) -> String {
+    let points = agent_runtime_support::encoding::surrogateescaped(path.as_os_str().as_bytes());
+    agent_runtime_support::repr_text::exact::repr_code_points(points, path.as_os_str().len())
+}
+
+/// Decode an open JSON path operand to an OS path.
+pub fn record_path(value: &Record, joining: bool) -> Res<PathBuf> {
+    crate::operation_record::os_operand(value)?
+        .map(PathBuf::from)
+        .ok_or_else(|| path_type_failure(value.type_name(), joining))
 }
 
 fn path_type_failure(kind: &str, joining: bool) -> Error {
@@ -90,100 +82,72 @@ fn path_type_failure(kind: &str, joining: bool) -> Error {
     } else {
         format!("expected str, bytes or os.PathLike object, not {kind}")
     };
-    Error::new(ErrorKind::Type, &message)
+    Error::new(ErrorKind::Type, message)
 }
 
-pub(crate) fn model_path(value: ModelValue<'_>, joining: bool) -> Res<Text<'static>> {
-    value
-        .text()
-        .map(Text::from)
-        .ok_or_else(|| path_type_failure(value.type_name(), joining))
-}
-
-fn point(c: char) -> u32 {
-    u32::from(c)
-}
-
-/// `posixpath.join(a, b)`.
-pub fn join(first: &Text<'static>, second: &Text<'static>) -> Text<'static> {
-    let slash = point('/');
-    let mut path = first.clone();
-    if second.code_points().next() == Some(slash) {
-        return second.clone();
+pub(crate) fn model_path(value: ModelValue<'_>, joining: bool) -> Res<PathBuf> {
+    if let Some(text) = value.text().and_then(ModelString::as_str) {
+        return Ok(PathBuf::from(text));
     }
-    if path.is_empty()
-        || path.as_str().map_or_else(
-            || path.code_points().last() == Some(slash),
-            |path| path.ends_with('/'),
-        )
-    {
-        path.push_text(second);
-    } else {
-        path.push_str("/");
-        path.push_text(second);
-    }
-    path
+    record_path(&value.to_record(), joining)
 }
 
-/// `os.path.join(a, b)` for values of any type (the `TypeError` is raised for the first one that is not a path).
-pub fn join_values(first: &Record, second: &Record) -> Res<Text<'static>> {
+/// `posixpath.join(a, b)`, including the trailing separator for an empty second operand.
+pub fn join(first: &Path, second: impl AsRef<Path>) -> PathBuf {
+    let second = second.as_ref();
+    if !second.as_os_str().is_empty() || first.as_os_str().is_empty() {
+        return first.join(second);
+    }
+    let mut path = first.as_os_str().to_owned();
+    if !path.as_bytes().ends_with(b"/") {
+        path.push("/");
+    }
+    PathBuf::from(path)
+}
+
+/// `os.path.join(a, b)` for open JSON values.
+pub fn join_values(first: &Record, second: &Record) -> Res<PathBuf> {
     let a = record_path(first, true)?;
     let b = record_path(second, true)?;
     Ok(join(&a, &b))
 }
 
-/// `os.path.basename(path)`: the text after the last `/`.
-pub fn basename(path: &Text<'_>) -> Text<'static> {
-    if let Some(path) = path.as_str() {
-        return path.rsplit('/').next().unwrap_or(path).to_owned().into();
-    }
-    let points = path.code_points().collect::<Vec<_>>();
-    let start = points
-        .iter()
-        .rposition(|&c| c == point('/'))
-        .map_or(0, |at| at + 1);
-    Text::from_code_points(points[start..].to_vec())
+/// `os.path.basename(path)`: the bytes after the last separator.
+pub fn basename(path: &Path) -> &std::ffi::OsStr {
+    let bytes = path.as_os_str().as_bytes();
+    std::ffi::OsStr::from_bytes(
+        bytes
+            .rsplit(|&byte| byte == b'/')
+            .next()
+            .unwrap_or_default(),
+    )
 }
 
-/// `os.path.isfile(path)`: follows links, false on any error.
-pub fn is_file(path: &Text<'static>) -> bool {
-    os_path(path)
-        .ok()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|metadata| metadata.is_file())
+pub fn is_file(path: &Path) -> bool {
+    path.is_file()
 }
 
-/// `os.path.isdir(path)`.
-pub fn is_dir(path: &Text<'static>) -> bool {
-    os_path(path)
-        .ok()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .is_some_and(|metadata| metadata.is_dir())
+pub fn is_dir(path: &Path) -> bool {
+    path.is_dir()
 }
 
-/// `os.path.exists(path)` (follows links).
-pub fn exists(path: &Text<'static>) -> bool {
-    os_path(path)
-        .ok()
-        .is_some_and(|path| std::fs::metadata(path).is_ok())
+pub fn exists(path: &Path) -> bool {
+    path.exists()
 }
 
-/// `os.path.getsize(path)`.
-pub fn file_size(path: &Text<'static>) -> Res<u64> {
-    let native = os_path(path)?;
-    std::fs::metadata(native)
+pub fn file_size(path: &Path) -> Res<u64> {
+    std::fs::metadata(checked_path(path)?)
         .map(|metadata| metadata.len())
         .map_err(|error| os_failure(&error, Some(path)))
 }
 
 /// The whole file as bytes (`open(path, "rb").read()`).
-pub fn read_bytes(path: &Text<'_>) -> Res<Vec<u8>> {
-    let native = os_path(path)?;
-    std::fs::read(native).map_err(|error| os_failure(&error, Some(path)))
+pub fn read_bytes(path: &Path) -> Res<Vec<u8>> {
+    std::fs::read(checked_path(path)?).map_err(|error| os_failure(&error, Some(path)))
 }
 
 /// `open(path, "r", encoding="utf-8").read()`: strict UTF-8 and universal newlines.
-pub fn read_text(path: &Text<'_>) -> Res<String> {
+pub fn read_text(path: &Path) -> Res<String> {
     let bytes = read_bytes(path)?;
     decode_file_text(&bytes)
 }
@@ -195,7 +159,7 @@ pub(crate) fn decode_file_text(bytes: &[u8]) -> Res<String> {
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`: undecodable bytes become U+FFFD, then universal newlines.
-pub fn read_text_replacing(path: &Text<'_>) -> Res<String> {
+pub fn read_text_replacing(path: &Path) -> Res<String> {
     let bytes = read_bytes(path)?;
     let text = String::from_utf8_lossy(&bytes);
     Ok(if bytes.contains(&b'\r') {
@@ -206,13 +170,13 @@ pub fn read_text_replacing(path: &Text<'_>) -> Res<String> {
 }
 
 /// `json.load(open(path, encoding="utf-8"))`.
-pub fn load_json_file(path: &Text<'static>) -> Res<Record> {
+pub fn load_json_file(path: &Path) -> Res<Record> {
     crate::operation_record::parse_str(&read_text(path)?)
 }
 
 /// Locksets accept the original ordered JSON values, with nonfinite tokens
 /// refused before the trial can create files.
-pub(crate) fn load_lockset_json(path: &Text<'static>) -> Res<ModelJson> {
+pub(crate) fn load_lockset_json(path: &Path) -> Res<ModelJson> {
     let bytes = read_bytes(path)?;
     let text = utf8_text(&bytes)?;
     let native = serde_json::from_str(text);
@@ -294,7 +258,7 @@ impl ModelJson {
 }
 
 pub(crate) fn set_record_field(
-    fields: &mut Vec<(Text<'static>, Record)>,
+    fields: &mut crate::operation_record::Members,
     key: &str,
     value: Record,
 ) {
@@ -398,10 +362,10 @@ impl<'a> ModelValue<'a> {
         }
     }
 
-    pub(crate) fn text(self) -> Option<ModelText<'a>> {
+    pub(crate) fn text(self) -> Option<ModelString<'a>> {
         match self {
-            Self::Native(value) => value.as_str().map(ModelText::Native),
-            Self::Wire(value) => value.text().map(ModelText::Wire),
+            Self::Native(value) => value.as_str().map(ModelString::Native),
+            Self::Wire(value) => value.text().map(ModelString::Wire),
         }
     }
 
@@ -439,8 +403,7 @@ impl<'a> ModelValue<'a> {
             return int_from_float(number).map_err(Into::into);
         }
         if let Some(text) = self.text() {
-            return int_from_points(&Text::from(text).code_points().collect::<Vec<_>>())
-                .map_err(Into::into);
+            return int_from_points(&text.points()).map_err(Into::into);
         }
         Err(Error::new(
             ErrorKind::Type,
@@ -463,8 +426,7 @@ impl<'a> ModelValue<'a> {
                     return float_from_int(&integer).map_err(Into::into);
                 }
                 if let Some(text) = self.text() {
-                    return float_from_points(&Text::from(text).code_points().collect::<Vec<_>>())
-                        .map_err(Into::into);
+                    return float_from_points(&text.points()).map_err(Into::into);
                 }
                 Err(Error::new(
                     ErrorKind::Type,
@@ -477,13 +439,13 @@ impl<'a> ModelValue<'a> {
         }
     }
 
-    pub(crate) fn display_text(self) -> Text<'static> {
+    pub(crate) fn display_text(self) -> String {
         if let Some(text) = self.text() {
-            return Text::from(text);
+            return text.to_string();
         }
         match self {
-            Self::Native(value) => Text::from(repr_value(value).to_string()),
-            Self::Wire(value) => Text::from(value.repr()),
+            Self::Native(value) => repr_value(value),
+            Self::Wire(value) => value.repr(),
         }
     }
 
@@ -502,41 +464,12 @@ impl<'a> ModelValue<'a> {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ModelText<'a> {
-    Native(&'a str),
-    Wire(&'a Text<'static>),
-}
-
-impl From<ModelText<'_>> for Text<'static> {
-    fn from(value: ModelText<'_>) -> Self {
-        match value {
-            ModelText::Native(text) => Text::from(text.to_owned()),
-            ModelText::Wire(text) => text.clone(),
-        }
-    }
-}
-
-impl<'a> ModelText<'a> {
-    pub(crate) fn as_str(self) -> Option<&'a str> {
-        match self {
-            Self::Native(text) => Some(text),
-            Self::Wire(text) => text.as_str(),
-        }
-    }
-
-    pub(crate) fn contains_lower(self, needle: &str) -> bool {
-        match self {
-            Self::Native(text) if text.is_ascii() => text.to_ascii_lowercase().contains(needle),
-            _ => crate::model_dyn::contains(&lower(&Text::from(self)), needle),
-        }
-    }
-}
+pub(crate) use crate::operation_record::ModelString;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ModelObject<'a> {
     Native(&'a Map<String, Value>),
-    Wire(&'a [(Text<'static>, Record)]),
+    Wire(&'a crate::operation_record::Members),
 }
 
 impl<'a> ModelObject<'a> {
@@ -554,18 +487,6 @@ impl<'a> ModelObject<'a> {
         }
     }
 
-    pub(crate) fn get_text(self, key: &Text<'static>) -> Option<ModelValue<'a>> {
-        match self {
-            Self::Native(map) => map
-                .get(&key.as_str().map(str::to_owned)?)
-                .map(ModelValue::Native),
-            Self::Wire(fields) => fields
-                .iter()
-                .find(|(name, _)| name.code_points().eq(key.code_points()))
-                .map(|(_, field)| ModelValue::Wire(field)),
-        }
-    }
-
     pub(crate) fn is_empty(self) -> bool {
         self.len() == 0
     }
@@ -577,18 +498,18 @@ impl<'a> ModelObject<'a> {
         }
     }
 
-    pub(crate) fn iter(self) -> impl Iterator<Item = (ModelText<'a>, ModelValue<'a>)> {
+    pub(crate) fn iter(self) -> impl Iterator<Item = (ModelString<'a>, ModelValue<'a>)> {
         let (native, wire) = match self {
             Self::Native(map) => (Some(map), &[][..]),
-            Self::Wire(fields) => (None, fields),
+            Self::Wire(fields) => (None, fields.as_slice()),
         };
         native
             .into_iter()
             .flat_map(Map::iter)
-            .map(|(key, value)| (ModelText::Native(key), ModelValue::Native(value)))
+            .map(|(key, value)| (ModelString::Native(key), ModelValue::Native(value)))
             .chain(
                 wire.iter()
-                    .map(|(key, value)| (ModelText::Wire(key), ModelValue::Wire(value))),
+                    .map(|(key, value)| (ModelString::Wire(key), ModelValue::Wire(value))),
             )
     }
 }
@@ -677,23 +598,17 @@ impl ModelJsonKind {
         .map_err(wire_failure)?;
         Ok(ModelJson::Wire(Record::decode(document.root())))
     }
-
-    fn read_points(self, text: &Text<'static>) -> Res<ModelJson> {
-        wire::from_code_points(text.code_points(), matches!(self, Self::Unique))
-            .map(ModelJson::Wire)
-            .map_err(wire_failure)
-    }
 }
 
-pub(crate) fn read_model_json(path: &Text<'static>) -> Res<ModelJson> {
+pub(crate) fn read_model_json(path: &Path) -> Res<ModelJson> {
     read_model_json_file(path, ModelJsonKind::Open)
 }
 
-pub(crate) fn read_unique_model_json(path: &Text<'static>) -> Res<ModelJson> {
+pub(crate) fn read_unique_model_json(path: &Path) -> Res<ModelJson> {
     read_model_json_file(path, ModelJsonKind::Unique)
 }
 
-fn read_model_json_file(path: &Text<'static>, kind: ModelJsonKind) -> Res<ModelJson> {
+fn read_model_json_file(path: &Path, kind: ModelJsonKind) -> Res<ModelJson> {
     let bytes = read_bytes(path)?;
     let text = utf8_text(&bytes)?;
     if let Some(value) = kind.native(text) {
@@ -710,33 +625,21 @@ pub(crate) fn model_json_from_utf8(bytes: &[u8]) -> Res<ModelJson> {
 }
 
 /// Decode text already read by the caller, preserving its I/O and error ordering.
-pub(crate) fn model_json_from_text(text: &Text<'static>) -> Res<ModelJson> {
-    let kind = ModelJsonKind::Open;
-    text.as_str()
-        .map(str::to_owned)
-        .map_or_else(|| kind.read_points(text), |text| kind.read(&text))
+pub(crate) fn model_json_from_text(text: &str) -> Res<ModelJson> {
+    ModelJsonKind::Open.read(text)
 }
 
 fn model_json_from_header(bytes: &[u8], kind: ModelJsonKind) -> Res<ModelJson> {
-    let encoding = detect_encoding(bytes);
-    let utf8 = match encoding {
-        "utf-8" => Some(bytes),
-        "utf-8-sig" => Some(&bytes[3..]),
-        _ => None,
-    };
-    if let Some(text) = utf8.and_then(|bytes| std::str::from_utf8(bytes).ok()) {
-        return kind.read(text);
-    }
-    let text = decode_surrogatepass(bytes, encoding)
-        .map_err(|message| Error::new(ErrorKind::TextDecode, &message))?;
-    text.as_str()
-        .map(str::to_owned)
-        .map_or_else(|| kind.read_points(&text), |text| kind.read(&text))
+    crate::operation_record::decode_json_document(
+        bytes,
+        matches!(kind, ModelJsonKind::Unique),
+        |text| kind.read(text),
+    )
 }
 
 /// The card and mmap readers accept the original unbounded header format.
 /// The config shape reader separately checks the length against the file.
-pub(crate) fn read_unbounded_header(path: &Text<'static>) -> Res<ModelJson> {
+pub(crate) fn read_unbounded_header(path: &Path) -> Res<ModelJson> {
     let mut file = open_binary(path)?;
     let length = read_up_to(&mut file, 8)?;
     if length.len() != 8 {
@@ -755,208 +658,8 @@ pub(crate) fn read_unbounded_header(path: &Text<'static>) -> Res<ModelJson> {
     model_json_from_header(&read_up_to(&mut file, length)?, ModelJsonKind::Open)
 }
 
-pub(crate) fn wire_failure(error: wire::Error) -> Error {
-    match error {
-        wire::Error::DuplicateKey(key) => {
-            let mut message = Text::from(DUPLICATE_KEY_PREFIX);
-            message.push_text(&key.clone().into_owned());
-            Error::from_wire(ErrorKind::Value, message)
-        }
-        wire::Error::Encoding(error) => Error::new(ErrorKind::TextDecode, error.to_string()),
-        wire::Error::IntegerTooLong { .. } => Error::new(ErrorKind::Value, error.to_string()),
-        wire::Error::TooDeep { container } => Error::new(
-            ErrorKind::RecursionLimit,
-            format!("maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"),
-        ),
-        wire::Error::Syntax { .. } => Error::new(ErrorKind::JsonDecode, error.to_string()),
-    }
-}
-
-/// The exception a repeated key raises in the model scripts' `unique_keys` hook.
-pub const DUPLICATE_KEY_PREFIX: &str = "MXFP4_HEADER_LAYOUT_UNSUPPORTED: JSON 중복 키: ";
-
-/// The text `bytes.decode(encoding, "surrogatepass")` gives, or the `UnicodeDecodeError` message.
-fn decode_surrogatepass(bytes: &[u8], encoding: &str) -> Result<Text<'static>, String> {
-    match encoding {
-        "utf-8" => decode_utf8_surrogatepass(bytes, 0),
-        "utf-8-sig" => decode_utf8_surrogatepass(&bytes[3..], 0),
-        "utf-16" | "utf-16-le" | "utf-16-be" => decode_utf16(bytes, encoding),
-        _ => decode_utf32(bytes, encoding),
-    }
-}
-
-fn decode_utf8_surrogatepass(bytes: &[u8], _offset: usize) -> Result<Text<'static>, String> {
-    let mut points: Vec<u32> = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        match std::str::from_utf8(&bytes[at..]) {
-            Ok(rest) => {
-                points.extend(rest.chars().map(u32::from));
-                break;
-            }
-            Err(error) => {
-                let good = at + error.valid_up_to();
-                // SAFETY-free: the prefix was validated by `from_utf8`.
-                if let Ok(prefix) = std::str::from_utf8(&bytes[at..good]) {
-                    points.extend(prefix.chars().map(u32::from));
-                }
-                let b = &bytes[good..];
-                if b.len() >= 3
-                    && b[0] == 0xED
-                    && (0xA0..=0xBF).contains(&b[1])
-                    && (0x80..=0xBF).contains(&b[2])
-                {
-                    points.push(0xD000 | (u32::from(b[1] & 0x3F) << 6) | u32::from(b[2] & 0x3F));
-                    at = good + 3;
-                    continue;
-                }
-                let (length, reason) = match error.error_len() {
-                    None => (bytes.len() - good, "unexpected end of data"),
-                    Some(length) if (0xC2..=0xF4).contains(&bytes[good]) => {
-                        (length, "invalid continuation byte")
-                    }
-                    Some(length) => (length, "invalid start byte"),
-                };
-                let subject = if length == 1 {
-                    format!("byte 0x{:02x} in position {good}", bytes[good])
-                } else {
-                    format!("bytes in position {good}-{}", good + length - 1)
-                };
-                return Err(format!("'utf-8' codec can't decode {subject}: {reason}"));
-            }
-        }
-    }
-    Ok(Text::from_code_points(points))
-}
-
-fn decode_utf16(bytes: &[u8], encoding: &str) -> Result<Text<'static>, String> {
-    // With a byte-order mark the codec picks the order from it (and names itself `utf-16-le` / `utf-16-be`).
-    let (little, data) = match encoding {
-        "utf-16-le" => (true, bytes),
-        "utf-16-be" => (false, bytes),
-        _ => (bytes.starts_with(&[0xFF, 0xFE]), &bytes[2..]),
-    };
-    let name = if little { "utf-16-le" } else { "utf-16-be" };
-    let mut points = Vec::with_capacity(data.len() / 2);
-    let units: Vec<u32> = data
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| {
-            if little {
-                u32::from(pair[0]) | (u32::from(pair[1]) << 8)
-            } else {
-                u32::from(pair[1]) | (u32::from(pair[0]) << 8)
-            }
-        })
-        .collect();
-    let mut index = 0;
-    while index < units.len() {
-        let unit = units[index];
-        if (0xD800..0xDC00).contains(&unit)
-            && index + 1 < units.len()
-            && (0xDC00..0xE000).contains(&units[index + 1])
-        {
-            points.push(0x10000 + ((unit - 0xD800) << 10) + (units[index + 1] - 0xDC00));
-            index += 2;
-        } else {
-            points.push(unit);
-            index += 1;
-        }
-    }
-    if !data.len().is_multiple_of(2) {
-        let position = bytes.len() - 1;
-        return Err(format!(
-            "'{name}' codec can't decode byte 0x{:02x} in position {position}: truncated data",
-            bytes[position]
-        ));
-    }
-    Ok(Text::from_code_points(points))
-}
-
-fn decode_utf32(bytes: &[u8], encoding: &str) -> Result<Text<'static>, String> {
-    let (little, skip) = match encoding {
-        "utf-32-le" => (true, 0),
-        "utf-32-be" => (false, 0),
-        _ => (bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]), 4),
-    };
-    let name = if little { "utf-32-le" } else { "utf-32-be" };
-    let data = &bytes[skip..];
-    let mut points = Vec::with_capacity(data.len() / 4);
-    for (index, quad) in data.as_chunks::<4>().0.iter().enumerate() {
-        let value = if little {
-            u32::from_le_bytes(*quad)
-        } else {
-            u32::from_be_bytes(*quad)
-        };
-        if value > 0x10FFFF {
-            let start = skip + index * 4;
-            return Err(format!(
-                "'{name}' codec can't decode bytes in position {start}-{}: code point not in range(0x110000)",
-                start + 3
-            ));
-        }
-        points.push(value);
-    }
-    if !data.len().is_multiple_of(4) {
-        let start = skip + data.len() / 4 * 4;
-        let end = bytes.len() - 1;
-        let subject = if start == end {
-            format!("byte 0x{:02x} in position {start}", bytes[start])
-        } else {
-            format!("bytes in position {start}-{end}")
-        };
-        return Err(format!(
-            "'{name}' codec can't decode {subject}: truncated data"
-        ));
-    }
-    Ok(Text::from_code_points(points))
-}
-
-/// `json.detect_encoding(bytes)`.
-fn detect_encoding(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
-    {
-        return "utf-32";
-    }
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return "utf-16";
-    }
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return "utf-8-sig";
-    }
-    if bytes.len() >= 4 {
-        if bytes[0] == 0 {
-            return if bytes[1] != 0 {
-                "utf-16-be"
-            } else {
-                "utf-32-be"
-            };
-        }
-        if bytes[1] == 0 {
-            return if bytes[2] != 0 || bytes[3] != 0 {
-                "utf-16-le"
-            } else {
-                "utf-32-le"
-            };
-        }
-    } else if bytes.len() == 2 {
-        if bytes[0] == 0 {
-            return "utf-16-be";
-        }
-        if bytes[1] == 0 {
-            return "utf-16-le";
-        }
-    }
-    "utf-8"
-}
-
-/// `json.loads(bytes)` (encoding detected, decoded with `surrogatepass`).
-pub fn loads_bytes(bytes: &[u8]) -> Res<Record> {
-    let text = decode_surrogatepass(bytes, detect_encoding(bytes))
-        .map_err(|message| Error::new(ErrorKind::TextDecode, &message))?;
-    loads_str(&text)
-}
+pub(crate) use crate::operation_record::wire_failure;
+pub use crate::operation_record::{loads_bytes, DUPLICATE_KEY_PREFIX};
 
 /// Closed safetensors metadata. Keep the header's existing BOM and UTF-16/32
 /// handling at the byte boundary before the native JSON parser.
@@ -974,11 +677,6 @@ pub fn decode_utf8(bytes: &[u8]) -> Res<&str> {
     utf8_text(bytes)
 }
 
-/// `json.loads(text)`.
-pub fn loads_str(text: &Text<'static>) -> Res<Record> {
-    wire::from_code_points(text.code_points(), false).map_err(wire_failure)
-}
-
 /// The size of the file behind an open handle (`os.fstat(f.fileno()).st_size`).
 pub fn handle_size(file: &std::fs::File) -> Res<u64> {
     file.metadata()
@@ -987,8 +685,8 @@ pub fn handle_size(file: &std::fs::File) -> Res<u64> {
 }
 
 /// `open(path, "rb")`.
-pub fn open_binary(path: &Text<'static>) -> Res<std::fs::File> {
-    let native = os_path(path)?;
+pub fn open_binary(path: &Path) -> Res<std::fs::File> {
+    let native = checked_path(path)?;
     std::fs::File::open(native).map_err(|error| os_failure(&error, Some(path)))
 }
 
@@ -1066,86 +764,50 @@ impl Drop for PrivateDirectory {
 
 // ── directory listing ────────────────────────────────────────────────────────────────────────────
 
-/// The entry names of a directory in the order the operating system lists them, as text; an unreadable directory is empty.
-fn list_directory(directory: &Text<'static>) -> Vec<Text<'static>> {
-    let path = if directory.is_empty() {
-        PathBuf::from(".")
-    } else if let Ok(path) = os_path(directory) {
-        path
+/// The entries of `directory` whose names end with `suffix` and do not start with a dot,
+/// in directory order. A missing or unreadable directory has no entries.
+pub fn entries_ending_with(directory: &Path, suffix: &str) -> Vec<PathBuf> {
+    let path = if directory.as_os_str().is_empty() {
+        Path::new(".")
     } else {
-        return Vec::new();
+        directory
     };
     let Ok(entries) = std::fs::read_dir(path) else {
         return Vec::new();
     };
     entries
         .filter_map(Result::ok)
-        .map(|entry| Text::from_os_bytes(entry.file_name().as_bytes()).into_owned())
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let bytes = name.as_bytes();
+            (!bytes.starts_with(b".") && bytes.ends_with(suffix.as_bytes()))
+                .then(|| join(directory, Path::new(&name)))
+        })
         .collect()
 }
 
-fn is_hidden(name: &Text<'static>) -> bool {
-    name.code_points().collect::<Vec<_>>().first() == Some(&point('.'))
-}
-
-/// The entries of `directory` whose name ends with `suffix` (a file-name tail such as `.safetensors`) and does not start with a
-/// dot, each joined to `directory`, in the order the operating system lists them. A missing or unreadable directory has none.
-pub fn entries_ending_with(directory: &Text<'static>, suffix: &str) -> Vec<Text<'static>> {
-    let tail: Vec<u32> = suffix.chars().map(u32::from).collect();
-    list_directory(directory)
-        .into_iter()
-        .filter(|name| !is_hidden(name) && name.code_points().collect::<Vec<_>>().ends_with(&tail))
-        .map(|name| join(directory, &name))
-        .collect()
-}
-
-// ── str.splitlines ───────────────────────────────────────────────────────────────────────────────
-
-/// `text.splitlines()`: split at `\n`, `\r`, `\r\n`, `\v`, `\f`, `\x1c`-`\x1e`, `\x85`, ` `, ` `.
-pub fn splitlines(text: &Text<'_>) -> Vec<Text<'static>> {
+/// `str.splitlines()`, including Unicode line separators and CRLF.
+pub fn splitlines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut start = 0;
-    let mut index = 0;
-    let is_break = |c: u32| {
+    let is_break = |c| {
         matches!(
             c,
-            0x0A | 0x0B | 0x0C | 0x0D | 0x1C | 0x1D | 0x1E | 0x85 | 0x2028 | 0x2029
+            '\n' | '\x0b' | '\x0c' | '\r' | '\x1c'..='\x1e' | '\u{85}' | '\u{2028}' | '\u{2029}'
         )
     };
-    if let Some(text) = text.as_str() {
-        for (index, character) in text.char_indices().filter(|&(_, c)| is_break(u32::from(c))) {
-            if index < start {
-                continue;
-            }
-            lines.push(text[start..index].to_owned().into());
-            start = index + character.len_utf8();
-            if character == '\r' && text[start..].starts_with('\n') {
-                start += 1;
-            }
+    for (index, character) in text.char_indices().filter(|&(_, c)| is_break(c)) {
+        if index < start {
+            continue;
         }
-        if start < text.len() {
-            lines.push(text[start..].to_owned().into());
+        lines.push(&text[start..index]);
+        start = index + character.len_utf8();
+        if character == '\r' && text[start..].starts_with('\n') {
+            start += 1;
         }
-        return lines;
     }
-    let points = text.code_points().collect::<Vec<_>>();
-    while index < points.len() {
-        if is_break(points[index]) {
-            lines.push(Text::from_code_points(points[start..index].to_vec()));
-            if points[index] == 0x0D && points.get(index + 1) == Some(&0x0A) {
-                index += 1;
-            }
-            start = index + 1;
-        }
-        index += 1;
-    }
-    if start < points.len() {
-        lines.push(Text::from_code_points(points[start..].to_vec()));
+    if start < text.len() {
+        lines.push(&text[start..]);
     }
     lines
-}
-
-/// Lowercase wire text with Rust's Unicode case conversion.
-pub fn lower(text: &Text<'_>) -> Text<'static> {
-    crate::pyexpr::lower(text)
 }

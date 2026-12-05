@@ -14,18 +14,19 @@
 //! `parse_model_config`; nothing of that logic is copied. Values are never validated ahead of the point where the original
 //! first uses them, so a malformed argument fails at the same step, after the same effects, with the same exception.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::model_config;
 use crate::model_dyn::{int_floor_div, Warnings};
-use crate::model_files::{os_failure, path_text};
-use crate::operation_record::{compare_integer, display, integer, int_of, truthy, Members, ObjectFields};
+use crate::model_files::os_failure;
+use crate::operation_record::{
+    compare_integer, display, int_of, integer, truthy, Members, ObjectFields,
+};
 use crate::pyexpr::{int_div_power_of_two, Res};
-use std::cmp::Ordering;
 use crate::rank_recipes::percent_d;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
 use num_traits::One;
+use std::cmp::Ordering;
 use std::io::Read;
 
 /// One mebibyte.
@@ -236,12 +237,11 @@ pub fn open_text_file(path: &std::path::Path) -> Res<std::fs::File> {
     if path.as_os_str().as_encoded_bytes().contains(&0) {
         return Err(Error::new(ErrorKind::Value, "embedded null byte"));
     }
-    let file =
-        std::fs::File::open(path).map_err(|error| os_failure(&error, Some(&path_text(path))))?;
+    let file = std::fs::File::open(path).map_err(|error| os_failure(&error, Some(path)))?;
     match file.metadata() {
         Ok(metadata) if metadata.is_dir() => Err(os_failure(
             &std::io::Error::from_raw_os_error(21),
-            Some(&path_text(path)),
+            Some(path),
         )),
         _ => Ok(file),
     }
@@ -286,8 +286,8 @@ pub fn checkpoint_bytes_for(host_path: &Record, warnings: Option<&mut Record>) -
 }
 
 pub(crate) fn checkpoint_at(
-    host_path: &Text<'static>,
-    warnings: &mut Vec<Text<'static>>,
+    host_path: &std::path::Path,
+    warnings: &mut Vec<String>,
 ) -> Res<Option<BigInt>> {
     model_config::native_weight_bytes_at(host_path, |warning| {
         warnings.push(warning);
@@ -303,11 +303,7 @@ pub fn offloadable_bytes_for(
     warnings: Option<&mut Record>,
 ) -> Res<Record> {
     with_warnings(warnings, |sink| {
-        model_config::offloadable_weight_bytes(
-            host_path,
-            mechanism,
-            sink,
-        ).map(optional_integer)
+        model_config::offloadable_weight_bytes(host_path, mechanism, sink).map(optional_integer)
     })
 }
 
@@ -359,7 +355,9 @@ fn gibibytes(checkpoint: &Record) -> Res<f64> {
     match checkpoint {
         Record::Float(bytes) => Ok(bytes / 1_073_741_824.0),
         Record::Bool(flag) => int_div_power_of_two(&BigInt::from(u8::from(*flag)), 30),
-        Record::Integer(bytes) => int_div_power_of_two(&bytes.parse().expect("validated integer"), 30),
+        Record::Integer(bytes) => {
+            int_div_power_of_two(&bytes.parse().expect("validated integer"), 30)
+        }
         other => Err(Error::new(
             ErrorKind::Type,
             format!(
@@ -421,7 +419,9 @@ impl MemoryReading for Option<BigInt> {
     }
 
     fn compare_required(&self, below: bool, required: &BigInt) -> Res<bool> {
-        Ok(self.as_ref().is_some_and(|available| (available < required) == below))
+        Ok(self
+            .as_ref()
+            .is_some_and(|available| (available < required) == below))
     }
 
     fn display(&self) -> String {
@@ -630,7 +630,8 @@ pub(crate) fn gate_with_reading(
     let choice = &arguments.log;
     let checkpoint = arguments.checkpoint_bytes;
     if !truthy(checkpoint)
-        || compare_integer(checkpoint, &BigInt::ZERO, "<=")?.is_some_and(|order| order != Ordering::Greater)
+        || compare_integer(checkpoint, &BigInt::ZERO, "<=")?
+            .is_some_and(|order| order != Ordering::Greater)
     {
         return skipped_gate(host, choice);
     }

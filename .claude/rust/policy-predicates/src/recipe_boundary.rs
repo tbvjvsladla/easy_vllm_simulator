@@ -2,7 +2,6 @@
 
 use crate::support::{repo_root, Fail, R};
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::json::wire::Text;
 use recipe_runtime::cleanup_docker::{self as cd, CleanupConsole, Done, Thrown, World};
 use recipe_runtime::error::{Error, ErrorKind};
 use recipe_runtime::escalation::Raised;
@@ -91,9 +90,9 @@ impl CliHost for GateHost {
     fn write_stdout(&mut self, text: &str) {
         self.stdout.push_str(text);
     }
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
-        self.stderr.push_str(usage.as_str().unwrap_or_default());
-        self.stderr.push_str(message.as_str().unwrap_or_default());
+    fn parser_error(&mut self, usage: &str, message: &str) {
+        self.stderr.push_str(usage);
+        self.stderr.push_str(message);
     }
     fn parser_help(&mut self, help: &str) {
         self.stdout.push_str(help);
@@ -110,35 +109,35 @@ struct Capture {
 }
 
 impl Console for Capture {
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
-        self.err.push_str(text.as_str().unwrap_or_default());
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
+        self.err.push_str(text);
         Ok(())
     }
-    fn write_stdout(&mut self, text: &Text<'static>) {
-        self.out.push_str(text.as_str().unwrap_or_default());
+    fn write_stdout(&mut self, text: &str) {
+        self.out.push_str(text);
     }
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
-        self.err.push_str(usage.as_str().unwrap_or_default());
-        self.err.push_str(message.as_str().unwrap_or_default());
+    fn parser_error(&mut self, usage: &str, message: &str) {
+        self.err.push_str(usage);
+        self.err.push_str(message);
     }
-    fn parser_help(&mut self, help: &Text<'static>) {
-        self.out.push_str(help.as_str().unwrap_or_default());
+    fn parser_help(&mut self, help: &str) {
+        self.out.push_str(help);
     }
-    fn write_uncaught(&mut self, text: &Text<'static>) {
-        self.err.push_str(text.as_str().unwrap_or_default());
+    fn write_uncaught(&mut self, text: &str) {
+        self.err.push_str(text);
     }
-    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
-        Ok(Text::default())
+    fn read_stdin(&mut self) -> Result<String, Raised> {
+        Ok(String::new())
     }
 }
 
 impl CleanupConsole for Capture {
-    fn out(&mut self, text: &Text<'static>) -> Done<()> {
-        self.out.push_str(text.as_str().unwrap_or_default());
+    fn out(&mut self, text: &str) -> Done<()> {
+        self.out.push_str(text);
         Ok(())
     }
-    fn err(&mut self, text: &Text<'static>) -> Done<()> {
-        self.err.push_str(text.as_str().unwrap_or_default());
+    fn err(&mut self, text: &str) -> Done<()> {
+        self.err.push_str(text);
         Ok(())
     }
 }

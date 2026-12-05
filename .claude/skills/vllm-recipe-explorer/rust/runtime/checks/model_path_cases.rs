@@ -1,7 +1,6 @@
 //! File listing, temporary directories and the argument parser of the model scripts' file handling: what their callers rely on,
 //! observed on directories made for each check.
 
-use agent_runtime_support::json::wire::Text;
 use recipe_runtime::model_files::{entries_ending_with, PrivateDirectory};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -22,14 +21,11 @@ fn the_weight_files_of_a_directory_are_found_by_their_name_tail() {
     ] {
         std::fs::write(directory.path().join(name), b"x").expect("a file");
     }
-    let root = Text::from(directory.path().to_string_lossy().to_string());
+    let root = directory.path();
     let names = |suffix: &str| {
-        let mut found: Vec<String> = entries_ending_with(&root, suffix)
+        let mut found: Vec<String> = entries_ending_with(root, suffix)
             .iter()
-            .map(|path| {
-                let text = path.as_str().map(str::to_owned).expect("text");
-                text.rsplit('/').next().expect("a name").to_string()
-            })
+            .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
             .collect();
         found.sort();
         found
@@ -40,13 +36,7 @@ fn the_weight_files_of_a_directory_are_found_by_their_name_tail() {
     );
     assert_eq!(names(".bin"), ["c.bin"]);
     assert!(names(".gguf").is_empty());
-    let missing = Text::from(
-        directory
-            .path()
-            .join("absent")
-            .to_string_lossy()
-            .to_string(),
-    );
+    let missing = directory.path().join("absent");
     assert!(entries_ending_with(&missing, ".safetensors").is_empty());
 }
 
@@ -137,7 +127,9 @@ fn the_argument_parser_reads_equals_values_refuses_option_like_values_and_ends_w
         let arguments: Vec<_> = line.iter().copied().map(std::ffi::OsString::from).collect();
         parse(&spec, &arguments, Some("80"))
     };
-    let text_of = |values: &std::collections::BTreeMap<&'static str, Value>, key: &str| match values.get(key) {
+    let text_of = |values: &std::collections::BTreeMap<&'static str, Value>, key: &str| match values
+        .get(key)
+    {
         Some(Value::Text(own)) => Some(own.to_str().map(str::to_owned).expect("text")),
         _ => None,
     };
@@ -171,4 +163,55 @@ fn the_argument_parser_reads_equals_values_refuses_option_like_values_and_ends_w
         Outcome::Exit { status, .. } => assert_eq!(status, 0),
         Outcome::Values(_) => panic!("-h was accepted as values"),
     }
+}
+
+#[test]
+fn model_config_reads_a_real_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    let directory = PrivateDirectory::create("model-os-path-").expect("a private directory");
+    let model = directory.path().join(OsStr::from_bytes(b"model-\xff"));
+    std::fs::create_dir(&model).unwrap();
+    std::fs::write(model.join("config.json"), r#"{"model_type":"llama"}"#).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_parse_model_config"))
+        .arg(&model)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let mut path_field = b"\"model_path_host\": \"".to_vec();
+    path_field.extend_from_slice(model.as_os_str().as_bytes());
+    path_field.push(b'"');
+    assert!(output
+        .stdout
+        .windows(path_field.len())
+        .any(|window| window == path_field));
+    let record = recipe_runtime::operation_record::parse_bytes(&output.stdout).unwrap();
+    assert_eq!(
+        record.get("model_path_host"),
+        Some(&recipe_runtime::operation_record::os_value(&model))
+    );
+    assert_eq!(
+        record.get("model_type"),
+        Some(&recipe_runtime::operation_record::string("llama"))
+    );
+}
+
+#[test]
+fn non_utf8_text_option_is_a_usage_error() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::Command;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_quant_table"))
+        .arg(OsStr::from_bytes(b"--dtype=\xff"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("argument --dtype: expected UTF-8 text"));
 }

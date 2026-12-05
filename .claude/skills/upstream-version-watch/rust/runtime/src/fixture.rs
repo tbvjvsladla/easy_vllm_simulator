@@ -192,7 +192,7 @@ pub(crate) fn put_outcome(row: &mut Record, cli: bool, outcome: &Done<Argument>)
             );
             row.set("type", string(thrown.raised.class()));
             row.set("module", string(&thrown.raised.module));
-            row.set("message", Record::String(thrown.raised.message.clone()));
+            row.set("message", string(&thrown.raised.message));
             row.set("exception_chain", thrown.chain_record());
             if let Some(code) = thrown.raised.code() {
                 row.set("code", code);

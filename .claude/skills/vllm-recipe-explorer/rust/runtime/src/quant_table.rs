@@ -2,7 +2,6 @@
 //! flag or a dtype name to bytes per weight. The tables keep the original's keys, values and order; `None` stands for the
 //! original's `None` entries of `VLLM_QUANT_BYTES` (the weight is then the caller's `serve_bpw`).
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::model_dyn::json_type_name;
 use crate::operation_record::{object, string, stripped_lower, Members};
@@ -152,7 +151,7 @@ fn known_flags() -> String {
     names.sort_unstable();
     let shown: Vec<String> = names
         .iter()
-        .map(|name| Text::from(name.to_string()).repr())
+        .map(|name| agent_runtime_support::repr_text::exact::repr_str(name))
         .collect();
     format!("[{}]", shown.join(", "))
 }
@@ -193,10 +192,13 @@ pub(crate) fn estimate_bpw(quant: &Record, serve_bpw: f64) -> Res<Option<f64>> {
 }
 
 fn tuple_result(bpw: Record, warning: Option<String>) -> Record {
-    object([("__tuple__", Record::Array(vec![
-        bpw,
-        warning.map_or(Record::Null, |warning| string(&warning)),
-    ]))])
+    object([(
+        "__tuple__",
+        Record::Array(vec![
+            bpw,
+            warning.map_or(Record::Null, |warning| string(&warning)),
+        ]),
+    )])
 }
 
 /// `vllm_quant_bpw_or_none(quant, serve_bpw)`: `(bpw, None)` or, for an unknown flag, `(None, warning)`; the
@@ -241,7 +243,9 @@ pub(crate) fn dtype_bpw_parts(dtype: &Record) -> Res<(f64, Option<String>)> {
     })
 }
 
-pub(crate) fn dtype_bpw_field(dtype: crate::model_files::ModelValue<'_>) -> Res<(f64, Option<String>)> {
+pub(crate) fn dtype_bpw_field(
+    dtype: crate::model_files::ModelValue<'_>,
+) -> Res<(f64, Option<String>)> {
     use crate::model_files::ModelValue;
     match dtype {
         ModelValue::Native(value) => dtype_bpw_value(value),

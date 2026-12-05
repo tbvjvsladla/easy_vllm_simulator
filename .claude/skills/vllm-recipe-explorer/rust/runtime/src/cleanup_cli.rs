@@ -10,7 +10,7 @@
 
 use crate::anchor::process_skill_root;
 use crate::cleanup_docker::{
-    encode_thrown, main, parser_write_failure, write_thrown, CleanupConsole, Done, Thrown, World,
+    main, parser_write_failure, write_thrown, CleanupConsole, Done, Thrown, World,
 };
 use crate::escalation::Raised;
 use crate::memory_cli::write_real_stderr;
@@ -18,7 +18,6 @@ use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::pyexpr::Res;
 use crate::stdio::{inherited_stdout, os_failure, TextStdout};
 use crate::transform_cli::{read_process_stdin, Console};
-use agent_runtime_support::json::wire::Text;
 use std::io::IsTerminal;
 
 /// The program name of `sys.argv[0]` in the normal command line (the usage says `cleanup_docker.py`).
@@ -72,7 +71,7 @@ impl LiveConsole {
     }
 
     /// One argparse write to standard output: a failure argparse does not swallow stops the parser (see `take_parser_failure`).
-    pub fn parser_stdout(&mut self, text: &Text<'static>) {
+    pub fn parser_stdout(&mut self, text: &str) {
         let outcome = self.out(text);
         if let Some(failure) = parser_write_failure(outcome) {
             self.parser_failure = Some(failure);
@@ -88,9 +87,9 @@ impl LiveConsole {
             Ok(()) => status,
             Err(error) => {
                 if self.start.stderr_open {
-                    let mut report = Text::from("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n");
-                    report.push_text(&os_failure(&error).line());
-                    report.push_str("\n");
+                    let mut report = String::from("Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n");
+                    report.push_str(&os_failure(&error).line());
+                    report.push('\n');
                     let _ = write_real_stderr(&report);
                 }
                 120
@@ -106,22 +105,20 @@ impl Default for LiveConsole {
 }
 
 impl CleanupConsole for LiveConsole {
-    fn out(&mut self, text: &Text<'static>) -> Done<()> {
+    fn out(&mut self, text: &str) -> Done<()> {
         if !self.start.stdout_open {
             return Ok(());
         }
-        let bytes = text
-            .to_os_bytes()
-            .map(std::borrow::Cow::into_owned)
-            .map_err(|failure| encode_thrown(text, &failure))?;
         match (self.stdout.as_mut(), self.open_error.as_ref()) {
-            (Some(stdout), _) => stdout.write(&bytes).map_err(|error| write_thrown(&error)),
+            (Some(stdout), _) => stdout
+                .write(text.as_bytes())
+                .map_err(|error| write_thrown(&error)),
             (None, Some(error)) => Err(write_thrown(error)),
             (None, None) => Ok(()),
         }
     }
 
-    fn err(&mut self, text: &Text<'static>) -> Done<()> {
+    fn err(&mut self, text: &str) -> Done<()> {
         if self.start.stderr_open {
             write_real_stderr(text).map_err(|failure| Thrown::plain(Raised::from(failure)))
         } else {
@@ -135,7 +132,7 @@ impl CleanupConsole for LiveConsole {
 }
 
 impl Console for LiveConsole {
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             write_real_stderr(text)
         } else {
@@ -144,11 +141,11 @@ impl Console for LiveConsole {
         }
     }
 
-    fn write_stdout(&mut self, text: &Text<'static>) {
+    fn write_stdout(&mut self, text: &str) {
         let _ = self.out(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -158,7 +155,7 @@ impl Console for LiveConsole {
         }
     }
 
-    fn parser_help(&mut self, help: &Text<'static>) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
             self.parser_stdout(help);
         } else if self.start.stderr_open {
@@ -166,13 +163,13 @@ impl Console for LiveConsole {
         }
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
     }
 
-    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
+    fn read_stdin(&mut self) -> Result<String, Raised> {
         read_process_stdin()
     }
 }

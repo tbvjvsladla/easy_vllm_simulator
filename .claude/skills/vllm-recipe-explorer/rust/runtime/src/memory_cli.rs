@@ -5,12 +5,11 @@
 //! before any parsing, so it wins over every other argument, a bad one included. Program name in usage and help is the original
 //! `.py` name. Standard error is written as it happens (a cache drop can take half a minute), standard output at the end.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
 use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
+use crate::error::{Error, ErrorKind};
 use crate::memory::{
     checkpoint_at, gate_integers, gate_with_reading, GateArguments, Host, LogChoice, Provider,
     DEFAULT_FLOOR_MIB,
@@ -18,9 +17,9 @@ use crate::memory::{
 use crate::memory_selftest::self_test;
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::{uncaught, Streams};
+use crate::operation_record::integer;
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use crate::operation_record::integer;
 use num_bigint::BigInt;
 use std::io::Write;
 
@@ -39,7 +38,7 @@ pub trait CliHost: Host {
     /// the message to `sys.stderr` again. Both go through `_print_message`, which suppresses `AttributeError` and `OSError`. A
     /// `sys.stderr` that is `None` makes `print_usage` choose `sys.stdout` for the usage (written there as a plain write), while the
     /// message, written to `None`, is dropped; with neither stream nothing is written. Nothing here can fail or stop the program.
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>);
+    fn parser_error(&mut self, usage: &str, message: &str);
 
     /// `print_help()` (the `--help` action): written to `sys.stdout`; where that is `None`, `_print_message` falls back to
     /// `sys.stderr`; where both are `None`, nothing. Failures are suppressed.
@@ -47,11 +46,11 @@ pub trait CliHost: Host {
 
     /// The report of an exception nothing handled, written by the interpreter itself after the program stopped (so, unlike a
     /// program write, never through anything the program redirected).
-    fn write_wire_stderr(&mut self, text: &Text<'static>) -> Res<()> {
-        self.write_stderr(&text.to_string())
+    fn write_wire_stderr(&mut self, text: &str) -> Res<()> {
+        self.write_stderr(text)
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         let _ = self.write_wire_stderr(text);
     }
 }
@@ -160,11 +159,11 @@ fn gate_command(
     };
     if let Some(path) = model_path {
         let mut warnings = Vec::new();
-        checkpoint = checkpoint_at(&crate::cliparse::argument_text(path), &mut warnings)?;
+        checkpoint = checkpoint_at(std::path::Path::new(path), &mut warnings)?;
         for warning in warnings {
-            let mut line = Text::from("[preload-gate] ⚠ ");
-            line.push_text(&warning);
-            line.push_str("\n");
+            let mut line = String::from("[preload-gate] ⚠ ");
+            line.push_str(&warning);
+            line.push('\n');
             host.write_wire_stderr(&line)?;
         }
     }
@@ -234,8 +233,7 @@ fn execute_with(
             if !stderr.is_empty() {
                 // The parser formats usage and error as one text; the two routes are told apart by the usage the same formatter
                 // generates (never by looking for a newline, which the error text may contain).
-                let usage =
-                    Text::from((format_usage(&spec(), terminal_width(columns))).to_string());
+                let usage = (format_usage(&spec(), terminal_width(columns))).to_string();
                 let (usage, message) = split_usage(&usage, &stderr);
                 host.parser_error(&usage, &message);
             }
@@ -246,26 +244,23 @@ fn execute_with(
 }
 
 /// The usage the parser put first in `report`, and the rest; no usage at the start means no usage part.
-pub(crate) fn split_usage(
-    usage: &Text<'static>,
-    report: &Text<'static>,
-) -> (Text<'static>, Text<'static>) {
+pub(crate) fn split_usage(usage: &str, report: &str) -> (String, String) {
     let (head, all) = (
-        usage.code_points().collect::<Vec<_>>(),
-        report.code_points().collect::<Vec<_>>(),
+        usage.chars().map(u32::from).collect::<Vec<_>>(),
+        report.chars().map(u32::from).collect::<Vec<_>>(),
     );
     if all.starts_with(&head) {
         (
-            usage.clone(),
-            Text::from_code_points(all[head.len()..].to_vec()),
+            usage.to_owned(),
+            crate::pyexpr::points_to_text(all[head.len()..].to_vec()),
         )
     } else {
-        (Text::default(), report.clone())
+        (String::new(), report.to_owned())
     }
 }
 
 /// The final `Class: message` block of an exception nothing handled, as it ends the run on standard error.
-pub fn uncaught_block(failure: &Error) -> Text<'static> {
+pub fn uncaught_block(failure: &Error) -> String {
     uncaught(Streams::default(), failure).stderr
 }
 
@@ -299,22 +294,24 @@ fn run_with(
 /// that fails is the `OSError` it raises, returned here and never swallowed: the caller (the gate's default log, the argument parser,
 /// the warnings) stops at the failed write exactly where the original's `print` raised. Bytes a partial write already delivered stay
 /// delivered; nothing is buffered or replayed.
-pub fn write_text_to(sink: &mut dyn Write, text: &Text<'static>) -> Res<()> {
+pub fn write_text_to(sink: &mut dyn Write, text: &str) -> Res<()> {
     sink.write_all(&text.to_string().into_bytes())
         .map_err(|error| crate::stdio::os_failure(&error))
 }
 
 /// [`write_text_to`] the real standard error.
-pub fn write_real_stderr(text: &Text<'static>) -> Res<()> {
+pub fn write_real_stderr(text: &str) -> Res<()> {
     write_text_to(&mut std::io::stderr(), text)
 }
 
 /// `print(text)` onto the standard-output stream for a text that already ends with its newline (`print` writes the text and then its
 /// own newline, as two writes); any other text is a plain write.
-pub fn print_to_stream(streams: &mut Streams, text: &Text<'static>) {
-    if text.code_points().last() == Some(u32::from('\n')) {
-        let points = text.code_points().collect::<Vec<_>>();
-        streams.print(&Text::from_code_points(points[..points.len() - 1].to_vec()));
+pub fn print_to_stream(streams: &mut Streams, text: &str) {
+    if text.chars().map(u32::from).next_back() == Some(u32::from('\n')) {
+        let points = text.chars().map(u32::from).collect::<Vec<_>>();
+        streams.print(&crate::pyexpr::points_to_text(
+            points[..points.len() - 1].to_vec(),
+        ));
     } else {
         streams.write(text);
     }
@@ -346,7 +343,7 @@ impl<P: Provider> Provider for ProcessHost<'_, P> {
 impl<P: Provider> Host for ProcessHost<'_, P> {
     /// `print(text, file=sys.stderr)`: standard error, else (it was closed at start) the standard output stream, else nowhere.
     fn write_stderr(&mut self, text: &str) -> Res<()> {
-        self.write_wire_stderr(&Text::from(text.to_owned()))
+        self.write_wire_stderr(text)
     }
 
     fn call_log(&mut self, _message: &str) -> Res<()> {
@@ -358,7 +355,7 @@ impl<P: Provider> Host for ProcessHost<'_, P> {
 }
 
 impl<P: Provider> CliHost for ProcessHost<'_, P> {
-    fn write_wire_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn write_wire_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             return write_real_stderr(text);
         }
@@ -369,10 +366,10 @@ impl<P: Provider> CliHost for ProcessHost<'_, P> {
     }
 
     fn write_stdout(&mut self, text: &str) {
-        self.streams.write(&Text::from(text.to_owned()));
+        self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -390,7 +387,7 @@ impl<P: Provider> CliHost for ProcessHost<'_, P> {
         }
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }

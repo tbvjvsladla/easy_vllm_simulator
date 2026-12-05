@@ -335,7 +335,7 @@ fn parse_write_ack(ack: &Record) -> Result<Acknowledgement, String> {
         }
     }
     Ok(Acknowledgement::Exception(Box::new(Thrown {
-        raised: Raised::new(class, module, message.clone()),
+        raised: Raised::new(class, module, message.to_string()),
         ctors: vec![ctor],
         bases: Some(bases),
     })))

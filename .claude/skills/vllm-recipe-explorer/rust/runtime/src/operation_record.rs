@@ -3,12 +3,16 @@
 use crate::error::{Error, ErrorKind};
 use crate::pyexpr::{exception, Res};
 use agent_runtime_support::decimal::{float_from_int, int_from_float};
+use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::json::call::{Signature, Source};
 use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::BigInt;
 use std::borrow::Cow;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Write;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::Path;
 
 pub type Members = Vec<(Text<'static>, Record)>;
 
@@ -37,24 +41,8 @@ pub fn text(value: &Text<'static>) -> Text<'static> {
     value.clone()
 }
 
-pub(crate) fn trim_wire(value: &Text<'_>) -> Text<'static> {
-    if let Some(text) = value.as_str() {
-        return text.trim().to_owned().into();
-    }
-    let points = value.code_points().collect::<Vec<_>>();
-    let start = points
-        .iter()
-        .position(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
-        .unwrap_or(points.len());
-    let end = points
-        .iter()
-        .rposition(|&point| !char::from_u32(point).is_some_and(char::is_whitespace))
-        .map_or(start, |index| index + 1);
-    Text::from_code_points(points[start..end].to_vec())
-}
-
-pub(crate) fn code_text(value: &Text<'static>) -> Record {
-    Record::String(text(value))
+pub(crate) fn code_text(value: &str) -> Record {
+    string(value)
 }
 
 pub fn integer(value: impl ToString) -> Record {
@@ -75,13 +63,355 @@ pub fn parse_str(input: &str) -> Result<Record, Error> {
     Ok(Record::decode(document.root()))
 }
 
-pub fn parse(input: &Text<'static>) -> Result<Record, Error> {
-    let bytes = input
-        .to_os_bytes()
-        .map(std::borrow::Cow::into_owned)
-        .map_err(|error| Error::new(ErrorKind::TextEncode, error.to_string()))?;
-    let document = wire::from_stdin(&bytes).map_err(crate::model_files::wire_failure)?;
+pub fn parse_bytes(input: &[u8]) -> Result<Record, Error> {
+    let document = wire::from_stdin(input).map_err(crate::model_files::wire_failure)?;
     Ok(Record::decode(document.root()))
+}
+
+/// Encode an OS operand only where a record carries it as a JSON string.
+pub fn os_value(value: impl AsRef<OsStr>) -> Record {
+    Record::String(Text::from_os_bytes(value.as_ref().as_bytes()).into_owned())
+}
+
+pub(crate) fn os_operand_raw(
+    value: &Record,
+) -> Result<Option<OsString>, agent_runtime_support::encoding::EncodeError> {
+    value
+        .text()
+        .map(|text| {
+            text.to_os_bytes()
+                .map(|bytes| OsString::from_vec(bytes.into_owned()))
+        })
+        .transpose()
+}
+
+pub(crate) fn os_operand(value: &Record) -> Result<Option<OsString>, Error> {
+    os_operand_raw(value).map_err(|error| Error::new(ErrorKind::TextEncode, error.to_string()))
+}
+
+pub(crate) fn path_value(path: &Path) -> Record {
+    os_value(path.as_os_str())
+}
+
+pub(crate) fn argument_list(values: &[Record]) -> Result<Vec<OsString>, Error> {
+    values
+        .iter()
+        .map(|value| {
+            os_operand(value)?
+                .ok_or_else(|| Error::new(ErrorKind::Type, "argv must contain strings"))
+        })
+        .collect()
+}
+
+#[cfg(feature = "fixture")]
+pub(crate) fn rebase_records(value: &Record, markers: &[(&str, &OsStr)]) -> Record {
+    match value {
+        Record::String(text) => {
+            let mut current = text.clone();
+            for (marker, replacement) in markers {
+                let marker: Vec<_> = marker.chars().map(u32::from).collect();
+                let replacement =
+                    agent_runtime_support::encoding::surrogateescaped(replacement.as_bytes());
+                let points: Vec<_> = current.code_points().collect();
+                let mut remaining = points.as_slice();
+                let mut out = Vec::with_capacity(points.len());
+                while let Some((&point, tail)) = remaining.split_first() {
+                    if let Some(rest) = remaining.strip_prefix(marker.as_slice()) {
+                        out.extend(replacement.clone());
+                        remaining = rest;
+                    } else {
+                        out.push(point);
+                        remaining = tail;
+                    }
+                }
+                current = Text::from_code_points(out);
+            }
+            Record::String(current)
+        }
+        Record::Array(items) => Record::Array(
+            items
+                .iter()
+                .map(|item| rebase_records(item, markers))
+                .collect(),
+        ),
+        Record::Object(fields) => Record::Object(
+            fields
+                .iter()
+                .map(|(key, item)| (key.clone(), rebase_records(item, markers)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ModelString<'a> {
+    Native(&'a str),
+    Wire(&'a Text<'static>),
+}
+
+impl<'a> ModelString<'a> {
+    pub(crate) fn as_str(self) -> Option<&'a str> {
+        match self {
+            Self::Native(text) => Some(text),
+            Self::Wire(text) => text.as_str(),
+        }
+    }
+
+    pub(crate) fn points(self) -> Vec<u32> {
+        match self {
+            Self::Native(text) => text.chars().map(u32::from).collect(),
+            Self::Wire(text) => text.code_points().collect(),
+        }
+    }
+
+    pub(crate) fn contains_lower(self, needle: &str) -> bool {
+        self.as_str()
+            .is_some_and(|text| text.to_lowercase().contains(needle))
+    }
+}
+
+impl std::fmt::Display for ModelString<'_> {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Native(text) => fmt.write_str(text),
+            Self::Wire(text) => text.fmt(fmt),
+        }
+    }
+}
+
+impl From<ModelString<'_>> for String {
+    fn from(value: ModelString<'_>) -> Self {
+        value.to_string()
+    }
+}
+
+pub(crate) fn decode_json_document(
+    bytes: &[u8],
+    unique: bool,
+    read: impl FnOnce(&str) -> Res<crate::model_files::ModelJson>,
+) -> Res<crate::model_files::ModelJson> {
+    let encoding = detect_encoding(bytes);
+    let utf8 = match encoding {
+        "utf-8" => Some(bytes),
+        "utf-8-sig" => Some(&bytes[3..]),
+        _ => None,
+    };
+    if let Some(text) = utf8.and_then(|bytes| std::str::from_utf8(bytes).ok()) {
+        return read(text);
+    }
+    let text = decode_surrogatepass(bytes, encoding)
+        .map_err(|message| Error::new(ErrorKind::TextDecode, message))?;
+    if let Some(text) = text.as_str() {
+        read(text)
+    } else {
+        wire::from_code_points(text.code_points(), unique)
+            .map(crate::model_files::ModelJson::Wire)
+            .map_err(wire_failure)
+    }
+}
+
+pub(crate) fn wire_failure(error: wire::Error) -> Error {
+    match error {
+        wire::Error::DuplicateKey(key) => {
+            let mut message = Text::from(DUPLICATE_KEY_PREFIX);
+            message.push_text(&key.clone().into_owned());
+            Error::from_wire(ErrorKind::Value, message)
+        }
+        wire::Error::Encoding(error) => Error::new(ErrorKind::TextDecode, error.to_string()),
+        wire::Error::IntegerTooLong { .. } => Error::new(ErrorKind::Value, error.to_string()),
+        wire::Error::TooDeep { container } => Error::new(
+            ErrorKind::RecursionLimit,
+            format!("maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"),
+        ),
+        wire::Error::Syntax { .. } => Error::new(ErrorKind::JsonDecode, error.to_string()),
+    }
+}
+
+/// The exception a repeated key raises in the model scripts' `unique_keys` hook.
+pub const DUPLICATE_KEY_PREFIX: &str = "MXFP4_HEADER_LAYOUT_UNSUPPORTED: JSON 중복 키: ";
+
+/// The text `bytes.decode(encoding, "surrogatepass")` gives, or the `UnicodeDecodeError` message.
+fn decode_surrogatepass(bytes: &[u8], encoding: &str) -> Result<Text<'static>, String> {
+    match encoding {
+        "utf-8" => decode_utf8_surrogatepass(bytes, 0),
+        "utf-8-sig" => decode_utf8_surrogatepass(&bytes[3..], 0),
+        "utf-16" | "utf-16-le" | "utf-16-be" => decode_utf16(bytes, encoding),
+        _ => decode_utf32(bytes, encoding),
+    }
+}
+
+fn decode_utf8_surrogatepass(bytes: &[u8], _offset: usize) -> Result<Text<'static>, String> {
+    let mut points: Vec<u32> = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match std::str::from_utf8(&bytes[at..]) {
+            Ok(rest) => {
+                points.extend(rest.chars().map(u32::from));
+                break;
+            }
+            Err(error) => {
+                let good = at + error.valid_up_to();
+                // SAFETY-free: the prefix was validated by `from_utf8`.
+                if let Ok(prefix) = std::str::from_utf8(&bytes[at..good]) {
+                    points.extend(prefix.chars().map(u32::from));
+                }
+                let b = &bytes[good..];
+                if b.len() >= 3
+                    && b[0] == 0xED
+                    && (0xA0..=0xBF).contains(&b[1])
+                    && (0x80..=0xBF).contains(&b[2])
+                {
+                    points.push(0xD000 | (u32::from(b[1] & 0x3F) << 6) | u32::from(b[2] & 0x3F));
+                    at = good + 3;
+                    continue;
+                }
+                let (length, reason) = match error.error_len() {
+                    None => (bytes.len() - good, "unexpected end of data"),
+                    Some(length) if (0xC2..=0xF4).contains(&bytes[good]) => {
+                        (length, "invalid continuation byte")
+                    }
+                    Some(length) => (length, "invalid start byte"),
+                };
+                let subject = if length == 1 {
+                    format!("byte 0x{:02x} in position {good}", bytes[good])
+                } else {
+                    format!("bytes in position {good}-{}", good + length - 1)
+                };
+                return Err(format!("'utf-8' codec can't decode {subject}: {reason}"));
+            }
+        }
+    }
+    Ok(Text::from_code_points(points))
+}
+
+fn decode_utf16(bytes: &[u8], encoding: &str) -> Result<Text<'static>, String> {
+    // With a byte-order mark the codec picks the order from it (and names itself `utf-16-le` / `utf-16-be`).
+    let (little, data) = match encoding {
+        "utf-16-le" => (true, bytes),
+        "utf-16-be" => (false, bytes),
+        _ => (bytes.starts_with(&[0xFF, 0xFE]), &bytes[2..]),
+    };
+    let name = if little { "utf-16-le" } else { "utf-16-be" };
+    let mut points = Vec::with_capacity(data.len() / 2);
+    let units: Vec<u32> = data
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            if little {
+                u32::from(pair[0]) | (u32::from(pair[1]) << 8)
+            } else {
+                u32::from(pair[1]) | (u32::from(pair[0]) << 8)
+            }
+        })
+        .collect();
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        if (0xD800..0xDC00).contains(&unit)
+            && index + 1 < units.len()
+            && (0xDC00..0xE000).contains(&units[index + 1])
+        {
+            points.push(0x10000 + ((unit - 0xD800) << 10) + (units[index + 1] - 0xDC00));
+            index += 2;
+        } else {
+            points.push(unit);
+            index += 1;
+        }
+    }
+    if !data.len().is_multiple_of(2) {
+        let position = bytes.len() - 1;
+        return Err(format!(
+            "'{name}' codec can't decode byte 0x{:02x} in position {position}: truncated data",
+            bytes[position]
+        ));
+    }
+    Ok(Text::from_code_points(points))
+}
+
+fn decode_utf32(bytes: &[u8], encoding: &str) -> Result<Text<'static>, String> {
+    let (little, skip) = match encoding {
+        "utf-32-le" => (true, 0),
+        "utf-32-be" => (false, 0),
+        _ => (bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]), 4),
+    };
+    let name = if little { "utf-32-le" } else { "utf-32-be" };
+    let data = &bytes[skip..];
+    let mut points = Vec::with_capacity(data.len() / 4);
+    for (index, quad) in data.as_chunks::<4>().0.iter().enumerate() {
+        let value = if little {
+            u32::from_le_bytes(*quad)
+        } else {
+            u32::from_be_bytes(*quad)
+        };
+        if value > 0x10FFFF {
+            let start = skip + index * 4;
+            return Err(format!(
+                "'{name}' codec can't decode bytes in position {start}-{}: code point not in range(0x110000)",
+                start + 3
+            ));
+        }
+        points.push(value);
+    }
+    if !data.len().is_multiple_of(4) {
+        let start = skip + data.len() / 4 * 4;
+        let end = bytes.len() - 1;
+        let subject = if start == end {
+            format!("byte 0x{:02x} in position {start}", bytes[start])
+        } else {
+            format!("bytes in position {start}-{end}")
+        };
+        return Err(format!(
+            "'{name}' codec can't decode {subject}: truncated data"
+        ));
+    }
+    Ok(Text::from_code_points(points))
+}
+
+/// `json.detect_encoding(bytes)`.
+fn detect_encoding(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) || bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF])
+    {
+        return "utf-32";
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return "utf-16";
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return "utf-8-sig";
+    }
+    if bytes.len() >= 4 {
+        if bytes[0] == 0 {
+            return if bytes[1] != 0 {
+                "utf-16-be"
+            } else {
+                "utf-32-be"
+            };
+        }
+        if bytes[1] == 0 {
+            return if bytes[2] != 0 || bytes[3] != 0 {
+                "utf-16-le"
+            } else {
+                "utf-32-le"
+            };
+        }
+    } else if bytes.len() == 2 {
+        if bytes[0] == 0 {
+            return "utf-16-be";
+        }
+        if bytes[1] == 0 {
+            return "utf-16-le";
+        }
+    }
+    "utf-8"
+}
+
+/// `json.loads(bytes)` (encoding detected, decoded with `surrogatepass`).
+pub fn loads_bytes(bytes: &[u8]) -> Res<Record> {
+    let text = decode_surrogatepass(bytes, detect_encoding(bytes))
+        .map_err(|message| Error::new(ErrorKind::TextDecode, &message))?;
+    wire::from_code_points(text.code_points(), false).map_err(wire_failure)
 }
 
 pub fn truthy(value: &Record) -> bool {
@@ -130,7 +460,7 @@ pub enum Layout {
 }
 
 /// JSONL uses ASCII escapes, while CLI text can carry original code points.
-pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<Text<'static>, Error> {
+pub fn render_wire(value: &Record, ascii: bool, layout: Layout) -> Result<Text<'static>, Error> {
     fn newline(out: &mut Text<'_>, depth: usize, indent: usize) {
         out.push_str("\n");
         out.push_str(&" ".repeat(depth * indent));
@@ -314,7 +644,7 @@ pub fn exception_fields(raised: &crate::escalation::Raised) -> [(&'static str, R
     [
         ("kind", string("exception")),
         ("type", string(raised.class())),
-        ("message", Record::String(text(&raised.message))),
+        ("message", crate::operation_record::string(&raised.message)),
         ("exception_chain", raised.chain_record()),
     ]
 }
@@ -336,8 +666,67 @@ pub fn response(
     }
 }
 
+pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<String, Error> {
+    let wire = render_wire(value, ascii, layout)?;
+    if let Some(text) = wire.as_str() {
+        return Ok(text.to_owned());
+    }
+    let mut out = String::new();
+    for point in wire.code_points() {
+        if let Some(character) = char::from_u32(point) {
+            out.push(character);
+        } else {
+            write!(out, "\\u{point:04x}").expect("writing to a string cannot fail");
+        }
+    }
+    Ok(out)
+}
+
+/// Encode a JSON record printed by a CLI that carries OS path bytes.
+pub(crate) fn render_os(value: &Record, layout: Layout) -> Result<Vec<u8>, Error> {
+    render_wire(value, false, layout)?
+        .to_os_bytes()
+        .map(Cow::into_owned)
+        .map_err(|error| Error::new(ErrorKind::TextEncode, error.to_string()))
+}
+
+pub type Utf8Chunk<'a> = Result<&'a str, (Record, EncodeError)>;
+
+fn utf8_chunk<'a>(value: &'a Text<'_>) -> Utf8Chunk<'a> {
+    if let Some(text) = value.as_str() {
+        return Ok(text);
+    }
+    let mut points = value.code_points().enumerate();
+    let (start, first) = points
+        .find(|&(_, point)| char::from_u32(point).is_none())
+        .expect("a non-UTF-8 wire string contains surrogates");
+    let end = start
+        + 1
+        + points
+            .take_while(|&(_, point)| char::from_u32(point).is_none())
+            .count();
+    Err((
+        Record::String(value.clone().into_owned()),
+        EncodeError { start, end, first },
+    ))
+}
+
+pub(crate) fn record_utf8(value: &Record) -> Option<Utf8Chunk<'_>> {
+    value.text().map(utf8_chunk)
+}
+
+pub(crate) fn write_json_line<E>(
+    value: &Record,
+    sink: impl FnOnce(Utf8Chunk<'_>) -> Result<(), E>,
+    dump_error: impl FnOnce(Error) -> E,
+) -> Result<(), E> {
+    let mut line = render_wire(value, false, Layout::Compact).map_err(dump_error)?;
+    line.push_str("\n");
+    sink(utf8_chunk(&line))
+}
+
 pub fn render_line(row: &Record) -> Result<String, Error> {
-    render(row, true, Layout::Compact).map(|text| text.into_utf8().expect("ASCII JSON"))
+    render(row, true, Layout::Compact)
 }
 
 pub fn evaluate_jsonl(
@@ -360,7 +749,7 @@ pub fn evaluate_jsonl(
 pub fn write_json_chunks<E>(
     value: &Record,
     indent: usize,
-    mut sink: impl FnMut(&Text<'_>) -> Result<(), E>,
+    mut sink: impl FnMut(Utf8Chunk<'_>) -> Result<(), E>,
     dump_error: impl Fn(Error) -> E,
 ) -> Result<(), E> {
     fn walk<E>(
@@ -384,7 +773,8 @@ pub fn write_json_chunks<E>(
             return Err(too_deep());
         }
         let newline = |depth| format!("\n{}", " ".repeat(indent * depth));
-        let scalar = |value: &Record| render(value, false, Layout::Compact).map_err(dump_error);
+        let scalar =
+            |value: &Record| render_wire(value, false, Layout::Compact).map_err(dump_error);
         match value {
             Record::Array(items) if !items.is_empty() => {
                 let padding = newline(level + 1);
@@ -423,7 +813,13 @@ pub fn write_json_chunks<E>(
             _ => sink(&scalar(value)?),
         }
     }
-    walk(value, 0, indent, &mut sink, &dump_error)
+    walk(
+        value,
+        0,
+        indent,
+        &mut |wire| sink(utf8_chunk(wire)),
+        &dump_error,
+    )
 }
 
 pub(crate) fn project(value: &Record) -> Result<agent_runtime_support::serde_json::Value, String> {
@@ -555,10 +951,10 @@ pub(crate) fn items(value: &Record) -> Res<Cow<'_, [Record]>> {
     }
 }
 
-pub(crate) fn display(value: &Record) -> Text<'static> {
+pub(crate) fn display(value: &Record) -> String {
     match value {
-        Record::String(text) => (text).clone().into_owned(),
-        other => Text::from(other.repr()),
+        Record::String(text) => text.to_string(),
+        other => other.repr(),
     }
 }
 

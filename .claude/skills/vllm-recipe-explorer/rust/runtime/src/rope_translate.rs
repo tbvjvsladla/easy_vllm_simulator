@@ -22,7 +22,6 @@ use crate::operation_record::{
 use crate::pyexpr::{exception, Res};
 use agent_runtime_support::decimal::{float_from_int, int_from_float, int_true_divide};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::repr_text::format_general_decimal;
 use num_bigint::BigInt;
 
@@ -40,7 +39,7 @@ pub const ROPE_CONTAINERS: [&[&str]; 4] = [
 /// config itself) and the rope types an extension may start from (JSON scalars).
 #[derive(Clone, Debug)]
 pub struct Profile {
-    pub containers: Vec<Vec<Text<'static>>>,
+    pub containers: Vec<Vec<String>>,
     pub extendable: Vec<Record>,
 }
 
@@ -50,7 +49,7 @@ impl Profile {
         Profile {
             containers: ROPE_CONTAINERS
                 .iter()
-                .map(|path| path.iter().map(|key| Text::from(key.to_string())).collect())
+                .map(|path| path.iter().map(|key| key.to_string()).collect())
                 .collect(),
             extendable: vec![string("default"), string("linear"), Record::Null],
         }
@@ -68,7 +67,7 @@ impl Profile {
                         Record::Array(
                             path.iter()
                                 .cloned()
-                                .map(|value| Record::String(text(&value)))
+                                .map(|value| crate::operation_record::string(&value))
                                 .collect(),
                         )
                     })
@@ -99,7 +98,7 @@ impl Profile {
                         let mut one = Vec::new();
                         for key in keys {
                             match key {
-                                Record::String(text) => one.push((text).clone().into_owned()),
+                                Record::String(text) => one.push(text.to_string()),
                                 _ => {
                                     return Err(
                                         "ROPE_CONTAINERS holds arrays of strings".to_string()
@@ -127,21 +126,17 @@ impl Profile {
                     }
                     self.extendable = kinds.clone();
                 }
-                _ => return Err(format!("globals member {} is not usable", repr(name))),
+                _ => return Err(format!("globals member {} is not usable", name.repr())),
             }
         }
         Ok(())
     }
 }
 
-fn repr(text: &agent_runtime_support::json::wire::Text<'_>) -> String {
-    agent_runtime_support::repr_text::exact::repr_code_points(text.code_points(), 0)
-}
-
-fn display(value: &Record) -> Text<'static> {
+fn display(value: &Record) -> String {
     match value {
-        Record::String(text) => (text).clone().into_owned(),
-        _ => Text::from(value.repr()),
+        Record::String(text) => (text.to_string()).to_string(),
+        _ => value.repr(),
     }
 }
 
@@ -184,30 +179,30 @@ fn factor_record(value: Factor) -> Record {
     }
 }
 
-fn dotted(path: &[Text<'static>]) -> Text<'static> {
-    let mut text = Text::default();
+fn dotted(path: &[String]) -> String {
+    let mut text = String::new();
     for (position, key) in path.iter().enumerate() {
         if position > 0 {
-            text.push_str(".");
+            text.push('.');
         }
-        text.push_text(key);
+        text.push_str(key);
     }
     text
 }
 
 /// `cur[key]` when `cur` is a dictionary holding `key`.
-fn step<'a>(current: &'a Record, key: &Text<'static>) -> Option<&'a Record> {
+fn step<'a>(current: &'a Record, key: &str) -> Option<&'a Record> {
     match current {
         Record::Object(map) => map
             .iter()
-            .find(|(name, _)| name.code_points().eq(key.code_points()))
+            .find(|(name, _)| name.code_points().eq(key.chars().map(u32::from)))
             .map(|(_, value)| value),
         _ => None,
     }
 }
 
 /// `_get(cfg, path)`: the dictionary at the path, `None` for anything else.
-fn container_at<'a>(cfg: &'a Record, path: &[Text<'static>]) -> Option<&'a Members> {
+fn container_at<'a>(cfg: &'a Record, path: &[String]) -> Option<&'a Members> {
     let mut current = cfg;
     for key in path {
         current = step(current, key)?;
@@ -228,7 +223,7 @@ fn native_size(cfg: &Record) -> Res<Option<(BigInt, &'static str)>> {
         let mut current = cfg;
         let mut found = true;
         for key in path {
-            match step(current, &Text::from(key.to_string())) {
+            match step(current, key) {
                 Some(next) => current = next,
                 None => {
                     found = false;
@@ -266,16 +261,16 @@ fn format_factor(value: &Factor) -> Res<String> {
     Ok(format_general_decimal(number, 6, false))
 }
 
-fn message(parts: &[&Text<'static>]) -> Text<'static> {
-    let mut text = Text::default();
+fn message(parts: &[&str]) -> String {
+    let mut text = String::new();
     for part in parts {
-        text.push_text(part);
+        text.push_str(part);
     }
     text
 }
 
-fn plain(text: &str) -> Text<'static> {
-    Text::from(text.to_string())
+fn plain(text: &str) -> String {
+    text.to_string()
 }
 
 pub(crate) struct Translation {
@@ -283,10 +278,10 @@ pub(crate) struct Translation {
     native: Option<(BigInt, &'static str)>,
     pub needed: Option<bool>,
     pub overrides: Option<Members>,
-    pub container_path: Option<Text<'static>>,
+    pub container_path: Option<String>,
     pub factor: Option<Factor>,
-    pub unknowns: Vec<Text<'static>>,
-    pub reasons: Vec<Text<'static>>,
+    pub unknowns: Vec<String>,
+    pub reasons: Vec<String>,
 }
 
 impl Translation {
@@ -307,8 +302,9 @@ impl Translation {
         );
         out.set(
             "container_path",
-            self.container_path
-                .map_or(Record::Null, |value| Record::String(text(&value))),
+            self.container_path.map_or(Record::Null, |value| {
+                crate::operation_record::string(&value)
+            }),
         );
         out.set("factor", self.factor.map_or(Record::Null, factor_record));
         out.set(
@@ -316,7 +312,7 @@ impl Translation {
             Record::Array(
                 self.unknowns
                     .into_iter()
-                    .map(|value| Record::String(text(&value)))
+                    .map(|value| crate::operation_record::string(&value))
                     .collect(),
             ),
         );
@@ -325,7 +321,7 @@ impl Translation {
             Record::Array(
                 self.reasons
                     .into_iter()
-                    .map(|value| Record::String(text(&value)))
+                    .map(|value| crate::operation_record::string(&value))
                     .collect(),
             ),
         );
@@ -429,15 +425,15 @@ fn decide(
         .iter()
         .find_map(|path| container_at(cfg, path).map(|container| (container, path)));
     let Some((container, path)) = found else {
-        let mut text = Text::from("rope 설정 딕셔너리를 찾지 못했다(");
-        let mut joined = Text::default();
+        let mut text = String::from("rope 설정 딕셔너리를 찾지 못했다(");
+        let mut joined = String::new();
         for (position, path) in profile.containers.iter().enumerate() {
             if position > 0 {
                 joined.push_str(" · ");
             }
-            joined.push_text(&dotted(path));
+            joined.push_str(&dotted(path));
         }
-        text.push_text(&joined);
+        text.push_str(&joined);
         text.push_str(
             " 어디에도 없다) — 어느 키에 얹어야 하는지 모른 채 override 를 만들면 조용히 무시된다.",
         );
@@ -499,21 +495,18 @@ fn decide(
     merged.set("original_max_position_embeddings", integer(native));
     for key in path.iter().rev() {
         let mut wrapper = Vec::new();
-        wrapper.push((text(key), Record::Object(merged)));
+        wrapper.push((text(&(key).to_owned().into()), Record::Object(merged)));
         merged = wrapper;
     }
     out.overrides = Some(merged);
-    let mut names: Vec<Text<'static>> = container
-        .iter()
-        .map(|(name, _)| (name).clone().into_owned())
-        .collect();
-    names.sort_by(|a, b| a.code_points().cmp(b.code_points()));
-    let mut listed = Text::default();
+    let mut names: Vec<String> = container.iter().map(|(name, _)| name.to_string()).collect();
+    names.sort_by(|a, b| a.chars().map(u32::from).cmp(b.chars().map(u32::from)));
+    let mut listed = String::new();
     for (position, name) in names.iter().enumerate() {
         if position > 0 {
             listed.push_str(", ");
         }
-        listed.push_text(name);
+        listed.push_str(name);
     }
     if listed.is_empty() {
         listed = plain("없음");

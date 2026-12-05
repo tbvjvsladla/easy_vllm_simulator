@@ -3,11 +3,11 @@
 //! `--input-fd FD` only chooses the channel the requests are read from: a readable descriptor the caller passed to this process, above 2;
 //! standard input is then left alone. Nothing else selects a file, a program or a provider.
 
-use recipe_runtime::error::Error as OperationError;
 use crate::events::read_request;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::render_line;
+use recipe_runtime::error::Error as OperationError;
 use recipe_runtime::memory_system::{adopt_input_fd, input_fd_option};
+use recipe_runtime::operation_record::render_line;
 use recipe_runtime::stdio::os_failure;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::ExitCode;
@@ -24,7 +24,7 @@ fn deliver(program: &str, bytes: &[u8]) -> ExitCode {
     match out.write_all(bytes).and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let line = os_failure(&error).line().into_utf8().unwrap_or_default();
+            let line = os_failure(&error).line();
             let _ = writeln!(
                 std::io::stderr(),
                 "{program}: cannot write standard output: {line}"
@@ -70,7 +70,7 @@ where
 }
 
 fn failure_line(failure: OperationError) -> String {
-    failure.line().into_utf8().unwrap_or_default()
+    failure.line()
 }
 
 fn run_channel(
@@ -109,7 +109,7 @@ fn evaluate_channel(
         None => std::io::stdin().lock().read_to_end(&mut bytes),
     };
     if let Err(error) = read {
-        let line = os_failure(&error).line().into_utf8().unwrap_or_default();
+        let line = os_failure(&error).line();
         return failed(program, &format!("cannot read the requests: {line}"));
     }
     match evaluate(bytes) {

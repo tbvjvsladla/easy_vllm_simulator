@@ -2,7 +2,7 @@ use agent_runtime_support::json::wire::{self, Record, Text};
 use recipe_runtime::error::Error;
 use recipe_runtime::operation_record::{self, Layout};
 
-pub(crate) use operation_record::render;
+pub(crate) use operation_record::render_wire as render;
 
 pub(crate) fn read(input: &str) -> Result<Record, wire::Error> {
     wire::from_str(input).map(|document| Record::decode(document.root()))

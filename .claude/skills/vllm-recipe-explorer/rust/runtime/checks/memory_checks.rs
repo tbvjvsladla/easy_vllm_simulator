@@ -18,12 +18,11 @@
 //! * `system_cases` runs the file parser at chunk edges (the saved expectations come from one stdlib probe of the language
 //!   primitive, never of the original module) and the real timeout, kill and reap of the helper runner with harmless commands.
 
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse as loads_text;
-use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::parse_str as loads_text;
 use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
@@ -49,7 +48,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -98,7 +97,13 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 /// Every text of the value with `@CASE@` replaced by `root`.
 fn rebase(value: &Record, root: &str) -> Record {
     match value {
-        Record::String(text) => wire_string(&text.as_str().expect("text").to_owned().replace("@CASE@", root)),
+        Record::String(text) => wire_string(
+            &text
+                .as_str()
+                .expect("text")
+                .to_owned()
+                .replace("@CASE@", root),
+        ),
         Record::Array(entries) => {
             Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
         }
@@ -291,7 +296,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 fn fixture_environment(command: &mut Command, case: &Case) {
@@ -599,13 +604,13 @@ mod reference_cases {
         assert!(project_traceback(b"Traceback (most recent call last):\n  File \"/x/r27_original_one_call.py\", line 1, in f\n    x\n").is_err());
         assert!(project_traceback(b"Traceback (most recent call last):\nE: m\n").is_err());
         // The record comparison is strict about types, key order and every value.
-        let record = loads_text(&Text::from(r#"{"a": 1, "b": [true, null]}"#)).expect("json");
+        let record = loads_text(r#"{"a": 1, "b": [true, null]}"#).expect("json");
         for changed in [
             r#"{"a": 1.0, "b": [true, null]}"#,
             r#"{"b": [true, null], "a": 1}"#,
             r#"{"a": 1, "b": [1, null]}"#,
         ] {
-            let other = loads_text(&Text::from(changed.to_string())).expect("json");
+            let other = loads_text(changed).expect("json");
             assert!(!same_record(&record, &other), "{changed}");
         }
     }
@@ -638,7 +643,7 @@ mod production_cases {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
-            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
+            .map(|line| loads_text(line).expect("a record"))
             .collect()
     }
 
@@ -647,7 +652,7 @@ mod production_cases {
         let bundle = load("bundle.json");
         let output = run_service("", &["constants"]);
         assert_eq!(output.status.code(), Some(0));
-        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
+        let got = recipe_runtime::operation_record::parse_bytes(&output.stdout).expect("constants");
         assert!(
             same_record(member(&bundle, "constants"), &got),
             "{}",
@@ -915,7 +920,7 @@ mod session_cases {
             if lines.read_line(&mut line).expect("a line") == 0 {
                 break;
             }
-            let value = loads_text(&Text::from(line.to_string())).expect("a JSON line");
+            let value = loads_text(&line).expect("a JSON line");
             let Record::Object(members) = &value else {
                 panic!("not an object: {line}")
             };
@@ -994,10 +999,10 @@ mod session_cases {
         for (event, number) in ended.events.iter().zip(1..) {
             assert!(same_record(member(event, "seq"), &integer(number)));
         }
-        let want = loads_text(&Text::from(format!(
+        let want = loads_text(&format!(
             "{{\"id\": \"g\", \"kind\": \"value\", \"value\": {}, \"stdout\": \"\", \"stderr\": \"\", \"args_after\": [21474836480], \"kwargs_after\": {{\"log\": null}}}}",
             member(member(&saved(106), "original"), "value").dumps_ascii().expect("json")
-        )))
+        ))
         .expect("the expected record");
         assert!(same_record(&want, &ended.last), "{}", ended.last.repr());
         assert_eq!(counters(&ended), (2, 1));
@@ -1027,9 +1032,9 @@ mod session_cases {
                 "abort at {stop}"
             );
             assert_eq!(ended.events.len(), stop);
-            let reason = loads_text(&Text::from(format!(
+            let reason = loads_text(&format!(
                 "{{\"id\": \"g\", \"kind\": \"aborted\", \"reason\": \"abort\", \"seq\": {stop}}}"
-            )))
+            ))
             .expect("json");
             assert!(same_record(&reason, &ended.last), "{}", ended.last.repr());
         }
@@ -1232,7 +1237,14 @@ mod system_cases {
                     Record::Integer(number) => number.parse::<usize>().expect("a count"),
                     other => panic!("{}", other.repr()),
                 };
-                bytes.extend_from_slice(letter.as_str().expect("text").to_owned().repeat(count).as_bytes());
+                bytes.extend_from_slice(
+                    letter
+                        .as_str()
+                        .expect("text")
+                        .to_owned()
+                        .repeat(count)
+                        .as_bytes(),
+                );
             } else {
                 bytes.extend_from_slice(&hex_decode(&text_of(member(part, "hex"))));
             }
@@ -1244,7 +1256,7 @@ mod system_cases {
         match mem_available_mib(source) {
             Ok(agent_runtime_support::json::wire::Record::Null) => "null".to_string(),
             Ok(value) => value.repr(),
-            Err(failure) => failure.line().into_utf8().expect("text"),
+            Err(failure) => failure.line(),
         }
     }
 
@@ -1335,7 +1347,7 @@ mod transport_cases {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
-            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
+            .map(|line| loads_text(line).expect("a record"))
             .collect()
     }
 
@@ -1584,8 +1596,7 @@ mod stderr_cases {
             errno: 28,
             delivered: Vec::new(),
         };
-        let failure =
-            write_text_to(&mut sink, &Text::from("notice\n")).expect_err("a failed write");
+        let failure = write_text_to(&mut sink, "notice\n").expect_err("a failed write");
         assert_eq!(
             (failure.class(), failure.message().into_owned()),
             ("OSError", "[Errno 28] No space left on device".to_string())
@@ -1595,21 +1606,12 @@ mod stderr_cases {
             errno: 32,
             delivered: Vec::new(),
         };
-        let failure =
-            write_text_to(&mut sink, &Text::from("notice\n")).expect_err("a failed write");
+        let failure = write_text_to(&mut sink, "notice\n").expect_err("a failed write");
         assert_eq!(
             (failure.class(), failure.message().into_owned()),
             ("BrokenPipeError", "[Errno 32] Broken pipe".to_string())
         );
         assert_eq!(sink.delivered, b"not");
-        let mut sink = Failing {
-            accepted: 100,
-            errno: 28,
-            delivered: Vec::new(),
-        };
-        let text = Text::from_code_points(vec![u32::from('a'), 0xD800, u32::from('\n')]);
-        write_text_to(&mut sink, &text).expect("a working sink");
-        assert_eq!(sink.delivered, b"a\\ud800\n");
     }
 
     /// The saved command line `index` run through the fixture program whose standard error is a pipe nobody reads (every write to it

@@ -126,8 +126,10 @@ fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Re
                 Some(Value::Text(text)) => Some(text.clone()),
                 _ => None,
             };
-            let choice =
-                |dest: &str| text(dest).map(|value| value.into_string().expect("validated choice"));
+            let choice = |dest: &str| match values.get(dest) {
+                Some(Value::Utf8(value)) => Some(value.clone()),
+                _ => None,
+            };
             return Ok(Ok(Evaluate {
                 manifest: text("manifest").map(PathBuf::from),
                 repo: text("repo").map_or_else(|| PathBuf::from("."), PathBuf::from),

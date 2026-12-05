@@ -320,7 +320,7 @@ pub fn record(
         Err(thrown) => {
             row.set("kind", string("exception"));
             row.set("type", string(thrown.raised.class()));
-            row.set("message", Record::String(thrown.raised.message.clone()));
+            row.set("message", string(&thrown.raised.message));
             row.set("exception_chain", thrown.chain_record());
         }
     }

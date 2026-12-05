@@ -8,16 +8,13 @@ use crate::estimate_vram::{Candidate, EstimateBudget, EstimateLimits, EstimateMo
 use crate::feedback::{self, Clock};
 use crate::model_cli::Streams;
 use crate::model_config;
-use crate::model_dyn::{json_mapping, json_text, json_truthy, Message};
-use crate::model_files::{
-    is_dir, is_file, join, path_text, read_bytes, read_model_json, ModelValue,
-};
-use crate::operation_record::{self, integer, text as record_text, Layout, Members, ObjectFields};
+use crate::model_dyn::{json_mapping, json_truthy, Message};
+use crate::model_files::{is_dir, is_file, join, read_bytes, read_model_json, ModelValue};
+use crate::operation_record::{self, integer, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
 use crate::recipe_set::{self, Environment, Image, ServingModel};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value as JsonValue;
 use agent_runtime_support::yaml;
 use num_bigint::BigInt;
@@ -34,17 +31,17 @@ const DEFAULT_KV_BYTES: i64 = 2;
 /// `_die(msg, code)`; code -1 marks an uncaught exception line (status 1, no `[recipe] 중단:` prefix).
 pub struct Die {
     pub code: i32,
-    pub text: Text<'static>,
+    pub text: String,
 }
 
 fn die(code: i32, text: &str) -> Die {
     Die {
         code,
-        text: Text::from(text.to_string()),
+        text: text.to_string(),
     }
 }
 
-fn die_py(code: i32, text: Text<'static>) -> Die {
+fn die_py(code: i32, text: String) -> Die {
     Die { code, text }
 }
 
@@ -60,10 +57,6 @@ pub type Step<T> = Result<T, Die>;
 fn stop(mut streams: Streams, d: Die) -> Run {
     streams.eprint(&Message::new().lit("[recipe] 중단: ").text(&d.text).done());
     streams.finish(d.code)
-}
-
-fn s(text: &str) -> Text<'static> {
-    Text::from(text.to_string())
 }
 
 fn git_out(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -115,7 +108,7 @@ fn manifest_topology(root: &Path) -> Step<&'static str> {
             5,
             Message::new()
                 .lit("manifest(")
-                .text(&path)
+                .text(&path.to_string_lossy())
                 .lit(") 의 topology=")
                 .field(ModelValue::Native(raw))
                 .lit(" 는 single/multi 가 아니다 — 트리플렛의 모양(포트·분산 키)을 정할 권위가 없다. terraforming_node 로 manifest 를 고쳐라(브랜치로 추론하지 않는다 · plan_26111708 B L10).")
@@ -133,7 +126,7 @@ fn manifest_topology(root: &Path) -> Step<&'static str> {
 fn apply_multi_knobs(
     recipe: &mut agent_runtime_support::serde_json::Map<String, JsonValue>,
     tp: i64,
-) -> Step<Vec<Text<'static>>> {
+) -> Step<Vec<String>> {
     let note = multi_tp_note(
         ModelValue::Native(
             recipe
@@ -155,7 +148,7 @@ fn apply_multi_knobs(
     Ok(note.into_iter().collect())
 }
 
-fn multi_tp_note(given: ModelValue<'_>, tp: i64) -> Step<Option<Text<'static>>> {
+fn multi_tp_note(given: ModelValue<'_>, tp: i64) -> Step<Option<String>> {
     if tp < 2 {
         return Err(die(
             5,
@@ -192,13 +185,11 @@ fn get<'a>(value: &'a JsonValue, key: &str) -> Res<ModelValue<'a>> {
 }
 
 /// `_read_manifest(repo_root)`: `(manifest, path)`; an absent file gives an empty mapping, an unparseable one status 5.
-fn read_manifest(root: &Path) -> Step<(JsonValue, Text<'static>)> {
-    let path = path_text(
-        &root
-            .join("output")
-            .join(topology_of(root))
-            .join("manifest.yaml"),
-    );
+fn read_manifest(root: &Path) -> Step<(JsonValue, PathBuf)> {
+    let path = root
+        .join("output")
+        .join(topology_of(root))
+        .join("manifest.yaml");
     if !is_file(&path) {
         return Ok((empty_object(), path));
     }
@@ -210,18 +201,18 @@ fn read_manifest(root: &Path) -> Step<(JsonValue, Text<'static>)> {
             5,
             Message::new()
                 .lit("manifest 파싱 실패(")
-                .text(&path)
+                .text(&path.to_string_lossy())
                 .lit("): ")
                 .lit(failure.class())
                 .lit(": ")
-                .text(&failure.wire_message())
+                .text(&failure.message())
                 .lit(" — 손상된 HW 사실은 부재가 아니다. 파일을 고치거나 terraforming_node 로 재생성하세요.")
                 .done(),
         )),
     }
 }
 
-fn manifest_gpus(man: &JsonValue, path: &Text<'static>) -> Step<i64> {
+fn manifest_gpus(man: &JsonValue, path: &Path) -> Step<i64> {
     let raw = &man["gpus_per_node"];
     let gpus = ModelValue::Native(raw)
         .int()
@@ -233,7 +224,7 @@ fn manifest_gpus(man: &JsonValue, path: &Text<'static>) -> Step<i64> {
             5,
             Message::new()
                 .lit("manifest(")
-                .text(path)
+                .text(&(path).to_string_lossy())
                 .lit(") 의 gpus_per_node 가 없거나 유효하지 않다(")
                 .field(ModelValue::Native(raw))
                 .lit(") — TP 는 HW 사실이지 기본값이 아니다. terraforming_node 스캔으로 채우세요(fail-loud · 침묵 폴백 ✗ · audit_26090515 B4).")
@@ -256,7 +247,7 @@ fn require_terraform_flag(root: &Path) -> Step<()> {
             4,
             Message::new()
                 .lit("manifest 부재(")
-                .text(&path)
+                .text(&path.to_string_lossy())
                 .lit(") — 테라포밍 미완(fail-closed). HW 사실 없이 deliverable 생성 ✗.")
                 .done(),
         ));
@@ -399,11 +390,14 @@ fn guard_kv_heads(kvh: ModelValue<'_>, tp: i64) -> Step<()> {
 }
 
 /// `load_config(config_path)`.
-fn load_config(path: &Text<'static>) -> Step<JsonValue> {
+fn load_config(path: &Path) -> Step<JsonValue> {
     if !is_file(path) {
         return Err(die_py(
             1,
-            Message::new().lit("config 파일 없음: ").text(path).done(),
+            Message::new()
+                .lit("config 파일 없음: ")
+                .text(&(path).to_string_lossy())
+                .done(),
         ));
     }
     let loaded = read_bytes(path).and_then(|bytes| load_yaml(&bytes));
@@ -414,7 +408,7 @@ fn load_config(path: &Text<'static>) -> Step<JsonValue> {
             1,
             Message::new()
                 .lit("config 형식 오류(매핑 아님): ")
-                .text(path)
+                .text(&(path).to_string_lossy())
                 .done(),
         )),
         Err(failure) => Err(raised(failure)),
@@ -500,7 +494,7 @@ fn parse_serving_model(
     model_path: &JsonValue,
     nas_root: &JsonValue,
     container_root: &JsonValue,
-) -> Step<(Text<'static>, model_config::ParsedModel)> {
+) -> Step<(PathBuf, model_config::ParsedModel)> {
     match model_config::parse_for_serving(
         ModelValue::Native(model_path),
         ModelValue::Native(nas_root),
@@ -508,13 +502,13 @@ fn parse_serving_model(
     ) {
         Ok(parsed) => Ok(parsed),
         Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
-            Err(die_py(1, failure.wire_message()))
+            Err(die_py(1, (failure.wire_message()).to_string()))
         }
         Err(failure) if failure.kind() == ErrorKind::Value => Err(die_py(
             1,
             Message::new()
                 .lit("모델 config 해소 실패: ")
-                .text(&failure.wire_message())
+                .text(&failure.message())
                 .done(),
         )),
         Err(failure) => Err(raised(failure)),
@@ -534,7 +528,7 @@ fn config_integer(cfg: &JsonValue, key: &str, default: i64) -> Res<BigInt> {
     )
 }
 
-fn validate_serving(serving: &JsonValue) -> Step<(Text<'static>, BigInt, Text<'static>)> {
+fn validate_serving(serving: &JsonValue) -> Step<(String, BigInt, String)> {
     let name = &serving["config_name"];
     let port = &serving["port"];
     let served = &serving["served_model_name"];
@@ -556,39 +550,32 @@ fn validate_serving(serving: &JsonValue) -> Step<(Text<'static>, BigInt, Text<'s
     }
     let port = ModelValue::Native(port).int().map_err(raised)?;
     Ok((
-        Text::from(name_text.to_string()),
+        name_text.to_string(),
         port,
         ModelValue::Native(served).display_text(),
     ))
 }
 
 /// `os.makedirs(dir, exist_ok=True)` then write `text` to `path` (UTF-8).
-fn write_text(dir: &Text<'static>, path: &Text<'static>, text: &Text<'static>) -> Res<()> {
-    use crate::model_files::{os_failure, path_bytes};
-    use std::os::unix::ffi::OsStrExt;
-    let dir_path = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path_bytes(dir)?));
+fn write_text(dir: &Path, path: &Path, text: &str) -> Res<()> {
+    use crate::model_files::os_failure;
     if !is_dir(dir) {
-        std::fs::create_dir_all(&dir_path).map_err(|e| os_failure(&e, Some(dir)))?;
+        std::fs::create_dir_all(dir).map_err(|e| os_failure(&e, Some(dir)))?;
     }
-    let bytes = text
-        .to_os_bytes()
-        .map(std::borrow::Cow::into_owned)
-        .map_err(|e| Error::new(ErrorKind::TextEncode, e.to_string()))?;
-    let file = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path_bytes(path)?));
-    std::fs::write(file, bytes).map_err(|e| os_failure(&e, Some(path)))
+    std::fs::write(path, text.as_bytes()).map_err(|e| os_failure(&e, Some(path)))
 }
 
 /// `cmd_estimate(args)`, after the Flag gate.
 fn cmd_estimate(
     streams: &mut Streams,
-    config_path: &Text<'static>,
-    candidates_path: Option<&Text<'static>>,
+    config_path: &Path,
+    candidates_path: Option<&Path>,
     auto: bool,
     root: &Path,
-    feedback_dir: &Text<'static>,
+    feedback_dir: &Path,
 ) -> Step<()> {
     let cfg = load_config(config_path)?;
-    if get(&cfg, "target_gpu").map_or(false, |v| v.is_truthy()) {
+    if get(&cfg, "target_gpu").is_ok_and(|v| v.is_truthy()) {
         return Err(die(
             7,
             "config.target_gpu 정의됨 — Phase-1(estimate)은 gmu-only 라 절대 KV 클램프를 emit 하지 않는다(헌법 §KV 절대클램프 따름정리 · plan_26070809_47_07 §2). `recipe.sh simulate --config <config> --candidate <lockset.json>` 로 Phase-2 측정경로를 사용하세요(타겟 예산은 config.target_gpu 가 그대로 소비됨).",
@@ -630,7 +617,7 @@ fn cmd_estimate(
                 1,
                 Message::new()
                     .lit("--candidates 파일 없음: ")
-                    .text(path)
+                    .text(&(path).to_string_lossy())
                     .done(),
             ));
         }
@@ -656,10 +643,13 @@ fn cmd_estimate(
     streams.print(&report);
 
     let mut snapshot = Members::new();
-    snapshot.set("model_id", Record::String(record_text(&parsed.model_id)));
+    snapshot.set(
+        "model_id",
+        crate::operation_record::string(&parsed.model_id),
+    );
     snapshot.set(
         "model_path_container",
-        Record::String(record_text(&container_path)),
+        crate::operation_record::path_value(&container_path),
     );
     snapshot.set("tp", integer(limits.tp));
     snapshot.set("vram_budget_gb", Record::Float(limits.budget_gib));
@@ -668,16 +658,16 @@ fn cmd_estimate(
     snapshot.set("result", Record::Object(result.to_record()));
     let text = operation_record::render(&Record::Object(snapshot), false, Layout::Pretty(2))
         .map_err(|e| die(-1, &format!("{}: json dump 실패", e.class())))?;
-    let last_ranking = join(feedback_dir, &s(".last_ranking.json"));
+    let last_ranking = join(feedback_dir, ".last_ranking.json");
     write_text(feedback_dir, &last_ranking, &text).map_err(raised)?;
-    let mut note = Text::from("\n[recipe] 랭킹 저장: ");
-    note.push_text(&last_ranking);
+    let mut note = String::from("\n[recipe] 랭킹 저장: ");
+    note.push_str(&last_ranking.to_string_lossy());
     streams.eprint(&note);
-    let mut hint = Text::from("[recipe] generate 로 선택: bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh generate --config ");
-    hint.push_text(config_path);
+    let mut hint = String::from("[recipe] generate 로 선택: bash .claude/skills/vllm-recipe-explorer/scripts/recipe.sh generate --config ");
+    hint.push_str(&(config_path).to_string_lossy());
     hint.push_str(" --recipe-id <rN>");
     streams.eprint(&hint);
-    streams.eprint(&Text::from("[recipe] ⚠ Phase-1(estimate→generate)은 max-num-seqs·절대 KV 클램프(kv-cache-memory-bytes)를 emit하지 않는다(공식 per-token이 sliding-window/GQA에서 부정확 — 결함#4). max-num-seqs 는 simulate(Phase-2)가 min(declared_axes.concurrency_requirement, KV_fit@typical_request_tokens) 로 엔진 보고 kv_cache_tokens 에서 산정한다(references/kv-clamp.md §3 · plan_26091407 §4.2)."));
+    streams.eprint(&String::from("[recipe] ⚠ Phase-1(estimate→generate)은 max-num-seqs·절대 KV 클램프(kv-cache-memory-bytes)를 emit하지 않는다(공식 per-token이 sliding-window/GQA에서 부정확 — 결함#4). max-num-seqs 는 simulate(Phase-2)가 min(declared_axes.concurrency_requirement, KV_fit@typical_request_tokens) 로 엔진 보고 kv_cache_tokens 에서 산정한다(references/kv-clamp.md §3 · plan_26091407 §4.2)."));
     Ok(())
 }
 
@@ -715,12 +705,12 @@ fn generate_spec() -> Spec {
         options: vec![
             opt(&["-h", "--help"], "help", Kind::Help, None, false),
             opt(&["--config"], "config", Kind::Text, Some(CONFIG_HELP), true),
-            opt(&["--recipe-id"], "recipe_id", Kind::Text, Some("선택 레시피 id(예: r3)"), true),
+            opt(&["--recipe-id"], "recipe_id", Kind::Utf8, Some("선택 레시피 id(예: r3)"), true),
             opt(&["--force"], "force", Kind::Flag, Some("기존 파일 덮어쓰기 허용"), false),
             opt(
                 &["--image"],
                 "image",
-                Kind::Text,
+                Kind::Utf8,
                 Some("컨테이너 이미지 태그 → env 의 IMAGE_TAG. 생략하면 env 에 미지정 표시가 박히고 경고가 나간다(compose 는 비면 낡은 기본값으로 조용히 폴백한다 — D8)."),
                 false,
             ),
@@ -750,7 +740,7 @@ fn stripped_field(man: &JsonValue, key: &str) -> String {
 fn system_exit(text: &str) -> Die {
     Die {
         code: -1,
-        text: Text::from(text.to_string()),
+        text: text.to_string(),
     }
 }
 
@@ -769,9 +759,7 @@ pub fn lookup_gpu_spec(gpu_model: &str, root: &Path) -> (Option<f64>, Option<boo
     let lines: Vec<&str> = text.split('\n').collect();
     let is_header = |l: &str| {
         let rest = l.strip_prefix("###");
-        rest.map_or(false, |r| {
-            r.chars().next().map_or(false, char::is_whitespace)
-        })
+        rest.is_some_and(|r| r.chars().next().is_some_and(char::is_whitespace))
     };
     let Some(at) = lines
         .iter()
@@ -782,7 +770,7 @@ pub fn lookup_gpu_spec(gpu_model: &str, root: &Path) -> (Option<f64>, Option<boo
     let is_unified = lines[at].contains("통합메모리");
     let is_heading = |l: &str| {
         let hashes = l.chars().take_while(|c| *c == '#').count();
-        (1..=3).contains(&hashes) && l.chars().nth(hashes).map_or(false, char::is_whitespace)
+        (1..=3).contains(&hashes) && l.chars().nth(hashes).is_some_and(char::is_whitespace)
     };
     let end = lines[at + 1..]
         .iter()
@@ -896,10 +884,10 @@ fn target_gpu_budget(
 
 fn clamp_target_gmu(streams: &mut Streams, name: &str, gmu: f64, unified: Option<bool>) -> f64 {
     if unified == Some(true) && gmu > 0.90 {
-        streams.eprint(&Text::from(format!(
+        streams.eprint(&format!(
             "[recipe] 경고: 통합메모리 타겟(gpu_model={})은 target_gmu ≤ 0.90 하드클램프 — {:.2} → 0.90 하향(HITL 재확인 요망).",
             name, gmu
-        )));
+        ));
         0.90
     } else {
         gmu
@@ -1001,7 +989,7 @@ fn host_target_gpu(cfg: &JsonValue, root: &Path) -> Step<HostBlock> {
             5,
             Message::new()
                 .lit("host 흐름(target_gpu 미정의)인데 manifest(")
-                .text(&mpath)
+                .text(&mpath.to_string_lossy())
                 .lit(") 에 gpu_model 이 없다 — 이 노드 GPU 의 per-card VRAM·통합메모리 여부를 정할 근거가 없다(추측 ✗). terraforming_node 스캔으로 채우거나 config.target_gpu 블록을 선언하라(plan_26091407 §4.3).")
                 .done(),
         ));
@@ -1163,13 +1151,7 @@ fn gpu_roles(streams: &mut Streams, cfg: &JsonValue, tp: i64, root: &Path) -> St
                 ));
             }
             budget_source.push_str(" · config.vram_budget_gb=");
-            budget_source.push_str(
-                Message::new()
-                    .field(ModelValue::Native(vb))
-                    .done()
-                    .as_str()
-                    .unwrap_or_default(),
-            );
+            budget_source.push_str(Message::new().field(ModelValue::Native(vb)).done().as_str());
             budget_source.push_str(&format!(" 와 정합(차 {:.1}%)", 100.0 * gap));
         }
     }
@@ -1221,10 +1203,10 @@ fn simulate_spec() -> Spec {
             opt(&["--candidate"], "candidate", Kind::Text, Some("lock-set 후보 JSON 경로"), true),
             opt(&["--dry-run"], "dry_run", Kind::Flag, Some("docker 없이 mock_profile 로 배선 검증"), false),
             opt(&["--mock-profile"], "mock_profile", Kind::Text, Some("dry-run 시 사용할 vllm_profile+functional JSON 경로"), false),
-            opt(&["--run-id"], "run_id", Kind::Text, Some("simlog run_id(미지정 시 <YYYYMMDDHH>_1_<topic> 자동)"), false),
-            opt(&["--topic"], "topic", Kind::Text, Some("run_id 자동생성 시 주제(미지정 시 model_id)"), false),
+            opt(&["--run-id"], "run_id", Kind::Utf8, Some("simlog run_id(미지정 시 <YYYYMMDDHH>_1_<topic> 자동)"), false),
+            opt(&["--topic"], "topic", Kind::Utf8, Some("run_id 자동생성 시 주제(미지정 시 model_id)"), false),
             opt(&["--cap"], "cap", Kind::Int, Some("reconciliation_cap(기본 3)"), false),
-            opt(&["--image"], "image", Kind::Text, Some("run_trial docker 이미지(실서빙 트라이얼이면 필수 · 기본값 없음)"), false),
+            opt(&["--image"], "image", Kind::Utf8, Some("run_trial docker 이미지(실서빙 트라이얼이면 필수 · 기본값 없음)"), false),
             opt(&["--timeout"], "timeout", Kind::Int, Some("/health 폴링 타임아웃(초)"), false),
             opt(&["--overhead-mib"], "overhead_mib", Kind::Int, Some("예산 선언 overhead(MiB). 미지정 시 config.budget_overhead_mib → run_trial 기본값 순. 실측값이 있으면 넘긴다"), false),
             opt(&["--force"], "force", Kind::Flag, Some("수렴 시 3종 세트 덮어쓰기 허용"), false),
@@ -1238,7 +1220,7 @@ fn simulate_spec() -> Spec {
 /// `_find_recipe(snapshot, recipe_id)`: the candidate and its bucket (ranked → failed → all).
 fn find_recipe<'a>(
     snapshot: ModelValue<'a>,
-    recipe_id: &Text<'static>,
+    recipe_id: &str,
 ) -> Res<Option<(ModelValue<'a>, &'static str)>> {
     let result = snapshot.get("result")?;
     if !result.is_truthy() {
@@ -1260,7 +1242,7 @@ fn find_recipe<'a>(
         };
         for candidate in candidates {
             let matches = match candidate.get("id")?.text() {
-                Some(id) => Text::from(id) == *recipe_id,
+                Some(id) => String::from(id) == *recipe_id,
                 None => false,
             };
             if matches {
@@ -1274,27 +1256,27 @@ fn find_recipe<'a>(
 /// `cmd_generate(args)`, after the Flag gate.
 fn cmd_generate(
     streams: &mut Streams,
-    config_path: &Text<'static>,
-    recipe_id: &Text<'static>,
+    config_path: &Path,
+    recipe_id: &str,
     force: bool,
-    image: Option<&Text<'static>>,
+    image: Option<&str>,
     root: &Path,
-    feedback_dir: &Text<'static>,
+    feedback_dir: &Path,
 ) -> Step<()> {
     let cfg = load_config(config_path)?;
-    if get(&cfg, "target_gpu").map_or(false, |v| v.is_truthy()) {
+    if get(&cfg, "target_gpu").is_ok_and(|v| v.is_truthy()) {
         return Err(die(
             7,
             "config.target_gpu 정의됨 — Phase-1(generate)은 gmu-only 라 절대 KV 클램프를 emit 하지 않는다(헌법 §KV 절대클램프 따름정리 · plan_26070809_47_07 §2). `recipe.sh simulate --config <config> --candidate <lockset.json>` 로 Phase-2 측정경로를 사용하세요(타겟 예산은 config.target_gpu 가 그대로 소비됨).",
         ));
     }
-    let last_ranking = join(feedback_dir, &s(".last_ranking.json"));
+    let last_ranking = join(feedback_dir, ".last_ranking.json");
     if !is_file(&last_ranking) {
         return Err(die_py(
             1,
             Message::new()
                 .lit("이전 estimate 산출물 없음: ")
-                .text(&last_ranking)
+                .text(&last_ranking.to_string_lossy())
                 .lit(". 먼저 `recipe.sh estimate` 를 실행하라.")
                 .done(),
         ));
@@ -1308,14 +1290,14 @@ fn cmd_generate(
                 .lit("recipe-id 미발견: ")
                 .text(recipe_id)
                 .lit(" (in ")
-                .text(&last_ranking)
+                .text(&last_ranking.to_string_lossy())
                 .lit(")")
                 .done(),
         ));
     };
     if bucket != "ranked" {
-        let mut warn = Text::from("[recipe] 경고: ");
-        warn.push_text(recipe_id);
+        let mut warn = String::from("[recipe] 경고: ");
+        warn.push_str(recipe_id);
         warn.push_str(&format!(" 는 '{}' 버킷(게이트 통과 아님).", bucket));
         streams.eprint(&warn);
     }
@@ -1358,15 +1340,15 @@ fn cmd_generate(
             .as_str()
             .eq(&Some("offline_quant_on_non_prequantized_checkpoint"))
     }) {
-        let mut warn = Text::from("[recipe] 경고: ");
-        warn.push_text(recipe_id);
+        let mut warn = String::from("[recipe] 경고: ");
+        warn.push_str(recipe_id);
         warn.push_str(" 는 비prequantized 체크포인트에 사전양자화 전용 quant(");
-        warn.push_text(&recipe.get("quantization").map_err(raised)?.display_text());
+        warn.push_str(&recipe.get("quantization").map_err(raised)?.display_text());
         warn.push_str(") — `vllm serve` 시 사전양자화 가중치 부재로 서빙 실패 가능(네트워크 무관). (fp8·bitsandbytes 는 온라인 양자화 가능.)");
         streams.eprint(&warn);
     }
 
-    let out_root = path_text(&root.join("output").join(topology_of(root)));
+    let out_root = root.join("output").join(topology_of(root));
     // The manifest selects the triplet's serving topology. The branch selected the path above.
     let multi = manifest_topology(root)? == "multi";
     let multi_recipe;
@@ -1396,7 +1378,7 @@ fn cmd_generate(
         recipe
     };
     let image = image.and_then(Image::from_text);
-    let port = Text::from(port.to_string());
+    let port = port.to_string();
     let env = Environment {
         name: &name,
         host_port: &port,
@@ -1407,7 +1389,7 @@ fn cmd_generate(
         build_dockerfile: None,
         vllm_ref: None,
     };
-    let mut warnings = Text::default();
+    let mut warnings = String::new();
     let outcome = recipe_set::generate_triplet(
         ServingModel::Parsed {
             container_path: &container_path,
@@ -1419,20 +1401,20 @@ fn cmd_generate(
         force,
         &mut warnings,
     );
-    streams.stderr.push_text(&warnings);
+    streams.stderr.push_str(&warnings);
     let paths = match outcome {
         Ok(paths) => paths,
         Err(failure) if failure.kind() == ErrorKind::FileExists => {
             let mut text = failure.wire_message();
             text.push_str(" (덮어쓰려면 --force)");
-            return Err(die_py(1, text));
+            return Err(die_py(1, (text).to_string()));
         }
         Err(failure) => return Err(raised(failure)),
     };
-    streams.print(&Text::from("[recipe] 생성된 3종 세트:"));
+    streams.print(&String::from("[recipe] 생성된 3종 세트:"));
     for path in &paths {
-        let mut line = Text::from("  - ");
-        line.push_text(path);
+        let mut line = String::from("  - ");
+        line.push_str(&(path).to_string_lossy());
         streams.print(&line);
     }
 
@@ -1448,22 +1430,16 @@ fn cmd_generate(
             |number| Ok(JsonValue::Number(number)),
         )
     };
-    let now = || {
-        json_text(&Clock::Local.now_iso())
-            .map(JsonValue::String)
-            .map_err(raised)
-    };
+    let now = || JsonValue::String(Clock::Local.now_iso());
     let parsed_id;
     let model_id = if parsed.model_id.is_empty() {
         snapshot.get("model_id").unwrap_or(ModelValue::NULL)
     } else {
-        parsed_id = json_text(&parsed.model_id)
-            .map(JsonValue::String)
-            .map_err(raised)?;
+        parsed_id = JsonValue::String(parsed.model_id.clone());
         ModelValue::Native(&parsed_id)
     };
     let recipe_field = |key| recipe.get(key).map_err(raised);
-    let timestamp = now()?;
+    let timestamp = now();
     let budget_fallback;
     let margin_fallback;
     let selection_timestamp;
@@ -1499,7 +1475,7 @@ fn cmd_generate(
             },
         ),
         ("selection_timestamp", {
-            selection_timestamp = now()?;
+            selection_timestamp = now();
             ModelValue::Native(&selection_timestamp)
         }),
         ("actual_vram_gb", ModelValue::NULL),
@@ -1507,7 +1483,7 @@ fn cmd_generate(
         ("error_type", recipe_warning),
         ("tokens_per_sec", ModelValue::NULL),
     ];
-    let jsonl = join(feedback_dir, &s("recipe_feedback.jsonl"));
+    let jsonl = join(feedback_dir, "recipe_feedback.jsonl");
     let native = fields
         .into_iter()
         .map(|(key, value)| match value {
@@ -1528,8 +1504,8 @@ fn cmd_generate(
         }
     }
     .map_err(raised)?;
-    let mut note = Text::from("[recipe] 되먹임 로그 기록: ");
-    note.push_text(&jsonl);
+    let mut note = String::from("[recipe] 되먹임 로그 기록: ");
+    note.push_str(&jsonl.to_string_lossy());
     streams.eprint(&note);
     Ok(())
 }
@@ -1545,11 +1521,11 @@ fn exited(outcome: Outcome) -> Result<std::collections::BTreeMap<&'static str, V
             let writes = if stdout.is_empty() {
                 Vec::new()
             } else {
-                vec![Text::from(stdout.clone())]
+                vec![stdout.as_bytes().to_vec()]
             };
             Err(Run {
                 status,
-                stdout: stdout.into(),
+                stdout,
                 stderr,
                 writes,
             })
@@ -1597,10 +1573,7 @@ fn declared_axis_tp(cfg: &JsonValue) -> (Option<i64>, &'static str, String) {
                 .lit("config.declared_axes.tp=")
                 .field(ModelValue::Native(val))
                 .lit(" 는 양의 정수 또는 null 이 아니다(기재 · 차단 ✗)")
-                .done()
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_default(),
+                .done(),
         ),
     }
 }
@@ -1632,12 +1605,12 @@ pub fn recipe_main(args: &[std::ffi::OsString], columns: Option<&str>, skill_roo
             return simulate_values(streams, &values, &root, skill_root, None);
         }
         Some("-h") | Some("--help") => {
-            streams.print(&Text::from(TOP_USAGE));
+            streams.print(&String::from(TOP_USAGE));
             return streams.finish(0);
         }
         _ => {
-            streams.eprint(&Text::from(TOP_USAGE));
-            streams.eprint(&Text::from(
+            streams.eprint(&String::from(TOP_USAGE));
+            streams.eprint(&String::from(
                 "recipe.sh: error: the following arguments are required: command",
             ));
             return streams.finish(2);
@@ -1661,7 +1634,7 @@ fn require_trial_image(
         && !matches!(values.get("mock_profile"), Some(Value::Text(_)));
     if real_trial {
         let image = match values.get("image") {
-            Some(Value::Text(image)) => Some(image.as_os_str()),
+            Some(Value::Utf8(image)) => Some(std::ffi::OsStr::new(image)),
             _ => None,
         };
         crate::run_trial::require_image(image).map_err(|why| die(2, why))?;
@@ -1698,7 +1671,11 @@ fn simulate_values(
     {
         {
             let text = |d: &str| match values.get(d) {
-                Some(Value::Text(t)) => Some(crate::cliparse::argument_text(t)),
+                Some(Value::Utf8(t)) => Some(t.clone()),
+                _ => None,
+            };
+            let path = |dest: &str| match values.get(dest) {
+                Some(Value::Text(arg)) => Some(PathBuf::from(arg)),
                 _ => None,
             };
             let int = |d: &str| match values.get(d) {
@@ -1706,21 +1683,21 @@ fn simulate_values(
                 _ => None,
             };
             let args = simulate_body::Args {
-                config: text("config").expect("--config is required"),
-                candidate: text("candidate").expect("--candidate is required"),
+                config: path("config").expect("--config is required"),
+                candidate: path("candidate").expect("--candidate is required"),
                 dry_run: matches!(values.get("dry_run"), Some(Value::Flag)),
-                mock_profile: text("mock_profile"),
+                mock_profile: path("mock_profile"),
                 run_id: text("run_id").filter(|t| !t.is_empty()),
                 topic: text("topic").filter(|t| !t.is_empty()),
                 cap: int("cap").unwrap_or(3),
                 image: match values.get("image") {
-                    Some(Value::Text(image)) if !image.is_empty() => Some(image.clone()),
+                    Some(Value::Utf8(image)) if !image.is_empty() => Some(image.into()),
                     _ => None,
                 },
                 timeout: int("timeout").unwrap_or(900),
                 overhead_mib: int("overhead_mib"),
                 force: matches!(values.get("force"), Some(Value::Flag)),
-                lockset_out: text("lockset_out").filter(|t| !t.is_empty()),
+                lockset_out: path("lockset_out").filter(|path| !path.as_os_str().is_empty()),
             };
             match simulate_body::cmd_simulate_engine(&mut streams, &args, root, skill_root, engine)
             {
@@ -1730,8 +1707,8 @@ fn simulate_values(
                     streams.finish(status)
                 }
                 Err(simulate_body::Stop::Die(d)) if d.code == -1 => {
-                    streams.stderr.push_text(&d.text);
-                    streams.stderr.push_str("\n");
+                    streams.stderr.push_str(&d.text);
+                    streams.stderr.push('\n');
                     streams.finish(1)
                 }
                 Err(simulate_body::Stop::Die(d)) => stop(streams, d),
@@ -1762,48 +1739,52 @@ fn estimate_or_generate(
         return stop(streams, d);
     }
     let text = |dest: &str| match values.get(dest) {
-        Some(Value::Text(t)) => Some(crate::cliparse::argument_text(t)),
+        Some(Value::Utf8(t)) => Some(t.clone()),
         _ => None,
     };
-    let config = text("config").expect("a required option is present");
+    let path = |dest: &str| match values.get(dest) {
+        Some(Value::Text(arg)) => Some(PathBuf::from(arg)),
+        _ => None,
+    };
+    let config = path("config").expect("a required option is present");
     if is_generate {
         let recipe_id = text("recipe_id").expect("a required option is present");
         let force = matches!(values.get("force"), Some(Value::Flag));
         let image = text("image");
-        let feedback_dir = path_text(&skill_root.join("feedback"));
+        let feedback_dir = skill_root.join("feedback");
         return match cmd_generate(
             &mut streams,
             &config,
             &recipe_id,
             force,
-            image.as_ref(),
+            image.as_deref(),
             &root,
             &feedback_dir,
         ) {
             Ok(()) => streams.finish(0),
             Err(d) if d.code == -1 => {
-                streams.stderr.push_text(&d.text);
-                streams.stderr.push_str("\n");
+                streams.stderr.push_str(&d.text);
+                streams.stderr.push('\n');
                 streams.finish(1)
             }
             Err(d) => stop(streams, d),
         };
     }
-    let candidates = text("candidates");
+    let candidates = path("candidates");
     let auto = matches!(values.get("auto"), Some(Value::Flag));
-    let feedback_dir = path_text(&skill_root.join("feedback"));
+    let feedback_dir = skill_root.join("feedback");
     match cmd_estimate(
         &mut streams,
         &config,
-        candidates.as_ref(),
+        candidates.as_deref(),
         auto,
         &root,
         &feedback_dir,
     ) {
         Ok(()) => streams.finish(0),
         Err(d) if d.code == -1 => {
-            streams.stderr.push_text(&d.text);
-            streams.stderr.push_str("\n");
+            streams.stderr.push_str(&d.text);
+            streams.stderr.push('\n');
             streams.finish(1)
         }
         Err(d) => stop(streams, d),

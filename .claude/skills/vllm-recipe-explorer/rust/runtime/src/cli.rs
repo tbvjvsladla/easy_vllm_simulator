@@ -13,55 +13,54 @@ use crate::pyexpr::Res;
 use crate::quant_table::{dtype_bpw_parts, vllm_quant_bpw};
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
 /// What a command line produced.
 pub struct Run {
     pub status: i32,
-    pub stdout: Text<'static>,
-    pub stderr: Text<'static>,
-    /// The `write` calls that produced `stdout`, in order; empty means one `print` of `stdout`. Python's help output and
+    pub stdout: String,
+    pub stderr: String,
+    /// The encoded `write` calls that produced `stdout`, in order; empty means one `print` of `stdout`. Python's help output and
     /// the self-test report are single writes, and `quant_table` without `--json` is one `print` per line; the buffering
     /// of a terminal depends on these boundaries.
-    pub writes: Vec<Text<'static>>,
+    pub writes: Vec<Vec<u8>>,
 }
 
 impl Run {
-    fn done(stdout: Text<'static>) -> Run {
+    fn done(stdout: String) -> Run {
         Run {
             status: 0,
             stdout,
-            stderr: Text::default(),
+            stderr: String::new(),
             writes: Vec::new(),
         }
     }
 
     /// A run whose output is the given `print` lines (each the text and then its own newline).
-    fn done_lines(lines: Vec<Text<'static>>) -> Run {
-        let mut stdout = Text::default();
+    fn done_lines(lines: Vec<String>) -> Run {
+        let mut stdout = String::new();
         let mut writes = Vec::new();
         for line in lines {
-            stdout.push_text(&line);
-            stdout.push_str("\n");
-            writes.push(line);
-            writes.push(Text::from("\n"));
+            stdout.push_str(&line);
+            stdout.push('\n');
+            writes.push(line.into_bytes());
+            writes.push(b"\n".to_vec());
         }
         Run {
             status: 0,
             stdout,
-            stderr: Text::default(),
+            stderr: String::new(),
             writes,
         }
     }
 
     /// An exit whose standard output is one `write` of the given text (the help message, the self-test report).
-    fn single_write(status: i32, stdout: Text<'static>, stderr: Text<'static>) -> Run {
+    fn single_write(status: i32, stdout: String, stderr: String) -> Run {
         let writes = if stdout.is_empty() {
             Vec::new()
         } else {
-            vec![stdout.clone()]
+            vec![stdout.as_bytes().to_vec()]
         };
         Run {
             status,
@@ -76,15 +75,15 @@ impl Run {
             ErrorKind::JsonDecode => "json.decoder.JSONDecodeError",
             kind => kind.class(),
         };
-        let mut line = Text::from(class.to_string());
+        let mut line = class.to_string();
         if !failure.message().is_empty() {
             line.push_str(": ");
-            line.push_text(&failure.wire_message());
+            line.push_str(&failure.message());
         }
-        line.push_str("\n");
+        line.push('\n');
         Run {
             status: 1,
-            stdout: Text::default(),
+            stdout: String::new(),
             stderr: line,
             writes: Vec::new(),
         }
@@ -118,11 +117,11 @@ fn exit_of(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
             status,
             stdout,
             stderr,
-        } => Err(Run::single_write(status, stdout.into(), stderr)),
+        } => Err(Run::single_write(status, stdout, stderr)),
     }
 }
 
-fn dumps(value: &Record) -> Res<Text<'static>> {
+fn dumps(value: &Record) -> Res<String> {
     render(value, false, Layout::Pretty(2)).map_err(|error| {
         let message = error
             .wire_message()
@@ -136,19 +135,24 @@ fn dumps(value: &Record) -> Res<Text<'static>> {
     })
 }
 
-pub(crate) fn println_text(mut text: Text<'static>) -> Text<'static> {
-    text.push_str("\n");
+pub(crate) fn println_text(mut text: String) -> String {
+    text.push('\n');
     text
 }
 
 fn as_value(value: &Value) -> Record {
     match value {
-        Value::Text(text) => Record::String(crate::cliparse::argument_text(text)),
-        Value::Texts(list) => Record::Array(
-            list.iter()
-                .map(|item| Record::String(crate::cliparse::argument_text(item)))
+        Value::Utf8(text) => crate::operation_record::string(text),
+        Value::Utf8s(items) => Record::Array(
+            items
+                .iter()
+                .map(|item| crate::operation_record::string(item))
                 .collect(),
         ),
+        Value::Text(text) => crate::operation_record::os_value(text),
+        Value::Texts(list) => {
+            Record::Array(list.iter().map(crate::operation_record::os_value).collect())
+        }
         Value::Int(number) => integer(number),
         Value::Float(number) => Record::Float(*number),
         Value::Flag => Record::Bool(true),
@@ -195,7 +199,7 @@ fn quant_table_spec() -> Spec {
             opt(
                 &["--quant"],
                 "quant",
-                Kind::Text,
+                Kind::Utf8,
                 Some("vLLM quantization 플래그(none/fp8/awq/...). 미지정 시 serve_bpw 반환."),
             ),
             opt(
@@ -207,7 +211,7 @@ fn quant_table_spec() -> Spec {
             opt(
                 &["--dtype"],
                 "dtype",
-                Kind::Text,
+                Kind::Utf8,
                 Some("dtype 문자열(bfloat16/float16/float32/...) → bpw 해소."),
             ),
             opt(&["--json"], "json", Kind::Flag, Some("JSON 출력.")),
@@ -246,10 +250,10 @@ fn quant_table_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<R
     let mut lines = Vec::new();
     if let Record::Object(map) = &out {
         for (key, value) in map.iter() {
-            let mut line = Text::default();
-            line.push_text(&(key).clone().into_owned());
+            let mut line = String::new();
+            line.push_str(&(key).clone().into_owned().to_string());
             line.push_str(": ");
-            line.push_text(&display(value));
+            line.push_str(&display(value));
             lines.push(line);
         }
     }
@@ -284,7 +288,7 @@ fn estimate_spec() -> Spec {
             opt(
                 &["--quant"],
                 "quant",
-                Kind::Text,
+                Kind::Utf8,
                 Some("후보 quantization 플래그(none/fp8/awq/...)"),
             ),
             opt(&["--max-model-len"], "max_model_len", Kind::Int, None),
@@ -313,7 +317,7 @@ fn estimate_spec() -> Spec {
                 Kind::Int,
                 Some("KV dtype 바이트(기본 2=fp16)"),
             ),
-            opt(&["--id"], "id", Kind::Text, Some("후보 id (선택)")),
+            opt(&["--id"], "id", Kind::Utf8, Some("후보 id (선택)")),
         ],
         group_required: false,
         positional: None,
@@ -330,8 +334,8 @@ fn estimate_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run>
         let outcome = self_test();
         return Ok(Run::single_write(
             outcome.status,
-            Text::from(outcome.stdout.to_string()),
-            Text::from(outcome.stderr.to_string()),
+            outcome.stdout.to_string(),
+            outcome.stderr.to_string(),
         ));
     }
     let missing: Vec<&str> = [
@@ -352,18 +356,21 @@ fn estimate_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run>
         return Ok(Run {
             status: 2,
             writes: Vec::new(),
-            stdout: Text::default(),
-            stderr: Text::from(format!(
+            stdout: String::new(),
+            stderr: format!(
                 "{usage}{}: error: {} 는 필수다(--self-test 는 예외)\n",
                 spec.prog,
                 missing.join(", ")
-            )),
+            ),
         });
     }
-    let parsed = read_model_json(&match values.get("parsed") {
-        Some(Value::Text(path)) => crate::cliparse::argument_text(path),
-        _ => unreachable!("required above"),
-    })?;
+    let parsed = read_model_json(&crate::model_files::record_path(
+        &match values.get("parsed") {
+            Some(Value::Text(path)) => crate::operation_record::os_value(path),
+            _ => unreachable!("required above"),
+        },
+        false,
+    )?)?;
     let (Some(Value::Int(max_model_len)), Some(Value::Float(gmu))) =
         (values.get("max_model_len"), values.get("gmu"))
     else {
@@ -461,10 +468,10 @@ fn rank_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run> {
         Err(run) => return Ok(run),
     };
     let path = |dest: &str| match values.get(dest) {
-        Some(Value::Text(path)) => crate::cliparse::argument_text(path),
+        Some(Value::Text(path)) => crate::operation_record::os_value(path),
         _ => unreachable!("required by the parser"),
     };
-    let parsed = read_model_json(&path("parsed"))?;
+    let parsed = read_model_json(&crate::model_files::record_path(&path("parsed"), false)?)?;
     let model = EstimateModel::Report(parsed.value());
     let limits = estimate_limits(&values);
     let budget = EstimateBudget::Configured(&limits);
@@ -475,7 +482,10 @@ fn rank_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run> {
             budget,
         )?
     } else {
-        let document = read_model_json(&path("candidates"))?;
+        let document = read_model_json(&crate::model_files::record_path(
+            &path("candidates"),
+            false,
+        )?)?;
         let supplied = rank_input_rows(document.value())?;
         let inputs = supplied
             .into_iter()
@@ -526,15 +536,11 @@ pub fn rank_recipes(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
 }
 
 /// One `print` of text that already ends with its newline: the text, then the newline, as two writes.
-fn print_writes(stdout: &Text<'static>) -> Vec<Text<'static>> {
-    let points = stdout.code_points().collect::<Vec<_>>();
-    if points.last() == Some(&u32::from('\n')) {
-        vec![
-            Text::from_code_points(points[..points.len() - 1].to_vec()),
-            Text::from("\n"),
-        ]
+fn print_writes(stdout: &str) -> Vec<Vec<u8>> {
+    if let Some(line) = stdout.strip_suffix('\n') {
+        vec![line.as_bytes().to_vec(), b"\n".to_vec()]
     } else {
-        vec![stdout.clone()]
+        vec![stdout.as_bytes().to_vec()]
     }
 }
 
@@ -543,7 +549,7 @@ fn print_writes(stdout: &Text<'static>) -> Vec<Text<'static>> {
 /// Standard output goes through [`TextStdout`](crate::stdio::TextStdout), so a failing descriptor reports at the same point
 /// CPython does: inside the `print` for a result of 8192 bytes or more (the uncaught `OSError` line, status 1), or at exit for
 /// a shorter one (the "Exception ignored" report and status 120). Standard error is written last-resort: its failures are
-/// ignored, as the interpreter ignores them. Text that cannot be encoded is the `UnicodeEncodeError` of the print.
+/// ignored, as the interpreter ignores them.
 pub fn emit(run: &Run) -> i32 {
     use crate::stdio::{inherited_stdout, os_failure, TextStdout};
     use std::io::{IsTerminal, Write};
@@ -553,9 +559,9 @@ pub fn emit(run: &Run) -> i32 {
         let (file, capacity) = match inherited_stdout() {
             Ok(pair) => pair,
             Err(error) => {
-                stderr_text.push_text(&os_failure(&error).line());
-                stderr_text.push_str("\n");
-                let _ = std::io::stderr().write_all(&stderr_text.to_string().into_bytes());
+                stderr_text.push_str(&os_failure(&error).line());
+                stderr_text.push('\n');
+                let _ = std::io::stderr().write_all(stderr_text.as_bytes());
                 return 1;
             }
         };
@@ -569,32 +575,25 @@ pub fn emit(run: &Run) -> i32 {
         };
         let mut printing = Ok(());
         for text in &writes {
-            let bytes = match text.to_os_bytes().map(std::borrow::Cow::into_owned) {
-                Ok(bytes) => bytes,
-                Err(failure) => {
-                    printing = Err(Error::new(ErrorKind::TextEncode, failure.to_string()));
-                    break;
-                }
-            };
-            if let Err(error) = out.write(&bytes) {
+            if let Err(error) = out.write(text) {
                 printing = Err(os_failure(&error));
                 break;
             }
         }
         if let Err(failure) = printing {
             status = 1;
-            stderr_text.push_text(&failure.line());
-            stderr_text.push_str("\n");
+            stderr_text.push_str(&failure.line());
+            stderr_text.push('\n');
         }
         if let Err(error) = out.finish() {
             stderr_text.push_str(
                 "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n",
             );
-            stderr_text.push_text(&os_failure(&error).line());
-            stderr_text.push_str("\n");
+            stderr_text.push_str(&os_failure(&error).line());
+            stderr_text.push('\n');
             status = 120;
         }
     }
-    let _ = std::io::stderr().write_all(&stderr_text.to_string().into_bytes());
+    let _ = std::io::stderr().write_all(stderr_text.as_bytes());
     status
 }

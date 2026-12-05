@@ -10,11 +10,10 @@
 //!   nothing else. The original module is never run: the expected values are the saved observations of the capture.
 //! * `pattern_cases` holds the line shapes of an error text that the classifier counts as an exception, and the ones it does not.
 
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse as loads_text;
-use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::parse_str as loads_text;
 use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
@@ -38,7 +37,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -179,7 +178,7 @@ mod reference_cases {
         assert_eq!(lines.len(), 145);
         let mut wrong: Vec<String> = Vec::new();
         for (line, expected) in lines.iter().zip(items(&rows)) {
-            let got = loads_text(&Text::from_os_bytes(line).into_owned()).expect("a record");
+            let got = recipe_runtime::operation_record::parse_bytes(line).expect("a record");
             if !same_record(expected, &got) {
                 wrong.push(format!(
                     "{}\n  want {}\n  got  {}",
@@ -544,8 +543,8 @@ mod product_cases {
                 r#"{{"id": "p{index}", {members}, "stdout": "", "stderr": "", "args_after": [{trial}, {budget}, {margin}, null], "kwargs_after": {{}}}}"#
             );
             // The reply is written with ASCII escapes: compare the parsed values (the raw text of the request is not the writer's).
-            let want = loads_text(&Text::from(expected.to_string())).expect("the expected reply");
-            let got = loads_text(&Text::from(line.to_string())).expect("a reply");
+            let want = loads_text(&expected).expect("the expected reply");
+            let got = loads_text(line).expect("a reply");
             if !same_record(&want, &got) {
                 wrong.push(format!(
                     "{index}: want {}\n  got {}",

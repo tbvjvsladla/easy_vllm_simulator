@@ -11,18 +11,16 @@
 //! unprotected entry (a stderr line: with no node directory there is nowhere to record it, as in the original).
 //! Progress lines go to stderr live, as in the original.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::functional_smoke::{smoke_model, Plain, SmokeInputs};
-use crate::model_dyn::{json_float, json_text};
+use crate::model_dyn::json_float;
 use crate::model_files::{ModelJson, ModelObject, ModelValue};
 use crate::run_trial::{
-    audit_fields, container_state, docker_cmd_for, host_floor_gmu_cap, os_command, poll_health,
-    require_image, DockerOptions, CONTAINER_MODELS, DEFAULT_PORT, DEFAULT_TIMEOUT,
-    HEALTH_POLL_INTERVAL, HOST_FLOOR_HEADROOM_MIB, HOST_FLOOR_MIB, NAS_MOUNT, PROVENANCE_MEASURED,
+    audit_fields, container_state, docker_cmd_for, host_floor_gmu_cap, poll_health, require_image,
+    DockerOptions, CONTAINER_MODELS, DEFAULT_PORT, DEFAULT_TIMEOUT, HEALTH_POLL_INTERVAL,
+    HOST_FLOOR_HEADROOM_MIB, HOST_FLOOR_MIB, NAS_MOUNT, PROVENANCE_MEASURED,
 };
 use agent_runtime_support::repr_text::exact::float_repr;
-use crate::operation_record::text as record_text;
 use agent_runtime_support::serde_json::{Map, Value};
 use std::ffi::{OsStr, OsString};
 use std::io::Write;
@@ -39,16 +37,16 @@ pub struct SessionOpts {
     pub timeout: Option<f64>,
     pub port: Option<i64>,
     pub smoke_timeout: Option<f64>,
-    pub served_model_name: Option<Text<'static>>,
+    pub served_model_name: Option<String>,
     pub container_name: Option<OsString>,
     pub nas_mount: Option<OsString>,
     pub tiktoken_host_path: Option<OsString>,
     pub nas_container_root: Option<OsString>,
     pub jit_cache_root: Option<OsString>,
     pub max_jobs: Option<i64>,
-    pub manifest: Option<Text<'static>>,
-    pub budget_node_dir: Option<Text<'static>>,
-    pub model_host_path: Option<Text<'static>>,
+    pub manifest: Option<PathBuf>,
+    pub budget_node_dir: Option<PathBuf>,
+    pub model_host_path: Option<PathBuf>,
     pub tp: Option<i64>,
     pub overhead_mib: Option<i64>,
     pub checkpoint_bytes: Option<i64>,
@@ -61,7 +59,10 @@ pub struct SessionOpts {
 #[derive(Debug)]
 pub enum SessionError {
     /// A dependency without a Rust owner or a declaration refusal: status and the stderr text.
-    Stop { status: i32, text: String },
+    Stop {
+        status: i32,
+        text: String,
+    },
     Error(Error),
 }
 
@@ -90,7 +91,7 @@ pub fn repo_root() -> PathBuf {
     };
     if let Some(arg0) = std::env::args_os().next() {
         let p = PathBuf::from(arg0);
-        if p.file_name().map_or(false, |n| n == "run_trial") && p.is_absolute() {
+        if p.file_name().is_some_and(|n| n == "run_trial") && p.is_absolute() {
             // run_trial, release, target, runtime, rust, <skill>, skills, .claude: the root is above them.
             return up(&p, 8);
         }
@@ -103,16 +104,25 @@ pub fn repo_root() -> PathBuf {
 
 /// `_node_tool_path(plane, name)`: owner canonical location first, then the rendered sub runtime delivery.
 pub fn node_tool_path(root: &Path, plane: &str, name: &str) -> Option<PathBuf> {
-    let owner = root.join(".claude/skills/terraforming_node/scripts").join(plane);
+    let owner = root
+        .join(".claude/skills/terraforming_node/scripts")
+        .join(plane);
     let runtime = root.join(".claude/runtime").join(plane);
-    [owner.join(name), runtime.join(name)].into_iter().find(|p| p.is_file())
+    [owner.join(name), runtime.join(name)]
+        .into_iter()
+        .find(|p| p.is_file())
 }
 
 fn read_meminfo_mib(key: &str) -> Option<i64> {
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix(&format!("{}:", key)) {
-            return rest.split_whitespace().next()?.parse::<i64>().ok().map(|kib| kib / 1024);
+            return rest
+                .split_whitespace()
+                .next()?
+                .parse::<i64>()
+                .ok()
+                .map(|kib| kib / 1024);
         }
     }
     None
@@ -121,17 +131,30 @@ fn read_meminfo_mib(key: &str) -> Option<i64> {
 /// `require_overhead_mib(opts)`: the declared overhead only (option, then env); absence is fail-loud.
 pub fn require_overhead_mib(overhead_opt: Option<i64>, env: Option<&str>) -> Result<i64, String> {
     let sources: [(Option<String>, String); 2] = [
-        (overhead_opt.map(|v| v.to_string()), "config candidate `overhead_mib`".to_string()),
-        (env.map(str::to_string), format!("env {}", BUDGET_OVERHEAD_ENV)),
+        (
+            overhead_opt.map(|v| v.to_string()),
+            "config candidate `overhead_mib`".to_string(),
+        ),
+        (
+            env.map(str::to_string),
+            format!("env {}", BUDGET_OVERHEAD_ENV),
+        ),
     ];
     for (value, wher) in sources {
-        let Some(value) = value.filter(|v| !v.is_empty()) else { continue };
-        let mib: i64 = value
-            .trim()
-            .parse()
-            .map_err(|_| format!("[trial] FAIL: overhead 선언이 정수가 아니다({} = {:?})", wher, value))?;
+        let Some(value) = value.filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let mib: i64 = value.trim().parse().map_err(|_| {
+            format!(
+                "[trial] FAIL: overhead 선언이 정수가 아니다({} = {:?})",
+                wher, value
+            )
+        })?;
         if mib <= 0 {
-            return Err(format!("[trial] FAIL: overhead 선언이 양수가 아니다({} = {:?})", wher, value));
+            return Err(format!(
+                "[trial] FAIL: overhead 선언이 양수가 아니다({} = {:?})",
+                wher, value
+            ));
         }
         return Ok(mib);
     }
@@ -191,7 +214,10 @@ fn start_memwatch(
     {
         Ok(child) => Some(child),
         Err(e) => {
-            err(&format!("[run_trial] ⚠ 협역 워치독 기동 실패({}) — 상시 systemd 층만\n", e));
+            err(&format!(
+                "[run_trial] ⚠ 협역 워치독 기동 실패({}) — 상시 systemd 층만\n",
+                e
+            ));
             None
         }
     }
@@ -200,7 +226,10 @@ fn start_memwatch(
 /// PID-based stop (never `pkill -f`).
 fn stop_memwatch(child: Option<Child>) {
     let Some(mut child) = child else { return };
-    let _ = Command::new("kill").arg("-TERM").arg(child.id().to_string()).status();
+    let _ = Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         match child.try_wait() {
@@ -250,7 +279,10 @@ pub fn pre_session_gates(root: &Path, _opts: &SessionOpts) -> Result<(), Session
         ));
         return Ok(());
     }
-    let status = Command::new("bash").arg(&writer).arg("--grounding-check").status();
+    let status = Command::new("bash")
+        .arg(&writer)
+        .arg("--grounding-check")
+        .status();
     if !matches!(status, Ok(s) if s.success()) {
         return Err(SessionError::Stop {
             status: 4,
@@ -282,7 +314,15 @@ pub fn utc_iso(seconds: i64) -> String {
     let day = doy - (153 * mp + 2) / 5 + 1;
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, month, day, rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year,
+        month,
+        day,
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 fn now_iso() -> String {
@@ -325,28 +365,43 @@ fn bounded(cmd: &mut Command, seconds: u64) -> Result<(Option<i32>, Vec<u8>, Vec
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("TimeoutExpired: Command timed out after {} seconds", seconds));
+                return Err(format!(
+                    "TimeoutExpired: Command timed out after {} seconds",
+                    seconds
+                ));
             }
             Err(e) => return Err(format!("OSError: {}", e)),
         }
     };
-    Ok((status.code(), reader.join().unwrap_or_default(), ereader.join().unwrap_or_default()))
+    Ok((
+        status.code(),
+        reader.join().unwrap_or_default(),
+        ereader.join().unwrap_or_default(),
+    ))
 }
 
 fn blackbox_session_path(root: &Path) -> PathBuf {
-    node_tool_path(root, "node_blackbox", BLACKBOX_SESSION)
-        .unwrap_or_else(|| root.join(".claude/skills/terraforming_node/scripts/node_blackbox").join(BLACKBOX_SESSION))
+    node_tool_path(root, "node_blackbox", BLACKBOX_SESSION).unwrap_or_else(|| {
+        root.join(".claude/skills/terraforming_node/scripts/node_blackbox")
+            .join(BLACKBOX_SESSION)
+    })
 }
 
 /// `_budget_session(node_dir, *args)`: one sidecar subcommand → `(succeeded, output stripped)`. The original merged stderr into
 /// stdout through one pipe; here stdout and then stderr are joined (the text is only quoted in a progress line).
-fn budget_session(root: &Path, node_dir: &str, args: &[String]) -> (bool, String) {
+fn budget_session(root: &Path, node_dir: &Path, args: &[String]) -> (bool, String) {
     let mut cmd = Command::new("bash");
-    cmd.arg(blackbox_session_path(root)).arg("--node-dir").arg(node_dir).args(args);
+    cmd.arg(blackbox_session_path(root))
+        .arg("--node-dir")
+        .arg(node_dir)
+        .args(args);
     match bounded(&mut cmd, BUDGET_CALL_SECONDS) {
         Ok((code, mut out, er)) => {
             out.extend_from_slice(&er);
-            (code == Some(0), String::from_utf8_lossy(&out).trim().to_string())
+            (
+                code == Some(0),
+                String::from_utf8_lossy(&out).trim().to_string(),
+            )
         }
         Err(reason) => (false, reason),
     }
@@ -355,11 +410,22 @@ fn budget_session(root: &Path, node_dir: &str, args: &[String]) -> (bool, String
 /// `budget_ttl_floor_s()`: the TTL floor asked from its single owner; an unreadable answer stops (no number is re-typed here).
 fn budget_ttl_floor_s(root: &Path) -> Result<i64, SessionError> {
     let mut cmd = Command::new("bash");
-    cmd.arg(blackbox_session_path(root)).args(["--node-dir", ".", "budget-defaults", "--field", "ttl_s"]);
-    let (code, out, er) = bounded(&mut cmd, BUDGET_CALL_SECONDS).unwrap_or((None, Vec::new(), Vec::new()));
+    cmd.arg(blackbox_session_path(root)).args([
+        "--node-dir",
+        ".",
+        "budget-defaults",
+        "--field",
+        "ttl_s",
+    ]);
+    let (code, out, er) =
+        bounded(&mut cmd, BUDGET_CALL_SECONDS).unwrap_or((None, Vec::new(), Vec::new()));
     let text = String::from_utf8_lossy(&out).trim().to_string();
     if code != Some(0) || text.is_empty() || !text.chars().all(|c| c.is_ascii_digit()) {
-        let stderr: String = String::from_utf8_lossy(&er).trim().chars().take(200).collect();
+        let stderr: String = String::from_utf8_lossy(&er)
+            .trim()
+            .chars()
+            .take(200)
+            .collect();
         return Err(SessionError::Stop {
             status: 1,
             text: format!(
@@ -369,16 +435,19 @@ fn budget_ttl_floor_s(root: &Path) -> Result<i64, SessionError> {
             ),
         });
     }
-    text.parse::<i64>().map_err(|_| SessionError::Stop { status: 1, text: "[trial] FAIL: 예산 TTL 기본값이 범위를 넘는다\n".to_string() })
+    text.parse::<i64>().map_err(|_| SessionError::Stop {
+        status: 1,
+        text: "[trial] FAIL: 예산 TTL 기본값이 범위를 넘는다\n".to_string(),
+    })
 }
 
 /// `_budget_node_dir(opts)`: explicit > the node-identity resolver (`node_identity.sh --resolve`) > `None` (logged).
-fn budget_node_dir(root: &Path, opts: &SessionOpts) -> Option<String> {
+fn budget_node_dir(root: &Path, opts: &SessionOpts) -> Option<PathBuf> {
     if let Some(explicit) = opts
         .budget_node_dir
         .as_ref()
-        .and_then(|text| text.as_str().map(str::to_owned))
-        .filter(|e| !e.is_empty())
+        .filter(|path| !path.as_os_str().is_empty())
+        .cloned()
     {
         return Some(explicit);
     }
@@ -394,14 +463,20 @@ fn budget_node_dir(root: &Path, opts: &SessionOpts) -> Option<String> {
     let (code, out, er) = match bounded(&mut cmd, BUDGET_CALL_SECONDS) {
         Ok(r) => r,
         Err(reason) => {
-            err(&format!("[budget] node_id 해소기 실행 실패({}) — 선언을 생략한다.\n", reason));
+            err(&format!(
+                "[budget] node_id 해소기 실행 실패({}) — 선언을 생략한다.\n",
+                reason
+            ));
             return None;
         }
     };
     if code != Some(0) {
         // the resolver's fail-loud reason goes up as it is (swallowing it would be a silent fallback)
         let _ = std::io::stderr().write_all(&er);
-        err(&format!("[budget] node_id 미해소(rc={}) — 선언을 생략한다.\n", code.map_or(-1, |c| c)));
+        err(&format!(
+            "[budget] node_id 미해소(rc={}) — 선언을 생략한다.\n",
+            code.unwrap_or(-1)
+        ));
         return None;
     }
     let node_id = String::from_utf8_lossy(&out).trim().to_string();
@@ -411,10 +486,13 @@ fn budget_node_dir(root: &Path, opts: &SessionOpts) -> Option<String> {
         && chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if !scheme_ok {
-        err(&format!("[budget] 해소기가 낸 node_id 가 스킴 위반이다({:?}) — 선언을 생략한다.\n", node_id));
+        err(&format!(
+            "[budget] 해소기가 낸 node_id 가 스킴 위반이다({:?}) — 선언을 생략한다.\n",
+            node_id
+        ));
         return None;
     }
-    Some(root.join("docs/logs").join(node_id).to_string_lossy().into_owned())
+    Some(root.join("docs/logs").join(node_id))
 }
 
 /// The declaration inputs (`_budget_inputs`), all MiB.
@@ -441,11 +519,20 @@ pub fn budget_inputs(
     tp: Option<i64>,
     overhead: Result<i64, String>,
 ) -> Result<Result<BudgetInputs, &'static str>, SessionError> {
-    let Some(kv) = kv_bytes.filter(|k| *k != 0) else { return Ok(Err("kv_clamp_absent")) };
-    let Some(mem_total_mib) = mem_total_mib else { return Ok(Err("mem_total_unavailable")) };
-    let Some(ckpt) = checkpoint_bytes.filter(|c| *c > 0) else { return Ok(Err("checkpoint_size_unavailable")) };
+    let Some(kv) = kv_bytes.filter(|k| *k != 0) else {
+        return Ok(Err("kv_clamp_absent"));
+    };
+    let Some(mem_total_mib) = mem_total_mib else {
+        return Ok(Err("mem_total_unavailable"));
+    };
+    let Some(ckpt) = checkpoint_bytes.filter(|c| *c > 0) else {
+        return Ok(Err("checkpoint_size_unavailable"));
+    };
     let tp = tp.filter(|t| *t != 0).unwrap_or(1);
-    let overhead_mib = overhead.map_err(|m| SessionError::Stop { status: 1, text: format!("{}\n", m) })?;
+    let overhead_mib = overhead.map_err(|m| SessionError::Stop {
+        status: 1,
+        text: format!("{}\n", m),
+    })?;
     Ok(Ok(BudgetInputs {
         mem_total_mib,
         // `-(-int(ckpt) // tp // M)`: ceil(ceil(ckpt ÷ tp) ÷ MiB) (ceil-div, the RAM gate's axis)
@@ -461,30 +548,47 @@ fn checkpoint_bytes(opts: &SessionOpts) -> Result<Option<i64>, &'static str> {
     if let Some(c) = opts.checkpoint_bytes.filter(|c| *c != 0) {
         return Ok(Some(c));
     }
-    let Some(host) = opts.model_host_path.clone().filter(|h| {
-        h.as_str()
-            .map(str::to_owned)
-            .is_some_and(|p| Path::new(&p).is_dir())
-    }) else {
+    let Some(host) = opts.model_host_path.as_deref().filter(|path| path.is_dir()) else {
         return Err("model_host_path_absent");
     };
-    match crate::memory::checkpoint_at(&host, &mut Vec::new()) {
+    match crate::memory::checkpoint_at(host, &mut Vec::new()) {
         Ok(bytes) => Ok(bytes.and_then(|n| i64::try_from(n).ok())),
         Err(_) => Err("checkpoint_size_unavailable"),
     }
 }
 
 /// `_budget_skip(node_dir, reason, label)`: an unprotected entry is recorded, never silent.
-fn budget_skip(root: &Path, node_dir: Option<&str>, reason: &str, label: &str) {
-    err(&format!("[trial] ⚠ 예산 선언 생략(무보호 진입): {}\n", reason));
+fn budget_skip(root: &Path, node_dir: Option<&Path>, reason: &str, label: &str) {
+    err(&format!(
+        "[trial] ⚠ 예산 선언 생략(무보호 진입): {}\n",
+        reason
+    ));
     if let Some(dir) = node_dir {
-        let _ = budget_session(root, dir, &["budget-skip".into(), "--reason".into(), reason.into(), "--label".into(), label.into(), "--now".into(), now_iso()]);
+        let _ = budget_session(
+            root,
+            dir,
+            &[
+                "budget-skip".into(),
+                "--reason".into(),
+                reason.into(),
+                "--label".into(),
+                label.into(),
+                "--now".into(),
+                now_iso(),
+            ],
+        );
     }
 }
 
 /// The declaration step of `run_trial()` (after the narrow watchdog starts, before the load): `Ok(Some(node_dir))` when a
 /// declaration stands and must be cleared after teardown.
-fn budget_declare_step(root: &Path, opts: &SessionOpts, candidate: ModelObject<'_>, label: &str, timeout: f64) -> Result<Option<String>, SessionError> {
+fn budget_declare_step(
+    root: &Path,
+    opts: &SessionOpts,
+    candidate: ModelObject<'_>,
+    label: &str,
+    timeout: f64,
+) -> Result<Option<PathBuf>, SessionError> {
     if opts.no_budget {
         budget_skip(root, None, "no_budget_flag", label);
         return Ok(None);
@@ -511,7 +615,10 @@ fn budget_declare_step(root: &Path, opts: &SessionOpts, candidate: ModelObject<'
                     Some(total),
                     ckpt,
                     opts.tp,
-                    require_overhead_mib(opts.overhead_mib, std::env::var(BUDGET_OVERHEAD_ENV).ok().as_deref()),
+                    require_overhead_mib(
+                        opts.overhead_mib,
+                        std::env::var(BUDGET_OVERHEAD_ENV).ok().as_deref(),
+                    ),
                 ),
             },
         }
@@ -547,7 +654,18 @@ fn budget_declare_step(root: &Path, opts: &SessionOpts, candidate: ModelObject<'
             now_iso(),
         ],
     );
-    err(&format!("[trial] 예산 선언: {}\n", if out.is_empty() { if ok { "ok" } else { "실패" } } else { &out }));
+    err(&format!(
+        "[trial] 예산 선언: {}\n",
+        if out.is_empty() {
+            if ok {
+                "ok"
+            } else {
+                "실패"
+            }
+        } else {
+            &out
+        }
+    ));
     if !ok {
         budget_skip(root, Some(&node_dir), "declare_failed", label);
         return Ok(None);
@@ -556,9 +674,24 @@ fn budget_declare_step(root: &Path, opts: &SessionOpts, candidate: ModelObject<'
 }
 
 /// `_budget_clear(node_dir)`: a declaration outlives the container, then goes (a stale one would arm the next load).
-fn budget_clear(root: &Path, node_dir: &str) {
-    let (ok, out) = budget_session(root, node_dir, &["clear-budget".into(), "--now".into(), now_iso()]);
-    err(&format!("[trial] 예산 회수: {}\n", if out.is_empty() { if ok { "ok" } else { "실패" } } else { &out }));
+fn budget_clear(root: &Path, node_dir: &Path) {
+    let (ok, out) = budget_session(
+        root,
+        node_dir,
+        &["clear-budget".into(), "--now".into(), now_iso()],
+    );
+    err(&format!(
+        "[trial] 예산 회수: {}\n",
+        if out.is_empty() {
+            if ok {
+                "ok"
+            } else {
+                "실패"
+            }
+        } else {
+            &out
+        }
+    ));
 }
 
 /// `run_trial(...)` for the real docker path. `candidate` is the loaded candidate; the result is the measured record.
@@ -568,24 +701,26 @@ pub fn run_session(
     trial_number: i64,
     opts: &SessionOpts,
 ) -> Result<Map<String, Value>, SessionError> {
-    let simlog_dir = crate::model_files::path_text(simlog_dir);
     let trial = match run_session_with_candidate(
         ModelJson::Native(candidate),
-        &simlog_dir,
+        simlog_dir,
         trial_number,
         opts,
     )? {
         ModelJson::Native(trial) => trial,
-        ModelJson::Wire(trial) => trial.project_checked()
+        ModelJson::Wire(trial) => trial
+            .project_checked()
             .map_err(|error| Error::new(ErrorKind::Value, error.to_string()))?,
     };
-    let Value::Object(trial) = trial else { unreachable!("session returns a trial record") };
+    let Value::Object(trial) = trial else {
+        unreachable!("session returns a trial record")
+    };
     Ok(trial)
 }
 
 pub(crate) fn run_session_with_candidate(
     mut candidate: ModelJson,
-    simlog_dir: &Text<'static>,
+    simlog_dir: &Path,
     trial_number: i64,
     opts: &SessionOpts,
 ) -> Result<ModelJson, SessionError> {
@@ -604,30 +739,31 @@ pub(crate) fn run_session_with_candidate(
         .filter(|c| !c.is_empty())
         .unwrap_or_else(|| format!("vllm_trial{:02}", trial_number).into());
     let container = container_name.to_str().unwrap_or_default();
-    let sim_dir_text = simlog_dir.as_str().map(str::to_owned).unwrap_or_default();
-    let log_path = if sim_dir_text.ends_with('/') {
-        format!("{}trial{:02}_vllm.log", sim_dir_text, trial_number)
-    } else {
-        format!("{}/trial{:02}_vllm.log", sim_dir_text, trial_number)
-    };
+    let log_path = crate::model_files::join(simlog_dir, format!("trial{trial_number:02}_vllm.log"));
 
     // served_model_name: opts → candidate.served_model_name → model_id → model_path_container → model_path → /app/models.
-    let served_model_name = if let Some(name) = opts.served_model_name.as_ref().filter(|s| !s.is_empty()) {
-        match candidate {
-            ModelJson::Native(_) => ModelJson::Native(Value::String(json_text(name)?)),
-            ModelJson::Wire(_) => ModelJson::Wire(agent_runtime_support::json::wire::Record::String(record_text(name))),
-        }
-    } else {
-        let fields = candidate.value().mapping("get")?;
-        let name = ["served_model_name", "model_id", "model_path_container", "model_path"]
+    let served_model_name =
+        if let Some(name) = opts.served_model_name.as_ref().filter(|s| !s.is_empty()) {
+            match candidate {
+                ModelJson::Native(_) => ModelJson::Native(Value::String(name.clone())),
+                ModelJson::Wire(_) => ModelJson::Wire(crate::operation_record::string(name)),
+            }
+        } else {
+            let fields = candidate.value().mapping("get")?;
+            let name = [
+                "served_model_name",
+                "model_id",
+                "model_path_container",
+                "model_path",
+            ]
             .into_iter()
             .filter_map(|key| fields.get(key))
             .find(|value| value.is_truthy());
-        match name {
-            Some(value) => value.to_owned(),
-            None => ModelJson::Native(Value::from(CONTAINER_MODELS)),
-        }
-    };
+            match name {
+                Some(value) => value.to_owned(),
+                None => ModelJson::Native(Value::from(CONTAINER_MODELS)),
+            }
+        };
 
     docker_teardown(container);
 
@@ -648,8 +784,14 @@ pub(crate) fn run_session_with_candidate(
         } else {
             Some(requested_gmu.float()?)
         };
-        let overhead = require_overhead_mib(opts.overhead_mib, std::env::var(BUDGET_OVERHEAD_ENV).ok().as_deref())
-            .map_err(|m| SessionError::Stop { status: 1, text: format!("{}\n", m) })?;
+        let overhead = require_overhead_mib(
+            opts.overhead_mib,
+            std::env::var(BUDGET_OVERHEAD_ENV).ok().as_deref(),
+        )
+        .map_err(|m| SessionError::Stop {
+            status: 1,
+            text: format!("{}\n", m),
+        })?;
         let info = host_floor_gmu_cap(
             requested,
             read_meminfo_mib("MemTotal"),
@@ -669,7 +811,10 @@ pub(crate) fn run_session_with_candidate(
                 show(info.mem_available_mib),
                 show(info.mem_total_mib),
             ));
-            candidate.set_field("gpu_memory_utilization", json_float(info.gmu.unwrap_or(0.0))?);
+            candidate.set_field(
+                "gpu_memory_utilization",
+                json_float(info.gmu.unwrap_or(0.0))?,
+            );
         } else {
             err(&format!(
                 "[trial] gmu 캡 미적용({}) — 요청값 {} 그대로 진입. 침묵 금지: 이 사유가 trial 산출물 gmu_cap.reason 에 남는다.\n",
@@ -700,24 +845,12 @@ pub(crate) fn run_session_with_candidate(
         err(&warning);
     }
     audit_fields(fields, &docker_cmd)?;
-    let command = os_command(&docker_cmd);
+    let command = docker_cmd;
 
-    let simlog_path = PathBuf::from(&sim_dir_text);
-    let watchdog = start_memwatch(
-        &root,
-        container,
-        &simlog_path,
-        trial_number,
-        memwatch_thresh,
-    );
+    let watchdog = start_memwatch(&root, container, simlog_dir, trial_number, memwatch_thresh);
 
     // Serving budget declaration — right after the narrow watchdog, before the load (declare → honored → up, as the multi smoke).
-    let served_text = served_model_name
-        .value()
-        .display_text()
-        .as_str()
-        .map(str::to_owned)
-        .unwrap_or_default();
+    let served_text = served_model_name.value().display_text();
     let budget_label = format!(
         "trial{:02}-{}",
         trial_number,
@@ -753,26 +886,38 @@ pub(crate) fn run_session_with_candidate(
 
     let body = outcome?;
     let effective_gmu = fields.field("gpu_memory_utilization").to_owned();
-    let exact = matches!(candidate, ModelJson::Wire(_)) || matches!(body.functional, ModelJson::Wire(_));
+    let exact = matches!(candidate, ModelJson::Wire(_))
+        || matches!(body.functional, ModelJson::Wire(_))
+        || log_path.to_str().is_none();
+    let path_field = log_path.to_str().map_or_else(
+        || ModelJson::Wire(crate::operation_record::path_value(&log_path)),
+        |path| ModelJson::Native(Value::String(path.to_owned())),
+    );
     let fields = [
         ("trial_number", ModelJson::Native(Value::from(trial_number))),
         ("candidate", candidate),
         ("load_ok", ModelJson::Native(Value::Bool(body.load_ok))),
         ("vllm_profile", ModelJson::Native(body.vllm_profile)),
         ("functional", body.functional),
-        ("log_path", ModelJson::Native(Value::String(log_path))),
+        ("log_path", path_field),
         ("error_excerpt", ModelJson::Native(body.error_excerpt)),
-        ("provenance", ModelJson::Native(Value::from(PROVENANCE_MEASURED))),
+        (
+            "provenance",
+            ModelJson::Native(Value::from(PROVENANCE_MEASURED)),
+        ),
         ("health_wait", ModelJson::Native(body.health_wait)),
         ("effective_gmu", effective_gmu),
         ("gmu_cap", ModelJson::Native(gmu_cap_info)),
     ];
     if exact {
-        Ok(ModelJson::Wire(agent_runtime_support::json::wire::Record::Object(
-            fields.into_iter().map(|(key, value)| {
-                (key.to_owned().into(), value.into_record())
-            }).collect(),
-        )))
+        Ok(ModelJson::Wire(
+            agent_runtime_support::json::wire::Record::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned().into(), value.into_record()))
+                    .collect(),
+            ),
+        ))
     } else {
         let mut trial = Map::new();
         for (key, value) in fields {
@@ -793,7 +938,7 @@ struct Body {
     health_wait: Value,
 }
 
-fn write_log(path: &str, text: &str) -> Result<(), Error> {
+fn write_log(path: &Path, text: &str) -> Result<(), Error> {
     std::fs::write(path, text).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))
 }
 
@@ -806,7 +951,7 @@ fn session_body(
     timeout: f64,
     smoke_timeout: f64,
     served_model_name: ModelValue<'_>,
-    log_path: &str,
+    log_path: &Path,
 ) -> Result<Body, Error> {
     let started = Command::new(&command[0])
         .args(&command[1..])
@@ -832,11 +977,18 @@ fn session_body(
         });
     }
     let mut sink = |line: &str| err(line);
-    let wait = poll_health(port, timeout, Some(container), &mut container_state, HEALTH_POLL_INTERVAL, &mut sink);
+    let wait = poll_health(
+        port,
+        timeout,
+        Some(container),
+        &mut container_state,
+        HEALTH_POLL_INTERVAL,
+        &mut sink,
+    );
     let healthy = wait.healthy;
     let mut functional = ModelJson::Native(Value::Null);
     if healthy {
-        let base_url = Text::from(format!("http://127.0.0.1:{}", port));
+        let base_url = format!("http://127.0.0.1:{}", port);
         functional = smoke_model(
             &mut Plain,
             SmokeInputs {
@@ -847,17 +999,16 @@ fn session_body(
                 timeout: smoke_timeout,
             },
         )
-        .map_err(|r| {
-            Error::new(
-                ErrorKind::Runtime,
-                r.message.as_str().map(str::to_owned).unwrap_or_default(),
-            )
-        })?;
+        .map_err(|r| Error::new(ErrorKind::Runtime, r.message))?;
     }
     let log_text = docker_logs(container);
     write_log(log_path, &log_text)?;
     let profile = crate::vllm_log::parse_log(&log_text)?;
-    let excerpt = if healthy { Value::Null } else { error_excerpt(&log_text) };
+    let excerpt = if healthy {
+        Value::Null
+    } else {
+        error_excerpt(&log_text)
+    };
     Ok(Body {
         load_ok: healthy,
         vllm_profile: Value::Object(profile),
@@ -881,21 +1032,58 @@ mod tests {
     #[test]
     fn budget_inputs_follow_the_original_order_and_rounding() {
         let gib = 1024 * MIB;
-        let ok = budget_inputs(Some(40 * gib + 1), Some(122_000), Some(65 * gib + 3), Some(2), Ok(17_971)).ok().unwrap();
+        let ok = budget_inputs(
+            Some(40 * gib + 1),
+            Some(122_000),
+            Some(65 * gib + 3),
+            Some(2),
+            Ok(17_971),
+        )
+        .ok()
+        .unwrap();
         // weights = ceil(ceil(ckpt ÷ tp) ÷ MiB), the original's `-(-c // tp // M)`
         assert_eq!(
             ok,
-            Ok(BudgetInputs { mem_total_mib: 122_000, weights_mib: 33_281, kv_mib: 40 * 1024 + 1, overhead_mib: 17_971 })
+            Ok(BudgetInputs {
+                mem_total_mib: 122_000,
+                weights_mib: 33_281,
+                kv_mib: 40 * 1024 + 1,
+                overhead_mib: 17_971
+            })
         );
-        assert_eq!(budget_inputs(None, Some(1), Some(1), None, Ok(1)).ok().unwrap(), Err("kv_clamp_absent"));
-        assert_eq!(budget_inputs(Some(1), None, Some(1), None, Ok(1)).ok().unwrap(), Err("mem_total_unavailable"));
-        assert_eq!(budget_inputs(Some(1), Some(1), Some(0), None, Ok(1)).ok().unwrap(), Err("checkpoint_size_unavailable"));
+        assert_eq!(
+            budget_inputs(None, Some(1), Some(1), None, Ok(1))
+                .ok()
+                .unwrap(),
+            Err("kv_clamp_absent")
+        );
+        assert_eq!(
+            budget_inputs(Some(1), None, Some(1), None, Ok(1))
+                .ok()
+                .unwrap(),
+            Err("mem_total_unavailable")
+        );
+        assert_eq!(
+            budget_inputs(Some(1), Some(1), Some(0), None, Ok(1))
+                .ok()
+                .unwrap(),
+            Err("checkpoint_size_unavailable")
+        );
         // an undeclared overhead is the fail-loud stop, not a skip
-        assert!(matches!(budget_inputs(Some(1), Some(1), Some(1), None, Err("no".into())), Err(SessionError::Stop { status: 1, .. })));
-        let one = budget_inputs(Some(MIB), Some(1), Some(3 * MIB), Some(0), Ok(1)).ok().unwrap().unwrap();
+        assert!(matches!(
+            budget_inputs(Some(1), Some(1), Some(1), None, Err("no".into())),
+            Err(SessionError::Stop { status: 1, .. })
+        ));
+        let one = budget_inputs(Some(MIB), Some(1), Some(3 * MIB), Some(0), Ok(1))
+            .ok()
+            .unwrap()
+            .unwrap();
         assert_eq!(one.weights_mib, 3);
         // ceil before ceil: (2 MiB + 1) ÷ 2 → 1 MiB + 1 byte → 2 MiB (a floor first would say 1)
-        let two = budget_inputs(Some(MIB), Some(1), Some(2 * MIB + 1), Some(2), Ok(1)).ok().unwrap().unwrap();
+        let two = budget_inputs(Some(MIB), Some(1), Some(2 * MIB + 1), Some(2), Ok(1))
+            .ok()
+            .unwrap()
+            .unwrap();
         assert_eq!(two.weights_mib, 2);
     }
 
@@ -911,14 +1099,21 @@ mod tests {
             "echo \"$*\"; case \" $* \" in *' declare-budget '*) echo refused >&2; exit 3;; esac\n",
         )
         .unwrap();
-        let (ok, out) = budget_session(&dir, "/n", &["clear-budget".into(), "--now".into(), "T".into()]);
+        let (ok, out) = budget_session(
+            &dir,
+            Path::new("/n"),
+            &["clear-budget".into(), "--now".into(), "T".into()],
+        );
         assert!(ok);
         assert_eq!(out, "--node-dir /n clear-budget --now T");
-        let (ok, out) = budget_session(&dir, "/n", &["declare-budget".into()]);
+        let (ok, out) = budget_session(&dir, Path::new("/n"), &["declare-budget".into()]);
         assert!(!ok);
         assert_eq!(out, "--node-dir /n declare-budget\nrefused");
         // budget-defaults must answer digits, else the stop names the owner
-        assert!(matches!(budget_ttl_floor_s(&dir), Err(SessionError::Stop { status: 1, .. })));
+        assert!(matches!(
+            budget_ttl_floor_s(&dir),
+            Err(SessionError::Stop { status: 1, .. })
+        ));
         std::fs::write(plane.join(BLACKBOX_SESSION), "echo 7200\n").unwrap();
         assert_eq!(budget_ttl_floor_s(&dir).ok(), Some(7200));
         let _ = std::fs::remove_dir_all(&dir);

@@ -157,7 +157,7 @@ fn version_points(points: &[u32]) -> Result<Option<Version>, Raised> {
                 .raised
                 .kind()
                 .expect("PEP 440 conversion has an error kind"),
-            thrown.raised.message.as_str().unwrap_or_default(),
+            &thrown.raised.message,
         )),
     }
 }

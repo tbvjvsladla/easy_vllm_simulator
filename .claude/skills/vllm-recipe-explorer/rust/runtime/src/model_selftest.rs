@@ -13,7 +13,6 @@ use crate::model_files::PrivateDirectory;
 use crate::operation_record::{self, equal, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::path::{Path, PathBuf};
 
@@ -35,8 +34,8 @@ impl Checks {
     }
 }
 
-fn record_text(value: Text<'static>) -> Record {
-    Record::String(operation_record::text(&value))
+fn record_text(value: String) -> Record {
+    Record::String(operation_record::text(&value.to_owned().into()))
 }
 
 fn int(number: i64) -> Record {
@@ -57,10 +56,7 @@ fn member(value: &Record, key: &str) -> Record {
 fn dict_of(value: Res<Members>) -> Record {
     match value {
         Ok(dict) => Record::Object(dict),
-        Err(failure) => string(&format!(
-            "<{}>",
-            failure.line().into_utf8().unwrap_or_default()
-        )),
+        Err(failure) => string(&format!("<{}>", failure.line())),
     }
 }
 
@@ -165,12 +161,7 @@ impl Scratch {
     }
 
     fn path(&self) -> Record {
-        record_text(
-            Text::from_os_bytes(std::os::unix::ffi::OsStrExt::as_bytes(
-                self.root.as_os_str(),
-            ))
-            .into_owned(),
-        )
+        crate::operation_record::path_value(&self.root)
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -279,14 +270,8 @@ fn hybrid_checks(checks: &mut Checks) {
         resolve_kv_layers(types, &int(layers), &interval.map_or(Record::Null, int))
             .expect("resolves")
     };
-    let has = |warnings: &[Text<'static>], needle: &str| {
-        warnings.iter().any(|warning| {
-            warning
-                .as_str()
-                .map(str::to_owned)
-                .is_some_and(|text| text.contains(needle))
-        })
-    };
+    let has =
+        |warnings: &[String], needle: &str| warnings.iter().any(|warning| warning.contains(needle));
     let no_warnings = Record::Array(Vec::new());
     let value_of =
         |layers: &model_config::KvLayers| layers.num_full.clone().map_or(Record::Null, integer);
@@ -305,7 +290,10 @@ fn hybrid_checks(checks: &mut Checks) {
         .map(|counts| {
             let mut dict = Members::new();
             for (name, count) in counts {
-                dict.push((operation_record::text(name), integer(*count)));
+                dict.push((
+                    operation_record::text(&(name).to_owned().into()),
+                    integer(*count),
+                ));
             }
             Record::Object(dict)
         })
@@ -395,10 +383,7 @@ fn hybrid_checks(checks: &mut Checks) {
     };
     let per_token = |parsed: &Record| match estimate_vram::per_token_kv_bytes(parsed, &integer(2)) {
         Ok(bytes) => integer(bytes),
-        Err(failure) => string(&format!(
-            "<{}>",
-            failure.line().into_utf8().unwrap_or_default()
-        )),
+        Err(failure) => string(&format!("<{}>", failure.line())),
     };
     checks.check(
         "A8.hybrid_per_token",
@@ -429,7 +414,7 @@ fn reject(
                 .contains("MXFP4_HEADER_LAYOUT_UNSUPPORTED");
             checks.check(name, &Record::Bool(refused), &Record::Bool(true));
         }
-        Err(failure) => panic!("{name}: {}", failure.line().into_utf8().unwrap_or_default()),
+        Err(failure) => panic!("{name}: {}", failure.line()),
         Ok(_) => checks.check(name, &text("accepted"), &text("rejected")),
     }
 }
@@ -681,22 +666,18 @@ fn mxfp4_checks(checks: &mut Checks) {
         fetch: &never_fetch,
     };
     let arguments = [
-        operation_record::display(&root),
-        Text::from("--hf-repo-id"),
-        Text::from("fixture/model"),
-        Text::from("--json"),
+        scratch.root.as_os_str().to_owned(),
+        "--hf-repo-id".into(),
+        "fixture/model".into(),
+        "--json".into(),
     ];
-    let run = crosscheck_main(
-        &crate::cliparse::wire_arguments(&arguments).expect("fixture arguments"),
-        Some("80"),
-        &dependencies,
-    );
+    let run = crosscheck_main(&arguments, Some("80"), &dependencies);
     checks.check(
         "M21.managed_parse_failure_exit",
         &int(i64::from(run.status)),
         &int(2),
     );
-    let last_reason = operation_record::parse(&run.stdout)
+    let last_reason = operation_record::parse_str(&run.stdout)
         .ok()
         .and_then(|report| match member(&report, "checks") {
             Record::Array(items) => items.last().map(|last| member(last, "reason")),
@@ -719,8 +700,7 @@ fn mxfp4_checks(checks: &mut Checks) {
         &text("MISMATCH"),
     );
     let run: Run = parse_main(
-        &crate::cliparse::wire_arguments(&[operation_record::display(&root), Text::from("--json")])
-            .expect("fixture arguments"),
+        &[scratch.root.as_os_str().to_owned(), "--json".into()],
         Some("80"),
     );
     checks.check(
@@ -811,9 +791,9 @@ fn mxfp4_checks(checks: &mut Checks) {
                 .expect("sparse extend");
         },
     );
-    let legacy = model_config::read_safetensors_header(&record_text(Text::from(
+    let legacy = model_config::read_safetensors_header(&record_text(
         (scratch.file("a.safetensors").to_str().expect("a text path")).to_string(),
-    )));
+    ));
     checks.check(
         "M26.legacy_reader_bound",
         &match legacy {
@@ -879,7 +859,7 @@ pub fn parse_self_test() -> Run {
     mxfp4_checks(&mut checks);
     let mut streams = Streams::default();
     if checks.failures.is_empty() {
-        streams.write(&Text::from("[parse_model_config --self-test] OK — A1~A8 + M1~M29 통과 (하이브리드 KV · MXFP4 헤더/관리형 교차검증)\n"));
+        streams.write(&String::from("[parse_model_config --self-test] OK — A1~A8 + M1~M29 통과 (하이브리드 KV · MXFP4 헤더/관리형 교차검증)\n"));
         return streams.finish(0);
     }
     let mut report = format!(

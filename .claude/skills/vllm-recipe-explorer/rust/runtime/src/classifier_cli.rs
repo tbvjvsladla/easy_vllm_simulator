@@ -13,7 +13,6 @@ use crate::model_files::{read_model_json, ModelJson};
 use crate::operation_record::{render, Layout};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value as Json;
 
 fn opt(
@@ -75,11 +74,11 @@ pub fn sim_classify_main(args: &[std::ffi::OsString], columns: Option<&str>) -> 
             let writes = if stdout.is_empty() {
                 Vec::new()
             } else {
-                vec![Text::from(stdout.clone())]
+                vec![stdout.as_bytes().to_vec()]
             };
             return Run {
                 status,
-                stdout: stdout.into(),
+                stdout,
                 stderr,
                 writes,
             };
@@ -93,7 +92,7 @@ pub fn sim_classify_main(args: &[std::ffi::OsString], columns: Option<&str>) -> 
         Some(Value::Float(number)) => *number,
         _ => unreachable!("required float argument"),
     };
-    let trial = match read_model_json(&crate::cliparse::argument_text(trial_path)) {
+    let trial = match read_model_json(std::path::Path::new(trial_path)) {
         Ok(trial) => trial,
         Err(failure) => return uncaught(streams, &failure),
     };

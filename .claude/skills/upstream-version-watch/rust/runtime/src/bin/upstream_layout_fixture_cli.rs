@@ -34,7 +34,7 @@ fn main() -> ExitCode {
     let root = std::path::PathBuf::from(root);
     let case = match Case::parse(&text) {
         Ok(case) => case,
-        Err(failure) => return fail(&failure.line().into_utf8().unwrap_or_default()),
+        Err(failure) => return fail(&failure.line()),
     };
     let columns =
         recipe_runtime::cliparse::effective_columns(std::env::var("COLUMNS").ok().as_deref());

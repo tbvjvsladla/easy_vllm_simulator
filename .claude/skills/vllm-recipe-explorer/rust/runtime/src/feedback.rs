@@ -9,16 +9,16 @@
 //! Time comes from a [`Clock`]: the process's local clock in production (`datetime.now().isoformat()`), or one fixed text a
 //! caller supplies for one call (the functional fixture of the API; nothing global is changed).
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
-use crate::model_dyn::{json_text, json_truthy, ModelKey};
+use crate::model_dyn::{json_truthy, ModelKey};
 use crate::model_files::{model_path, os_failure, ModelValue};
-use crate::operation_record::{self, items, object, string, text, truthy, Layout, Members, ObjectFields};
+use crate::operation_record::{self, items, object, string, truthy, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::recipe_set::{makedirs, split_path, write_text};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{Map, Value};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 /// The fields the generation step estimates (`ESTIMATED_FIELDS`).
 pub const ESTIMATED_FIELDS: [&str; 10] = [
@@ -56,13 +56,13 @@ pub enum Clock {
     /// The process's local time (the production clock).
     Local,
     /// One fixed text for the call.
-    Fixed(Text<'static>),
+    Fixed(String),
 }
 
 impl Clock {
-    pub fn now_iso(&self) -> Text<'static> {
+    pub fn now_iso(&self) -> String {
         match self {
-            Clock::Local => Text::from(local_now_iso().to_string()),
+            Clock::Local => local_now_iso().to_string(),
             Clock::Fixed(text) => text.clone(),
         }
     }
@@ -148,7 +148,7 @@ pub struct Estimate<'a> {
 
 /// A complete record: the estimated fields filled and the nullable ones reserved.
 pub fn build_record(estimate: &Estimate<'_>, clock: &Clock) -> Members {
-    let now = Record::String(text(&clock.now_iso()));
+    let now = crate::operation_record::string(&clock.now_iso());
     let mut record = Members::new();
     record.set("timestamp", now.clone());
     record.set("model_id", estimate.model_id.clone());
@@ -188,23 +188,38 @@ pub struct Normalized(Vec<(ModelKey, Record)>);
 
 impl Normalized {
     pub fn wire(&self) -> Record {
-        Record::Object(self.0.iter().map(|(key, value)| (key.json_key(), value.clone())).collect())
+        Record::Object(
+            self.0
+                .iter()
+                .map(|(key, value)| (key.json_key(), value.clone()))
+                .collect(),
+        )
     }
 
     pub fn items(&self) -> Record {
-        Record::Array(self.0.iter().map(|(key, value)| {
-            let descriptor = match key.text() {
-                Some(key) => object([("kind", string("str")), ("value", Record::String(text(key)))]),
-                None => object([("kind", string("scalar")), ("repr", string(&key.repr()))]),
-            };
-            Record::Array(vec![descriptor, value.clone()])
-        }).collect())
+        Record::Array(
+            self.0
+                .iter()
+                .map(|(key, value)| {
+                    let descriptor = match key.text() {
+                        Some(key) => object([
+                            ("kind", string("str")),
+                            ("value", crate::operation_record::string(key)),
+                        ]),
+                        None => object([("kind", string("scalar")), ("repr", string(&key.repr()))]),
+                    };
+                    Record::Array(vec![descriptor, value.clone()])
+                })
+                .collect(),
+        )
     }
 
     pub fn repr(&self) -> String {
-        let pairs = self.0.iter().map(|(key, value)| {
-            format!("{}: {}", key.repr(), value.repr())
-        }).collect::<Vec<_>>();
+        let pairs = self
+            .0
+            .iter()
+            .map(|(key, value)| format!("{}: {}", key.repr(), value.repr()))
+            .collect::<Vec<_>>();
         format!("{{{}}}", pairs.join(", "))
     }
 
@@ -218,7 +233,7 @@ impl Normalized {
     fn get(&self, name: &str) -> Option<&Record> {
         self.0
             .iter()
-            .find(|(key, _)| key.text().is_some_and(|key| key.as_str().eq(&Some(name))))
+            .find(|(key, _)| key.text().is_some_and(|key| key == name))
             .map(|(_, value)| value)
     }
 
@@ -241,7 +256,10 @@ fn dict_of(record: &Record) -> Res<Normalized> {
     if let Record::Object(fields) = record {
         for (key, value) in fields {
             let key = Record::String(key.clone());
-            out.0.push((ModelKey::from_open_json(ModelValue::Wire(&key))?, value.clone()));
+            out.0.push((
+                ModelKey::from_open_json(ModelValue::Wire(&key))?,
+                value.clone(),
+            ));
         }
         return Ok(out);
     }
@@ -273,7 +291,7 @@ pub fn normalize(record: &Record, clock: &Clock) -> Res<Normalized> {
 }
 
 fn normalize_dict(mut out: Normalized, clock: &Clock) -> Normalized {
-    let now = Record::String(text(&clock.now_iso()));
+    let now = crate::operation_record::string(&clock.now_iso());
     if !out.get("timestamp").is_some_and(truthy) {
         out.set_text("timestamp", now);
     }
@@ -289,76 +307,51 @@ fn normalize_dict(mut out: Normalized, clock: &Clock) -> Normalized {
     out
 }
 
-/// `os.getcwd()`.
-fn current_directory() -> Res<Text<'static>> {
-    std::env::current_dir()
-        .map(|path| Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned())
-        .map_err(|error| os_failure(&error, None))
-}
-
-/// `posixpath.normpath(path)`.
-pub fn normpath(path: &Text<'static>) -> Text<'static> {
-    let slash = u32::from('/');
-    let dot = u32::from('.');
-    let points = path.code_points().collect::<Vec<_>>();
-    if points.is_empty() {
-        return Text::from(".");
-    }
-    let leading = points.iter().take_while(|&&point| point == slash).count();
-    // Exactly two leading slashes are kept; one, or three and more, are one.
+/// POSIX lexical normalization, retaining exactly two leading separators.
+pub fn normpath(path: &Path) -> PathBuf {
+    let bytes = path.as_os_str().as_bytes();
+    let leading = bytes.iter().take_while(|&&byte| byte == b'/').count();
     let initial = if leading == 2 { 2 } else { leading.min(1) };
-    let mut parts: Vec<&[u32]> = Vec::new();
-    for component in points.split(|&point| point == slash) {
-        if component.is_empty() || component == [dot] {
+    let mut parts: Vec<&[u8]> = Vec::new();
+    for component in bytes.split(|&byte| byte == b'/') {
+        if component.is_empty() || component == b"." {
             continue;
         }
-        let dotdot = component == [dot, dot];
-        if !dotdot
+        if component != b".."
             || (initial == 0 && parts.is_empty())
-            || parts.last().is_some_and(|last| *last == [dot, dot])
+            || parts.last().is_some_and(|last| *last == b"..")
         {
             parts.push(component);
-        } else if !parts.is_empty() {
+        } else {
             parts.pop();
         }
     }
-    let mut out: Vec<u32> = vec![slash; initial];
+    let mut out = vec![b'/'; initial];
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            out.push(slash);
+            out.push(b'/');
         }
         out.extend_from_slice(part);
     }
     if out.is_empty() {
-        return Text::from(".");
+        out.push(b'.');
     }
-    Text::from_code_points(out)
+    PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
-/// `os.path.abspath(path)` for a path of any type (a non-path is the `TypeError` of `os.fspath`).
-pub fn abspath(path: &Record) -> Res<Text<'static>> {
-    absolute_text(&model_path(ModelValue::Wire(path), false)?)
+pub fn abspath(path: &Record) -> Res<PathBuf> {
+    absolute_path(&model_path(ModelValue::Wire(path), false)?)
 }
 
-pub(crate) fn absolute_text(text: &Text<'static>) -> Res<Text<'static>> {
-    if text.code_points().collect::<Vec<_>>().first() == Some(&u32::from('/')) {
-        return Ok(normpath(text));
+fn absolute_path(path: &Path) -> Res<PathBuf> {
+    if path.is_absolute() {
+        return Ok(normpath(path));
     }
-    let mut joined = current_directory()?;
-    if !joined
-        .code_points()
-        .collect::<Vec<_>>()
-        .last()
-        .is_some_and(|&p| p == u32::from('/'))
-    {
-        joined.push_str("/");
-    }
-    joined.push_text(text);
-    Ok(normpath(&joined))
+    let cwd = std::env::current_dir().map_err(|error| os_failure(&error, None))?;
+    Ok(normpath(&crate::model_files::join(&cwd, path)))
 }
 
-/// `os.path.dirname(path)` of a text.
-pub fn dirname(path: &Text<'static>) -> Text<'static> {
+pub fn dirname(path: &Path) -> &Path {
     split_path(path).0
 }
 
@@ -366,17 +359,16 @@ pub fn dirname(path: &Text<'static>) -> Text<'static> {
 /// UTF-8). The result is the `path` that was given.
 pub fn append(record: &Record, path: &Record, clock: &Clock) -> Res<Record> {
     let normalized = normalize(record, clock)?;
-    append_line(&model_path(ModelValue::Wire(path), false)?, &normalized.wire())?;
+    append_line(
+        &model_path(ModelValue::Wire(path), false)?,
+        &normalized.wire(),
+    )?;
     Ok(path.clone())
 }
 
-pub(crate) fn append_input(record: Record, path: &Text<'static>, clock: &Clock) -> Res<()> {
-    let was_dict = matches!(record, Record::Object(_));
+pub(crate) fn append_input(record: Record, path: &Path, clock: &Clock) -> Res<()> {
     let fields = dict_of(&record)?;
-    if (was_dict
-        || !matches!(clock, Clock::Fixed(text) if text.as_str().map(str::to_owned).is_none()))
-        && fields.0.iter().all(|(key, _)| key.text().is_some())
-    {
+    if fields.0.iter().all(|(key, _)| key.text().is_some()) {
         if let Some(Value::Object(record)) = fields.wire().project() {
             return append_record(record, path, clock);
         }
@@ -384,20 +376,16 @@ pub(crate) fn append_input(record: Record, path: &Text<'static>, clock: &Clock) 
     append_line(path, &normalize_dict(fields, clock).wire())
 }
 
-pub(crate) fn append_exact(fields: Members, path: &Text<'static>, clock: &Clock) -> Res<()> {
+pub(crate) fn append_exact(fields: Members, path: &Path, clock: &Clock) -> Res<()> {
     let normalized = normalize(&Record::Object(fields), clock)?;
     append_line(path, &normalized.wire())
 }
 
 /// Normalize a production record and append it in the established JSONL layout.
-pub fn append_record(
-    mut record: Map<String, Value>,
-    path: &Text<'static>,
-    clock: &Clock,
-) -> Res<()> {
+pub fn append_record(mut record: Map<String, Value>, path: &Path, clock: &Clock) -> Res<()> {
     let now = clock.now_iso();
     if !record.get("timestamp").is_some_and(json_truthy) {
-        record.insert("timestamp".into(), Value::String(json_text(&now)?));
+        record.insert("timestamp".into(), Value::String(now));
     }
     if !record.get("selection_timestamp").is_some_and(json_truthy) {
         record.insert("selection_timestamp".into(), record["timestamp"].clone());
@@ -408,10 +396,11 @@ pub fn append_record(
     append_line(path, &Record::from(Value::Object(record)))
 }
 
-fn append_line(path: &Text<'static>, value: &Record) -> Res<()> {
-    let log_dir = dirname(&absolute_text(path)?);
-    if !log_dir.is_empty() {
-        makedirs(&log_dir)?;
+fn append_line(path: &Path, value: &Record) -> Res<()> {
+    let absolute = absolute_path(path)?;
+    let log_dir = dirname(&absolute);
+    if !log_dir.as_os_str().is_empty() {
+        makedirs(log_dir)?;
     }
     let mut line = operation_record::render(value, false, Layout::Compact).map_err(|error| {
         let text = error
@@ -421,7 +410,7 @@ fn append_line(path: &Text<'static>, value: &Record) -> Res<()> {
         let prefix = format!("{}: ", error.class());
         Error::new(error.kind(), text.strip_prefix(&prefix).unwrap_or(&text))
     })?;
-    line.push_str("\n");
+    line.push('\n');
     // The absolute path is used for mkdir. The append opens the original path.
     write_text(path, &line, true)
 }

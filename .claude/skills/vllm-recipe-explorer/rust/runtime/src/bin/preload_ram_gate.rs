@@ -8,11 +8,7 @@ fn main() -> ExitCode {
     let skill_root = match process_skill_root() {
         Ok(root) => root,
         Err(failure) => {
-            let _ = writeln!(
-                std::io::stderr(),
-                "preload_ram_gate: {}",
-                failure.line().into_utf8().unwrap_or_default()
-            );
+            let _ = writeln!(std::io::stderr(), "preload_ram_gate: {}", failure.line());
             return ExitCode::from(1);
         }
     };

@@ -24,34 +24,34 @@ use crate::memory_cli::{print_to_stream, split_usage, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
 use crate::model_files::decode_file_text;
+use crate::operation_record::Layout;
 use crate::operation_record::{self, string, Members, ObjectFields};
-use crate::operation_record::{text as record_text, Layout};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 
 /// The places the command line writes, and the classifier it reaches.
 pub trait CliHost: Dependency {
     /// `print(text, file=sys.stderr)`: the text ends with its newline.
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()>;
+    fn print_stderr(&mut self, text: &str) -> Res<()>;
     /// `sys.stderr.write(text)` of a transport record's own standard error.
-    fn write_stderr(&mut self, text: &Text<'static>) -> Res<()>;
+    fn write_stderr(&mut self, text: &str) -> Res<()>;
     /// `sys.stdout.write(text)`.
-    fn write_stdout(&mut self, text: &Text<'static>);
+    fn write_stdout(&mut self, text: &str);
     /// `print(text)`: the text and then its newline, as two writes.
-    fn print_stdout(&mut self, text: &Text<'static>) {
+    fn print_stdout(&mut self, text: &str) {
         self.write_stdout(text);
-        self.write_stdout(&Text::from("\n"));
+        self.write_stdout(&String::from("\n"));
     }
     /// `argparse.error()`: usage to `sys.stderr` (to `sys.stdout` when that is `None`), then the message to `sys.stderr`
     /// (dropped when `None`); write failures are suppressed.
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>);
+    fn parser_error(&mut self, usage: &str, message: &str);
     /// `print_help()`: standard output, else standard error, else nowhere; failures suppressed.
-    fn parser_help(&mut self, help: &Text<'static>);
+    fn parser_help(&mut self, help: &str);
     /// The interpreter's report of an exception nothing handled: standard error only, a failure to write it ignored.
-    fn write_uncaught(&mut self, text: &Text<'static>);
+    fn write_uncaught(&mut self, text: &str);
 }
 
 fn opt(
@@ -80,7 +80,7 @@ pub fn spec() -> Spec {
             opt(
                 &["--symptom"],
                 "symptom",
-                Kind::TextAppend,
+                Kind::Utf8Append,
                 Some("관측된 증상 kind (반복 가능)"),
             ),
             opt(
@@ -89,8 +89,8 @@ pub fn spec() -> Spec {
                 Kind::TextAppend,
                 Some("노드 블랙박스 events jsonl"),
             ),
-            opt(&["--started-utc"], "started_utc", Kind::Text, None),
-            opt(&["--ended-utc"], "ended_utc", Kind::Text, None),
+            opt(&["--started-utc"], "started_utc", Kind::Utf8, None),
+            opt(&["--ended-utc"], "ended_utc", Kind::Utf8, None),
             opt(&["--tolerance-s"], "tolerance_s", Kind::Int, None),
             opt(&["--json"], "json", Kind::Flag, None),
             opt(&["--self-test"], "self_test", Kind::Flag, None),
@@ -103,35 +103,32 @@ pub fn spec() -> Spec {
 fn texts(
     values: &std::collections::BTreeMap<&'static str, Value>,
     dest: &str,
-) -> Vec<Text<'static>> {
+) -> Vec<std::ffi::OsString> {
     match values.get(dest) {
-        Some(Value::Texts(list)) => list
-            .iter()
-            .map(|arg| crate::cliparse::argument_text(arg))
-            .collect(),
+        Some(Value::Texts(list)) => list.clone(),
         _ => Vec::new(),
     }
 }
 
-fn text(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> Text<'static> {
+fn text(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> String {
     match values.get(dest) {
-        Some(Value::Text(text)) => crate::cliparse::argument_text(text),
-        _ => Text::default(),
+        Some(Value::Utf8(text)) => text.clone(),
+        _ => String::new(),
     }
 }
 
 /// `open(path, encoding="utf-8").readlines()`: strict UTF-8, universal newlines, each line with its newline.
-fn read_lines(path: &Text<'static>) -> Result<Vec<Text<'static>>, Raised> {
-    let mut file = crate::model_files::os_path(path)
-        .and_then(|path| open_text_file(&path))
+fn read_lines(path: &Path) -> Result<Vec<String>, Raised> {
+    let mut file = crate::model_files::checked_path(path)
+        .and_then(open_text_file)
         .map_err(Raised::from)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|error| Raised::from(crate::model_files::os_failure(&error, None)))?;
-    let text = decode_file_text(&bytes).map_err(|error| Raised::from(error))?;
+    let text = decode_file_text(&bytes).map_err(Raised::from)?;
     Ok(text
         .split_inclusive('\n')
-        .map(|line| line.to_owned().into())
+        .map(|line| line.to_owned())
         .collect())
 }
 
@@ -143,8 +140,8 @@ fn forward_stderr(host: &mut dyn CliHost) -> Result<(), Raised> {
     Ok(())
 }
 
-fn failure(text: &str) -> Text<'static> {
-    Text::from(text.to_string())
+fn failure(text: &str) -> String {
+    text.to_string()
 }
 
 /// How the program ended without an exception: the exit status, and (for an argument that `argparse` could not convert) the exceptions
@@ -155,8 +152,8 @@ pub struct Exit {
 }
 
 /// The `argparse` exceptions behind an `invalid int value` usage error: `ArgumentError` raised for the `ValueError` of `int()`.
-fn conversion_context(message: &Text<'static>) -> Option<Raised> {
-    let text = message.as_str().map(str::to_owned)?;
+fn conversion_context(message: &str) -> Option<Raised> {
+    let text = message;
     let line = text.trim_end_matches('\n');
     let detail = line.rsplit_once(": error: ")?.1;
     let (_, shown) = detail.split_once(": invalid int value: ")?;
@@ -164,7 +161,7 @@ fn conversion_context(message: &Text<'static>) -> Option<Raised> {
         "ValueError",
         &format!("invalid literal for int() with base 10: {shown}"),
     );
-    let mut argument = Raised::new("ArgumentError", "argparse", Text::from(detail.to_string()));
+    let mut argument = Raised::new("ArgumentError", "argparse", detail.to_string());
     argument.cause = Some(Box::new(conversion));
     argument.via_context = true;
     Some(argument)
@@ -195,11 +192,10 @@ fn execute_with(
             stderr,
         } => {
             if !stdout.is_empty() {
-                host.parser_help(&Text::from(stdout));
+                host.parser_help(&stdout);
             }
             if !stderr.is_empty() {
-                let usage =
-                    Text::from((format_usage(&parser, terminal_width(columns))).to_string());
+                let usage = (format_usage(&parser, terminal_width(columns))).to_string();
                 let (usage, message) = split_usage(&usage, &stderr);
                 host.parser_error(&usage, &message);
             }
@@ -218,15 +214,21 @@ fn execute_with(
         }
         .map(done);
     }
-    let symptoms = texts(&values, "symptom");
-    let events = texts(&values, "events");
+    let symptoms = match values.get("symptom") {
+        Some(Value::Utf8s(list)) => list.clone(),
+        _ => Vec::new(),
+    };
+    let events: Vec<PathBuf> = texts(&values, "events")
+        .into_iter()
+        .map(PathBuf::from)
+        .collect();
     let (started, ended) = (text(&values, "started_utc"), text(&values, "ended_utc"));
     let tolerance = match values.get("tolerance_s") {
         Some(Value::Int(number)) => number.clone(),
         _ => BigInt::from(0),
     };
     let mut hits = Record::Array(Vec::new());
-    let mut scanned = Text::from("none");
+    let mut scanned = String::from("none");
     if !events.is_empty() {
         if started.is_empty() || ended.is_empty() {
             host.print_stderr(&failure(
@@ -235,27 +237,27 @@ fn execute_with(
             return Ok(done(2));
         }
         host.load()?;
-        let mut lines: Vec<Text<'static>> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
         for path in &events {
             host.record_event(
                 "event_open",
-                vec![("path", Record::String(record_text(&path)))],
+                vec![("path", crate::operation_record::os_value(path))],
             );
-            match read_lines(path) {
+            match read_lines(Path::new(path)) {
                 Ok(read) => lines.extend(read),
                 Err(raised) if raised.kind().is_some_and(crate::model_dyn::is_os_error) => {
                     host.record_event(
                         "event_open_error",
                         vec![
                             ("type", string(raised.class())),
-                            ("message", Record::String(record_text(&raised.message))),
+                            ("message", crate::operation_record::string(&raised.message)),
                         ],
                     );
-                    let mut line = Text::from("[escalation] ⚠ events 읽기 실패 ");
-                    line.push_text(path);
+                    let mut line = String::from("[escalation] ⚠ events 읽기 실패 ");
+                    line.push_str(&path.to_string_lossy());
                     line.push_str(": ");
-                    line.push_text(&raised.message);
-                    line.push_str("\n");
+                    line.push_str(&raised.message);
+                    line.push('\n');
                     host.print_stderr(&line)?;
                 }
                 Err(raised) => return Err(raised),
@@ -270,12 +272,12 @@ fn execute_with(
         let found = host.kill_events(&lines, &started_wire, &ended_wire, &tolerance);
         forward_stderr(host)?;
         hits = found?;
-        let mut names = Text::default();
+        let mut names = String::new();
         for (position, path) in events.iter().enumerate() {
             if position > 0 {
-                names.push_str(",");
+                names.push(',');
             }
-            names.push_text(path);
+            names.push_str(&path.to_string_lossy());
         }
         scanned = names;
     }
@@ -285,7 +287,7 @@ fn execute_with(
             let symptoms = Record::Array(
                 symptoms
                     .iter()
-                    .map(|value| Record::String(record_text(value)))
+                    .map(|value| crate::operation_record::string(value))
                     .collect(),
             );
             let report = judge_record(host, vocabulary, &symptoms, &hits)?;
@@ -297,7 +299,7 @@ fn execute_with(
                 host,
                 report,
                 scanned,
-                |value| Record::String(record_text(&value)),
+                |value| crate::operation_record::string(&value),
                 json,
             )?
         }
@@ -308,27 +310,27 @@ fn execute_with(
 fn present<Symptom>(
     host: &mut dyn CliHost,
     report: Judgment<Symptom>,
-    source: Text<'static>,
+    source: String,
     encode: impl Fn(Symptom) -> Record,
     json: bool,
 ) -> Result<i32, Raised> {
     let holds = report.holds();
     if json {
         let shown = operation_record::render(
-            &Record::Object(report.into_wire(Record::String(record_text(&source)), encode)),
+            &Record::Object(report.into_wire(crate::operation_record::string(&source), encode)),
             false,
             Layout::Pretty(2),
         )
         .map_err(Raised::from)?;
         host.print_stdout(&shown);
     } else {
-        host.print_stdout(&Text::from(format!(
+        host.print_stdout(&format!(
             "[escalation] 술어 ① = {}",
             if holds { "충족" } else { "미충족" }
-        )));
+        ));
         for reason in report.reasons {
-            let mut line = Text::from("  - ");
-            line.push_text(&reason);
+            let mut line = String::from("  - ");
+            line.push_str(&reason);
             host.print_stdout(&line);
         }
     }
@@ -350,7 +352,7 @@ impl Checks<'_> {
             line.push(' ');
             self.failures += 1;
         }
-        self.host.print_stdout(&Text::from(line.to_string()));
+        self.host.print_stdout(&line.to_string());
     }
 }
 
@@ -506,7 +508,7 @@ fn self_test(host: &mut dyn CliHost, vocabulary: &Vocabulary) -> Result<i32, Rai
     };
     checks
         .host
-        .print_stdout(&Text::from(format!("[escalation_predicate] {verdict}")));
+        .print_stdout(&format!("[escalation_predicate] {verdict}"));
     Ok(i32::from(checks.failures != 0))
 }
 
@@ -532,7 +534,7 @@ fn run_with(
         Err(raised) => {
             let report = if raised.exit_status().is_some() {
                 let mut text = raised.message.clone();
-                text.push_str("\n");
+                text.push('\n');
                 text
             } else {
                 raised.report()
@@ -567,13 +569,13 @@ impl Dependency for ProcessHost {
         self.bridge.load()
     }
 
-    fn utc(&mut self, value: &Text<'static>, field: &str) -> Result<Record, Raised> {
+    fn utc(&mut self, value: &str, field: &str) -> Result<Record, Raised> {
         self.bridge.utc(value, field)
     }
 
     fn kill_events(
         &mut self,
-        lines: &[Text<'static>],
+        lines: &[String],
         started: &Record,
         ended: &Record,
         tolerance_s: &BigInt,
@@ -581,13 +583,13 @@ impl Dependency for ProcessHost {
         self.bridge.kill_events(lines, started, ended, tolerance_s)
     }
 
-    fn take_stderr(&mut self) -> Vec<Text<'static>> {
+    fn take_stderr(&mut self) -> Vec<String> {
         self.bridge.take_stderr()
     }
 }
 
 impl CliHost for ProcessHost {
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             write_real_stderr(text)
         } else {
@@ -598,7 +600,7 @@ impl CliHost for ProcessHost {
         }
     }
 
-    fn write_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             write_real_stderr(text)
         } else {
@@ -609,11 +611,11 @@ impl CliHost for ProcessHost {
         }
     }
 
-    fn write_stdout(&mut self, text: &Text<'static>) {
+    fn write_stdout(&mut self, text: &str) {
         self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -623,7 +625,7 @@ impl CliHost for ProcessHost {
         }
     }
 
-    fn parser_help(&mut self, help: &Text<'static>) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
             self.streams.write(help);
         } else if self.start.stderr_open {
@@ -631,7 +633,7 @@ impl CliHost for ProcessHost {
         }
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }

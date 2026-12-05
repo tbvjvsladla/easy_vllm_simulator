@@ -21,17 +21,17 @@ use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
 use crate::memory::open_text_file;
 use crate::model_files::{join, os_failure, splitlines, wire_failure};
-use crate::operation_record::trim_wire;
 use crate::operation_record::{
-    code_text, display, get, integer, object, optional_field, string, text as field_text, Members,
-    ObjectFields,
+    code_text, display, get, integer, object, optional_field, string, Members, ObjectFields,
 };
+use crate::operation_record::{os_value, path_value};
 use crate::transform_cli::{parse_command, Console};
 use agent_runtime_support::encoding::{decode_utf8, DecodeError, EncodeError as StreamEncodeError};
-use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
+use agent_runtime_support::json::wire::{self, EncodeError, Format, Record};
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 pub const MODULE: &str = "cleanup_docker";
 
@@ -41,8 +41,8 @@ pub const MODULE: &str = "cleanup_docker";
 #[derive(Clone, Debug)]
 pub enum Ctor {
     Json {
-        msg: Text<'static>,
-        doc: Text<'static>,
+        msg: String,
+        doc: String,
         pos: usize,
     },
     Unicode {
@@ -55,7 +55,7 @@ pub enum Ctor {
     /// `UnicodeEncodeError(encoding, object, start, end, reason)`: the encoder's own failure (the `str` that was being encoded).
     Encode {
         encoding: String,
-        object: Text<'static>,
+        object: Record,
         start: usize,
         end: usize,
         reason: String,
@@ -84,7 +84,7 @@ impl Thrown {
     }
 
     /// `raise Class(message) from cause`.
-    fn from_cause(class: &str, message: Text<'static>, cause: &Thrown) -> Box<Thrown> {
+    fn from_cause(class: &str, message: String, cause: &Thrown) -> Box<Thrown> {
         let top = Raised::new(class, "builtins", message).from_cause(cause.raised.clone());
         let mut ctors = vec![None];
         ctors.extend(cause.ctors.iter().cloned());
@@ -110,8 +110,8 @@ impl Thrown {
                 match ctor {
                     Ctor::Json { msg, doc, pos } => {
                         fields.set("kind", string("json_decode"));
-                        fields.set("msg", code_text(&msg));
-                        fields.set("doc", code_text(&doc));
+                        fields.set("msg", code_text(msg));
+                        fields.set("doc", code_text(doc));
                         fields.set("pos", integer(*pos));
                     }
                     Ctor::Unicode {
@@ -145,7 +145,7 @@ impl Thrown {
                     } => {
                         fields.set("kind", string("unicode_encode"));
                         fields.set("encoding", string(encoding));
-                        fields.set("object", code_text(&object));
+                        fields.set("object", object.clone());
                         fields.set("start", integer(*start));
                         fields.set("end", integer(*end));
                         fields.set("reason", string(reason));
@@ -187,9 +187,9 @@ fn exit_with(code: i64) -> Box<Thrown> {
 /// The console of a call: the parser's sinks ([`Console`]) and the two real writes the business code makes, each of which can fail.
 pub trait CleanupConsole: Console {
     /// One `sys.stdout.write(text)`. The failure is the exception of that write (a `print` propagates it into the business code).
-    fn out(&mut self, text: &Text<'static>) -> Done<()>;
+    fn out(&mut self, text: &str) -> Done<()>;
     /// One `sys.stderr.write(text)` of a `print(..., file=sys.stderr)`.
-    fn err(&mut self, text: &Text<'static>) -> Done<()>;
+    fn err(&mut self, text: &str) -> Done<()>;
     /// The exception an argparse output write raised that argparse does NOT swallow (see [`argparse_swallows`]): the parser stopped at that
     /// write, so the exception, not the `SystemExit`, is the outcome of the parse. Taken once; `None` when every write succeeded or failed
     /// with an `AttributeError` or an `OSError`.
@@ -245,43 +245,29 @@ fn note(world: &mut World<'_>, name: &str, fields: Vec<(&str, Record)>) {
 }
 
 /// `print(text)` to standard output: the text and then its newline are two writes, each of which can fail before the next step.
-fn print(world: &mut World<'_>, text: &Text<'static>) -> Done<()> {
+fn print(world: &mut World<'_>, text: &str) -> Done<()> {
     world.console.out(text)?;
-    world.console.out(&Text::from("\n"))
+    world.console.out(&String::from("\n"))
 }
 
 // ── paths and files ──────────────────────────────────────────────────────────────────────────────
 
-fn join_repo(repo: &Text<'static>, parts: &[&str]) -> Text<'static> {
-    let mut path = repo.clone();
-    for part in parts {
-        path = join(&path, &Text::from(part.to_string()));
-    }
-    path
-}
-
-fn native(path: &Text<'static>) -> Option<std::path::PathBuf> {
-    let bytes = path.to_os_bytes().map(std::borrow::Cow::into_owned).ok()?;
-    if bytes.contains(&0) {
-        return None;
-    }
-    Some(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(
-        &bytes,
-    )))
+fn join_repo(repo: &Path, parts: &[&str]) -> PathBuf {
+    parts
+        .iter()
+        .fold(repo.to_owned(), |path, part| join(&path, part))
 }
 
 /// `os.path.isdir` / `os.path.isfile`, observed.
-fn exists_as(world: &mut World<'_>, name: &str, path: &Text<'static>) -> bool {
-    note(world, name, vec![("path", code_text(&path))]);
-    let found = native(path)
-        .and_then(|native| std::fs::metadata(native).ok())
-        .is_some_and(|metadata| {
-            if name == "isdir" {
-                metadata.is_dir()
-            } else {
-                metadata.is_file()
-            }
-        });
+fn exists_as(world: &mut World<'_>, name: &str, path: &Path) -> bool {
+    note(world, name, vec![("path", path_value(path))]);
+    let found = std::fs::metadata(path).ok().is_some_and(|metadata| {
+        if name == "isdir" {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        }
+    });
     note(
         world,
         &format!("{name}_return"),
@@ -291,19 +277,17 @@ fn exists_as(world: &mut World<'_>, name: &str, path: &Text<'static>) -> bool {
 }
 
 /// `os.listdir(path)` in the order the directory gives its entries, observed.
-fn list_dir(world: &mut World<'_>, path: &Text<'static>) -> Done<Vec<Text<'static>>> {
-    note(world, "listdir", vec![("path", code_text(&path))]);
-    let outcome: Result<Vec<Text<'static>>, Error> = match native(path) {
+fn list_dir(world: &mut World<'_>, path: &Path) -> Done<Vec<OsString>> {
+    note(world, "listdir", vec![("path", path_value(path))]);
+    let outcome: Result<Vec<OsString>, Error> = match crate::model_files::checked_path(path).ok() {
         None => Err(Error::new(ErrorKind::Value, "embedded null byte")),
-        Some(native) => std::fs::read_dir(&native)
+        Some(native) => std::fs::read_dir(native)
             .map_err(|error| os_failure(&error, Some(path)))
             .and_then(|entries| {
                 entries
                     .map(|entry| {
                         entry
-                            .map(|entry| {
-                                Text::from_os_bytes(entry.file_name().as_bytes()).into_owned()
-                            })
+                            .map(|entry| entry.file_name())
                             .map_err(|error| os_failure(&error, Some(path)))
                     })
                     .collect()
@@ -314,10 +298,7 @@ fn list_dir(world: &mut World<'_>, path: &Text<'static>) -> Done<Vec<Text<'stati
             note(
                 world,
                 "listdir_return",
-                vec![(
-                    "value",
-                    Record::Array(names.iter().map(code_text).collect()),
-                )],
+                vec![("value", Record::Array(names.iter().map(os_value).collect()))],
             );
             Ok(names)
         }
@@ -362,8 +343,8 @@ fn unicode_error(bytes: &[u8], error: DecodeError) -> Box<Thrown> {
 }
 
 /// Universal newlines of a text file opened without `newline=`.
-fn translate_newlines(text: Text<'static>) -> Text<'static> {
-    let points = text.code_points().collect::<Vec<_>>();
+fn translate_newlines(text: String) -> String {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     if !points.contains(&0x0D) {
         return text;
     }
@@ -380,28 +361,23 @@ fn translate_newlines(text: Text<'static>) -> Text<'static> {
         }
         at += 1;
     }
-    Text::from_code_points(out)
+    crate::pyexpr::points_to_text(out)
 }
 
-/// The `open(path)` of a text file. The path is converted for the operating system first (`os.fsencode`: UTF-8 with `surrogateescape`); a
-/// lone surrogate that cannot be escaped is the `UnicodeEncodeError` of that encoder, with the five constructor fields of its own failure.
-fn open_checked(path: &Text<'static>) -> Done<std::fs::File> {
-    if let Err(failure) = path.to_os_bytes().map(std::borrow::Cow::into_owned) {
-        return Err(encode_thrown(path, &failure));
-    }
-    crate::model_files::os_path(path)
-        .and_then(|path| open_text_file(&path))
+fn open_checked(path: &Path) -> Done<std::fs::File> {
+    crate::model_files::checked_path(path)
+        .and_then(open_text_file)
         .map_err(from_failure)
 }
 
 /// The `UnicodeEncodeError` of encoding `object`: the class and message of the encoder's failure and its five constructor fields.
-pub fn encode_thrown(object: &Text<'static>, failure: &StreamEncodeError) -> Box<Thrown> {
+pub fn encode_thrown(object: &str, failure: &StreamEncodeError) -> Box<Thrown> {
     Box::new(Thrown {
         bases: None,
         raised: Raised::plain("UnicodeEncodeError", &failure.to_string()),
         ctors: vec![Some(Ctor::Encode {
             encoding: "utf-8".to_string(),
-            object: object.clone(),
+            object: string(object),
             start: failure.start,
             end: failure.end,
             reason: "surrogates not allowed".to_string(),
@@ -415,7 +391,7 @@ pub fn write_thrown(error: &std::io::Error) -> Box<Thrown> {
 }
 
 /// `open(path, encoding="utf-8"[, errors=...])` and `.read()`, observed as the collector observes them.
-fn read_file(world: &mut World<'_>, path: &Text<'static>, errors: Errors) -> Done<Text<'static>> {
+fn read_file(world: &mut World<'_>, path: &Path, errors: Errors) -> Done<String> {
     let mut keywords = Members::new();
     keywords.set("encoding", string("utf-8"));
     match errors {
@@ -427,7 +403,7 @@ fn read_file(world: &mut World<'_>, path: &Text<'static>, errors: Errors) -> Don
         world,
         "file_open",
         vec![
-            ("path", code_text(&path)),
+            ("path", path_value(path)),
             ("args", Record::Array(Vec::new())),
             ("kwargs", Record::Object(keywords)),
         ],
@@ -439,7 +415,7 @@ fn read_file(world: &mut World<'_>, path: &Text<'static>, errors: Errors) -> Don
                 world,
                 "file_open_error",
                 vec![
-                    ("path", code_text(&path)),
+                    ("path", path_value(path)),
                     ("type", string(thrown.raised.class())),
                     ("message", code_text(&thrown.raised.message)),
                 ],
@@ -453,21 +429,21 @@ fn read_file(world: &mut World<'_>, path: &Text<'static>, errors: Errors) -> Don
         vec![
             ("args", Record::Array(Vec::new())),
             ("kwargs", Record::Object(Members::new())),
-            ("path", code_text(&path)),
+            ("path", path_value(path)),
         ],
     );
     let mut bytes = Vec::new();
-    let outcome: Done<Text<'static>> = match file.read_to_end(&mut bytes) {
+    let outcome: Done<String> = match file.read_to_end(&mut bytes) {
         Err(error) => Err(from_failure(os_failure(&error, None))),
-        Ok(_) if errors == Errors::Replace => Ok(translate_newlines(Text::from(
+        Ok(_) if errors == Errors::Replace => Ok(translate_newlines(
             String::from_utf8_lossy(&bytes).to_string(),
-        ))),
+        )),
         Ok(_) => decode_utf8(&bytes)
-            .map(|text| translate_newlines(Text::from(text.to_string())))
+            .map(|text| translate_newlines(text.to_string()))
             .map_err(|error| unicode_error(&bytes, error)),
     };
     match &outcome {
-        Ok(text) => note(world, "file_read_return", vec![("text", code_text(&text))]),
+        Ok(text) => note(world, "file_read_return", vec![("text", code_text(text))]),
         Err(failure) => note(
             world,
             "file_read_error",
@@ -481,12 +457,8 @@ fn read_file(world: &mut World<'_>, path: &Text<'static>, errors: Errors) -> Don
 }
 
 /// `json.loads(text)`: the failure with the fields of `JSONDecodeError` when it is one.
-fn load_json(text: &Text<'static>) -> Done<Record> {
-    let decoded = if let Some(utf8) = text.as_str().map(str::to_owned) {
-        wire::from_str(&utf8).map(|document| Record::decode(document.root()))
-    } else {
-        wire::from_code_points(text.code_points(), false)
-    };
+fn load_json(text: &str) -> Done<Record> {
+    let decoded = wire::from_str(text).map(|document| Record::decode(document.root()));
     decoded.map_err(|error| match &error {
         wire::Error::Syntax {
             message, position, ..
@@ -499,8 +471,8 @@ fn load_json(text: &Text<'static>) -> Done<Record> {
                 bases: None,
                 raised,
                 ctors: vec![Some(Ctor::Json {
-                    msg: Text::from(message.to_string()),
-                    doc: text.clone(),
+                    msg: message.to_string(),
+                    doc: text.to_owned(),
                     pos: *position,
                 })],
             })
@@ -525,8 +497,8 @@ fn starts_with(points: &[u32], at: usize, literal: &str) -> bool {
 }
 
 /// `re.finditer(r"^IMAGE_TAG=(\S+)", text, re.M)`: the group of every match.
-fn image_tags(text: &Text<'static>) -> Vec<Text<'static>> {
-    let points = text.code_points().collect::<Vec<_>>();
+fn image_tags(text: &str) -> Vec<String> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut found = Vec::new();
     for at in 0..points.len() {
         if !line_starts(&points, at) || !starts_with(&points, at, "IMAGE_TAG=") {
@@ -538,15 +510,15 @@ fn image_tags(text: &Text<'static>) -> Vec<Text<'static>> {
             end += 1;
         }
         if end > begin {
-            found.push(Text::from_code_points(points[begin..end].to_vec()));
+            found.push(crate::pyexpr::points_to_text(points[begin..end].to_vec()));
         }
     }
     found
 }
 
 /// `re.finditer(r"^FROM\s+(\S+)", text, re.M)`: the group of every match (`\s+` may cross line breaks; matching resumes after the match).
-fn from_refs(text: &Text<'static>) -> Vec<Text<'static>> {
-    let points = text.code_points().collect::<Vec<_>>();
+fn from_refs(text: &str) -> Vec<String> {
+    let points = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut found = Vec::new();
     let mut at = 0;
     while at < points.len() {
@@ -562,7 +534,9 @@ fn from_refs(text: &Text<'static>) -> Vec<Text<'static>> {
                     cursor += 1;
                 }
                 if cursor > begin {
-                    found.push(Text::from_code_points(points[begin..cursor].to_vec()));
+                    found.push(crate::pyexpr::points_to_text(
+                        points[begin..cursor].to_vec(),
+                    ));
                     at = cursor;
                     continue;
                 }
@@ -574,7 +548,7 @@ fn from_refs(text: &Text<'static>) -> Vec<Text<'static>> {
 }
 
 /// `re.findall(r'"((?:easy-vllm|nvcr\.io/nvidia/pytorch)[^"]*)"', text)`.
-fn image_strings(text: &str) -> Vec<Text<'static>> {
+fn image_strings(text: &str) -> Vec<String> {
     let points: Vec<u32> = text.chars().map(u32::from).collect();
     let mut found = Vec::new();
     let mut at = 0;
@@ -587,7 +561,7 @@ fn image_strings(text: &str) -> Vec<Text<'static>> {
                         end += 1;
                     }
                     if end < points.len() {
-                        found.push(Text::from_code_points(points[at + 1..end].to_vec()));
+                        found.push(crate::pyexpr::points_to_text(points[at + 1..end].to_vec()));
                         at = end;
                         break;
                     }
@@ -604,32 +578,32 @@ fn image_strings(text: &str) -> Vec<Text<'static>> {
 /// `keep` (a set of `str`) and `why` (a dict from each ref to its first reason, in insertion order).
 #[derive(Clone, Debug, Default)]
 pub struct Keep {
-    set: HashSet<Text<'static>>,
-    pub why: Vec<(Text<'static>, Text<'static>)>,
+    set: HashSet<String>,
+    pub why: Vec<(String, String)>,
 }
 
 impl Keep {
     /// `add(ref, reason)` of the original: the ref is stripped, a blank one is nothing.
-    fn add(&mut self, reference: &Text<'static>, reason: &Text<'static>) {
-        let reference = trim_wire(reference);
+    fn add(&mut self, reference: &str, reason: &str) {
+        let reference = reference.trim();
         if reference.is_empty() {
             return;
         }
-        self.insert(reference, reason);
+        self.insert((reference).to_string(), reason);
     }
 
     /// `keep.add(ref); why.setdefault(ref, reason)`.
-    fn insert(&mut self, reference: Text<'static>, reason: &Text<'static>) {
+    fn insert(&mut self, reference: String, reason: &str) {
         if self.set.insert(reference.clone()) {
-            self.why.push((reference, reason.clone()));
+            self.why.push((reference, reason.to_owned()));
         }
     }
 
     pub fn contains(&self, reference: &str) -> bool {
-        self.set.contains(&Text::from(reference))
+        self.set.contains(&String::from(reference))
     }
 
-    fn contains_wire(&self, reference: &Text<'_>) -> bool {
+    fn contains_wire(&self, reference: &str) -> bool {
         self.set.contains(reference)
     }
 
@@ -642,17 +616,21 @@ impl Keep {
     }
 
     /// `sorted(keep)`: by code point.
-    pub fn sorted(&self) -> Vec<Text<'static>> {
+    pub fn sorted(&self) -> Vec<String> {
         let mut all: Vec<_> = self.set.iter().cloned().collect();
-        all.sort_by(|left, right| left.code_points().cmp(right.code_points()));
+        all.sort_by(|left, right| {
+            left.chars()
+                .map(u32::from)
+                .cmp(right.chars().map(u32::from))
+        });
         all
     }
 
-    fn reason_of(&self, reference: &Text<'static>) -> Text<'static> {
+    fn reason_of(&self, reference: &str) -> String {
         self.why
             .iter()
             .find(|(held, _)| held == reference)
-            .map_or_else(Text::default, |(_, reason)| reason.clone())
+            .map_or_else(String::new, |(_, reason)| reason.clone())
     }
 }
 
@@ -671,19 +649,19 @@ fn template_error(kind: ErrorKind) -> bool {
         || kind == ErrorKind::TextEncode
 }
 
-fn text(value: &str) -> Text<'static> {
-    Text::from(value.to_string())
+fn text(value: &str) -> String {
+    value.to_string()
 }
 
-fn with(prefix: &str, middle: &Text<'static>, suffix: &str) -> Text<'static> {
-    let mut out = Text::from(prefix.to_string());
-    out.push_text(middle);
+fn with(prefix: &str, middle: &str, suffix: &str) -> String {
+    let mut out = prefix.to_string();
+    out.push_str(middle);
     out.push_str(suffix);
     out
 }
 
 /// The mandatory canonical production resolution: every track's base image, or the `ValueError` the original raises.
-fn read_resolution(world: &mut World<'_>, repo: &Text<'static>, keep: &mut Keep) -> Done<()> {
+fn read_resolution(world: &mut World<'_>, repo: &Path, keep: &mut Keep) -> Done<()> {
     let path = join_repo(
         repo,
         &[
@@ -697,7 +675,7 @@ fn read_resolution(world: &mut World<'_>, repo: &Text<'static>, keep: &mut Keep)
     let inner = |world: &mut World<'_>, keep: &mut Keep| -> Done<()> {
         let body = read_file(world, &path, Errors::Default)?;
         let resolution = load_json(&body)?;
-        let mut sources: Vec<(Text<'static>, &Record)> = vec![(
+        let mut sources: Vec<(String, &Record)> = vec![(
             text("default"),
             get(&resolution, "ngc_base").map_err(from_failure)?,
         )];
@@ -711,7 +689,7 @@ fn read_resolution(world: &mut World<'_>, repo: &Text<'static>, keep: &mut Keep)
         for (name, track) in tracks.members() {
             if matches!(track, Record::Object(_)) {
                 sources.push((
-                    with("tracks.", &(name).clone().into_owned(), ""),
+                    with("tracks.", &name.to_string(), ""),
                     get(track, "ngc_base").map_err(from_failure)?,
                 ));
             }
@@ -722,20 +700,17 @@ fn read_resolution(world: &mut World<'_>, repo: &Text<'static>, keep: &mut Keep)
                 continue;
             }
             let tag = get(base, "tag").map_err(from_failure)?;
-            let tag = match tag.text().map(|tag| trim_wire(tag)) {
+            let tag = match tag.text().and_then(|tag| tag.as_str()).map(str::trim) {
                 Some(tag) if !tag.is_empty() => tag,
                 _ => {
                     return Err(from_raised(Raised::plain(
                         "ValueError",
-                        &format!(
-                            "empty ngc_base.tag ({})",
-                            label.as_str().map(str::to_owned).unwrap_or_default()
-                        ),
+                        &format!("empty ngc_base.tag ({})", label),
                     )))
                 }
             };
             keep.add(
-                &with("nvcr.io/nvidia/pytorch:", &tag, ""),
+                &with("nvcr.io/nvidia/pytorch:", tag, ""),
                 &with("shared production resolution (", label, ")"),
             );
             seen = true;
@@ -764,12 +739,7 @@ fn read_resolution(world: &mut World<'_>, repo: &Text<'static>, keep: &mut Keep)
 }
 
 /// `if not text.strip() or not re.search(r"^FROM\s+\S+", ...)` and the `FROM` refs of a canonical template.
-fn read_template(
-    world: &mut World<'_>,
-    path: &Text<'static>,
-    label: &str,
-    keep: &mut Keep,
-) -> Done<()> {
+fn read_template(world: &mut World<'_>, path: &Path, label: &str, keep: &mut Keep) -> Done<()> {
     let body = match read_file(world, path, Errors::Strict) {
         Ok(body) => body,
         Err(error) if error.raised.kind().is_some_and(template_error) => {
@@ -786,7 +756,7 @@ fn read_template(
         Err(error) => return Err(error),
     };
     let refs = from_refs(&body);
-    if trim_wire(&body).is_empty() || refs.is_empty() {
+    if body.trim().is_empty() || refs.is_empty() {
         return Err(from_raised(Raised::plain(
             "RuntimeError",
             &format!("canonical shared template invalid ({label}): missing FROM instruction"),
@@ -798,8 +768,8 @@ fn read_template(
     Ok(())
 }
 
-fn add_from(keep: &mut Keep, reference: &Text<'static>, reason: &str) {
-    let points = reference.code_points().collect::<Vec<_>>();
+fn add_from(keep: &mut Keep, reference: &str, reason: &str) {
+    let points = reference.chars().map(u32::from).collect::<Vec<_>>();
     let placeholder = points.windows(2).any(|pair| pair == [0x7B, 0x7B]);
     if points.first() != Some(&u32::from('$')) && !placeholder {
         keep.add(reference, &text(reason));
@@ -812,12 +782,12 @@ pub fn preserve_set(
     repo: &std::path::Path,
     canonical_only: bool,
 ) -> Done<Keep> {
-    preserve_set_wire(world, &crate::model_files::path_text(repo), canonical_only)
+    preserve_set_wire(world, repo, canonical_only)
 }
 
 pub(crate) fn preserve_set_wire(
     world: &mut World<'_>,
-    repo: &Text<'static>,
+    repo: &Path,
     canonical_only: bool,
 ) -> Done<Keep> {
     let mut keep = Keep::default();
@@ -831,11 +801,7 @@ pub(crate) fn preserve_set_wire(
         let envdir = join_repo(repo, &["output", topo, "envs"]);
         if exists_as(world, "isdir", &envdir) {
             for name in list_dir(world, &envdir)? {
-                if !name
-                    .code_points()
-                    .collect::<Vec<_>>()
-                    .starts_with(&[0x2E, 0x65, 0x6E, 0x76])
-                {
+                if !name.as_encoded_bytes().starts_with(b".env") {
                     continue;
                 }
                 let path = join(&envdir, &name);
@@ -852,21 +818,21 @@ pub(crate) fn preserve_set_wire(
                     Err(error) => return Err(error),
                 };
                 for value in image_tags(&body) {
-                    let points = value.code_points().collect::<Vec<_>>();
+                    let points = value.chars().map(u32::from).collect::<Vec<_>>();
                     let full = points.contains(&u32::from(':')) || points.contains(&u32::from('/'));
                     let reference = if full {
                         value.clone()
                     } else {
                         with("easy-vllm:", &value, "")
                     };
-                    let reason = with(&format!("env {topo}/"), &name, "");
+                    let reason = with(&format!("env {topo}/"), &name.to_string_lossy(), "");
                     keep.add(&reference, &reason);
                 }
             }
         }
     }
     // ② the image-like strings of the resolved.json files
-    let resolved: Vec<Text<'static>> = if canonical_only {
+    let resolved: Vec<PathBuf> = if canonical_only {
         Vec::new()
     } else {
         vec![
@@ -902,11 +868,11 @@ pub(crate) fn preserve_set_wire(
             "shared/Dockerfile.source-build.template",
         ),
     ] {
-        let path = join(&templates, &text(name));
+        let path = join(&templates, text(name));
         read_template(world, &path, label, &mut keep)?;
     }
     // the optional delivered Dockerfiles
-    let mut dockerfiles: Vec<(Text<'static>, String)> = Vec::new();
+    let mut dockerfiles: Vec<(PathBuf, String)> = Vec::new();
     for topo in topologies {
         for name in ["Dockerfile", "Dockerfile.source-build"] {
             dockerfiles.push((
@@ -932,7 +898,7 @@ pub(crate) fn preserve_set_wire(
     );
     if code == 0 {
         for line in splitlines(&out) {
-            keep.add(&line, &text("container in use"));
+            keep.add(line, &text("container in use"));
         }
     }
     Ok(keep)
@@ -946,22 +912,18 @@ pub fn list_images(world: &mut World<'_>) -> Done<Vec<Record>> {
         60,
     );
     if code != 0 {
-        let line = with(
-            "[cleanup] FAIL: docker image ls 실패 — ",
-            &trim_wire(&out),
-            "",
-        );
+        let line = with("[cleanup] FAIL: docker image ls 실패 — ", out.trim(), "");
         // `print(..., file=sys.stderr)`: the text, then its newline, as two writes
         world.console.err(&line)?;
-        world.console.err(&Text::from("\n"))?;
+        world.console.err(&String::from("\n"))?;
         return Err(exit_with(2));
     }
     let mut images = Vec::new();
     for line in splitlines(&out) {
-        if line.code_points().all(reference_separator) {
+        if line.chars().map(u32::from).all(reference_separator) {
             continue;
         }
-        images.push(load_json(&line)?);
+        images.push(load_json(line)?);
     }
     Ok(images)
 }
@@ -1002,17 +964,8 @@ fn intern(name: &str) -> &'static str {
 }
 
 /// `os.path.basename(path)`: what follows the last `/`.
-fn basename(path: &Text<'static>) -> String {
-    let shown = path.as_str().map(str::to_owned).unwrap_or_else(|| {
-        String::from_utf8_lossy(
-            &path
-                .to_os_bytes()
-                .map(std::borrow::Cow::into_owned)
-                .unwrap_or_default(),
-        )
-        .into_owned()
-    });
-    shown.rsplit('/').next().unwrap_or("").to_string()
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or_default()
 }
 
 /// The parser of `main` for the program name `prog`.
@@ -1037,7 +990,7 @@ pub fn spec(prog: &str) -> Spec {
             option(
                 &["--keep"],
                 "keep",
-                Kind::TextAppend,
+                Kind::Utf8Append,
                 Some("추가 보존 이미지 ref(반복 지정 가능)"),
             ),
         ],
@@ -1047,56 +1000,56 @@ pub fn spec(prog: &str) -> Spec {
 }
 
 /// `"%-Ns" % value`: padded on the right to `width` code points.
-fn left(value: &Text<'static>, width: usize) -> Text<'static> {
-    let mut out = value.clone();
-    for _ in value.code_points().count()..width {
-        out.push_str(" ");
+fn left(value: &str, width: usize) -> String {
+    let mut out = value.to_owned();
+    for _ in value.chars().map(u32::from).count()..width {
+        out.push(' ');
     }
-    out
+    (out).to_owned()
 }
 
-fn lines_of(prefix: &str, out: &Text<'static>) -> Text<'static> {
-    let mut joined = Text::default();
+fn lines_of(prefix: &str, out: &str) -> String {
+    let mut joined = String::new();
     for (index, line) in splitlines(out).iter().enumerate() {
         if index > 0 {
-            joined.push_str("\n");
+            joined.push('\n');
         }
         joined.push_str(prefix);
-        joined.push_text(line);
+        joined.push_str(line);
     }
     joined
 }
 
-fn last_line(out: &Text<'static>) -> Text<'static> {
-    let stripped = trim_wire(out);
+fn last_line(out: &str) -> String {
+    let stripped = out.trim();
     if stripped.is_empty() {
-        return Text::default();
+        return String::new();
     }
-    splitlines(&stripped).pop().unwrap_or_default()
+    (splitlines(stripped).pop().unwrap_or_default()).to_owned()
 }
 
 struct Candidate {
-    reference: Text<'static>,
-    size: Text<'static>,
-    created: Text<'static>,
+    reference: String,
+    size: String,
+    created: String,
     target: RemovalTarget,
     dangling: bool,
 }
 
 enum RemovalTarget {
-    Text(Text<'static>),
+    Text(String),
     External(Record),
 }
 
 impl RemovalTarget {
     fn argument(&self) -> CommandArg<'_> {
         match self {
-            Self::Text(target) => CommandArg::Text(target),
+            Self::Text(target) => CommandArg::Utf8(target),
             Self::External(target) => CommandArg::NonPath(target),
         }
     }
 
-    fn display(&self) -> Text<'static> {
+    fn display(&self) -> String {
         match self {
             Self::Text(target) => target.clone(),
             Self::External(target) => display(target),
@@ -1113,20 +1066,13 @@ pub fn main(
     canonical_only: bool,
     columns: Option<&str>,
 ) -> Done<()> {
-    let repo = repo.map(crate::model_files::path_text);
-    main_with_repo(
-        world,
-        repo.as_ref().map_err(Clone::clone),
-        argv,
-        canonical_only,
-        columns,
-    )
+    main_with_repo(world, repo, argv, canonical_only, columns)
 }
 
-pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
+pub(crate) fn main_with_repo(
     world: &mut World<'_>,
-    repo: Result<&Text<'static>, Error>,
-    argv: &[T],
+    repo: Result<&std::path::Path, Error>,
+    argv: &[std::ffi::OsString],
     canonical_only: bool,
     columns: Option<&str>,
 ) -> Done<()> {
@@ -1140,8 +1086,9 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         inner: &mut *world.console,
         message: None,
     };
-    let program = argv[0].wire().into_owned();
-    let parsed = parse_command(&mut tap, &spec(&basename(&program)), &argv[1..], columns);
+    let shown = argv[0].to_string_lossy();
+    let program = basename(&shown);
+    let parsed = parse_command(&mut tap, &spec(program), &argv[1..], columns);
     let message = tap.message.take();
     // A parser output write that failed with an exception argparse does not swallow stopped the parse there: that exception is the
     // outcome, in place of the `SystemExit`. Raised inside the `except ArgumentError` handler it has that error as its implicit context.
@@ -1150,7 +1097,7 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
             Err(exit) => exit
                 .context
                 .clone()
-                .or_else(|| argument_error(message.as_ref())),
+                .or_else(|| argument_error(message.as_deref())),
             Ok(_) => None,
         };
         if let Some(context) = context {
@@ -1166,7 +1113,7 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         Err(exit) => {
             let mut raised = Raised::exit(exit.status);
             // `parse_known_args` turns an `ArgumentError` into `self.error(str(err))`: the exit is raised while it is handled
-            if let Some(cause) = exit.context.or_else(|| argument_error(message.as_ref())) {
+            if let Some(cause) = exit.context.or_else(|| argument_error(message.as_deref())) {
                 raised.cause = Some(Box::new(cause));
                 raised.via_context = true;
             }
@@ -1178,8 +1125,8 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         Some(Value::Int(number)) => number.to_string(),
         _ => "336".to_string(),
     };
-    let extra: Vec<Text<'static>> = match values.get("keep") {
-        Some(Value::Texts(list)) => list.iter().map(|arg| arg.wire().into_owned()).collect(),
+    let extra: Vec<String> = match values.get("keep") {
+        Some(Value::Utf8s(list)) => list.clone(),
         _ => Vec::new(),
     };
 
@@ -1192,11 +1139,11 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         &text(&format!("[cleanup] 보존리스트({}):", keep.len())),
     )?;
     for reference in keep.sorted() {
-        let mut line = Text::from("  KEEP  ");
-        line.push_text(&left(&reference, 60));
+        let mut line = String::from("  KEEP  ");
+        line.push_str(&left(&reference, 60));
         line.push_str(" (");
-        line.push_text(&keep.reason_of(&reference));
-        line.push_str(")");
+        line.push_str(&keep.reason_of(&reference));
+        line.push(')');
         print(world, &line)?;
     }
 
@@ -1205,9 +1152,10 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         let repository = optional_field(&image, "Repository", string("")).map_err(from_failure)?;
         let tag = optional_field(&image, "Tag", string("")).map_err(from_failure)?;
         let mut reference = display(&repository);
-        reference.push_str(":");
-        reference.push_text(&display(&tag));
-        let is_none = |value: &Record| value.text().and_then(Text::as_str) == Some("<none>");
+        reference.push(':');
+        reference.push_str(&display(&tag));
+        let is_none =
+            |value: &Record| value.text().and_then(|text| text.as_str()) == Some("<none>");
         let dangling = is_none(get(&image, "Repository").map_err(from_failure)?)
             || is_none(get(&image, "Tag").map_err(from_failure)?);
         if !dangling && keep.contains_wire(&reference) {
@@ -1216,7 +1164,9 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         let target = if dangling {
             let id = get(&image, "ID").map_err(from_failure)?;
             match id {
-                Record::String(text) => RemovalTarget::Text((text).clone().into_owned()),
+                Record::String(text) => {
+                    RemovalTarget::Text(((text).clone().into_owned()).to_string())
+                }
                 other => RemovalTarget::External(other.clone()),
             }
         } else {
@@ -1242,12 +1192,12 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         print(world, &text("  (없음)"))?;
     }
     for candidate in &candidates {
-        let mut line = Text::from("  RM    ");
-        line.push_text(&left(&candidate.reference, 60));
-        line.push_str(" ");
-        line.push_text(&left(&candidate.size, 10));
-        line.push_str(" ");
-        line.push_text(&candidate.created);
+        let mut line = String::from("  RM    ");
+        line.push_str(&left(&candidate.reference, 60));
+        line.push(' ');
+        line.push_str(&left(&candidate.size, 10));
+        line.push(' ');
+        line.push_str(&candidate.created);
         if candidate.dangling {
             line.push_str("  [dangling]");
         }
@@ -1282,10 +1232,10 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         if code != 0 {
             fails += 1;
         }
-        let mut line = Text::from("[cleanup] rmi ");
-        line.push_text(&left(&candidate.target.display(), 60));
+        let mut line = String::from("[cleanup] rmi ");
+        line.push_str(&left(&candidate.target.display(), 60));
         line.push_str(if code == 0 { " OK " } else { " FAIL " });
-        line.push_text(&last_line(&out));
+        line.push_str(&last_line(&out));
         print(world, &line)?;
     }
     let unused_since = format!("unused-for={hours}h");
@@ -1306,7 +1256,7 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
             if code == 0 { "OK" } else { "FAIL" }
         )),
     )?;
-    let tail: Vec<Text<'static>> = splitlines(&trim_wire(&out));
+    let tail = splitlines(out.trim());
     let from = tail.len().saturating_sub(3);
     for line in &tail[from..] {
         print(world, &with("  ", line, ""))?;
@@ -1330,32 +1280,32 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
 /// The console the parser writes to, remembering the message of a usage error.
 struct Tap<'a> {
     inner: &'a mut dyn CleanupConsole,
-    message: Option<Text<'static>>,
+    message: Option<String>,
 }
 
 impl Console for Tap<'_> {
-    fn print_stderr(&mut self, text: &Text<'static>) -> crate::pyexpr::Res<()> {
+    fn print_stderr(&mut self, text: &str) -> crate::pyexpr::Res<()> {
         self.inner.print_stderr(text)
     }
 
-    fn write_stdout(&mut self, text: &Text<'static>) {
+    fn write_stdout(&mut self, text: &str) {
         self.inner.write_stdout(text);
     }
 
-    fn print_stdout(&mut self, text: &Text<'static>) {
+    fn print_stdout(&mut self, text: &str) {
         self.inner.print_stdout(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
-        self.message = Some(message.clone());
+    fn parser_error(&mut self, usage: &str, message: &str) {
+        self.message = Some(message.to_owned());
         self.inner.parser_error(usage, message);
     }
 
-    fn parser_help(&mut self, help: &Text<'static>) {
+    fn parser_help(&mut self, help: &str) {
         self.inner.parser_help(help);
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         self.inner.write_uncaught(text);
     }
 
@@ -1363,19 +1313,19 @@ impl Console for Tap<'_> {
         self.inner.observe_wire(name, fields);
     }
 
-    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
+    fn read_stdin(&mut self) -> Result<String, Raised> {
         self.inner.read_stdin()
     }
 }
 
 /// The `ArgumentError` behind a usage error whose message names an argument (`cleanup_docker.py: error: argument --keep: ...`); the
 /// errors `parse_args` itself reports (`unrecognized arguments`) are not raised from one.
-fn argument_error(message: Option<&Text<'static>>) -> Option<Raised> {
-    let shown = message?.as_str().map(str::to_owned)?;
+fn argument_error(message: Option<&str>) -> Option<Raised> {
+    let shown = message?;
     let detail = shown.trim_end_matches('\n').rsplit_once(": error: ")?.1;
     detail
         .starts_with("argument ")
-        .then(|| Raised::new("ArgumentError", "argparse", Text::from(detail.to_string())))
+        .then(|| Raised::new("ArgumentError", "argparse", detail.to_string()))
 }
 
 /// The typed values of the wire (`W/ABI.md`).
@@ -1388,9 +1338,9 @@ pub mod dto {
         map
     }
 
-    pub fn run_tuple(code: i64, out: &Text<'static>) -> Record {
+    pub fn run_tuple(code: i64, out: &str) -> Record {
         let mut map = kind("run_tuple");
-        map.set("items", Record::Array(vec![integer(code), code_text(&out)]));
+        map.set("items", Record::Array(vec![integer(code), code_text(out)]));
         Record::Object(map)
     }
 
@@ -1398,11 +1348,11 @@ pub mod dto {
         let mut map = kind("preserve_tuple");
         map.set(
             "keep",
-            Record::Array(keep.sorted().iter().map(code_text).collect()),
+            Record::Array(keep.sorted().iter().map(|text| code_text(text)).collect()),
         );
         let mut why = Members::new();
         for (reference, reason) in &keep.why {
-            why.push((field_text(reference), code_text(reason)));
+            why.push((reference.clone().into(), code_text(reason)));
         }
         map.set("why", Record::Object(why));
         Record::Object(map)

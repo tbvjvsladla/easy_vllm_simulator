@@ -10,13 +10,12 @@
 //! `FAIL (n)`. The status is 0 when nothing failed, otherwise 1. An exception the derivation raises ends the run uncaught, after
 //! the lines already printed.
 
-use agent_runtime_support::json::wire::Text;
 use crate::memory::offloadable_bytes_for;
 use crate::memory_cli::CliHost;
 use crate::model_config::matches_offload_pattern;
 use crate::model_files::{os_failure, read_text, PrivateDirectory};
+use crate::operation_record::{integer, render_line, string, Members, ObjectFields};
 use crate::pyexpr::Res;
-use crate::operation_record::{integer, render_line, string, text, Members, ObjectFields};
 use agent_runtime_support::json::wire::Record;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -49,15 +48,11 @@ fn header_text(tensors: &[Tensor]) -> String {
         entry.set("data_offsets", integers(offsets));
         header.set(name, Record::Object(entry));
     }
-    render_line(&Record::Object(header))
-        .expect("a header of integers and text is JSON")
+    render_line(&Record::Object(header)).expect("a header of integers and text is JSON")
 }
 
 fn io_failure(error: std::io::Error, path: &Path) -> crate::error::Error {
-    os_failure(
-        &error,
-        Some(&Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned()),
-    )
+    os_failure(&error, Some(path))
 }
 
 /// Writes the shard (`struct.pack("<Q", len(raw))`, the header, `payload` zero bytes) and the index that maps every tensor to it.
@@ -74,16 +69,13 @@ fn write_model(directory: &Path, tensors: &[Tensor], payload: usize) -> Res<()> 
     }
     let mut index = Members::new();
     index.set("weight_map", Record::Object(map));
-    let text = render_line(&Record::Object(index))
-        .expect("an index of text is JSON");
+    let text = render_line(&Record::Object(index)).expect("an index of text is JSON");
     let index_path = directory.join(INDEX);
     std::fs::write(&index_path, text).map_err(|error| io_failure(error, &index_path))
 }
 
 fn path_value(directory: &Path) -> Record {
-    Record::String(text(
-        &Text::from_os_bytes(directory.as_os_str().as_bytes()).into_owned(),
-    ))
+    crate::operation_record::path_value(directory)
 }
 
 fn is_integer(value: &Record, expected: i64) -> bool {
@@ -153,7 +145,7 @@ fn collect_patches(top: &Path, found: &mut Vec<std::path::PathBuf>) {
 /// `--self-test`. `skill_root` is the root of the skill this program belongs to; the repository is three directories above it.
 pub fn self_test(host: &mut dyn CliHost, skill_root: &Path) -> Res<i32> {
     let mut checks = Checks { host, failures: 0 };
-    let ple = |name: &str| matches_offload_pattern("ple_mmap", &Text::from(name.to_string()));
+    let ple = |name: &str| matches_offload_pattern("ple_mmap", name);
     checks.check("G1 패턴이 실제 텐서 이름을 잡는다", ple(PLE_TENSOR), "");
     checks.check(
         "★G2 음성대조: weight_scale 은 잡지 않는다(오프로드 대상이 아니다 — 상주한다)",
@@ -241,7 +233,7 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &Path) -> Res<i32> {
     drop(second);
     checks.check(
         "★G11 engram_file 패턴은 PLE 패턴과 다른 말을 한다(교차 오매칭 ✗)",
-        !matches_offload_pattern("engram_file", &Text::from(PLE_TENSOR)),
+        !matches_offload_pattern("engram_file", &String::from(PLE_TENSOR)),
         "",
     );
 
@@ -251,7 +243,7 @@ pub fn self_test(host: &mut dyn CliHost, skill_root: &Path) -> Res<i32> {
         collect_patches(&repository.join(directory), &mut patches);
     }
     if let Some(patch) = patches.first() {
-        let body = read_text(&Text::from_os_bytes(patch.as_os_str().as_bytes()).into_owned())?;
+        let body = read_text(patch)?;
         let copied = body.contains(PATCH_PATTERN_COPY);
         checks.check(
             "★G8 교차검증: 패치의 텐서 패턴이 이 사본과 같은 말을 한다",

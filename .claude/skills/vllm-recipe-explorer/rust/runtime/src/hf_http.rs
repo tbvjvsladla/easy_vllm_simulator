@@ -13,11 +13,11 @@
 //! source line, kept so the text equals what the original reported (it is not a position in this program). A failure with
 //! another cause is reported with the client's own words and is not claimed to match.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::tls_trust;
 use crate::tls_verify::{client_config, TrustedConnector};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::repr_text::exact::repr_str;
 use std::io::Read;
 use std::net::ToSocketAddrs;
 use std::time::Duration;
@@ -31,16 +31,16 @@ pub enum HttpFailure {
     /// `urllib.error.HTTPError` with its status code.
     Status(u16),
     /// `URLError`, `TimeoutError` or another `OSError`: the text `str(error)` gives.
-    Network(Text<'static>),
+    Network(String),
     /// A `ValueError` the original's handler turns into a parse failure (an unusable timeout, a request line that cannot be
     /// encoded).
-    Value(Text<'static>),
+    Value(String),
     /// An exception the original's handlers do not catch (it propagates out of the lookup).
     Raised(Error),
 }
 
 fn url_error(detail: &str) -> HttpFailure {
-    HttpFailure::Network(Text::from(format!("<urlopen error {detail}>")))
+    HttpFailure::Network(format!("<urlopen error {detail}>"))
 }
 
 /// `[Errno N] text` of an operating-system error, as `OSError` prints it.
@@ -83,7 +83,7 @@ pub fn socket_timeout(value: &Record) -> Result<SocketTimeout, HttpFailure> {
             "timestamp too large to convert to C _PyTime_t",
         ))
     };
-    let negative = || HttpFailure::Value(Text::from("Timeout value out of range"));
+    let negative = || HttpFailure::Value("Timeout value out of range".to_owned());
     let whole_seconds = |seconds: i64| -> Result<SocketTimeout, HttpFailure> {
         match seconds {
             0 => Ok(SocketTimeout::NonBlocking),
@@ -94,19 +94,17 @@ pub fn socket_timeout(value: &Record) -> Result<SocketTimeout, HttpFailure> {
     match value {
         Record::Null => Ok(SocketTimeout::Blocking),
         Record::Bool(flag) => whole_seconds(i64::from(*flag)),
-        Record::Integer(digits) => {
-            match digits.parse::<i64>() {
-                Ok(seconds) if (-SECONDS_LIMIT..=SECONDS_LIMIT).contains(&seconds) => {
-                    whole_seconds(seconds)
-                }
-                _ => Err(overflow_int()),
+        Record::Integer(digits) => match digits.parse::<i64>() {
+            Ok(seconds) if (-SECONDS_LIMIT..=SECONDS_LIMIT).contains(&seconds) => {
+                whole_seconds(seconds)
             }
-        }
+            _ => Err(overflow_int()),
+        },
         Record::Float(seconds) => {
             if seconds.is_nan() {
-                return Err(HttpFailure::Value(Text::from(
-                    "Invalid value NaN (not a number)",
-                )));
+                return Err(HttpFailure::Value(
+                    "Invalid value NaN (not a number)".to_owned(),
+                ));
             }
             let nanoseconds = seconds * 1e9;
             let rounded = if nanoseconds >= 0.0 {
@@ -263,13 +261,8 @@ fn host_port(rest: &str) -> Option<(&str, Option<u16>)> {
 /// `http.client`'s checks of the request path before anything is sent: control characters and spaces are `InvalidURL`
 /// (not caught by the original's handlers), non-ASCII text cannot be encoded (a `UnicodeEncodeError`, a `ValueError` that the
 /// original reports as a parse failure).
-fn check_request_path(url: &Text<'static>) -> Result<(), HttpFailure> {
-    let Some(text) = url.as_str().map(str::to_owned) else {
-        return Err(HttpFailure::Value(Text::from(
-            "'utf-8' codec can't encode character: surrogates not allowed",
-        )));
-    };
-    let after_scheme = split_type(&text).map_or(text.as_str(), |(_, rest)| rest);
+fn check_request_path(url: &str) -> Result<(), HttpFailure> {
+    let after_scheme = split_type(url).map_or(url, |(_, rest)| rest);
     let rest = after_scheme.strip_prefix("//").unwrap_or(after_scheme);
     let path = rest.find(['/', '?', '#']).map_or("/", |at| &rest[at..]);
     if let Some(found) = path.chars().find(|c| *c <= ' ' || *c == '\u{7f}') {
@@ -277,8 +270,8 @@ fn check_request_path(url: &Text<'static>) -> Result<(), HttpFailure> {
             ErrorKind::InvalidUrl,
             format!(
                 "URL can't contain control characters. {} (found at least {})",
-                Text::from(path.to_string()).repr(),
-                Text::from(found.to_string()).repr()
+                repr_str(path),
+                repr_str(&found.to_string())
             ),
         )));
     }
@@ -305,9 +298,9 @@ fn check_request_path(url: &Text<'static>) -> Result<(), HttpFailure> {
         } else {
             format!("characters in position {start}-{end}")
         };
-        return Err(HttpFailure::Value(Text::from(format!(
+        return Err(HttpFailure::Value(format!(
             "'ascii' codec can't encode {subject}: ordinal not in range(128)"
-        ))));
+        )));
     }
     Ok(())
 }
@@ -340,7 +333,7 @@ fn ftp_attempt(rest: &str, timeout: &Record) -> Result<Vec<u8>, HttpFailure> {
     };
     match connected {
         Err(error) if error.kind() == std::io::ErrorKind::TimedOut => {
-            Err(HttpFailure::Network(Text::from("timed out")))
+            Err(HttpFailure::Network("timed out".to_owned()))
         }
         Err(error) => Err(url_error(&errno_text(&error))),
         Ok(_) => Err(HttpFailure::Raised(Error::new(
@@ -354,23 +347,14 @@ fn ftp_attempt(rest: &str, timeout: &Record) -> Result<Vec<u8>, HttpFailure> {
 ///
 /// The order is the original's: the request line is checked, the host is resolved, the socket timeout is applied (an unusable one
 /// fails here, before any connection), and only then the connection is made.
-pub fn get_json_bytes(url: &Text<'static>, timeout: &Record) -> Result<Vec<u8>, HttpFailure> {
-    let Some(text) = url.as_str().map(str::to_owned) else {
-        // Text that is not UTF-8 cannot be a request line: the check says so.
-        check_request_path(url)?;
-        return Err(HttpFailure::Network(Text::from(
-            "URL holds characters that cannot be sent",
-        )));
-    };
-    // `Request(url)` drops the fragment and then needs a scheme (a `ValueError` the original reports as a parse failure).
-    let without_fragment = text
-        .split_once('#')
-        .map_or(text.as_str(), |(before, _)| before);
+pub fn get_json_bytes(url: &str, timeout: &Record) -> Result<Vec<u8>, HttpFailure> {
+    // `Request(url)` drops the fragment before looking for the scheme.
+    let without_fragment = url.split_once('#').map_or(url, |(before, _)| before);
     let Some((scheme, rest)) = split_type(without_fragment) else {
-        return Err(HttpFailure::Value(Text::from(format!(
+        return Err(HttpFailure::Value(format!(
             "unknown url type: {}",
-            Text::from(without_fragment.to_string()).repr()
-        ))));
+            repr_str(without_fragment)
+        )));
     };
     let scheme = scheme.as_str();
     match scheme {
@@ -441,7 +425,7 @@ pub fn get_json_bytes(url: &Text<'static>, timeout: &Record) -> Result<Vec<u8>, 
             }));
     let agent = Agent::with_parts(builder.build(), connector, DefaultResolver::default());
     let response = agent
-        .get(&text)
+        .get(url)
         .header("Accept", "application/json")
         .header("Accept-Encoding", "identity")
         .header("User-Agent", "Python-urllib/3.12")
@@ -466,21 +450,21 @@ pub fn get_json_bytes(url: &Text<'static>, timeout: &Record) -> Result<Vec<u8>, 
                     .is_some_and(|inner| matches!(inner, HttpError::Timeout(_)));
             if timed_out {
                 // A timeout while the body is read is the bare `TimeoutError` of the socket.
-                return HttpFailure::Network(Text::from(
+                return HttpFailure::Network(
                     (if scheme == "https" {
                         "The read operation timed out"
                     } else {
                         "timed out"
                     })
                     .to_owned(),
-                ));
+                );
             }
             match error.kind() {
                 std::io::ErrorKind::UnexpectedEof => HttpFailure::Raised(Error::new(
                     ErrorKind::IncompleteRead,
                     format!("IncompleteRead({} bytes read)", body.len()),
                 )),
-                _ => HttpFailure::Network(Text::from(errno_text(&error).to_string())),
+                _ => HttpFailure::Network(errno_text(&error).to_string()),
             }
         })?;
     Ok(body)
@@ -539,18 +523,12 @@ mod tests {
     #[test]
     fn a_socket_timeout_is_what_cpython_accepts_and_refuses() {
         let float = |value: f64| socket_timeout(&Record::Float(value));
-        let int = |value: &str| {
-            socket_timeout(&Record::Integer(value.to_owned()))
-        };
+        let int = |value: &str| socket_timeout(&Record::Integer(value.to_owned()));
         let class = |outcome: Result<SocketTimeout, HttpFailure>| match outcome {
-            Err(HttpFailure::Value(message)) => (
-                "ValueError".to_string(),
-                message.as_str().map(str::to_owned).expect("text"),
-            ),
-            Err(HttpFailure::Raised(failure)) => (
-                failure.class().to_string(),
-                failure.wire_message().into_utf8().expect("text"),
-            ),
+            Err(HttpFailure::Value(message)) => ("ValueError".to_string(), message),
+            Err(HttpFailure::Raised(failure)) => {
+                (failure.class().to_string(), failure.message().into_owned())
+            }
             other => panic!("{other:?}"),
         };
         assert_eq!(

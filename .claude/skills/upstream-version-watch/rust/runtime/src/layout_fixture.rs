@@ -129,7 +129,7 @@ pub fn run_api_case(case: &Case, root: &std::path::Path, columns: Option<&str>) 
     row.set("owner", string(OWNER));
     let prepared = case
         .argv(root)
-        .map_err(|failure| failure.line().into_utf8().unwrap_or_default())
+        .map_err(|failure| failure.line())
         .and_then(|argv| {
             case.arguments(root)
                 .map(|(args, kwargs)| (argv, args, kwargs))

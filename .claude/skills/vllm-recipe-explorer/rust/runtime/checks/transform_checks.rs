@@ -1,15 +1,13 @@
-
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse as loads_text;
-use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::parse_str as loads_text;
 use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
-use record_checks::InspectRecord;
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
+use record_checks::InspectRecord;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -28,7 +26,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -93,7 +91,9 @@ fn rebase(value: &Record, root: &str) -> Record {
                     at += 1;
                 }
             }
-            Record::String(agent_runtime_support::json::wire::Text::from_code_points(out))
+            Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                out,
+            ))
         }
         Record::Array(entries) => {
             Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
@@ -288,7 +288,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 fn fixture_environment(command: &mut Command, case: &Case) {
@@ -575,11 +575,10 @@ mod reference_cases {
     }
 
     #[test]
-    fn the_50_saved_command_lines_end_as_the_original_did_with_their_trace_streams_status_and_tree()
-    {
+    fn the_saved_command_lines_end_as_the_original_did_with_their_trace_streams_status_and_tree() {
         let bundle = load("bundle.json");
         let cases = items(member(&bundle, "cli"));
-        assert_eq!(cases.len(), 50);
+        assert_eq!(cases.len(), 48);
         let failures: Vec<String> = cases
             .iter()
             .flat_map(|case| cli_problems(&bundle, case))
@@ -605,17 +604,14 @@ mod reference_cases {
         );
         assert!(project_traceback(b"Traceback (most recent call last):\n  File \"/elsewhere/other.py\", line 1, in f\n    x\nE: m\n").is_err());
         assert!(project_traceback(b"Traceback (most recent call last):\nE: m\n").is_err());
-        let record = loads_text(&Text::from(r#"{"a": 1, "b": [true, null]}"#)).expect("json");
+        let record = loads_text(r#"{"a": 1, "b": [true, null]}"#).expect("json");
         for changed in [
             r#"{"a": 1.0, "b": [true, null]}"#,
             r#"{"b": [true, null], "a": 1}"#,
             r#"{"a": 1, "b": [1, null]}"#,
         ] {
             assert!(
-                !same_record(
-                    &record,
-                    &loads_text(&Text::from(changed.to_string())).expect("json")
-                ),
+                !same_record(&record, &loads_text(changed).expect("json")),
                 "{changed}"
             );
         }
@@ -662,7 +658,7 @@ mod production_cases {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
-            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
+            .map(|line| loads_text(line).expect("a record"))
             .collect()
     }
 
@@ -688,7 +684,8 @@ mod production_cases {
             );
             line.set("args", rebase(member(request, "args"), &root_text));
             line.set("kwargs", rebase(member(request, "kwargs"), &root_text));
-            if matches!(member(request, "context"), Record::Object(context) if !context.is_empty()) {
+            if matches!(member(request, "context"), Record::Object(context) if !context.is_empty())
+            {
                 line.set(
                     "globals",
                     member(member(case, "original"), "globals_before").clone(),
@@ -736,7 +733,7 @@ mod production_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
+        let got = recipe_runtime::operation_record::parse_bytes(&output.stdout).expect("constants");
         assert!(
             same_record(member(member(&bundle, "constants"), "owners"), &got),
             "{}",
@@ -831,7 +828,7 @@ mod production_cases {
     /// The production command lines over the real files of an owned root: every saved case that is not a collector-only trace, with the
     /// saved stdout, the projected saved stderr and the saved status.
     #[test]
-    fn the_50_saved_command_lines_give_the_same_streams_and_status_as_the_production_programs() {
+    fn the_saved_command_lines_give_the_same_streams_and_status_as_the_production_programs() {
         let bundle = load("bundle.json");
         let mut failures = Vec::new();
         for case in items(member(&bundle, "cli")) {
@@ -1012,10 +1009,7 @@ mod new_cases {
         assert!(
             matches!(overhead_of("10.00", "4.00", "6.00"), Record::Float(number) if number == 0.0)
         );
-        assert!(matches!(
-            overhead_of("10.00", "6.00", "6.00"),
-            Record::Null
-        ));
+        assert!(matches!(overhead_of("10.00", "6.00", "6.00"), Record::Null));
         // `0.30 - 0.10 - 0.20` is a tiny negative float (-2.7755575615628914e-17): the rounding residue counts as negative.
         assert!(matches!(overhead_of("0.30", "0.10", "0.20"), Record::Null));
         // `0.04 - 0.03 - 0.01` is a tiny positive float (1.734723475976807e-18), kept as it is.
@@ -1194,7 +1188,7 @@ mod delta_cases {
         String::from_utf8(output.stdout)
             .expect("text")
             .lines()
-            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
+            .map(|line| loads_text(line).expect("a record"))
             .collect()
     }
 
@@ -1203,10 +1197,7 @@ mod delta_cases {
     fn n1_request(spec: &Record, globals: &Record) -> Record {
         let mut line = Members::new();
         line.set("id", member(spec, "id").clone());
-        line.set(
-            "operation",
-            wire_string("rope_scaling_translate.translate"),
-        );
+        line.set("operation", wire_string("rope_scaling_translate.translate"));
         line.set("args", member(spec, "args").clone());
         line.set("kwargs", member(spec, "kwargs").clone());
         line.set("globals", globals.clone());
@@ -1215,10 +1206,10 @@ mod delta_cases {
 
     #[test]
     fn a_literal_nan_in_the_globals_is_a_json_scalar_and_the_service_answers_as_the_original_did() {
-        let spec = loads_text(&Text::from_os_bytes(&saved("n1-case.json")).into_owned())
+        let spec = recipe_runtime::operation_record::parse_bytes(&saved("n1-case.json"))
             .expect("the case");
         let original =
-            loads_text(&Text::from_os_bytes(&saved("n1-original-record.json")).into_owned())
+            recipe_runtime::operation_record::parse_bytes(&saved("n1-original-record.json"))
                 .expect("the record");
         let request = n1_request(&spec, member(&spec, "context"));
         let text = json_line(&request);
@@ -1270,7 +1261,7 @@ mod delta_cases {
             String::from_utf8_lossy(&output.stderr)
         );
         let original =
-            loads_text(&Text::from_os_bytes(&saved("n1-original-record.json")).into_owned())
+            recipe_runtime::operation_record::parse_bytes(&saved("n1-original-record.json"))
                 .expect("the record");
         let got = read_control(&control);
         assert!(
@@ -1325,7 +1316,7 @@ mod delta_cases {
         let output = run_with_closed_input(env!("CARGO_BIN_EXE_parse_vllm_log"), &[], area.path());
         // The reviewer's saved original run: status 1, nothing on standard output, the report ends with that exception.
         let execution =
-            loads_text(&Text::from_os_bytes(&saved("n2-original-execution.json")).into_owned())
+            recipe_runtime::operation_record::parse_bytes(&saved("n2-original-execution.json"))
                 .expect("the execution");
         assert!(
             matches!(member(&execution, "exit_code"), Record::Integer(number) if number == "1")

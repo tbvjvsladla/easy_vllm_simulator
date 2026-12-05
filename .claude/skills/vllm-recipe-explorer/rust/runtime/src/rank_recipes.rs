@@ -14,7 +14,7 @@ use crate::operation_record::{
 };
 use crate::pyexpr::{big, exception, Res};
 use agent_runtime_support::decimal::int_from_float;
-use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::format_fixed_decimal;
 use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
@@ -180,9 +180,9 @@ pub(crate) fn rank_candidates(
 
 /// `_fmt_num(value, ndigits=2)`: `-` for `None`, the fixed-point number for anything `float()` accepts, otherwise the
 /// value's own text. The formatting is inside the original's `try`, so a bad `ndigits` also gives the value's text.
-pub fn fmt_num(value: &Record, ndigits: &Record) -> Res<Text<'static>> {
+pub fn fmt_num(value: &Record, ndigits: &Record) -> Res<String> {
     if is_null(value) {
-        return Ok(Text::from("-"));
+        return Ok(String::from("-"));
     }
     let number = match float_of(value) {
         Ok(number) => number,
@@ -207,17 +207,15 @@ pub fn fmt_num(value: &Record, ndigits: &Record) -> Res<Text<'static>> {
             ));
         }
     };
-    Ok(Text::from(
-        (format_fixed_decimal(number, places)).to_string(),
-    ))
+    Ok((format_fixed_decimal(number, places)).to_string())
 }
 
-fn fmt2(value: &Record) -> Res<Text<'static>> {
+fn fmt2(value: &Record) -> Res<String> {
     fmt_num(value, &integer(2))
 }
 
-fn fixed2(number: f64) -> Text<'static> {
-    Text::from((format_fixed_decimal(number, 2)).to_string())
+fn fixed2(number: f64) -> String {
+    (format_fixed_decimal(number, 2)).to_string()
 }
 
 /// `"{:,}".format(number)`.
@@ -279,10 +277,13 @@ fn length_of(value: &Record) -> Res<usize> {
 fn first_item(value: &Record) -> Res<Record> {
     match value {
         Record::Array(items) => Ok(items[0].clone()),
-        Record::String(text) => Ok(Record::String(Text::from_code_points(vec![text
-            .code_points()
-            .next()
-            .expect("nonempty string")]))),
+        Record::String(text) => Ok(Record::String(
+            (crate::pyexpr::points_to_text(vec![text
+                .code_points()
+                .next()
+                .expect("nonempty string")]))
+            .into(),
+        )),
         Record::Object(_) => Err(Error::new(ErrorKind::MissingKey, "0")),
         other => Err(Error::new(
             ErrorKind::Type,
@@ -292,10 +293,10 @@ fn first_item(value: &Record) -> Res<Record> {
 }
 
 /// `"{:<width}".format(text)`.
-fn padded(text: Text<'static>, width: usize) -> Text<'static> {
+fn padded(text: String, width: usize) -> String {
     let mut out = text;
-    for _ in out.code_points().count()..width {
-        out.push_str(" ");
+    for _ in out.chars().map(u32::from).count()..width {
+        out.push(' ');
     }
     out
 }
@@ -303,35 +304,33 @@ fn padded(text: Text<'static>, width: usize) -> Text<'static> {
 const WIDTHS: [usize; 7] = [5, 18, 8, 6, 13, 13, 7];
 
 /// `row_fmt.format(*cells)`: the cells left-aligned in the seven column widths, two spaces apart.
-fn row(cells: [Text<'static>; 7]) -> Text<'static> {
-    let mut line = Text::default();
+fn row(cells: [String; 7]) -> String {
+    let mut line = String::new();
     for (index, cell) in cells.into_iter().enumerate() {
         if index > 0 {
             line.push_str("  ");
         }
-        line.push_text(&padded(cell, WIDTHS[index]));
+        line.push_str(&padded(cell, WIDTHS[index]));
     }
     line
 }
 
 /// One table row of a result (`_row` of the original).
-fn result_row(result: &Record) -> Res<Text<'static>> {
-    let mut verdict = Text::from(
-        (if truthy(get(result, "gate_pass")?) {
-            "PASS"
-        } else {
-            "FAIL"
-        })
-        .to_owned(),
-    );
+fn result_row(result: &Record) -> Res<String> {
+    let mut verdict = (if truthy(get(result, "gate_pass")?) {
+        "PASS"
+    } else {
+        "FAIL"
+    })
+    .to_owned();
     let error = get(result, "error")?;
     if truthy(get(result, "warning")?) {
         verdict.push_str("(!)");
     }
     let mut estimated = fmt2(get(result, "estimated_total_gib")?)?;
     let headroom = fmt2(get(result, "headroom_gib")?)?;
-    if truthy(error) && estimated.as_str().eq(&Some("-")) {
-        estimated = Text::from("ERR");
+    if truthy(error) && estimated == "-" {
+        estimated = String::from("ERR");
     }
     let id = display(optional_field(result, "id", string("-"))?.as_ref());
     let quantization = display(optional_field(result, "quantization", string("-"))?.as_ref());
@@ -348,16 +347,16 @@ fn result_row(result: &Record) -> Res<Text<'static>> {
     ]))
 }
 
-fn rule(character: &str, count: usize) -> Text<'static> {
-    Text::from(character.repeat(count))
+fn rule(character: &str, count: usize) -> String {
+    character.repeat(count)
 }
 
-fn line(parts: &[&Text<'static>], literal: &[&str]) -> Text<'static> {
-    let mut out = Text::default();
+fn line(parts: &[&str], literal: &[&str]) -> String {
+    let mut out = String::new();
     for (index, text) in literal.iter().enumerate() {
         out.push_str(text);
         if let Some(part) = parts.get(index) {
-            out.push_text(part);
+            out.push_str(part);
         }
     }
     out
@@ -370,7 +369,7 @@ pub fn render_report(
     budget_gib: &Record,
     margin: &Record,
     tp: &Record,
-) -> Res<Text<'static>> {
+) -> Res<String> {
     let model = EstimateModel::Report(ModelValue::Wire(parsed));
     let mut lines = report_header(model, || {
         Ok(ReportNumbers {
@@ -385,24 +384,24 @@ pub fn render_report(
 }
 
 struct ReportNumbers {
-    budget: Text<'static>,
-    margin: Text<'static>,
-    ceiling: Text<'static>,
+    budget: String,
+    margin: String,
+    ceiling: String,
     tp: String,
 }
 
 fn report_header(
     model: EstimateModel<'_>,
     numbers: impl FnOnce() -> Res<ReportNumbers>,
-) -> Res<Vec<Text<'static>>> {
-    let mut lines: Vec<Text<'static>> = Vec::new();
+) -> Res<Vec<String>> {
+    let mut lines: Vec<String> = Vec::new();
     lines.push(rule("=", 72));
     let model_id = match model {
         EstimateModel::Parsed(model) => model.model_id.clone(),
         EstimateModel::Report(report) => report
             .mapping("get")?
             .get("model_id")
-            .map_or_else(|| Text::from("?"), ModelValue::display_text),
+            .map_or_else(|| String::from("?"), ModelValue::display_text),
     };
     lines.push(line(&[&model_id], &["vLLM Recipe Ranking — "]));
     lines.push(rule("=", 72));
@@ -412,7 +411,7 @@ fn report_header(
         .as_ref()
         .map_or_else(|| "unknown".to_string(), with_thousands);
     lines.push(line(&[&model_id], &["model_id     : "]));
-    lines.push(Text::from(format!("num_params   : {params}")));
+    lines.push(format!("num_params   : {params}"));
     let numbers = numbers()?;
     lines.push(line(
         &[&numbers.budget, &numbers.margin, &numbers.ceiling],
@@ -423,12 +422,12 @@ fn report_header(
             " GiB",
         ],
     ));
-    lines.push(Text::from(format!("tensor_parallel_size: {}", numbers.tp)));
+    lines.push(format!("tensor_parallel_size: {}", numbers.tp));
 
     let warnings = match model {
         EstimateModel::Parsed(model) => {
             if !model.warnings.is_empty() {
-                lines.push(Text::from("warnings:"));
+                lines.push(String::from("warnings:"));
                 for warning in &model.warnings {
                     lines.push(line(&[warning], &["  - "]));
                 }
@@ -438,7 +437,7 @@ fn report_header(
         EstimateModel::Report(report) => Some(report.get("warnings")?.to_record()),
     };
     if let Some(warnings) = warnings.filter(truthy) {
-        lines.push(Text::from("warnings:"));
+        lines.push(String::from("warnings:"));
         for warning in items(&warnings)?.iter() {
             lines.push(line(&[&display(warning)], &["  - "]));
         }
@@ -454,24 +453,24 @@ fn report_header(
         "headroom_gib",
         "verdict",
     ]
-    .map(|text| Text::from(text.to_owned()));
+    .map(|text| text.to_owned());
     lines.push(row(header));
     lines.push(row(WIDTHS.map(|width| rule("-", width))));
     Ok(lines)
 }
 
-fn render_wire_rows(result: &Record, lines: &mut Vec<Text<'static>>) -> Res<()> {
+fn render_wire_rows(result: &Record, lines: &mut Vec<String>) -> Res<()> {
     let ranked = optional_field(result, "ranked", Record::Array(Vec::new()))?;
     let failed = optional_field(result, "failed", Record::Array(Vec::new()))?;
     for item in items(&ranked)?.iter() {
-        lines.push(result_row(&item)?);
+        lines.push(result_row(item)?);
     }
     if truthy(&failed) {
         if truthy(&ranked) {
             lines.push(result_separator());
         }
         for item in items(&failed)?.iter() {
-            lines.push(result_row(&item)?);
+            lines.push(result_row(item)?);
         }
     }
 
@@ -485,7 +484,7 @@ fn render_wire_rows(result: &Record, lines: &mut Vec<Text<'static>>) -> Res<()> 
     }
     if !warned.is_empty() {
         lines.push(rule("-", 72));
-        lines.push(Text::from("recipe warnings (결정론 계층):"));
+        lines.push(String::from("recipe warnings (결정론 계층):"));
         for item in &warned {
             let id = display(optional_field(item, "id", string("-"))?.as_ref());
             let quantization = display(optional_field(item, "quantization", string("-"))?.as_ref());
@@ -511,9 +510,7 @@ fn render_wire_rows(result: &Record, lines: &mut Vec<Text<'static>>) -> Res<()> 
     lines.push(rule("-", 72));
     let passed_count = length_of(&ranked)?;
     let total_count = length_of(&all)?;
-    lines.push(Text::from(format!(
-        "PASS: {passed_count} / {total_count} candidates"
-    )));
+    lines.push(format!("PASS: {passed_count} / {total_count} candidates"));
     if truthy(&ranked) {
         let top = first_item(&ranked)?;
         let id = display(get(&top, "id")?);
@@ -528,21 +525,15 @@ fn render_wire_rows(result: &Record, lines: &mut Vec<Text<'static>>) -> Res<()> 
     Ok(())
 }
 
-fn result_separator() -> Text<'static> {
-    Text::from(format!("  {}", "-".repeat(68)))
+fn result_separator() -> String {
+    format!("  {}", "-".repeat(68))
 }
 
-fn offline_quant_explanation() -> Text<'static> {
-    Text::from("    (awq/gptq 류는 사전양자화 체크포인트 필수 — 이 비prequantized 모델에 지정 시 `vllm serve` 실패 가능. fp8·bitsandbytes 는 온라인 가능.)")
+fn offline_quant_explanation() -> String {
+    String::from("    (awq/gptq 류는 사전양자화 체크포인트 필수 — 이 비prequantized 모델에 지정 시 `vllm serve` 실패 가능. fp8·bitsandbytes 는 온라인 가능.)")
 }
 
-fn top_recipe(
-    id: &Text<'static>,
-    quant: &Text<'static>,
-    max_len: &Text<'static>,
-    gmu: &Text<'static>,
-    headroom: &Text<'static>,
-) -> Text<'static> {
+fn top_recipe(id: &str, quant: &str, max_len: &str, gmu: &str, headroom: &str) -> String {
     line(
         &[id, quant, max_len, gmu, headroom],
         &[
@@ -556,18 +547,18 @@ fn top_recipe(
     )
 }
 
-fn no_top_recipe() -> Text<'static> {
-    Text::from("top recipe: (none passed the hard-gate — relax budget/margin or quantize)")
+fn no_top_recipe() -> String {
+    String::from("top recipe: (none passed the hard-gate — relax budget/margin or quantize)")
 }
 
-fn finish_report(mut lines: Vec<Text<'static>>) -> Text<'static> {
+fn finish_report(mut lines: Vec<String>) -> String {
     lines.push(rule("=", 72));
-    let mut report = Text::default();
+    let mut report = String::new();
     for (index, text) in lines.iter().enumerate() {
         if index > 0 {
-            report.push_str("\n");
+            report.push('\n');
         }
-        report.push_text(text);
+        report.push_str(text);
     }
     report
 }
@@ -576,7 +567,7 @@ pub(crate) fn render_ranking(
     ranking: &Ranking,
     model: EstimateModel<'_>,
     limits: &EstimateLimits,
-) -> Res<Text<'static>> {
+) -> Res<String> {
     let mut lines = report_header(model, || {
         Ok(ReportNumbers {
             budget: fixed2(limits.budget_gib),
@@ -598,16 +589,16 @@ pub(crate) fn render_ranking(
                     fixed2(usage.total_gib),
                     fixed2(usage.headroom_gib),
                 ),
-                Err(_) => (false, Text::from("ERR"), Text::from("-")),
+                Err(_) => (false, String::from("ERR"), String::from("-")),
             };
-            let mut verdict = Text::from((if passed { "PASS" } else { "FAIL" }).to_owned());
+            let mut verdict = (if passed { "PASS" } else { "FAIL" }).to_owned();
             if estimate.offline_quant_warning {
                 verdict.push_str("(!)");
             }
             lines.push(row([
                 display(&candidate.id),
                 display(&candidate.quantization),
-                Text::from(candidate.max_model_len.to_string()),
+                candidate.max_model_len.to_string(),
                 fixed2(candidate.gmu),
                 total,
                 headroom,
@@ -622,13 +613,13 @@ pub(crate) fn render_ranking(
         .peekable();
     if warned.peek().is_some() {
         lines.push(rule("-", 72));
-        lines.push(Text::from("recipe warnings (결정론 계층):"));
+        lines.push(String::from("recipe warnings (결정론 계층):"));
         for estimate in warned {
             lines.push(line(
                 &[
                     &display(&estimate.candidate.id),
                     &display(&estimate.candidate.quantization),
-                    &Text::from(OFFLINE_QUANT_WARNING),
+                    &String::from(OFFLINE_QUANT_WARNING),
                 ],
                 &["  ! ", " quant=", ": "],
             ));
@@ -636,11 +627,11 @@ pub(crate) fn render_ranking(
         lines.push(offline_quant_explanation());
     }
     lines.push(rule("-", 72));
-    lines.push(Text::from(format!(
+    lines.push(format!(
         "PASS: {} / {} candidates",
         ranking.passing.len(),
         ranking.all.len()
-    )));
+    ));
     if let Some(&index) = ranking.passing.first() {
         let estimate = &ranking.all[index];
         let usage = estimate
@@ -652,7 +643,7 @@ pub(crate) fn render_ranking(
         lines.push(top_recipe(
             &display(&candidate.id),
             &display(&candidate.quantization),
-            &Text::from(candidate.max_model_len.to_string()),
+            &candidate.max_model_len.to_string(),
             &fixed2(candidate.gmu),
             &fixed2(usage.headroom_gib),
         ));

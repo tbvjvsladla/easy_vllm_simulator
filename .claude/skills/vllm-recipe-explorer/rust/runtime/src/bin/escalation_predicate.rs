@@ -11,7 +11,7 @@ fn main() -> ExitCode {
             let _ = writeln!(
                 std::io::stderr(),
                 "escalation_predicate: {}",
-                failure.line().into_utf8().unwrap_or_default()
+                failure.line()
             );
             return ExitCode::from(1);
         }

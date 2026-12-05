@@ -2539,14 +2539,12 @@ fn spec_for(op: &'static str) -> Spec {
 
 fn resolve_up_method(repo: &Path, values: &Values) -> Result<BuildMethod, String> {
     let requested = match values.get("build_method") {
-        Some(ArgValue::Texts(methods)) => {
+        Some(ArgValue::Utf8s(methods)) => {
             let [method] = methods.as_slice() else {
                 return Err("invalid or repeated option --build-method".into());
             };
             Some(
                 method
-                    .to_str()
-                    .ok_or("option value must be UTF-8")?
                     .parse::<BuildMethod>()
                     .map_err(|error| error.to_string())?,
             )

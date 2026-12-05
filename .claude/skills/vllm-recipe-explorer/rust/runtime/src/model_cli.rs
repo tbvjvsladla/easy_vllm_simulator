@@ -14,14 +14,14 @@ use crate::model_card::{
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
 use crate::model_dyn::{is_value_error, Message};
 use crate::model_selftest;
-use crate::operation_record::{self, display, text, Layout, Members, ObjectFields};
+use crate::operation_record::{self, display, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-fn dumps(value: &Record) -> Res<Text<'static>> {
-    operation_record::render(value, false, Layout::Pretty(2)).map_err(|error| {
+fn dumps(value: &Record) -> Res<Vec<u8>> {
+    operation_record::render_os(value, Layout::Pretty(2)).map_err(|error| {
         let message = error
             .wire_message()
             .into_utf8()
@@ -37,30 +37,37 @@ fn dumps(value: &Record) -> Res<Text<'static>> {
 /// What the program printed and ended with, built the way `print` and `sys.stderr.write` produce it.
 #[derive(Default)]
 pub struct Streams {
-    pub stdout: Text<'static>,
-    pub writes: Vec<Text<'static>>,
-    pub stderr: Text<'static>,
+    pub stdout: String,
+    pub writes: Vec<Vec<u8>>,
+    pub stderr: String,
 }
 
 impl Streams {
     /// `print(text)`: the text and then its newline, as two writes.
-    pub fn print(&mut self, text: &Text<'static>) {
-        self.stdout.push_text(text);
-        self.stdout.push_str("\n");
-        self.writes.push(text.clone());
-        self.writes.push(Text::from("\n"));
+    pub fn print(&mut self, text: &str) {
+        self.stdout.push_str(text);
+        self.stdout.push('\n');
+        self.writes.push(text.as_bytes().to_vec());
+        self.writes.push(b"\n".to_vec());
+    }
+
+    pub(crate) fn print_bytes(&mut self, bytes: Vec<u8>) {
+        self.stdout.push_str(&String::from_utf8_lossy(&bytes));
+        self.stdout.push('\n');
+        self.writes.push(bytes);
+        self.writes.push(b"\n".to_vec());
     }
 
     /// `sys.stdout.write(text)`.
-    pub fn write(&mut self, text: &Text<'static>) {
-        self.stdout.push_text(text);
-        self.writes.push(text.clone());
+    pub fn write(&mut self, text: &str) {
+        self.stdout.push_str(text);
+        self.writes.push(text.as_bytes().to_vec());
     }
 
     /// `print(text, file=sys.stderr)`.
-    pub fn eprint(&mut self, text: &Text<'static>) {
-        self.stderr.push_text(text);
-        self.stderr.push_str("\n");
+    pub fn eprint(&mut self, text: &str) {
+        self.stderr.push_str(text);
+        self.stderr.push('\n');
     }
 
     pub fn finish(self, status: i32) -> Run {
@@ -95,9 +102,9 @@ pub fn uncaught(mut streams: Streams, failure: &Error) -> Run {
     streams.stderr.push_str(qualified(failure));
     if !failure.message().is_empty() {
         streams.stderr.push_str(": ");
-        streams.stderr.push_text(&failure.wire_message());
+        streams.stderr.push_str(&failure.message());
     }
-    streams.stderr.push_str("\n");
+    streams.stderr.push('\n');
     streams.finish(1)
 }
 
@@ -128,11 +135,11 @@ fn exited(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
             let writes = if stdout.is_empty() {
                 Vec::new()
             } else {
-                vec![Text::from(stdout.clone())]
+                vec![stdout.as_bytes().to_vec()]
             };
             Err(Run {
                 status,
-                stdout: stdout.into(),
+                stdout,
                 stderr,
                 writes,
             })
@@ -140,9 +147,16 @@ fn exited(outcome: Outcome) -> Result<BTreeMap<&'static str, Value>, Run> {
     }
 }
 
-fn text_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<Text<'static>> {
+fn text_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<String> {
     match values.get(dest) {
-        Some(Value::Text(text)) => Some(crate::cliparse::argument_text(text)),
+        Some(Value::Utf8(text)) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+fn path_value(values: &BTreeMap<&'static str, Value>, dest: &str) -> Option<PathBuf> {
+    match values.get(dest) {
+        Some(Value::Text(path)) => Some(PathBuf::from(path)),
         _ => None,
     }
 }
@@ -191,7 +205,7 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     if flag(&values, "self_test") {
         return model_selftest::parse_self_test();
     }
-    let path = text_value(&values, "path").filter(|path| !path.is_empty());
+    let path = path_value(&values, "path").filter(|path| !path.as_os_str().is_empty());
     let Some(path) = path else {
         let outcome = exit_with(
             &spec,
@@ -202,15 +216,15 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     };
     let mut streams = Streams::default();
     let nas_root =
-        text_value(&values, "nas_root").unwrap_or_else(|| Text::from(DEFAULT_NAS_HOST_ROOT));
-    let result = model_config::parse_at(&path, &nas_root, &Text::from("/app/models"));
+        path_value(&values, "nas_root").unwrap_or_else(|| PathBuf::from(DEFAULT_NAS_HOST_ROOT));
+    let result = model_config::parse_at(&path, &nas_root, Path::new("/app/models"));
     let result = match result {
         Ok(result) => result,
         Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단: ")
-                    .text(&failure.wire_message())
+                    .text(&failure.message())
                     .done(),
             );
             return streams.finish(2);
@@ -219,17 +233,17 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단(해소 실패): ")
-                    .text(&failure.wire_message())
+                    .text(&failure.message())
                     .done(),
             );
             return streams.finish(2);
         }
         Err(failure) => return uncaught(streams, &failure),
     };
-    let report = Record::Object(result.into_record(Record::String(text(&path))));
+    let report = Record::Object(result.into_record(crate::operation_record::path_value(&path)));
     if flag(&values, "json") {
         match dumps(&report) {
-            Ok(text) => streams.print(&text),
+            Ok(bytes) => streams.print_bytes(bytes),
             Err(failure) => return uncaught(streams, &failure),
         }
     } else if let Record::Object(result) = &report {
@@ -237,17 +251,23 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
             if key.as_str() == Some("warnings") {
                 continue;
             }
-            let mut line = (key).clone().into_owned();
-            while line.code_points().count() < 28 {
-                line.push_str(" ");
+            let key = key.as_str().expect("model report field names are UTF-8");
+            if matches!(key, "model_path_container" | "model_path_host" | "model_id") {
+                let path = match crate::operation_record::os_operand(value) {
+                    Ok(Some(path)) => path,
+                    Err(failure) => return uncaught(streams, &failure),
+                    Ok(None) => unreachable!("model report path fields are strings"),
+                };
+                let mut line = format!("{key:<28} ").into_bytes();
+                line.extend_from_slice(path.as_encoded_bytes());
+                streams.print_bytes(line);
+            } else {
+                streams.print(&format!("{key:<28} {}", display(value)));
             }
-            line.push_str(" ");
-            line.push_text(&display(value));
-            streams.print(&line);
         }
         if let Some(Record::Array(warnings)) = result.field("warnings") {
             if !warnings.is_empty() {
-                streams.print(&Text::from("--- warnings ---"));
+                streams.print(&String::from("--- warnings ---"));
                 for warning in warnings {
                     streams.print(&Message::new().lit("  ! ").record(warning).done());
                 }
@@ -268,7 +288,7 @@ fn crosscheck_spec() -> Spec {
             opt(
                 &["--hf-repo-id"],
                 "hf_repo_id",
-                Kind::Text,
+                Kind::Utf8,
                 Some("HF repo id(예 google/gemma-3-1b-it) — managed: 로컬 실측 이중검증. --ephemeral-estimate 와 함께 쓰면 그게 곧 repo_id."),
             ),
             opt(
@@ -300,14 +320,14 @@ pub fn crosscheck_main(
     columns: Option<&str>,
     dependencies: &Dependencies<'_>,
 ) -> Run {
-    let local_count = |path: &Text<'static>| {
-        (dependencies.parse)(&Record::String(text(path)))
+    let local_count = |path: &Path| {
+        (dependencies.parse)(&crate::operation_record::path_value(path))
             .map(|report| report.field("num_params").cloned().unwrap_or(Record::Null))
     };
-    let compare = |repo: &Text<'static>, local: Option<&Record>| {
+    let compare = |repo: &str, local: Option<&Record>| {
         model_card::external_report(
             local.unwrap_or(&Record::Null),
-            &Record::String(text(repo)),
+            &crate::operation_record::string(repo),
             &Record::Float(0.05),
             dependencies.fetch,
         )
@@ -318,8 +338,8 @@ pub fn crosscheck_main(
 fn crosscheck_with_count<C>(
     args: &[std::ffi::OsString],
     columns: Option<&str>,
-    local_count: impl FnOnce(&Text<'static>) -> Res<C>,
-    compare: impl FnOnce(&Text<'static>, Option<&C>) -> Res<ExternalReport>,
+    local_count: impl FnOnce(&Path) -> Res<C>,
+    compare: impl FnOnce(&str, Option<&C>) -> Res<ExternalReport>,
 ) -> Run {
     let spec = crosscheck_spec();
     let values = match exited(parse_arguments(&spec, args, columns)) {
@@ -331,7 +351,7 @@ fn crosscheck_with_count<C>(
     let repo = text_value(&values, "hf_repo_id").filter(|repo| !repo.is_empty());
     if flag(&values, "ephemeral_estimate") {
         let Some(repo) = repo else {
-            streams.eprint(&Text::from(
+            streams.eprint(&String::from(
                 "[crosscheck] STOP: --ephemeral-estimate 는 --hf-repo-id 필수",
             ));
             return streams.finish(3);
@@ -343,8 +363,8 @@ fn crosscheck_with_count<C>(
         return print_ephemeral(streams, repo, &report, as_json);
     }
 
-    let Some(path) = text_value(&values, "path").filter(|path| !path.is_empty()) else {
-        streams.eprint(&Text::from(
+    let Some(path) = path_value(&values, "path").filter(|path| !path.as_os_str().is_empty()) else {
+        streams.eprint(&String::from(
             "[crosscheck] STOP: managed 모드는 모델 디렉토리 경로 필수(또는 --ephemeral-estimate)",
         ));
         return streams.finish(3);
@@ -354,7 +374,7 @@ fn crosscheck_with_count<C>(
         streams.eprint(
             &Message::new()
                 .lit("[crosscheck] STOP: num_params 재측정 실패(")
-                .text(&failure.wire_message())
+                .text(&failure.message())
                 .lit(") — managed 대조 불성립")
                 .done(),
         );
@@ -365,12 +385,12 @@ fn crosscheck_with_count<C>(
         };
         match count {
             Err(failure) => Ok(ExternalCheck::LocalParseFailed {
-                repo: Record::String(text(&repo)),
+                repo: crate::operation_record::string(&repo),
                 note: Record::String(failure.wire_message()),
             }),
             Ok(count) => Ok(ExternalCheck::Compared {
                 report: compare(&repo, count.as_ref())?,
-                repo: Record::String(text(&repo)),
+                repo: crate::operation_record::string(&repo),
             }),
         }
     }) {
@@ -379,7 +399,7 @@ fn crosscheck_with_count<C>(
             streams.eprint(
                 &Message::new()
                     .lit("[crosscheck] STOP: ")
-                    .text(&failure.wire_message())
+                    .text(&failure.message())
                     .done(),
             );
             return streams.finish(3);
@@ -387,28 +407,31 @@ fn crosscheck_with_count<C>(
         Err(failure) => return uncaught(streams, &failure),
     };
     let mismatch = report.verdict() == Verdict::Mismatch;
-    let rendered = if as_json {
-        dumps(&Record::Object(report.wire(Record::String(text(&path)))))
+    if as_json {
+        match dumps(&Record::Object(
+            report.wire(crate::operation_record::path_value(&path)),
+        )) {
+            Ok(bytes) => streams.print_bytes(bytes),
+            Err(failure) => return uncaught(streams, &failure),
+        }
     } else {
-        Ok(report.human())
-    };
-    match rendered {
-        Ok(text) => streams.print(&text),
-        Err(failure) => return uncaught(streams, &failure),
+        streams.print(&report.human());
     }
     streams.finish(if mismatch { 2 } else { 0 })
 }
 
 fn print_ephemeral(
     mut streams: Streams,
-    repo: Text<'static>,
+    repo: String,
     report: &ExternalReport,
     as_json: bool,
 ) -> Run {
     let verdict = report.verdict();
     if as_json {
-        match dumps(&Record::Object(report.wire(Record::String(text(&repo))))) {
-            Ok(text) => streams.print(&text),
+        match dumps(&Record::Object(
+            report.wire(crate::operation_record::string(&repo)),
+        )) {
+            Ok(bytes) => streams.print_bytes(bytes),
             Err(failure) => return uncaught(streams, &failure),
         }
     } else {
@@ -471,17 +494,17 @@ pub fn crosscheck_main_real(args: &[std::ffi::OsString], columns: Option<&str>) 
 fn crosscheck_with_hf(
     args: &[std::ffi::OsString],
     columns: Option<&str>,
-    fetch: impl FnOnce(&Text<'static>) -> Res<model_card::HfLookup>,
+    fetch: impl FnOnce(&str) -> Res<model_card::HfLookup>,
 ) -> Run {
-    let local_count = |path: &Text<'static>| {
+    let local_count = |path: &Path| {
         model_config::parse_at(
             path,
-            &Text::from(DEFAULT_NAS_HOST_ROOT),
-            &Text::from("/app/models"),
+            Path::new(DEFAULT_NAS_HOST_ROOT),
+            Path::new("/app/models"),
         )
         .map(|report| report.num_params)
     };
-    let compare = |repo: &Text<'static>, local: Option<&Option<_>>| {
+    let compare = |repo: &str, local: Option<&Option<_>>| {
         model_card::compare_hf_total(fetch(repo)?, local.and_then(Option::as_ref))
     };
     crosscheck_with_count(args, columns, local_count, compare)
@@ -571,11 +594,7 @@ mod tests {
             Streams::default(),
             &Error::new(crate::error::ErrorKind::External(class), message),
         );
-        (
-            run.status,
-            run.stdout.as_str().map(str::to_owned).expect("text"),
-            run.stderr.as_str().map(str::to_owned).expect("text"),
-        )
+        (run.status, run.stdout, run.stderr)
     }
 
     #[test]

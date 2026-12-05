@@ -250,7 +250,7 @@ fn decode_thrown(
 fn json_thrown(error: LoadError, document: &str) -> Box<Thrown> {
     match error {
         LoadError::Decode { message, position, .. } => Box::new(Thrown {
-            raised: Raised::new("JSONDecodeError", "json.decoder", Text::from(error.to_string())),
+            raised: Raised::new("JSONDecodeError", "json.decoder", error.to_string()),
             ctors: vec![Some(Ctor::Json {
                 msg: message.to_string(),
                 doc: document.to_owned().into(),
@@ -275,7 +275,10 @@ fn is_json_decode_error(thrown: &Thrown) -> bool {
 
 /// `repr(JSONDecodeError)`: the class and the repr of the message (the exception's arguments are its formatted message).
 fn json_error_repr(thrown: &Thrown) -> String {
-    format!("JSONDecodeError({})", thrown.raised.message.repr())
+    format!(
+        "JSONDecodeError({})",
+        agent_runtime_support::repr_text::exact::repr_str(&thrown.raised.message)
+    )
 }
 
 /// Where in `json.load(f).get(key)` a step failed: the read (an operating-system error or a decoding error), the parse, or the `.get`.

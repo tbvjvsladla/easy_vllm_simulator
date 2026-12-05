@@ -7,15 +7,15 @@
 //! place, so its additions are there even when the call then failed. `context.hf_api_base` points that one call's HTTP lookups at
 //! another base (never a global setting). Arguments are bound before any body runs, with CPython's order and messages.
 
+use crate::api::{bind_failure, read_request, WireRequest};
 use crate::error::{Error, ErrorKind};
 use crate::model_card::{self, Origin, HF_API_BASE};
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
 use crate::model_dyn::Warnings;
+use crate::operation_record::{integer, object, string, Members, ObjectFields};
 use crate::pyexpr::Res;
-use crate::api::{bind_failure, read_request, WireRequest};
-use crate::operation_record::{integer, object, string, text, Members, ObjectFields};
 use agent_runtime_support::json::call::{optional, required, Param, Signature, Source};
-use agent_runtime_support::json::wire::{Kind, Record, Text};
+use agent_runtime_support::json::wire::{Kind, Record};
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use std::ops::Index;
@@ -102,12 +102,8 @@ fn dict(value: Res<Members>) -> Res<Record> {
     value.map(Record::Object)
 }
 
-fn point_text(value: Text<'static>) -> Record {
-    Record::String(text(&value))
-}
-
-fn texts(items: Vec<Text<'static>>) -> Record {
-    Record::Array(items.into_iter().map(point_text).collect())
+fn point_text(value: String) -> Record {
+    crate::operation_record::string(&value)
 }
 
 fn optional_big(value: Option<BigInt>) -> Record {
@@ -147,13 +143,16 @@ pub const FUNCTIONS: &[ModelFunction] = &[
             required("nas_host_root"),
             optional("nas_container_root", container_root),
         ],
-        body: |c| model_config::resolve_host_path(&c[0], &c[1], &c[2]).map(point_text),
+        body: |c| {
+            model_config::resolve_host_path(&c[0], &c[1], &c[2])
+                .map(|path| crate::operation_record::path_value(&path))
+        },
     },
     ModelFunction {
         module: "parse_model_config",
         name: "_model_id_from_path",
         params: &[required("model_path")],
-        body: |c| model_config::model_id_from_path(&c[0]).map(point_text),
+        body: |c| model_config::model_id_from_path(&c[0]),
     },
     ModelFunction {
         module: "parse_model_config",
@@ -170,10 +169,13 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         params: &[required("st_path")],
         body: |c| {
             model_config::measure_disk_dtype(&c[0]).map(|(dtype, bpw)| {
-                object([("__tuple__", Record::Array(vec![
-                    dtype.unwrap_or(Record::Null),
-                    bpw.map_or(Record::Null, Record::Float),
-                ]))])
+                object([(
+                    "__tuple__",
+                    Record::Array(vec![
+                        dtype.unwrap_or(Record::Null),
+                        bpw.map_or(Record::Null, Record::Float),
+                    ]),
+                )])
             })
         },
     },
@@ -206,8 +208,11 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         name: "_largest_safetensors",
         params: &[required("host_path")],
         body: |c| {
-            model_config::largest_safetensors(&c[0])
-                .map(|path| path.map_or(Record::Null, point_text))
+            model_config::largest_safetensors(&c[0]).map(|path| {
+                path.map_or(Record::Null, |path| {
+                    crate::operation_record::path_value(&path)
+                })
+            })
         },
     },
     ModelFunction {
@@ -242,7 +247,16 @@ pub const FUNCTIONS: &[ModelFunction] = &[
         module: "crosscheck_model_card",
         name: "_canonical_shards",
         params: &[required("model_dir")],
-        body: |c| model_card::canonical_shards(&c[0]).map(texts),
+        body: |c| {
+            model_card::canonical_shards(&c[0]).map(|paths| {
+                Record::Array(
+                    paths
+                        .iter()
+                        .map(|path| crate::operation_record::path_value(path))
+                        .collect(),
+                )
+            })
+        },
     },
     ModelFunction {
         module: "crosscheck_model_card",
@@ -367,15 +381,22 @@ impl ModelFunction {
         kwargs: &'a mut Members,
         api_base: &'a str,
     ) -> Result<Call<'a>, Error> {
-        let signature = Signature { name: self.name, params: self.params, rest: false };
-        let sources = signature.sources(args.len(), kwargs.iter().map(|(key, _)| key)).map_err(bind_failure)?;
+        let signature = Signature {
+            name: self.name,
+            params: self.params,
+            rest: false,
+        };
+        let sources = signature
+            .sources(args.len(), kwargs.iter().map(|(key, _)| key))
+            .map_err(bind_failure)?;
         let first_default = self.params.partition_point(|p| p.default.is_none());
         let mut defaults: [Option<Record>; MAX_DEFAULTS] = [const { None }; MAX_DEFAULTS];
         let mut bound = [Source::Default; MAX_PARAMS];
         for (index, source) in sources.into_iter().enumerate() {
             bound[index] = source;
             if source == Source::Default {
-                defaults[index - first_default] = self.params[index].default.map(|make| Record::from(make()));
+                defaults[index - first_default] =
+                    self.params[index].default.map(|make| Record::from(make()));
             }
         }
         Ok(Call {
@@ -448,8 +469,7 @@ pub fn constants() -> Record {
         deps.set(name, string(why));
     }
     all.set("KNOWN_SPECIAL_DEPS", Record::Object(deps));
-    let set_of =
-        |names: &[&str]| Record::Array(names.iter().map(|name| string(name)).collect());
+    let set_of = |names: &[&str]| Record::Array(names.iter().map(|name| string(name)).collect());
     all.set("_FP8", set_of(&model_card::FP8_DTYPES));
     all.set("_SCALE", set_of(&model_card::SCALE_DTYPES));
     all.set("_HIGH", set_of(&model_card::HIGH_DTYPES));
@@ -504,23 +524,36 @@ pub fn answer(line: &[u8]) -> Record {
     };
     let request = match WireRequest::parse(&document, None) {
         Ok(request) => request,
-        Err((id, message)) => return request_record(id.map_or(Record::Null, Record::decode), &message),
+        Err((id, message)) => {
+            return request_record(id.map_or(Record::Null, Record::decode), &message)
+        }
     };
     let api_base = match request.members.get("context").map(|value| value.kind()) {
         None | Some(Kind::Null) => HF_API_BASE,
         Some(Kind::Object(context)) => match context.get("hf_api_base").map(|value| value.kind()) {
             Some(Kind::String(base)) => base.as_str().unwrap_or_default(),
             None => HF_API_BASE,
-            Some(_) => return request_record(Record::decode(request.id), "context.hf_api_base must be a string"),
+            Some(_) => {
+                return request_record(
+                    Record::decode(request.id),
+                    "context.hf_api_base must be a string",
+                )
+            }
         },
         Some(_) => return request_record(Record::decode(request.id), "context must be an object"),
     };
     let mut args: Vec<_> = request.args.iter().map(Record::decode).collect();
-    let mut kwargs = request.kwargs.iter()
+    let mut kwargs = request
+        .kwargs
+        .iter()
         .map(|(key, value)| (key.clone().into_owned(), Record::decode(value)))
         .collect();
-    let outcome = resolve(request.operation).and_then(|function| {
-        function.call(&mut args, &mut kwargs, api_base)
-    });
-    record(Record::decode(request.id), outcome, Record::Array(args), Record::Object(kwargs))
+    let outcome = resolve(request.operation)
+        .and_then(|function| function.call(&mut args, &mut kwargs, api_base));
+    record(
+        Record::decode(request.id),
+        outcome,
+        Record::Array(args),
+        Record::Object(kwargs),
+    )
 }

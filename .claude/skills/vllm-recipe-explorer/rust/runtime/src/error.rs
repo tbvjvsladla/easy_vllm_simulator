@@ -275,14 +275,13 @@ impl Error {
         self.kind() == ErrorKind::Value
     }
 
-    pub fn line(&self) -> Text<'static> {
-        let mut line = Text::from(self.class()).into_owned();
-        let message = self.wire_message();
-        if message.code_points().next().is_some() {
-            line.push_str(": ");
-            line.push_text(&message);
+    pub fn line(&self) -> String {
+        let message = self.message();
+        if message.is_empty() {
+            self.class().to_owned()
+        } else {
+            format!("{}: {message}", self.class())
         }
-        line
     }
 }
 

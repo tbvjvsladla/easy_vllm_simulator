@@ -11,7 +11,6 @@
 //! (never a callable), and the provider is the real [`System`](crate::memory_system::System). A request that names anything else is
 //! answered by a `RequestError` record, never executed.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::memory::{
     checkpoint_bytes_for, gate, gate_for_system, offloadable_bytes_for, try_drop_caches,
@@ -19,8 +18,8 @@ use crate::memory::{
     DROP_HELPER, MIB,
 };
 use crate::memory_system::System;
+use crate::operation_record::{self, bind, integer, object, string, Members, ObjectFields};
 use crate::pyexpr::Res;
-use crate::operation_record::{self, bind, integer, object, string, text, Members, ObjectFields};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
@@ -55,11 +54,21 @@ pub struct Function {
     operation: Operation,
 }
 
-fn none() -> Value { Value::Null }
-fn one() -> Value { Value::from(1) }
-fn default_floor() -> Value { Value::from(DEFAULT_FLOOR_MIB) }
-fn truth() -> Value { Value::Bool(true) }
-fn default_mechanism() -> Value { Value::from("ple_mmap") }
+fn none() -> Value {
+    Value::Null
+}
+fn one() -> Value {
+    Value::from(1)
+}
+fn default_floor() -> Value {
+    Value::from(DEFAULT_FLOOR_MIB)
+}
+fn truth() -> Value {
+    Value::Bool(true)
+}
+fn default_mechanism() -> Value {
+    Value::from("ple_mmap")
+}
 
 const GATE_LOG: usize = 4;
 
@@ -158,9 +167,7 @@ impl Function {
         };
         let bound = bind(&signature, args, kwargs)?;
         let supplied = |slot| matches!(bound.get(slot), Some(std::borrow::Cow::Borrowed(_)));
-        if log.is_some()
-            && !(matches!(self.operation, Operation::Gate) && supplied(GATE_LOG))
-        {
+        if log.is_some() && !(matches!(self.operation, Operation::Gate) && supplied(GATE_LOG)) {
             return Err(Error::new(
                 ErrorKind::Request,
                 "a log descriptor needs the gate's log argument to be supplied",
@@ -188,15 +195,20 @@ impl Function {
                 let slot = if args.len() > warnings_at {
                     Slot::Positional(warnings_at)
                 } else if supplied(warnings_at) {
-                    Slot::Keyword(kwargs.iter().position(|(name, _)| {
-                        name.as_str() == Some(self.params[warnings_at].name)
-                    }).expect("bound keyword"))
+                    Slot::Keyword(
+                        kwargs
+                            .iter()
+                            .position(|(name, _)| {
+                                name.as_str() == Some(self.params[warnings_at].name)
+                            })
+                            .expect("bound keyword"),
+                    )
                 } else {
                     Slot::Absent
                 };
                 let host_path = bound[0].as_ref();
-                let mechanism =
-                    matches!(self.operation, Operation::OffloadableBytes).then(|| bound[1].as_ref());
+                let mechanism = matches!(self.operation, Operation::OffloadableBytes)
+                    .then(|| bound[1].as_ref());
                 let mut warnings = bound[warnings_at].as_ref().clone();
                 let outcome = match mechanism {
                     None => checkpoint_bytes_for(host_path, Some(&mut warnings)),
@@ -223,7 +235,7 @@ pub fn constants() -> Record {
 pub(crate) fn response(
     id: Record,
     outcome: Res<Record>,
-    stderr: &Text<'static>,
+    stderr: &str,
     args: Vec<Record>,
     kwargs: Members,
 ) -> Record {
@@ -241,7 +253,7 @@ pub(crate) fn response(
         }
     }
     row.set("stdout", string(""));
-    row.set("stderr", Record::String(text(stderr)));
+    row.set("stderr", crate::operation_record::string(stderr));
     row.set("args_after", Record::Array(args));
     row.set("kwargs_after", Record::Object(kwargs));
     Record::Object(row)
@@ -250,7 +262,7 @@ pub(crate) fn response(
 /// The standard error of one request: what the gate's default log wrote, kept for the record.
 struct Captured<'a, M: Machine> {
     machine: &'a mut M,
-    stderr: Text<'static>,
+    stderr: String,
 }
 
 impl<M: Machine> Provider for Captured<'_, M> {
@@ -303,7 +315,7 @@ fn answer_with<M: Machine>(line: &[u8], machine: &mut M, run_gate: GateCall) -> 
     };
     let mut env = Captured {
         machine,
-        stderr: Text::default(),
+        stderr: String::new(),
     };
     let outcome = resolve(&request.operation).and_then(|function| {
         function.call_with(
@@ -314,7 +326,13 @@ fn answer_with<M: Machine>(line: &[u8], machine: &mut M, run_gate: GateCall) -> 
             run_gate,
         )
     });
-    response(request.id, outcome, &env.stderr, request.args, request.kwargs)
+    response(
+        request.id,
+        outcome,
+        &env.stderr,
+        request.args,
+        request.kwargs,
+    )
 }
 
 pub use crate::operation_record::render_line as render;

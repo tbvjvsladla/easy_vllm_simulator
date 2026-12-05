@@ -22,19 +22,20 @@ use crate::anchor::process_skill_root;
 use crate::api::{read_request, WireRequest};
 use crate::error::{Error, ErrorKind};
 use crate::feedback::{self, Clock, Estimate, ESTIMATED_FIELDS, NULLABLE_FIELDS};
-use crate::operation_record::{bind, object, string, text, Members, ObjectFields};
+use crate::operation_record::{bind, object, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::recipe_set::{self, EnvSettings, Request};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
-use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::Value;
 use std::borrow::Cow;
 use std::ops::Index;
+use std::path::{Path, PathBuf};
 
 /// What one call may know beyond its arguments: its clock, and the skill root for the default log path.
 pub struct Context {
     pub clock: Clock,
-    pub skill_root: Text<'static>,
+    pub skill_root: PathBuf,
 }
 
 pub enum Output {
@@ -67,7 +68,7 @@ impl Output {
 
 struct Bound<'a> {
     args: Vec<Cow<'a, Record>>,
-    rest: Vec<(&'a Text<'static>, &'a Record)>,
+    rest: Vec<(&'a str, &'a Record)>,
 }
 
 impl Index<usize> for Bound<'_> {
@@ -77,7 +78,7 @@ impl Index<usize> for Bound<'_> {
     }
 }
 
-type Body = fn(&Bound<'_>, &Context, &mut Text<'static>) -> Res<Output>;
+type Body = fn(&Bound<'_>, &Context, &mut String) -> Res<Output>;
 
 pub struct Function {
     pub module: &'static str,
@@ -103,11 +104,11 @@ fn port_default() -> Value {
     Value::from(8000)
 }
 
-fn point_text(value: Text<'static>) -> Record {
-    Record::String(text(&value))
+fn point_text(value: String) -> Record {
+    crate::operation_record::string(&value)
 }
 
-fn texts(items: Vec<Text<'static>>) -> Record {
+fn texts(items: Vec<String>) -> Record {
     Record::Array(items.into_iter().map(point_text).collect())
 }
 
@@ -277,7 +278,14 @@ pub const FUNCTIONS: &[Function] = &[
                 vllm_ref: &c[11],
             };
             recipe_set::generate(&request, stderr)
-                .map(texts)
+                .map(|paths| {
+                    Record::Array(
+                        paths
+                            .iter()
+                            .map(|path| crate::operation_record::path_value(path))
+                            .collect(),
+                    )
+                })
                 .map(Output::Record)
         },
     },
@@ -335,9 +343,9 @@ pub const FUNCTIONS: &[Function] = &[
         rest: false,
         body: |c, context, _| {
             // The default path is the module's `DEFAULT_LOG_PATH`: it applies only when no path was given at all.
-            let default = point_text(crate::model_files::join(
+            let default = crate::operation_record::path_value(&crate::model_files::join(
                 &context.skill_root,
-                &Text::from("feedback/recipe_feedback.jsonl"),
+                String::from("feedback/recipe_feedback.jsonl"),
             ));
             let path = if matches!(c.args[1], Cow::Borrowed(_)) {
                 &c[1]
@@ -380,7 +388,7 @@ impl Function {
         args: &[Record],
         kwargs: &Members,
         context: &Context,
-        stderr: &mut Text<'static>,
+        stderr: &mut String,
     ) -> Res<Output> {
         let signature = Signature {
             name: self.name,
@@ -397,8 +405,8 @@ impl Function {
                         .iter()
                         .any(|param| key.as_str() == Some(param.name))
                 })
-                .map(|(key, value)| (key, value))
-                .collect()
+                .map(|(key, value)| crate::model_dyn::json_text_ref(key).map(|key| (key, value)))
+                .collect::<Res<_>>()?
         } else {
             Vec::new()
         };
@@ -407,7 +415,7 @@ impl Function {
 }
 
 /// The module constants of both scripts as one flat object (tuples and sets as arrays, in declaration order).
-pub fn constants(skill_root: &Text<'static>) -> Record {
+pub fn constants(skill_root: &Path) -> Record {
     let names = |items: &[&str]| Record::Array(items.iter().map(|item| string(item)).collect());
     let mut all = Members::new();
     all.set("SERVE_KNOB_KEYS", names(&recipe_set::SERVE_KNOB_KEYS));
@@ -428,9 +436,9 @@ pub fn constants(skill_root: &Text<'static>) -> Record {
     all.set("NULLABLE_FIELDS", names(&NULLABLE_FIELDS));
     all.set(
         "DEFAULT_LOG_PATH",
-        point_text(crate::model_files::join(
+        crate::operation_record::path_value(&crate::model_files::join(
             skill_root,
-            &Text::from("feedback/recipe_feedback.jsonl"),
+            String::from("feedback/recipe_feedback.jsonl"),
         )),
     );
     Record::Object(all)
@@ -440,7 +448,7 @@ pub fn constants(skill_root: &Text<'static>) -> Record {
 fn record(
     id: Record,
     outcome: Result<Output, Error>,
-    stderr: Text<'static>,
+    stderr: String,
     args_after: Record,
     kwargs_after: Record,
     items: bool,
@@ -475,7 +483,7 @@ fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
         Err(Error::new(ErrorKind::Request, message)),
-        Text::default(),
+        String::new(),
         Record::Array(Vec::new()),
         Record::Object(Members::new()),
         false,
@@ -483,12 +491,12 @@ fn request_record(id: Record, message: &str) -> Record {
 }
 
 /// The skill root a request without `context.skill_root` uses: the running binary's own deployment root.
-pub fn deployed_root() -> Text<'static> {
-    crate::model_files::path_text(&process_skill_root().unwrap_or_default())
+pub fn deployed_root() -> PathBuf {
+    process_skill_root().unwrap_or_default()
 }
 
 /// Answers one request line; `default_root` is the root a request without its own `context.skill_root` gets.
-pub fn answer(line: &[u8], default_root: &Text<'static>) -> Record {
+pub fn answer(line: &[u8], default_root: &Path) -> Record {
     let document = match read_request(line) {
         Ok(document) => document,
         Err(error) => return request_record(Record::Null, &error),
@@ -510,7 +518,7 @@ pub fn answer(line: &[u8], default_root: &Text<'static>) -> Record {
     use agent_runtime_support::json::wire::Kind;
     let mut context = Context {
         clock: Clock::Local,
-        skill_root: default_root.clone(),
+        skill_root: default_root.to_owned(),
     };
     match members.get("context").map(|value| value.kind()) {
         None | Some(Kind::Null) => {}
@@ -518,13 +526,21 @@ pub fn answer(line: &[u8], default_root: &Text<'static>) -> Record {
             match given.get("now_iso").map(|value| value.kind()) {
                 None | Some(Kind::Null) => {}
                 Some(Kind::String(text)) => {
-                    context.clock = Clock::Fixed((text).clone().into_owned())
+                    context.clock = Clock::Fixed(((text).clone().into_owned()).to_string())
                 }
                 Some(_) => return request_record(id, "context.now_iso must be a string"),
             }
             match given.get("skill_root").map(|value| value.kind()) {
                 None | Some(Kind::Null) => {}
-                Some(Kind::String(text)) => context.skill_root = (text).clone().into_owned(),
+                Some(Kind::String(text)) => {
+                    match crate::operation_record::os_operand(&Record::String(
+                        text.clone().into_owned(),
+                    )) {
+                        Ok(Some(path)) => context.skill_root = PathBuf::from(path),
+                        Err(error) => return request_record(id, &error.message()),
+                        Ok(None) => unreachable!("a string operand"),
+                    }
+                }
                 Some(_) => return request_record(id, "context.skill_root must be a string"),
             }
         }
@@ -544,7 +560,7 @@ pub fn answer(line: &[u8], default_root: &Text<'static>) -> Record {
         }
         Some(_) => return request_record(id, "result_format must be the string \"dict-items\""),
     };
-    let mut stderr = Text::default();
+    let mut stderr = String::new();
     let outcome = resolve(request.operation)
         .and_then(|function| function.call(&args, &kwargs, &context, &mut stderr));
     record(

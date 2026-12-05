@@ -2,20 +2,32 @@
 //! are ported; the real docker session lives in `run_trial_session` (its two Python-owned neighbours stop it with status 2).
 //! Program name in usage and help is the original `.py` name.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::Error;
-use crate::cli::{println_text, Run};
-use crate::operation_record::{render, Layout};
-use crate::model_files::{read_model_json, ModelJson};
+use crate::cli::Run;
 use crate::cliparse::{exit_with, parse, terminal_width, Kind, Opt, Outcome, Spec, Value};
+use crate::error::Error;
+use crate::model_files::{read_model_json, ModelJson};
+use crate::operation_record::{render_os, Layout};
 use crate::run_trial::{
-    mock_trial_record, self_test, DEFAULT_PORT, DEFAULT_TIMEOUT, NAS_MOUNT,
-    PROVENANCE_DRY_RUN, PROVENANCE_MOCK,
+    mock_trial_record, self_test, DEFAULT_PORT, DEFAULT_TIMEOUT, NAS_MOUNT, PROVENANCE_DRY_RUN,
+    PROVENANCE_MOCK,
 };
 use agent_runtime_support::serde_json::Value as Json;
+use std::path::{Path, PathBuf};
 
-fn opt(flags: &'static [&'static str], dest: &'static str, kind: Kind, help: Option<&'static str>) -> Opt {
-    Opt { flags, dest, kind, help, required: false, group: None }
+fn opt(
+    flags: &'static [&'static str],
+    dest: &'static str,
+    kind: Kind,
+    help: Option<&'static str>,
+) -> Opt {
+    Opt {
+        flags,
+        dest,
+        kind,
+        help,
+        required: false,
+        group: None,
+    }
 }
 
 /// The parser of the original `_main`.
@@ -29,12 +41,12 @@ pub fn spec() -> Spec {
             opt(&["--self-test"], "self_test", Kind::Flag, Some("생존검사·gmu 캡 회귀(docker/모델/하드웨어 불요)")),
             opt(&["--simlog-dir"], "simlog_dir", Kind::Text, Some("trialNN_vllm.log 등을 기록할 디렉토리")),
             opt(&["--trial-number"], "trial_number", Kind::Int, None),
-            opt(&["--image"], "image", Kind::Text, Some("서빙 docker 이미지")),
+            opt(&["--image"], "image", Kind::Utf8, Some("서빙 docker 이미지")),
             opt(&["--timeout"], "timeout", Kind::Float, Some("/health 폴링 타임아웃(초)")),
             opt(&["--port"], "port", Kind::Int, Some("호스트 노출 포트")),
             opt(&["--smoke-timeout"], "smoke_timeout", Kind::Float, Some("스모크 HTTP 타임아웃(초)")),
-            opt(&["--served-model-name"], "served_model_name", Kind::Text, Some("스모크용 served_model_name")),
-            opt(&["--container-name"], "container_name", Kind::Text, Some("컨테이너 이름(기본 vllm_trialNN)")),
+            opt(&["--served-model-name"], "served_model_name", Kind::Utf8, Some("스모크용 served_model_name")),
+            opt(&["--container-name"], "container_name", Kind::Utf8, Some("컨테이너 이름(기본 vllm_trialNN)")),
             opt(&["--nas-mount"], "nas_mount", Kind::Text, Some("호스트 NAS 모델 루트(config.nas_host_root; 기본 /mnt/models). terraforming_node CLI 배선")),
             opt(&["--tiktoken-host-path"], "tiktoken_host_path", Kind::Text, Some("에어갭 tiktoken 인코딩 자산 호스트 경로(config.tiktoken_host_path) → /encodings:ro 마운트(C8)")),
             opt(&["--dry-run"], "dry_run", Kind::Flag, Some("docker 없이 mock_profile/빈 결과를 반환(루프 테스트용)")),
@@ -51,23 +63,50 @@ pub fn spec() -> Spec {
     }
 }
 
-fn single(status: i32, stdout: Text<'static>, stderr: Text<'static>) -> Run {
-    let writes = if stdout.is_empty() { Vec::new() } else { vec![stdout.clone()] };
-    Run { status, stdout, stderr, writes }
+fn single(status: i32, stdout: String, stderr: String) -> Run {
+    let writes = if stdout.is_empty() {
+        Vec::new()
+    } else {
+        vec![stdout.as_bytes().to_vec()]
+    };
+    Run {
+        status,
+        stdout,
+        stderr,
+        writes,
+    }
+}
+
+fn trial_result(result: ModelJson) -> Result<Run, Error> {
+    let mut bytes = render_os(&result.into_record(), Layout::Pretty(2))?;
+    bytes.push(b'\n');
+    Ok(Run {
+        status: 0,
+        stdout: String::from_utf8_lossy(&bytes).into_owned(),
+        stderr: String::new(),
+        writes: vec![bytes],
+    })
 }
 
 fn uncaught(failure: &Error) -> Run {
     let mut err = failure.line();
-    err.push_str("\n");
-    single(1, Text::default(), err)
+    err.push('\n');
+    single(1, String::new(), err)
 }
 
-fn text_of(
+fn text_of(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> Option<String> {
+    match values.get(dest) {
+        Some(Value::Utf8(t)) => Some(t.clone()),
+        _ => None,
+    }
+}
+
+fn path_of(
     values: &std::collections::BTreeMap<&'static str, Value>,
     dest: &str,
-) -> Option<Text<'static>> {
+) -> Option<PathBuf> {
     match values.get(dest) {
-        Some(Value::Text(t)) => Some(crate::cliparse::argument_text(t)),
+        Some(Value::Text(path)) => Some(PathBuf::from(path)),
         _ => None,
     }
 }
@@ -81,29 +120,35 @@ pub fn run_trial_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run
             status,
             stdout,
             stderr,
-        } => return single(status, stdout.into(), stderr),
+        } => return single(status, stdout, stderr),
     };
     if values.contains_key("self_test") {
         let mut log = String::new();
         return match self_test(&mut log) {
-            Ok(line) => single(0, Text::from(line.to_string()), Text::from(log.to_string())),
+            Ok(line) => single(0, line.to_string(), log.to_string()),
             Err(failures) => {
                 let mut err = log;
-                err.push_str(&format!("[run_trial --self-test] FAIL {} 건:\n", failures.len()));
+                err.push_str(&format!(
+                    "[run_trial --self-test] FAIL {} 건:\n",
+                    failures.len()
+                ));
                 for f in &failures {
                     err.push_str(&format!("  - {}\n", f));
                 }
-                single(1, Text::default(), Text::from(err.to_string()))
+                single(1, String::new(), err.to_string())
             }
         };
     }
-    let candidate_path = text_of(&values, "candidate");
-    let simlog_dir = text_of(&values, "simlog_dir");
-    let missing: Vec<&str> = [("--candidate", &candidate_path), ("--simlog-dir", &simlog_dir)]
-        .iter()
-        .filter(|(_, v)| v.as_ref().map_or(true, |t| t.is_empty()))
-        .map(|(n, _)| *n)
-        .collect();
+    let candidate_path = path_of(&values, "candidate");
+    let simlog_dir = path_of(&values, "simlog_dir");
+    let missing: Vec<&str> = [
+        ("--candidate", &candidate_path),
+        ("--simlog-dir", &simlog_dir),
+    ]
+    .iter()
+    .filter(|(_, v)| v.as_ref().is_none_or(|t| t.as_os_str().is_empty()))
+    .map(|(n, _)| *n)
+    .collect();
     if !missing.is_empty() {
         let message = format!("{} 는 필수다(--self-test 는 예외)", missing.join(", "));
         return match exit_with(&parser, terminal_width(columns), &message) {
@@ -111,16 +156,21 @@ pub fn run_trial_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run
                 status,
                 stdout,
                 stderr,
-            } => single(status, stdout.into(), stderr),
+            } => single(status, stdout, stderr),
             Outcome::Values(_) => unreachable!("exit_with always exits"),
         };
     }
     let dry_run = values.contains_key("dry_run");
-    let mock_path = text_of(&values, "mock_profile").filter(|p| !p.is_empty());
+    let mock_path = path_of(&values, "mock_profile").filter(|p| !p.as_os_str().is_empty());
     if !dry_run && mock_path.is_none() {
         return real_main(&values, &candidate_path.unwrap(), &simlog_dir.unwrap());
     }
-    match mock_main(&values, &candidate_path.unwrap(), &simlog_dir.unwrap(), mock_path) {
+    match mock_main(
+        &values,
+        &candidate_path.unwrap(),
+        &simlog_dir.unwrap(),
+        mock_path,
+    ) {
         Ok(run) => run,
         Err(failure) => uncaught(&failure),
     }
@@ -128,15 +178,12 @@ pub fn run_trial_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run
 
 fn mock_main(
     values: &std::collections::BTreeMap<&'static str, Value>,
-    candidate_path: &Text<'static>,
-    simlog_dir: &Text<'static>,
-    mock_path: Option<Text<'static>>,
+    candidate_path: &Path,
+    simlog_dir: &Path,
+    mock_path: Option<PathBuf>,
 ) -> Result<Run, Error> {
     let candidate = read_model_json(candidate_path)?;
-    if let Ok(bytes) = simlog_dir.to_os_bytes().map(std::borrow::Cow::into_owned) {
-        use std::os::unix::ffi::OsStringExt;
-        let _ = std::fs::create_dir_all(std::ffi::OsString::from_vec(bytes));
-    }
+    let _ = std::fs::create_dir_all(simlog_dir);
     let trial_number: i64 = match values.get("trial_number") {
         Some(Value::Int(n)) => n.to_string().parse().unwrap_or(1),
         _ => 1,
@@ -144,19 +191,19 @@ fn mock_main(
     // The unused option defaults of the original live here only to document them (the docker path reads them). The image has
     // no default any more (plan_26111708 B L1 · `run_trial::MISSING_IMAGE`).
     let _ = (DEFAULT_TIMEOUT, DEFAULT_PORT, NAS_MOUNT);
-    let mut log_path = simlog_dir.clone();
-    log_path.push_str(&format!("/trial{:02}_vllm.log", trial_number));
-    if let Some(trimmed) = simlog_dir.as_str().map(str::to_owned) {
-        // os.path.join: no doubled separator when the directory already ends with one.
-        if trimmed.ends_with('/') {
-            log_path = Text::from(format!("{}trial{:02}_vllm.log", trimmed, trial_number));
-        }
-    }
-    let mock = mock_path.as_ref().map(read_model_json).transpose()?.unwrap_or(ModelJson::Native(Json::Null));
-    let provenance = if mock_path.is_some() { PROVENANCE_MOCK } else { PROVENANCE_DRY_RUN };
+    let log_path = crate::model_files::join(simlog_dir, format!("trial{trial_number:02}_vllm.log"));
+    let mock = mock_path
+        .as_deref()
+        .map(read_model_json)
+        .transpose()?
+        .unwrap_or(ModelJson::Native(Json::Null));
+    let provenance = if mock_path.is_some() {
+        PROVENANCE_MOCK
+    } else {
+        PROVENANCE_DRY_RUN
+    };
     let result = mock_trial_record(candidate, trial_number, mock, &log_path, provenance)?;
-    let text = println_text(render(&result.into_record(), false, Layout::Pretty(2))?);
-    Ok(single(0, text, Text::default()))
+    trial_result(result)
 }
 
 fn int_opt(values: &std::collections::BTreeMap<&'static str, Value>, dest: &str) -> Option<i64> {
@@ -177,12 +224,15 @@ fn float_opt(values: &std::collections::BTreeMap<&'static str, Value>, dest: &st
 /// backstop does), then the session, then the same JSON print as the original.
 fn real_main(
     values: &std::collections::BTreeMap<&'static str, Value>,
-    candidate_path: &Text<'static>,
-    simlog_dir: &Text<'static>,
+    candidate_path: &Path,
+    simlog_dir: &Path,
 ) -> Run {
-    use crate::run_trial_session::{pre_session_gates, repo_root, run_session_with_candidate, SessionError, SessionOpts};
+    use crate::run_trial_session::{
+        pre_session_gates, repo_root, run_session_with_candidate, SessionError, SessionOpts,
+    };
     let os_arg = |dest| match values.get(dest) {
         Some(Value::Text(arg)) => Some(arg.clone()),
+        Some(Value::Utf8(arg)) => Some(arg.into()),
         _ => None,
     };
     let opts = SessionOpts {
@@ -194,9 +244,9 @@ fn real_main(
         container_name: os_arg("container_name").filter(|c| !c.is_empty()),
         nas_mount: os_arg("nas_mount").filter(|c| !c.is_empty()),
         tiktoken_host_path: os_arg("tiktoken_host_path").filter(|c| !c.is_empty()),
-        manifest: text_of(values, "manifest"),
-        budget_node_dir: text_of(values, "budget_node_dir"),
-        model_host_path: text_of(values, "model_host_path"),
+        manifest: path_of(values, "manifest"),
+        budget_node_dir: path_of(values, "budget_node_dir"),
+        model_host_path: path_of(values, "model_host_path"),
         tp: int_opt(values, "tp").filter(|t| *t != 0),
         overhead_mib: int_opt(values, "overhead_mib").filter(|t| *t != 0),
         no_budget: values.contains_key("no_budget"),
@@ -204,31 +254,20 @@ fn real_main(
     };
     if let Err(stop) = pre_session_gates(&repo_root(), &opts) {
         return match stop {
-            SessionError::Stop { status, text } => {
-                single(status, Text::default(), Text::from(text.to_string()))
-            }
+            SessionError::Stop { status, text } => single(status, String::new(), text.to_string()),
             SessionError::Error(f) => uncaught(&f),
         };
     }
     let outcome = (|| -> Result<Run, SessionError> {
         let candidate = read_model_json(candidate_path)?;
-        if let Ok(bytes) = simlog_dir.to_os_bytes().map(std::borrow::Cow::into_owned) {
-            use std::os::unix::ffi::OsStringExt;
-            let _ = std::fs::create_dir_all(std::ffi::OsString::from_vec(bytes));
-        }
+        let _ = std::fs::create_dir_all(simlog_dir);
         let trial_number = int_opt(values, "trial_number").unwrap_or(1);
         let result = run_session_with_candidate(candidate, simlog_dir, trial_number, &opts)?;
-        Ok(single(
-            0,
-            println_text(render(&result.into_record(), false, Layout::Pretty(2))?),
-            Text::default(),
-        ))
+        Ok(trial_result(result)?)
     })();
     match outcome {
         Ok(run) => run,
-        Err(SessionError::Stop { status, text }) => {
-            single(status, Text::default(), Text::from(text.to_string()))
-        }
+        Err(SessionError::Stop { status, text }) => single(status, String::new(), text.to_string()),
         Err(SessionError::Error(f)) => uncaught(&f),
     }
 }

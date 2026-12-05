@@ -15,14 +15,14 @@
 
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
-use crate::operation_record::{display, integer, string, text};
+use crate::operation_record::{display, integer, string};
 use agent_runtime_support::decimal::float_from_int;
 use agent_runtime_support::encoding::EncodeError;
-use agent_runtime_support::json::wire::{Record, Text};
+use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::fd::AsRawFd;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -84,15 +84,15 @@ enum CommandLine<'a> {
 }
 
 impl CommandLine<'_> {
-    fn display(&self) -> Text<'static> {
+    fn display(&self) -> String {
         match self {
-            Self::Native(args) => Text::from(format!(
+            Self::Native(args) => format!(
                 "[{}]",
                 args.iter()
                     .map(|arg| arg.repr())
                     .collect::<Vec<_>>()
                     .join(", ")
-            )),
+            ),
             Self::External(cmd) => display(cmd),
         }
     }
@@ -101,14 +101,14 @@ impl CommandLine<'_> {
 #[derive(Clone, Copy)]
 pub(crate) enum CommandArg<'a> {
     Utf8(&'a str),
-    Text(&'a Text<'static>),
+    Open(&'a Record),
     NonPath(&'a Record),
 }
 
 impl<'a> CommandArg<'a> {
     fn from_external(value: &'a Record) -> Self {
         match value {
-            Record::String(text) => Self::Text(text),
+            Record::String(_) => Self::Open(value),
             other => Self::NonPath(other),
         }
     }
@@ -116,19 +116,17 @@ impl<'a> CommandArg<'a> {
     fn encode(self) -> Result<OsString, ArgumentError> {
         match self {
             Self::Utf8(text) => Ok(OsString::from(text)),
-            Self::Text(text) => text
-                .to_os_bytes()
-                .map(std::borrow::Cow::into_owned)
-                .map(OsString::from_vec)
-                .map_err(ArgumentError::Encoding),
+            Self::Open(value) => crate::operation_record::os_operand_raw(value)
+                .map_err(ArgumentError::Encoding)
+                .map(|value| value.expect("open string argument")),
             Self::NonPath(value) => Err(ArgumentError::Type(value.type_name())),
         }
     }
 
     fn repr(self) -> String {
         match self {
-            Self::Utf8(text) => Text::from(text.to_string()).repr(),
-            Self::Text(text) => text.repr(),
+            Self::Utf8(text) => agent_runtime_support::repr_text::exact::repr_str(text),
+            Self::Open(value) => value.repr(),
             Self::NonPath(value) => value.repr(),
         }
     }
@@ -136,16 +134,8 @@ impl<'a> CommandArg<'a> {
     fn trace(self) -> Record {
         match self {
             Self::Utf8(text) => string(text),
-            Self::Text(value) => Record::String(text(value)),
+            Self::Open(value) => value.clone(),
             Self::NonPath(value) => value.clone(),
-        }
-    }
-
-    fn display(self) -> Text<'static> {
-        match self {
-            Self::Utf8(text) => Text::from(text.to_string()),
-            Self::Text(text) => text.clone(),
-            Self::NonPath(value) => display(value),
         }
     }
 }
@@ -179,9 +169,9 @@ enum Timeout<'a> {
 }
 
 impl Timeout<'_> {
-    fn display(&self) -> Text<'static> {
+    fn display(&self) -> String {
         match self {
-            Self::Seconds(seconds) => Text::from(seconds.to_string()),
+            Self::Seconds(seconds) => seconds.to_string(),
             Self::External(timeout) => display(timeout),
         }
     }
@@ -272,14 +262,14 @@ impl<R: Read + AsRawFd> Pipe<R> {
 
 fn expired(
     cmd: &CommandLine<'_>,
-    timeout: &Text<'_>,
+    timeout: &str,
     stdout: Option<Vec<u8>>,
     stderr: Option<Vec<u8>>,
 ) -> RunFailure {
-    let mut message = Text::from("Command '");
-    message.push_text(&cmd.display());
+    let mut message = String::from("Command '");
+    message.push_str(&cmd.display());
     message.push_str("' timed out after ");
-    message.push_text(timeout);
+    message.push_str(timeout);
     message.push_str(" seconds");
     RunFailure {
         raised: Box::new(Raised::new("TimeoutExpired", "subprocess", message)),
@@ -448,7 +438,7 @@ fn communicate_inner(
                 let now_left = end - started.elapsed().as_secs_f64();
                 if now_left <= 0.0 {
                     let shown = agent_runtime_support::repr_text::exact::float_repr(left);
-                    return Err(expired(cmd, &Text::from(shown.to_string()), None, None));
+                    return Err(expired(cmd, &shown.to_string(), None, None));
                 }
                 delay = (delay * 2.0).min(now_left).min(0.05);
                 std::thread::sleep(Duration::from_secs_f64(delay));
@@ -479,7 +469,7 @@ fn note_popen(observer: &mut dyn Observe, executable: Record, args: Record) {
     );
 }
 
-fn launch(executable: CommandArg<'_>, arguments: &[OsString]) -> Result<Child, RunFailure> {
+fn launch(arguments: &[OsString]) -> Result<Child, RunFailure> {
     if arguments
         .iter()
         .any(|argument| argument.as_bytes().contains(&0))
@@ -490,7 +480,7 @@ fn launch(executable: CommandArg<'_>, arguments: &[OsString]) -> Result<Child, R
     spawn(&list, arguments).map_err(|errno| {
         failure(Raised::from(crate::model_files::os_failure(
             &std::io::Error::from_raw_os_error(errno),
-            Some(&executable.display()),
+            Some(std::path::Path::new(&arguments[0])),
         )))
     })
 }
@@ -507,7 +497,7 @@ fn start(observer: &mut dyn Observe, cmd: &CommandLine<'_>) -> Result<Child, Run
                 .iter()
                 .map(|arg| arg.encode())
                 .collect::<Result<Vec<_>, _>>()?;
-            launch(executable, &arguments)
+            launch(&arguments)
         }
         CommandLine::External(cmd) => {
             let args = normalise(cmd)?;
@@ -519,7 +509,7 @@ fn start(observer: &mut dyn Observe, cmd: &CommandLine<'_>) -> Result<Child, Run
                 .iter()
                 .map(|arg| CommandArg::from_external(arg).encode())
                 .collect::<Result<Vec<_>, _>>()?;
-            launch(CommandArg::from_external(executable), &arguments)
+            launch(&arguments)
         }
     }
 }
@@ -565,7 +555,10 @@ fn run_command_line(
             let mut fields = vec![
                 ("type", string(failed.raised.class())),
                 ("module", string(&failed.raised.module)),
-                ("message", Record::String(text(&failed.raised.message))),
+                (
+                    "message",
+                    crate::operation_record::string(&failed.raised.message),
+                ),
             ];
             if let Some(partial) = &failed.output {
                 let (stdout, stderr) = &**partial;
@@ -588,7 +581,7 @@ pub fn run(
         Record::Array(items) => items
             .iter()
             .map(|item| match item {
-                Record::String(text) => Some(CommandArg::Text(text)),
+                Record::String(_) => Some(CommandArg::Open(item)),
                 _ => None,
             })
             .collect::<Option<Vec<_>>>(),
@@ -610,7 +603,7 @@ pub(crate) fn run_command(
     observer: &mut dyn Observe,
     args: &[CommandArg<'_>],
     timeout_seconds: u64,
-) -> (i64, Text<'static>) {
+) -> (i64, String) {
     subprocess_text(run_command_line(
         observer,
         CommandLine::Native(args),
@@ -619,19 +612,15 @@ pub(crate) fn run_command(
 }
 
 /// The `_run` of the original: `(returncode, stdout decoded as UTF-8 with replacement)`, or `(1, str(error))` for any ordinary exception.
-pub fn run_text(
-    observer: &mut dyn Observe,
-    cmd: &Record,
-    timeout: &Record,
-) -> (i64, Text<'static>) {
+pub fn run_text(observer: &mut dyn Observe, cmd: &Record, timeout: &Record) -> (i64, String) {
     subprocess_text(run(observer, cmd, timeout))
 }
 
-fn subprocess_text(result: Result<Completed, RunFailure>) -> (i64, Text<'static>) {
+fn subprocess_text(result: Result<Completed, RunFailure>) -> (i64, String) {
     match result {
         Ok(done) => (
             done.returncode,
-            Text::from(String::from_utf8_lossy(&done.stdout).to_string()),
+            String::from_utf8_lossy(&done.stdout).to_string(),
         ),
         Err(failed) => (1, failed.raised.message),
     }

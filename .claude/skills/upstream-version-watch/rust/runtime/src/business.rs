@@ -263,7 +263,7 @@ pub fn require(condition: &Argument, message: &Argument) -> Done<Argument> {
     if condition.is_truthy() {
         return Ok(Argument::None);
     }
-    let mut raised = Raised::new("AssertionError", "builtins", py_str(message));
+    let mut raised = Raised::new("AssertionError", "builtins", py_str(message).to_string());
     raised.module = "builtins".to_string();
     Err(Thrown::plain(raised))
 }

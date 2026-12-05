@@ -12,12 +12,11 @@
 //! * `production_cases`: the installed programs (the layout the skill root and the asset are derived from).
 //! * `session_cases`: the loader session with a scripted caller.
 
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse as loads_text;
-use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::parse_str as loads_text;
 use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
@@ -43,7 +42,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -92,7 +91,13 @@ fn replace_bytes(bytes: &[u8], token: &str, with: &[u8]) -> Vec<u8> {
 /// Every text of the value with `@CASE@` replaced by `root`.
 fn rebase(value: &Record, root: &str) -> Record {
     match value {
-        Record::String(text) => wire_string(&text.as_str().expect("text").to_owned().replace("@CASE@", root)),
+        Record::String(text) => wire_string(
+            &text
+                .as_str()
+                .expect("text")
+                .to_owned()
+                .replace("@CASE@", root),
+        ),
         Record::Array(entries) => {
             Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
         }
@@ -285,7 +290,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 fn fixture_environment(command: &mut Command, case: &Case) {
@@ -632,17 +637,14 @@ mod reference_cases {
         );
         assert!(project_traceback(b"Traceback (most recent call last):\n  File \"/elsewhere/other.py\", line 1, in f\n    x\nE: m\n").is_err());
         assert!(project_traceback(b"Traceback (most recent call last):\nE: m\n").is_err());
-        let record = loads_text(&Text::from(r#"{"a": 1, "b": [true, null]}"#)).expect("json");
+        let record = loads_text(r#"{"a": 1, "b": [true, null]}"#).expect("json");
         for changed in [
             r#"{"a": 1.0, "b": [true, null]}"#,
             r#"{"b": [true, null], "a": 1}"#,
             r#"{"a": 1, "b": [1, null]}"#,
         ] {
             assert!(
-                !same_record(
-                    &record,
-                    &loads_text(&Text::from(changed.to_string())).expect("json")
-                ),
+                !same_record(&record, &loads_text(changed).expect("json")),
                 "{changed}"
             );
         }
@@ -709,7 +711,7 @@ mod production_cases {
         String::from_utf8(output.stdout.clone())
             .expect("text")
             .lines()
-            .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
+            .map(|line| loads_text(line).expect("a record"))
             .collect()
     }
 
@@ -752,7 +754,8 @@ mod production_cases {
             line.set("operation", wire_string("escalation_predicate.judge"));
             line.set("args", member(request, "args").clone());
             line.set("kwargs", member(request, "kwargs").clone());
-            if matches!(member(request, "context"), Record::Object(context) if !context.is_empty()) {
+            if matches!(member(request, "context"), Record::Object(context) if !context.is_empty())
+            {
                 line.set(
                     "globals",
                     member(member(case, "original"), "globals_before").clone(),
@@ -804,7 +807,7 @@ mod production_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
+        let got = recipe_runtime::operation_record::parse_bytes(&output.stdout).expect("constants");
         let saved = load("bundle.json");
         let reference = member(&saved, "constants");
         for name in [
@@ -935,7 +938,11 @@ mod production_cases {
     fn the_installed_command_line_needs_the_launcher_and_not_the_python_adapter() {
         let bundle = load("bundle.json");
         let area = PrivateDirectory::create("escalation-nopy-").expect("a private directory");
-        installed_layout(&bundle, area.path(), env!("CARGO_BIN_EXE_escalation_predicate"));
+        installed_layout(
+            &bundle,
+            area.path(),
+            env!("CARGO_BIN_EXE_escalation_predicate"),
+        );
         let scripts = area.path().join("skills/adversarial-benchmark/scripts");
         std::fs::remove_file(scripts.join("classify_cell_native.py")).expect("remove the adapter");
         let program = area
@@ -944,14 +951,31 @@ mod production_cases {
         let cli = items(member(&bundle, "cli"));
         let request = member(&cli[2], "request");
         let args: Vec<String> = items(member(request, "args")).iter().map(text_of).collect();
-        let output = production_command(&program, area.path()).args(&args).output().expect("run");
-        assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(output.stdout, hex_decode(&text_of(member(&cli[2], "stdout_hex"))));
+        let output = production_command(&program, area.path())
+            .args(&args)
+            .output()
+            .expect("run");
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            output.stdout,
+            hex_decode(&text_of(member(&cli[2], "stdout_hex")))
+        );
         std::fs::remove_file(scripts.join("classify_cell_api.sh")).expect("remove the launcher");
-        let output = production_command(&program, area.path()).args(&args).output().expect("run");
+        let output = production_command(&program, area.path())
+            .args(&args)
+            .output()
+            .expect("run");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_ne!(output.status.code(), Some(0), "{stderr}");
-        assert!(stderr.contains("classify_cell_api.sh") && stderr.contains("정본을 찾지 못했다"), "{stderr}");
+        assert!(
+            stderr.contains("classify_cell_api.sh") && stderr.contains("정본을 찾지 못했다"),
+            "{stderr}"
+        );
     }
 
     /// Reading the source: nothing selects another classifier, provider or path, and no operational capture path is in the programs.
@@ -1058,7 +1082,7 @@ mod session_cases {
             if lines.read_line(&mut text).expect("a line") == 0 {
                 break;
             }
-            let value = loads_text(&Text::from(text.to_string())).expect("a JSON line");
+            let value = loads_text(&text).expect("a JSON line");
             let Record::Object(members) = &value else {
                 panic!("not an object")
             };
@@ -1118,7 +1142,7 @@ mod session_cases {
         let ended = drive(57, Reply::Loaded(KINDS));
         assert_eq!(ended.events.len(), 1);
         assert!(same_record(
-            &loads_text(&Text::from(r#"{"event": "load", "seq": 1}"#)).expect("json"),
+            &loads_text(r#"{"event": "load", "seq": 1}"#).expect("json"),
             &ended.events[0]
         ));
         assert!(
@@ -1310,7 +1334,7 @@ mod boundary_cases {
             String::from_utf8_lossy(&output.stderr)
         );
         let record =
-            loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("a record");
+            recipe_runtime::operation_record::parse_bytes(&output.stdout).expect("a record");
         let message = message_after_rstrip(text);
         assert_eq!(text_of(member(&record, "type")), "ImportError");
         assert_eq!(text_of(member(&record, "message")), message);
@@ -1357,7 +1381,7 @@ mod raise_decoding_cases {
         lines.read_line(&mut last).expect("the final record");
         let output = child.wait_with_output().expect("the session ends");
         assert_eq!(output.status.code(), Some(0));
-        loads_text(&Text::from(last.to_string())).expect("a record")
+        loads_text(&last).expect("a record")
     }
 
     fn is_malformed(chain: &str) -> bool {
@@ -1495,7 +1519,7 @@ mod raise_decoding_cases {
         for chain in valid {
             let last = drive_raise(&chain);
             assert_eq!(text_of(member(&last, "kind")), "exception", "{chain}");
-            let want = loads_text(&Text::from(chain.to_string())).expect("json");
+            let want = loads_text(&chain).expect("json");
             assert!(
                 same_record(&want, member(&last, "exception_chain")),
                 "{chain}\n{}",

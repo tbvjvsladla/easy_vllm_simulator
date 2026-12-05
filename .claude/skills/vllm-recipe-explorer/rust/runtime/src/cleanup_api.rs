@@ -22,7 +22,6 @@ use crate::pyexpr::Res;
 use crate::transform_cli::Console;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 
 fn sixty() -> Value {
@@ -76,15 +75,15 @@ impl Function {
 #[derive(Clone)]
 pub struct Globals {
     pub repo: Record,
-    pub argv: Vec<Text<'static>>,
+    pub argv: Vec<std::ffi::OsString>,
 }
 
 impl Globals {
     /// The defaults: the given default `REPO` and the program name alone.
-    pub fn defaults(repo: &Text<'static>) -> Globals {
+    pub fn defaults(repo: &std::path::Path) -> Globals {
         Globals {
-            repo: code_text(repo),
-            argv: vec![Text::from(PROGRAM)],
+            repo: operation_record::path_value(repo),
+            argv: vec![PROGRAM.into()],
         }
     }
 
@@ -93,7 +92,7 @@ impl Globals {
         map.set("REPO", self.repo.clone());
         map.set(
             "argv",
-            Record::Array(self.argv.iter().map(code_text).collect()),
+            Record::Array(self.argv.iter().map(operation_record::os_value).collect()),
         );
         Record::Object(map)
     }
@@ -118,14 +117,13 @@ impl Globals {
             let Record::Array(items) = argv else {
                 return Err("argv must be an array of strings".to_string());
             };
-            let mut strings = Vec::new();
-            for item in items {
-                let Record::String(text) = item else {
-                    return Err("argv must be an array of strings".to_string());
-                };
-                strings.push((text).clone().into_owned());
-            }
-            self.argv = strings;
+            self.argv = operation_record::argument_list(items).map_err(|error| {
+                if error.kind() == ErrorKind::Type {
+                    "argv must be an array of strings".to_owned()
+                } else {
+                    error.message().into_owned()
+                }
+            })?;
         }
         Ok(())
     }
@@ -135,7 +133,7 @@ impl Globals {
 pub fn constants(repo: &std::path::Path) -> Record {
     object([(
         MODULE,
-        object([("REPO", code_text(&crate::model_files::path_text(repo)))]),
+        object([("REPO", operation_record::path_value(repo))]),
     )])
 }
 
@@ -165,34 +163,30 @@ pub(crate) fn trace_event(name: &str, fields: Vec<(&str, Record)>) -> Record {
     Record::Object(row)
 }
 
-pub(crate) fn trace_stderr(
-    pending: &mut Text<'static>,
-    trace: &mut Vec<Record>,
-    text: &Text<'static>,
-) {
-    pending.push_text(text);
-    let points = pending.code_points().collect::<Vec<_>>();
+pub(crate) fn trace_stderr(pending: &mut String, trace: &mut Vec<Record>, text: &str) {
+    pending.push_str(text);
+    let points = pending.chars().map(u32::from).collect::<Vec<_>>();
     let mut start = 0;
     for (at, &point) in points.iter().enumerate() {
         if point == u32::from('\n') {
-            let line = Text::from_code_points(points[start..=at].to_vec());
+            let line = crate::pyexpr::points_to_text(points[start..=at].to_vec());
             trace.push(trace_event("stderr", vec![("text", code_text(&line))]));
             start = at + 1;
         }
     }
     if start != 0 {
-        *pending = Text::from_code_points(points[start..].to_vec());
+        *pending = crate::pyexpr::points_to_text(points[start..].to_vec());
     }
 }
 
 /// What an API call printed (and, in a check, the ordered record of its file and process steps).
 #[derive(Default)]
 pub struct Capture {
-    pub stdout: Text<'static>,
-    pub stderr: Text<'static>,
+    pub stdout: String,
+    pub stderr: String,
     pub tracing: bool,
     pub trace: Vec<Record>,
-    pending: Text<'static>,
+    pending: String,
 }
 
 impl Capture {
@@ -203,8 +197,8 @@ impl Capture {
         }
     }
 
-    fn write_stderr(&mut self, text: &Text<'static>) {
-        self.stderr.push_text(text);
+    fn write_stderr(&mut self, text: &str) {
+        self.stderr.push_str(text);
         if self.tracing {
             trace_stderr(&mut self.pending, &mut self.trace, text);
         }
@@ -212,38 +206,38 @@ impl Capture {
 }
 
 impl CleanupConsole for Capture {
-    fn out(&mut self, text: &Text<'static>) -> Done<()> {
-        self.stdout.push_text(text);
+    fn out(&mut self, text: &str) -> Done<()> {
+        self.stdout.push_str(text);
         Ok(())
     }
 
-    fn err(&mut self, text: &Text<'static>) -> Done<()> {
+    fn err(&mut self, text: &str) -> Done<()> {
         self.write_stderr(text);
         Ok(())
     }
 }
 
 impl Console for Capture {
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         self.write_stderr(text);
         Ok(())
     }
 
-    fn write_stdout(&mut self, text: &Text<'static>) {
-        self.stdout.push_text(text);
+    fn write_stdout(&mut self, text: &str) {
+        self.stdout.push_str(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
             self.write_stderr(text);
         }
     }
 
-    fn parser_help(&mut self, help: &Text<'static>) {
-        self.stdout.push_text(help);
+    fn parser_help(&mut self, help: &str) {
+        self.stdout.push_str(help);
     }
 
-    fn write_uncaught(&mut self, _text: &Text<'static>) {}
+    fn write_uncaught(&mut self, _text: &str) {}
 
     fn observe_wire(&mut self, name: &str, fields: Vec<(&str, Record)>) {
         if self.tracing {
@@ -251,8 +245,8 @@ impl Console for Capture {
         }
     }
 
-    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
-        Ok(Text::default())
+    fn read_stdin(&mut self) -> Result<String, Raised> {
+        Ok(String::new())
     }
 }
 
@@ -283,7 +277,7 @@ pub fn call(
             let repo = record_path(&globals.repo, false);
             main_with_repo(
                 world,
-                repo.as_ref().map_err(Clone::clone),
+                repo.as_deref().map_err(Clone::clone),
                 &globals.argv,
                 bound[0].is_truthy(),
                 columns,
@@ -297,8 +291,8 @@ pub fn call(
 pub fn record(
     id: Record,
     outcome: Done<Record>,
-    stdout: &Text<'static>,
-    stderr: &Text<'static>,
+    stdout: &str,
+    stderr: &str,
     args: Vec<Record>,
     kwargs: Members,
 ) -> Record {
@@ -330,8 +324,8 @@ fn request_record(id: Record, message: &str) -> Record {
             ErrorKind::Request,
             message,
         )))),
-        &Text::default(),
-        &Text::default(),
+        "",
+        "",
         Vec::new(),
         Members::new(),
     )
@@ -350,7 +344,7 @@ pub fn answer_on(line: &[u8], defaults: &Defaults, console: &mut dyn CleanupCons
         Ok(request) => request,
         Err(row) => return row,
     };
-    let mut globals = Globals::defaults(&crate::model_files::path_text(&defaults.repo));
+    let mut globals = Globals::defaults(&defaults.repo);
     if let Some(given) = request.globals.as_ref() {
         if let Err(problem) = globals.replace_from(given) {
             return request_record(request.id.clone(), &problem);
@@ -370,14 +364,7 @@ pub fn answer_on(line: &[u8], defaults: &Defaults, console: &mut dyn CleanupCons
             &request.kwargs,
         ),
     };
-    record(
-        request.id,
-        outcome,
-        &Text::default(),
-        &Text::default(),
-        request.args,
-        request.kwargs,
-    )
+    record(request.id, outcome, "", "", request.args, request.kwargs)
 }
 
 /// Answers one request line (the files are read and the processes run); what the call printed is in the record.

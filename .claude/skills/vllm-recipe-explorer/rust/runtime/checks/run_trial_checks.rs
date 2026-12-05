@@ -1,7 +1,6 @@
 //! Characterization of the pure part of `run_trial.py`: the expected values were recorded from the original's own functions on the
 //! same candidate (docker command, audit failure), plus its self-test and mock path.
 
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use recipe_runtime::run_trial::*;
 use std::ffi::{OsStr, OsString};
@@ -53,7 +52,7 @@ fn audit_names_the_dropped_moe_backend() {
     // `moe_backend: Auto` is deliberately not emitted, yet the original audit still demands the flag for a non-null field.
     let failure =
         audit_emitted(&candidate, &docker_cmd(&candidate, OsStr::new("img"))).unwrap_err();
-    assert_eq!(failure.line().into_utf8().unwrap(), "RuntimeError: emit-audit 실패 — candidate 의 비-null serve 필드가 cmd 에 누락됨: moe_backend(기대 --moe-backend) | 이 가드는 gmu 미emit 같은 회귀류 클래스를 차단한다(§9.3).");
+    assert_eq!(failure.line(), "RuntimeError: emit-audit 실패 — candidate 의 비-null serve 필드가 cmd 에 누락됨: moe_backend(기대 --moe-backend) | 이 가드는 gmu 미emit 같은 회귀류 클래스를 차단한다(§9.3).");
 }
 
 #[test]
@@ -71,7 +70,7 @@ fn mock_result_never_claims_measured() {
         1,
         Value::Null,
         Value::Null,
-        &Text::from("l"),
+        "l",
         PROVENANCE_MEASURED
     )
     .is_err());

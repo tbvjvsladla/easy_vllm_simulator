@@ -1155,7 +1155,7 @@ fn run_pipeline(i: &Inputs) -> Result<Decision, Fail> {
 
 // ── fixture ──────────────────────────────────────────────────────────────────────────────────────────
 fn json_short(v: &Record) -> String {
-    let t = operation_record::render(v, false, Layout::Compact)
+    let t = operation_record::render_wire(v, false, Layout::Compact)
         .ok()
         .and_then(|t| t.into_utf8())
         .unwrap_or_default();
@@ -1404,7 +1404,7 @@ fn load_json(path: &Path) -> Result<Record, Fail> {
 }
 
 fn pretty(value: &Record) -> String {
-    operation_record::render(value, false, Layout::Pretty(2))
+    operation_record::render_wire(value, false, Layout::Pretty(2))
         .ok()
         .and_then(|text| text.into_utf8())
         .unwrap_or_default()
@@ -1576,7 +1576,7 @@ fn run_inner(script: Option<&std::ffi::OsStr>, values: &Values) -> Result<i32, F
             );
         }
         nd.set("upstream_delta", out.report.clone());
-        let text = operation_record::render(&Record::Object(nd), false, Layout::Pretty(2))
+        let text = operation_record::render_wire(&Record::Object(nd), false, Layout::Pretty(2))
             .map_err(|error| {
                 Fail(
                     1,

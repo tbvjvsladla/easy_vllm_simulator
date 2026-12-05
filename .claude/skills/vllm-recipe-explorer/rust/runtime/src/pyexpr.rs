@@ -1,6 +1,5 @@
 //! Exact scalar conversions used by recipe calculations and argument boundaries.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use agent_runtime_support::decimal::{float_from_int, NumberError};
 use num_bigint::BigInt;
@@ -29,33 +28,6 @@ pub fn missing_key(key: &str) -> Error {
     )
 }
 
-/// Lowercase a wire string with the standard library. A lone surrogate ends the context
-/// of the final sigma rule, so each UTF-8 run is lowered on its own.
-pub fn lower(text: &Text<'_>) -> Text<'static> {
-    if let Some(text) = text.as_str() {
-        return text.to_lowercase().into();
-    }
-    let mut out = Vec::new();
-    let mut run = String::new();
-    let flush = |run: &mut String, out: &mut Vec<u32>| {
-        if !run.is_empty() {
-            out.extend(run.to_lowercase().chars().map(u32::from));
-            run.clear();
-        }
-    };
-    for point in text.code_points() {
-        match char::from_u32(point) {
-            Some(c) => run.push(c),
-            None => {
-                flush(&mut run, &mut out);
-                out.push(point);
-            }
-        }
-    }
-    flush(&mut run, &mut out);
-    Text::from_code_points(out)
-}
-
 /// `a / 2**shift` for an integer `a`, as Python's integer true division rounds it: one correct rounding of the exact
 /// quotient, `OverflowError` when it does not fit a double.
 pub fn int_div_power_of_two(number: &BigInt, shift: u32) -> Res<f64> {
@@ -80,4 +52,12 @@ pub fn int_div_power_of_two(number: &BigInt, shift: u32) -> Res<f64> {
         ));
     }
     Ok(if negative { -value } else { value })
+}
+
+/// Reconstruct the UTF-8 text matched by a code-point parser.
+pub(crate) fn points_to_text(points: impl IntoIterator<Item = u32>) -> String {
+    points
+        .into_iter()
+        .map(|point| char::from_u32(point).expect("UTF-8 code point"))
+        .collect()
 }

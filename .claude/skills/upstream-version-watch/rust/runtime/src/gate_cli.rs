@@ -160,6 +160,7 @@ pub fn float(values: &Values, key: &str) -> Option<f64> {
 
 pub fn text(values: &Values, key: &str) -> Option<String> {
     match values.get(key) {
+        Some(Value::Utf8(text)) => Some(text.clone()),
         Some(Value::Text(text)) => text.to_str().map(str::to_owned),
         _ => None,
     }

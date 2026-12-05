@@ -15,11 +15,10 @@ use crate::functional_smoke::{smoke_model, Observe, SmokeInputs};
 use crate::memory::open_text_file;
 use crate::model_files::decode_file_text;
 use crate::model_files::{model_json_from_text, os_failure, ModelJson, ModelValue};
-use crate::operation_record::{self, text as record_text, Layout};
+use crate::operation_record::{self, Layout};
 use crate::operation_record::{string, Members, ObjectFields};
 use crate::transform_cli::{finish, parse_command, Console, Exit, ProcessConsole};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{Map, Value as Json};
 use std::io::Read;
 
@@ -50,14 +49,14 @@ pub fn spec() -> Spec {
             opt(
                 &["--base-url"],
                 "base_url",
-                Kind::Text,
+                Kind::Utf8,
                 Some("서빙 base_url (예: http://127.0.0.1:8903)"),
                 false,
             ),
             opt(
                 &["--model"],
                 "model",
-                Kind::Text,
+                Kind::Utf8,
                 Some("served_model_name"),
                 true,
             ),
@@ -105,27 +104,27 @@ impl Observe for ConsoleObserver<'_> {
 
 /// `open(path, "r", encoding="utf-8")` and `.read()` as the collector observes them: the open (`file_open`, and `file_open_error` with the path), the read
 /// (`file_read`, then `file_read_return` with the text or `file_read_error`).
-fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'static>, Raised> {
+fn read_file(console: &mut dyn Console, path: &std::path::Path) -> Result<String, Raised> {
     let mut keywords = Members::new();
     keywords.set("encoding", string("utf-8"));
     console.observe_wire(
         "file_open",
         vec![
-            ("path", Record::String(record_text(&path))),
+            ("path", crate::operation_record::path_value(path)),
             ("args", Record::Array(vec![string("r")])),
             ("kwargs", Record::Object(keywords)),
         ],
     );
-    let mut file = match crate::model_files::os_path(path).and_then(|path| open_text_file(&path)) {
+    let mut file = match crate::model_files::checked_path(path).and_then(open_text_file) {
         Ok(file) => file,
         Err(failure) => {
             let raised = Raised::from(failure);
             console.observe_wire(
                 "file_open_error",
                 vec![
-                    ("path", Record::String(record_text(&path))),
+                    ("path", crate::operation_record::path_value(path)),
                     ("type", string(raised.class())),
-                    ("message", Record::String(record_text(&raised.message))),
+                    ("message", crate::operation_record::string(&raised.message)),
                 ],
             );
             return Err(raised);
@@ -136,7 +135,7 @@ fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'st
         vec![
             ("args", Record::Array(Vec::new())),
             ("kwargs", Record::Object(Members::new())),
-            ("path", Record::String(record_text(&path))),
+            ("path", crate::operation_record::path_value(path)),
         ],
     );
     let mut bytes = Vec::new();
@@ -147,7 +146,7 @@ fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'st
     match decoded {
         Ok(text) => {
             console.observe_wire("file_read_return", vec![("text", string(&text))]);
-            Ok(text.into())
+            Ok(text)
         }
         Err(failure) => {
             let raised = Raised::from(failure);
@@ -155,7 +154,7 @@ fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'st
                 "file_read_error",
                 vec![
                     ("type", string(raised.class())),
-                    ("message", Record::String(record_text(&raised.message))),
+                    ("message", crate::operation_record::string(&raised.message)),
                 ],
             );
             Err(raised)
@@ -166,21 +165,16 @@ fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'st
 /// `json.load(open(path, "r", encoding="utf-8"))`: a decoding failure is the exception of the load (`Expecting value` is raised `from None`).
 fn json_error(failure: crate::error::Error) -> Raised {
     let mut raised = Raised::from(failure);
-    if raised.kind() == Some(ErrorKind::JsonDecode)
-        && raised
-            .message
-            .as_str()
-            .map(str::to_owned)
-            .is_some_and(|message| message.starts_with("Expecting value"))
+    if raised.kind() == Some(ErrorKind::JsonDecode) && raised.message.starts_with("Expecting value")
     {
         raised.suppress_context = true;
     }
     raised
 }
 
-fn text_option(values: &crate::transform_cli::Values, dest: &str) -> Option<Text<'static>> {
+fn text_option(values: &crate::transform_cli::Values, dest: &str) -> Option<String> {
     match values.get(dest) {
-        Some(Value::Text(text)) => Some(crate::cliparse::argument_text(text)),
+        Some(Value::Utf8(text)) => Some(text.clone()),
         _ => None,
     }
 }
@@ -191,7 +185,7 @@ pub fn execute(
     args: &[std::ffi::OsString],
     columns: Option<&str>,
 ) -> Result<Exit, Raised> {
-    let parse = |text: &Text<'static>| model_json_from_text(text).map_err(json_error);
+    let parse = |text: &str| model_json_from_text(text).map_err(json_error);
     execute_with(
         console,
         args,
@@ -201,10 +195,7 @@ pub fn execute(
             let candidate =
                 candidate.unwrap_or_else(|| ModelJson::Native(Json::Object(Map::new())));
             let mock = mock.as_ref().map_or(ModelValue::NULL, ModelJson::value);
-            let model = match model.as_str().map(str::to_owned) {
-                Some(text) => ModelJson::Native(Json::String(text)),
-                None => ModelJson::Wire(Record::String(record_text(model))),
-            };
+            let model = ModelJson::Native(Json::String(model.to_owned()));
             smoke_model(
                 observer,
                 SmokeInputs {
@@ -224,11 +215,11 @@ fn execute_with<V>(
     console: &mut dyn Console,
     args: &[std::ffi::OsString],
     columns: Option<&str>,
-    parse: impl Fn(&Text<'static>) -> Result<V, Raised>,
+    parse: impl Fn(&str) -> Result<V, Raised>,
     smoke_report: impl FnOnce(
         &mut dyn Observe,
-        &Text<'static>,
-        &Text<'static>,
+        &str,
+        &str,
         f64,
         Option<V>,
         Option<V>,
@@ -239,17 +230,19 @@ fn execute_with<V>(
         Err(exit) => return Ok(exit),
     };
     let base_url =
-        text_option(&values, "base_url").unwrap_or_else(|| Text::from("http://127.0.0.1:8903"));
+        text_option(&values, "base_url").unwrap_or_else(|| String::from("http://127.0.0.1:8903"));
     let model = text_option(&values, "model").unwrap_or_default();
     let timeout = match values.get("timeout") {
         Some(Value::Float(seconds)) => *seconds,
         _ => 60.0,
     };
-    let mut load = |key| {
-        text_option(&values, key)
-            .filter(|path| !path.is_empty())
-            .map(|path| read_file(console, &path).and_then(|text| parse(&text)))
-            .transpose()
+    let mut load = |key| match values.get(key) {
+        Some(Value::Text(path)) if !path.is_empty() => {
+            read_file(console, std::path::Path::new(path))
+                .and_then(|text| parse(&text))
+                .map(Some)
+        }
+        _ => Ok(None),
     };
     let candidate = load("candidate")?;
     let mock = load("mock")?;

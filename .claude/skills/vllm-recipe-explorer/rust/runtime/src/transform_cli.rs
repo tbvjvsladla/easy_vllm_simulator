@@ -22,45 +22,44 @@ use crate::memory_system::{startup_stdin_open, startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
 use crate::model_files::decode_file_text;
 use crate::model_files::{join, os_failure};
-use crate::operation_record::{self, string, text as record_text, Layout, Members, ObjectFields};
+use crate::operation_record::{self, string, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::rope_translate::{translate_config, Factor, Profile, Translation};
 use crate::vllm_log::log_cli_report;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::io::Read;
 
 /// The places a transform command line reads and writes.
 pub trait Console {
     /// `print(text, file=sys.stderr)`: the text ends with its newline.
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()>;
+    fn print_stderr(&mut self, text: &str) -> Res<()>;
     /// `sys.stdout.write(text)`.
-    fn write_stdout(&mut self, text: &Text<'static>);
+    fn write_stdout(&mut self, text: &str);
     /// `print(text)`: the text and then its newline, as two writes.
-    fn print_stdout(&mut self, text: &Text<'static>) {
+    fn print_stdout(&mut self, text: &str) {
         self.write_stdout(text);
-        self.write_stdout(&Text::from("\n"));
+        self.write_stdout(&String::from("\n"));
     }
     /// `argparse.error()`: usage to `sys.stderr` (to `sys.stdout` when that is `None`), then the message to `sys.stderr`; failures suppressed.
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>);
+    fn parser_error(&mut self, usage: &str, message: &str);
     /// `print_help()`: standard output, else standard error, else nowhere; failures suppressed.
-    fn parser_help(&mut self, help: &Text<'static>);
+    fn parser_help(&mut self, help: &str);
     /// The interpreter's report of an exception nothing handled: standard error only, a failure to write it ignored.
-    fn write_uncaught(&mut self, text: &Text<'static>);
+    fn write_uncaught(&mut self, text: &str);
     /// Records an ordered observation (a check's control record); nothing in a production run.
     fn observe_wire(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
     /// `sys.stdin.read()`: everything, as text (bytes that are not UTF-8 are surrogate escapes, line ends untouched).
-    fn read_stdin(&mut self) -> Result<Text<'static>, Raised>;
+    fn read_stdin(&mut self) -> Result<String, Raised>;
 }
 
 /// `open(path, [mode,] encoding="utf-8")` and `.read()`: the whole text of a file, strict UTF-8, universal newlines. The open and the read
 /// are observed as the original's collector saw them (`file_open`, `file_open_error`, `file_read`, `file_read_error`, `file_read_return`).
 pub fn read_text_observed(
     console: &mut dyn Console,
-    path: &Text<'static>,
+    path: &std::path::Path,
     explicit_mode: bool,
-) -> Result<Text<'static>, Raised> {
+) -> Result<String, Raised> {
     let mut keywords = Members::new();
     keywords.set("encoding", string("utf-8"));
     let modes = if explicit_mode {
@@ -71,7 +70,7 @@ pub fn read_text_observed(
     console.observe_wire(
         "file_open",
         vec![
-            ("path", Record::String(record_text(path))),
+            ("path", crate::operation_record::path_value(path)),
             ("args", Record::Array(modes)),
             ("kwargs", Record::Object(keywords)),
         ],
@@ -81,11 +80,11 @@ pub fn read_text_observed(
             event,
             vec![
                 ("type", string(raised.class())),
-                ("message", Record::String(record_text(&raised.message))),
+                ("message", crate::operation_record::string(&raised.message)),
             ],
         );
     };
-    let mut file = match crate::model_files::os_path(path).and_then(|path| open_text_file(&path)) {
+    let mut file = match crate::model_files::checked_path(path).and_then(open_text_file) {
         Ok(file) => file,
         Err(failure) => {
             let raised = Raised::from(failure);
@@ -98,7 +97,7 @@ pub fn read_text_observed(
         vec![
             ("args", Record::Array(Vec::new())),
             ("kwargs", Record::Object(Members::new())),
-            ("path", Record::String(record_text(&path))),
+            ("path", crate::operation_record::path_value(path)),
         ],
     );
     let mut bytes = Vec::new();
@@ -109,7 +108,7 @@ pub fn read_text_observed(
     match decoded {
         Ok(text) => {
             console.observe_wire("file_read_return", vec![("text", string(&text))]);
-            Ok(text.into())
+            Ok(text)
         }
         Err(failure) => {
             let raised = Raised::from(failure);
@@ -134,8 +133,8 @@ fn done(status: i32) -> Exit {
 }
 
 /// The `argparse` exceptions behind an `invalid int value` / `invalid float value` usage error.
-pub(crate) fn conversion_context(message: &Text<'static>) -> Option<Raised> {
-    let text = message.as_str().map(str::to_owned)?;
+pub(crate) fn conversion_context(message: &str) -> Option<Raised> {
+    let text = message;
     let line = text.trim_end_matches('\n');
     let detail = line.rsplit_once(": error: ")?.1;
     let (kind, shown) = ["int", "float"].iter().find_map(|kind| {
@@ -154,7 +153,7 @@ pub(crate) fn conversion_context(message: &Text<'static>) -> Option<Raised> {
             &format!("could not convert string to float: {shown}"),
         )
     };
-    let mut argument = Raised::new("ArgumentError", "argparse", Text::from(detail.to_string()));
+    let mut argument = Raised::new("ArgumentError", "argparse", detail.to_string());
     argument.cause = Some(Box::new(conversion));
     argument.via_context = true;
     Some(argument)
@@ -228,16 +227,16 @@ pub fn log_spec() -> Spec {
     }
 }
 
-pub(crate) type Values<T = std::ffi::OsString> = std::collections::BTreeMap<&'static str, Value<T>>;
+pub(crate) type Values = std::collections::BTreeMap<&'static str, Value>;
 
 /// Parses; `Err` is the early exit (help, usage error) already written.
-pub(crate) fn parse_command<T: crate::cliparse::Argument>(
+pub(crate) fn parse_command(
     console: &mut dyn Console,
     spec: &Spec,
-    args: &[T],
+    args: &[std::ffi::OsString],
     columns: Option<&str>,
-) -> Result<Values<T>, Exit> {
-    match crate::cliparse::parse_arguments(spec, args, columns) {
+) -> Result<Values, Exit> {
+    match crate::cliparse::parse(spec, args, columns) {
         Outcome::Values(values) => Ok(values),
         Outcome::Exit {
             status,
@@ -245,10 +244,10 @@ pub(crate) fn parse_command<T: crate::cliparse::Argument>(
             stderr,
         } => {
             if !stdout.is_empty() {
-                console.parser_help(&Text::from(stdout));
+                console.parser_help(&stdout);
             }
             if !stderr.is_empty() {
-                let usage = Text::from((format_usage(spec, terminal_width(columns))).to_string());
+                let usage = (format_usage(spec, terminal_width(columns))).to_string();
                 let (usage, message) = split_usage(&usage, &stderr);
                 console.parser_error(&usage, &message);
             }
@@ -260,7 +259,7 @@ pub(crate) fn parse_command<T: crate::cliparse::Argument>(
     }
 }
 
-fn json_text(value: &Record, pretty: bool) -> Result<Text<'static>, Raised> {
+fn json_text(value: &Record, pretty: bool) -> Result<String, Raised> {
     let layout = if pretty {
         Layout::Pretty(2)
     } else {
@@ -286,28 +285,28 @@ pub fn rope_execute(
         return rope_self_test(console, profile).map(done);
     }
     let model_dir = match values.get("model_dir") {
-        Some(Value::Text(text)) => crate::cliparse::argument_text(text),
-        _ => Text::default(),
+        Some(Value::Text(text)) => std::path::Path::new(text),
+        _ => std::path::Path::new(""),
     };
     let target = match values.get("target_len") {
         Some(Value::Int(number)) => number.clone(),
         _ => BigInt::from(0),
     };
-    if model_dir.is_empty() || target == BigInt::from(0) {
-        console.print_stderr(&Text::from(
+    if model_dir.as_os_str().is_empty() || target == BigInt::from(0) {
+        console.print_stderr(&String::from(
             "[rope-translate] FAIL: --model-dir 과 --target-len 이 필요하다\n",
         ))?;
         return Ok(done(2));
     }
-    let path = join(&model_dir, &Text::from("config.json"));
+    let path = join(model_dir, String::from("config.json"));
     let loaded = read_text_observed(console, &path, false)
-        .and_then(|text| operation_record::parse(&text).map_err(Raised::from));
+        .and_then(|text| operation_record::parse_str(&text).map_err(Raised::from));
     let config = match loaded {
         Ok(config) => config,
         Err(raised) if is_caught(&raised) => {
-            let mut line = Text::from("[rope-translate] FAIL: config.json 을 읽지 못했다 — ");
-            line.push_text(&raised.message);
-            line.push_str("\n");
+            let mut line = String::from("[rope-translate] FAIL: config.json 을 읽지 못했다 — ");
+            line.push_str(&raised.message);
+            line.push('\n');
             console.print_stderr(&line)?;
             return Ok(Exit {
                 status: 2,
@@ -326,20 +325,20 @@ pub fn rope_execute(
         console.print_stdout(&json_text(&Record::Object(out.into_wire()), true)?);
     } else {
         for reason in &out.reasons {
-            let mut line = Text::from("[rope-translate] ");
-            line.push_text(reason);
+            let mut line = String::from("[rope-translate] ");
+            line.push_str(reason);
             console.print_stdout(&line);
         }
         for unknown in &out.unknowns {
-            let mut line = Text::from("[rope-translate] ⚠ 미검증: ");
-            line.push_text(unknown);
+            let mut line = String::from("[rope-translate] ⚠ 미검증: ");
+            line.push_str(unknown);
             console.print_stdout(&line);
         }
         if let Some(overrides) = out.overrides {
-            console.print_stdout(&Text::from("[rope-translate] serve 트리플렛에 넣을 줄:"));
-            let mut line = Text::from("hf-overrides: '");
-            line.push_text(&json_text(&Record::Object(overrides), false)?);
-            line.push_str("'");
+            console.print_stdout(&String::from("[rope-translate] serve 트리플렛에 넣을 줄:"));
+            let mut line = String::from("hf-overrides: '");
+            line.push_str(&json_text(&Record::Object(overrides), false)?);
+            line.push('\'');
             console.print_stdout(&line);
         }
     }
@@ -356,12 +355,7 @@ fn is_caught(raised: &Raised) -> bool {
 /// The caught exception as the `SystemExit` raised in its handler has it: `JSONDecodeError("Expecting value")` is raised `from None`
 /// by the decoder (its context is suppressed); every other exception here is raised plain.
 fn with_context_flag(mut raised: Raised) -> Raised {
-    if raised.kind() == Some(ErrorKind::JsonDecode)
-        && raised
-            .message
-            .as_str()
-            .map(str::to_owned)
-            .is_some_and(|text| text.starts_with("Expecting value"))
+    if raised.kind() == Some(ErrorKind::JsonDecode) && raised.message.starts_with("Expecting value")
     {
         raised.suppress_context = true;
     }
@@ -374,10 +368,12 @@ fn field(value: &Record, key: &str) -> Record {
 
 fn item(value: &Record, key: &str) -> Res<Record> {
     match value {
-        Record::Object(_) => value
-            .get(key)
-            .cloned()
-            .ok_or_else(|| Error::new(ErrorKind::MissingKey, Text::from(key.to_string()).repr())),
+        Record::Object(_) => value.get(key).cloned().ok_or_else(|| {
+            Error::new(
+                ErrorKind::MissingKey,
+                agent_runtime_support::repr_text::exact::repr_str(key),
+            )
+        }),
         other => Err(Error::new(
             ErrorKind::Type,
             format!("'{}' object is not subscriptable", other.type_name()),
@@ -398,13 +394,8 @@ fn is_text(value: &Record, expected: &str) -> bool {
     matches!(value, Record::String(text) if text.as_str() == Some(expected))
 }
 
-fn any_contains(list: &[Text<'static>], needle: &str) -> bool {
-    list.iter().any(|entry| {
-        entry
-            .as_str()
-            .map(str::to_owned)
-            .is_some_and(|text| text.contains(needle))
-    })
+fn any_contains(list: &[String], needle: &str) -> bool {
+    list.iter().any(|entry| entry.contains(needle))
 }
 
 struct Checks<'a> {
@@ -420,12 +411,12 @@ impl Checks<'_> {
             line.push(' ');
             self.failures += 1;
         }
-        self.console.print_stdout(&Text::from(line.to_string()));
+        self.console.print_stdout(&line.to_string());
     }
 }
 
 fn config(text: &str) -> Record {
-    operation_record::parse(&Text::from(text.to_string())).expect("a fixed fixture is JSON")
+    operation_record::parse_str(text).expect("a fixed fixture is JSON")
 }
 
 /// `_self_test()`: the eleven checks of the original.
@@ -510,8 +501,7 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     checks.check(
         "Y10 구 레이아웃(최상위 rope_scaling)도 같은 규칙으로 번역한다",
         is_text(&legacy_type, "yarn")
-            && r.container_path
-                .is_some_and(|path| path.as_str().eq(&Some("rope_scaling"))),
+            && r.container_path.is_some_and(|path| path == "rope_scaling"),
     );
     let merged = rope_parameters(&run(&cfg, 524288, Some(2.0))?)?;
     let naive = ["rope_type", "factor", "original_max_position_embeddings"];
@@ -528,7 +518,7 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     };
     checks
         .console
-        .print_stdout(&Text::from(format!("[rope_scaling_translate] {verdict}")));
+        .print_stdout(&format!("[rope_scaling_translate] {verdict}"));
     Ok(i32::from(checks.failures != 0))
 }
 
@@ -546,7 +536,7 @@ pub fn log_execute(
     };
     let text = match values.get("log") {
         Some(Value::Text(path)) if !path.is_empty() => {
-            read_text_observed(console, &crate::cliparse::argument_text(path), true)?
+            read_text_observed(console, std::path::Path::new(path), true)?
         }
         _ => {
             console.observe_wire(
@@ -560,7 +550,7 @@ pub fn log_execute(
                 Ok(text) => {
                     console.observe_wire(
                         "stdin_read_return",
-                        vec![("text", Record::String(record_text(&text)))],
+                        vec![("text", crate::operation_record::string(&text))],
                     );
                     text
                 }
@@ -569,7 +559,7 @@ pub fn log_execute(
                         "stdin_read_error",
                         vec![
                             ("type", string(raised.class())),
-                            ("message", Record::String(record_text(&raised.message))),
+                            ("message", crate::operation_record::string(&raised.message)),
                         ],
                     );
                     return Err(raised);
@@ -623,7 +613,7 @@ impl Default for ProcessConsole {
 }
 
 impl Console for ProcessConsole {
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             write_real_stderr(text)
         } else {
@@ -634,11 +624,11 @@ impl Console for ProcessConsole {
         }
     }
 
-    fn write_stdout(&mut self, text: &Text<'static>) {
+    fn write_stdout(&mut self, text: &str) {
         self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = write_real_stderr(text);
@@ -648,7 +638,7 @@ impl Console for ProcessConsole {
         }
     }
 
-    fn parser_help(&mut self, help: &Text<'static>) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
             self.streams.write(help);
         } else if self.start.stderr_open {
@@ -656,13 +646,13 @@ impl Console for ProcessConsole {
         }
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
     }
 
-    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
+    fn read_stdin(&mut self) -> Result<String, Raised> {
         read_process_stdin()
     }
 }
@@ -670,7 +660,7 @@ impl Console for ProcessConsole {
 /// `sys.stdin.read()` of the process: when descriptor 0 was closed at start `sys.stdin` is `None` (the Rust runtime reopens it on the
 /// null device, so the snapshot taken before `main` decides) and the read is the `AttributeError` of `None.read`, before anything is
 /// read; otherwise everything, undecodable bytes kept as surrogate escapes and line ends untouched.
-pub fn read_process_stdin() -> Result<Text<'static>, Raised> {
+pub fn read_process_stdin() -> Result<String, Raised> {
     if !startup_stdin_open() {
         return Err(Raised::plain(
             "AttributeError",
@@ -682,7 +672,9 @@ pub fn read_process_stdin() -> Result<Text<'static>, Raised> {
         .lock()
         .read_to_end(&mut bytes)
         .map_err(|error| Raised::from(os_failure(&error, None)))?;
-    Ok(Text::from_os_bytes(&bytes).into_owned())
+    crate::model_files::decode_utf8(&bytes)
+        .map(str::to_owned)
+        .map_err(Raised::from)
 }
 
 /// `rope_scaling_translate` as a process.

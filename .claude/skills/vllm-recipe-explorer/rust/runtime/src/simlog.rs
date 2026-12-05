@@ -22,17 +22,16 @@
 use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::model_files::{exists, is_dir, join, os_failure, ModelValue};
-use crate::operation_record::{self, bind, int_of, string, text, Layout, Members, ObjectFields};
+use crate::operation_record::{self, bind, int_of, string, Members, ObjectFields};
 use crate::recipe_set::split_path;
 use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MODULE: &str = "simlog_writer";
 
@@ -49,7 +48,7 @@ pub trait Host {
     /// `file_close_error`, `file_close`.
     fn record(&mut self, _name: &str, _fields: Vec<(&str, Record)>) {}
     /// The raw end of a file just opened. A production host keeps the real file; the checks' host may wrap it in a controlled one.
-    fn raw_file(&mut self, _path: &Text<'static>, file: std::fs::File) -> Box<dyn Raw> {
+    fn raw_file(&mut self, _path: &Path, file: std::fs::File) -> Box<dyn Raw> {
         Box::new(FsRaw::new(file))
     }
 }
@@ -62,7 +61,7 @@ impl Host for Plain {}
 /// The five arguments of a `UnicodeEncodeError` (`encoding` is always `utf-8`, the reason `surrogates not allowed`).
 #[derive(Clone, Debug)]
 pub struct EncodeArgs {
-    pub object: Text<'static>,
+    pub object: Record,
     pub start: usize,
     pub end: usize,
 }
@@ -111,11 +110,11 @@ fn from_failure(failure: Error) -> Box<Thrown> {
     thrown(Raised::from(failure))
 }
 
-fn encode_error(object: &Text<'_>, failure: EncodeError) -> Box<Thrown> {
+fn encode_error(object: Record, failure: EncodeError) -> Box<Thrown> {
     Box::new(Thrown {
         raised: Raised::plain("UnicodeEncodeError", &failure.to_string()),
         row_args: vec![Some(EncodeArgs {
-            object: object.clone().into_owned(),
+            object,
             start: failure.start,
             end: failure.end,
         })],
@@ -125,10 +124,7 @@ fn encode_error(object: &Text<'_>, failure: EncodeError) -> Box<Thrown> {
 /// What `json` raised, as the message Python prints (without the class name the display adds).
 fn dump_error(error: Error) -> Box<Thrown> {
     let class = error.class();
-    let shown = error
-        .wire_message()
-        .into_utf8()
-        .expect("JSON encoder diagnostics are UTF-8");
+    let shown = error.message();
     let message = shown
         .strip_prefix(&format!("{class}: "))
         .unwrap_or(&shown)
@@ -142,27 +138,26 @@ fn type_error(message: String) -> Box<Thrown> {
 
 // ── paths ────────────────────────────────────────────────────────────────────────────────────────
 
-/// The path as the operating system sees it: `os.fsencode` (a lone surrogate that is not an escaped byte is the
-/// `UnicodeEncodeError` for the whole path text), an embedded NUL is the `ValueError` of the system call.
-fn fs_path(path: &Text<'static>) -> Done<PathBuf> {
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path
-        .to_os_bytes()
-        .map(std::borrow::Cow::into_owned)
-        .map_err(|failure| encode_error(path, failure))?;
-    if bytes.contains(&0) {
-        return Err(from_failure(Error::new(
-            ErrorKind::Value,
-            "embedded null byte",
-        )));
-    }
-    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&bytes)))
+fn fs_path(path: &Path) -> Done<&Path> {
+    crate::model_files::checked_path(path).map_err(from_failure)
+}
+
+fn path_operand(value: &Record) -> Done<PathBuf> {
+    crate::operation_record::os_operand_raw(value)
+        .map_err(|failure| encode_error(value.clone(), failure))?
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            type_error(format!(
+                "expected str, bytes or os.PathLike object, not {}",
+                value.type_name()
+            ))
+        })
 }
 
 /// `os.mkdir(name, 0o777)` as `os.makedirs(..., exist_ok=True)` treats it: an existing directory is fine, any other `OSError` is raised.
-fn mkdir(name: &Text<'static>) -> Done<()> {
+fn mkdir(name: &Path) -> Done<()> {
     let native = fs_path(name)?;
-    match std::fs::DirBuilder::new().mode(0o777).create(&native) {
+    match std::fs::DirBuilder::new().mode(0o777).create(native) {
         Ok(()) => Ok(()),
         Err(error) => {
             if is_dir(name) {
@@ -175,18 +170,18 @@ fn mkdir(name: &Text<'static>) -> Done<()> {
 }
 
 /// `os.makedirs(name, exist_ok=True)` (default mode, the process umask): the missing parents first, as the original does.
-fn makedirs_text(name: &Text<'static>) -> Done<()> {
+fn makedirs_text(name: &Path) -> Done<()> {
     let (mut head, mut tail) = split_path(name);
     if tail.is_empty() {
-        (head, tail) = split_path(&head);
+        (head, tail) = split_path(head);
     }
-    if !head.is_empty() && !tail.is_empty() && !exists(&head) {
-        match makedirs_text(&head) {
+    if !head.as_os_str().is_empty() && !tail.is_empty() && !exists(head) {
+        match makedirs_text(head) {
             Ok(()) => {}
             Err(failure) if failure.raised.kind() == Some(ErrorKind::FileExists) => {}
             Err(failure) => return Err(failure),
         }
-        if tail.as_str().eq(&Some(".")) {
+        if tail == "." {
             return Ok(());
         }
     }
@@ -207,32 +202,22 @@ fn makedirs(host: &mut dyn Host, path: &Record) -> Done<()> {
             ],
         );
     }
-    let outcome = match path {
-        Record::String(path) => makedirs_text(&(path).clone().into_owned()),
-        other => Err(type_error(format!(
-            "expected str, bytes or os.PathLike object, not {}",
-            other.type_name()
-        ))),
-    };
+    let outcome = path_operand(path).and_then(|path| makedirs_text(&path));
     if let Err(failure) = &outcome {
         if host.enabled() {
             host.record(
                 "makedirs_error",
                 vec![
                     ("type", string(failure.raised.class())),
-                    ("message", Record::String(text(&failure.raised.message))),
+                    (
+                        "message",
+                        crate::operation_record::string(&failure.raised.message),
+                    ),
                 ],
             );
         }
     }
     outcome
-}
-
-fn directory_text(run_dir: &Record) -> Text<'static> {
-    match run_dir {
-        Record::String(dir) => (dir).clone().into_owned(),
-        _ => unreachable!("a run directory that is not text failed in makedirs"),
-    }
 }
 
 // ── text files ───────────────────────────────────────────────────────────────────────────────────
@@ -355,7 +340,7 @@ const TEXT_CHUNK: usize = 8192;
 /// are handed to the buffered writer when they reach 8192; the buffered writer copies what fits, otherwise flushes its buffer and
 /// writes directly whatever is larger than its buffer. Nothing is flushed by `Drop`: a file the caller does not close keeps its bytes.
 pub struct TextFile {
-    path: Text<'static>,
+    path: PathBuf,
     raw: Box<dyn Raw>,
     buffer_size: usize,
     buffer: Vec<u8>,
@@ -372,7 +357,7 @@ fn io_error(error: &std::io::Error, handled: Option<&Thrown>) -> Box<Thrown> {
 }
 
 impl TextFile {
-    pub fn new(path: Text<'static>, raw: Box<dyn Raw>) -> TextFile {
+    pub fn new(path: PathBuf, raw: Box<dyn Raw>) -> TextFile {
         let buffer_size = raw.buffer_size();
         TextFile {
             path,
@@ -454,41 +439,46 @@ impl TextFile {
             host.record(
                 "file_write_error",
                 vec![
-                    ("path", Record::String(text(&self.path))),
+                    ("path", operation_record::path_value(&self.path)),
                     ("type", string(failure.raised.class())),
-                    ("message", Record::String(text(&failure.raised.message))),
+                    ("message", string(&failure.raised.message)),
                 ],
             );
         }
     }
 
-    /// `fh.write(chunk)` for text: the chunk is encoded first (a lone surrogate fails the whole chunk), then it is written through the
-    /// buffers; any failure is a `file_write_error` of the observed file.
-    pub fn write_text(&mut self, host: &mut dyn Host, chunk: &Text<'_>) -> Done<()> {
-        let outcome = encode_chunk(chunk).and_then(|bytes| self.write_bytes(&bytes));
+    /// Write one UTF-8 text chunk through the file's buffers.
+    pub fn write_text(&mut self, host: &mut dyn Host, chunk: &str) -> Done<()> {
+        self.write_chunk(host, Ok(chunk))
+    }
+
+    fn write_chunk(
+        &mut self,
+        host: &mut dyn Host,
+        chunk: operation_record::Utf8Chunk<'_>,
+    ) -> Done<()> {
+        let outcome = chunk
+            .map_err(|(value, failure)| encode_error(value, failure))
+            .and_then(|text| self.write_bytes(text.as_bytes()));
         if let Err(failure) = &outcome {
             self.record_failed_write(host, failure);
         }
         outcome
     }
 
-    /// `fh.write(value)` for a value of any type: only text is accepted.
+    /// `fh.write(value)` for an open record: only strings are accepted.
     pub fn write_value(&mut self, host: &mut dyn Host, value: &Record) -> Done<()> {
-        match value {
-            Record::String(value) => self.write_text(host, &(value).clone().into_owned()),
-            other => {
-                let failure = type_error(format!(
-                    "write() argument must be str, not {}",
-                    other.type_name()
-                ));
-                self.record_failed_write(host, &failure);
-                Err(failure)
-            }
+        if let Some(chunk) = operation_record::record_utf8(value) {
+            return self.write_chunk(host, chunk);
         }
+        let failure = type_error(format!(
+            "write() argument must be str, not {}",
+            value.type_name()
+        ));
+        self.record_failed_write(host, &failure);
+        Err(failure)
     }
 
-    /// `fh.flush()`: the pending bytes, then the buffer, reach the raw file. The collector's file wrapper forwards `flush` untouched, so a
-    /// failure here is not a `file_write_error` event.
     pub fn flush(&mut self) -> Done<()> {
         self.write_flush(None)?;
         self.buffered_flush(None)
@@ -529,14 +519,17 @@ impl TextFile {
             match &outcome {
                 Ok(()) => host.record(
                     "file_close",
-                    vec![("path", Record::String(text(&self.path)))],
+                    vec![("path", operation_record::path_value(&self.path))],
                 ),
                 Err(failure) => host.record(
                     "file_close_error",
                     vec![
-                        ("path", Record::String(text(&self.path))),
+                        ("path", operation_record::path_value(&self.path)),
                         ("type", string(failure.raised.class())),
-                        ("message", Record::String(text(&failure.raised.message))),
+                        (
+                            "message",
+                            crate::operation_record::string(&failure.raised.message),
+                        ),
                     ],
                 ),
             }
@@ -545,14 +538,14 @@ impl TextFile {
     }
 }
 
-fn open_text(host: &mut dyn Host, path: &Text<'static>, append: bool) -> Done<TextFile> {
+fn open_text(host: &mut dyn Host, path: &Path, append: bool) -> Done<TextFile> {
     if host.enabled() {
         let mut keywords = Members::new();
         keywords.set("encoding", string("utf-8"));
         host.record(
             "file_open",
             vec![
-                ("path", Record::String(text(path))),
+                ("path", operation_record::path_value(path)),
                 (
                     "args",
                     Record::Array(vec![string(if append { "a" } else { "w" })]),
@@ -570,22 +563,25 @@ fn open_text(host: &mut dyn Host, path: &Text<'static>, append: bool) -> Done<Te
             options.truncate(true);
         }
         options
-            .open(&native)
+            .open(native)
             .map_err(|error| from_failure(os_failure(&error, Some(path))))
     });
     match opened {
         Ok(file) => {
             let raw = host.raw_file(path, file);
-            Ok(TextFile::new(path.clone(), raw))
+            Ok(TextFile::new(path.to_owned(), raw))
         }
         Err(failure) => {
             if host.enabled() {
                 host.record(
                     "file_open_error",
                     vec![
-                        ("path", Record::String(text(path))),
+                        ("path", operation_record::path_value(path)),
                         ("type", string(failure.raised.class())),
-                        ("message", Record::String(text(&failure.raised.message))),
+                        (
+                            "message",
+                            crate::operation_record::string(&failure.raised.message),
+                        ),
                     ],
                 );
             }
@@ -594,39 +590,12 @@ fn open_text(host: &mut dyn Host, path: &Text<'static>, append: bool) -> Done<Te
     }
 }
 
-/// `text.encode("utf-8")` as `TextIOWrapper.write` does it: a lone surrogate is a `UnicodeEncodeError` (the whole chunk is the object,
-/// the first run of surrogates the positions), and nothing of the chunk is accepted.
-fn encode_chunk(chunk: &Text<'_>) -> Done<Vec<u8>> {
-    let points = chunk.code_points().collect::<Vec<_>>();
-    let surrogate = |point: u32| (0xD800..=0xDFFF).contains(&point);
-    if let Some(start) = points.iter().position(|&point| surrogate(point)) {
-        let end = start
-            + points[start..]
-                .iter()
-                .take_while(|&&point| surrogate(point))
-                .count();
-        return Err(encode_error(
-            chunk,
-            EncodeError {
-                start,
-                end,
-                first: points[start],
-            },
-        ));
-    }
-    Ok(chunk
-        .as_str()
-        .map(str::to_owned)
-        .expect("no surrogate")
-        .into_bytes())
-}
-
 /// `with open(path, mode, encoding="utf-8") as fh: body(fh)`: the file is closed whether or not the body raised. A body that raised and
 /// a close that fails both end the block with the close failure, the body's exception as its context (as `__exit__` raising inside the
 /// handler does); a close failure alone has no context; the body's exception alone is the body's.
 fn with_text<T>(
     host: &mut dyn Host,
-    path: &Text<'static>,
+    path: &Path,
     append: bool,
     body: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<T>,
 ) -> Done<T> {
@@ -652,54 +621,42 @@ pub fn run_in_block<T>(
 
 /// `json.dump(value, fh, ensure_ascii=False, indent=2)`: the encoder's chunks go to the file one by one.
 fn dump_json(host: &mut dyn Host, file: &mut TextFile, value: &Record) -> Done<()> {
-    operation_record::write_json_chunks(value, 2, |chunk| file.write_text(host, chunk), dump_error)
+    operation_record::write_json_chunks(value, 2, |chunk| file.write_chunk(host, chunk), dump_error)
 }
 
 // ── the five functions ───────────────────────────────────────────────────────────────────────────
 
 /// `os.path.join(repo_root, "docs", "simlog", run_id)`: a `repo_root` that is not a path fails first (`os.fspath`), then the first
 /// component that is not (`join() argument must be ...`, raised `from None`).
-fn join_run(repo_root: &Record, run_id: &Record) -> Done<Text<'static>> {
-    let Record::String(root) = repo_root else {
-        return Err(type_error(format!(
-            "expected str, bytes or os.PathLike object, not {}",
-            repo_root.type_name()
-        )));
-    };
-    let id = match run_id {
-        Record::String(text) => text,
-        other => {
-            let mut failure = Raised::plain(
-                "TypeError",
-                &format!(
-                    "join() argument must be str, bytes, or os.PathLike object, not '{}'",
-                    other.type_name()
-                ),
-            );
-            failure.suppress_context = true;
-            return Err(thrown(failure));
-        }
-    };
-    Ok(run_path(
-        &(root).clone().into_owned(),
-        &(id).clone().into_owned(),
-    ))
+fn join_run(repo_root: &Record, run_id: &Record) -> Done<PathBuf> {
+    let root = path_operand(repo_root)?;
+    if !matches!(run_id, Record::String(_)) {
+        let mut failure = Raised::plain(
+            "TypeError",
+            &format!(
+                "join() argument must be str, bytes, or os.PathLike object, not '{}'",
+                run_id.type_name()
+            ),
+        );
+        failure.suppress_context = true;
+        return Err(thrown(failure));
+    }
+    Ok(run_path(&root, path_operand(run_id)?))
 }
 
-fn run_path(root: &Text<'static>, id: &Text<'static>) -> Text<'static> {
-    let docs = join(root, &Text::from("docs"));
-    let simlog = join(&docs, &Text::from("simlog"));
-    join(&simlog, id)
+fn run_path(root: &Path, id: impl AsRef<Path>) -> PathBuf {
+    let docs = join(root, "docs");
+    join(&join(&docs, "simlog"), id)
 }
 
 pub fn new_run_dir(host: &mut dyn Host, repo_root: &Record, run_id: &Record) -> Done<Record> {
-    let run_dir = Record::String(text(&join_run(repo_root, run_id)?));
+    let run_dir = operation_record::path_value(&join_run(repo_root, run_id)?);
     makedirs(host, &run_dir)?;
     Ok(run_dir)
 }
 
 /// `"trial%02d" % int(trial_number)`.
-pub fn trial_prefix(trial_number: &Record) -> Done<Text<'static>> {
+pub fn trial_prefix(trial_number: &Record) -> Done<String> {
     let number = int_of(trial_number).map_err(from_failure)?;
     let digits = number.to_string();
     let magnitude = digits.trim_start_matches('-');
@@ -714,7 +671,7 @@ pub fn trial_prefix(trial_number: &Record) -> Done<Text<'static>> {
     } else {
         format!("0{magnitude}")
     };
-    Ok(Text::from(format!("trial{shown}")))
+    Ok(format!("trial{shown}"))
 }
 
 /// Request fields retained until each trial file is opened and written.
@@ -745,11 +702,11 @@ pub fn write_trial(
     let prefix = trial_prefix(trial_number)?;
     write_trial_files(
         host,
-        &directory_text(run_dir),
+        &path_operand(run_dir)?,
         &prefix,
         |host, file| {
             if matches!(log_text, Record::Null) {
-                file.write_text(host, &Text::default())
+                file.write_text(host, "")
             } else {
                 file.write_value(host, log_text)
             }
@@ -764,7 +721,7 @@ pub fn write_trial(
         },
         |host, file| dump_json(host, file, smoke),
     )
-    .map(|()| Record::String(text(&prefix)))
+    .map(|()| crate::operation_record::string(&prefix))
 }
 
 fn dump_candidate_yaml(
@@ -780,26 +737,26 @@ fn dump_candidate_yaml(
                 thrown(Raised::new(
                     "RepresenterError",
                     "yaml.representer",
-                    Text::from(error.to_string()),
+                    error.to_string(),
                 ))
             })?;
             &native
         }
     };
-    file.write_text(host, &Text::from(yaml::to_block_text(value).to_string()))
+    file.write_text(host, &yaml::to_block_text(value).to_string())
 }
 
 fn write_trial_files(
     host: &mut dyn Host,
-    run_dir: &Text<'static>,
-    prefix: &Text<'static>,
+    run_dir: &Path,
+    prefix: &str,
     write_log: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
     write_profile: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
     write_candidate: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
     write_smoke: impl FnOnce(&mut dyn Host, &mut TextFile) -> Done<()>,
 ) -> Done<()> {
     let named = |suffix: &str| {
-        let mut name = prefix.clone();
+        let mut name = prefix.to_owned();
         name.push_str(suffix);
         join(run_dir, &name)
     };
@@ -819,36 +776,26 @@ fn write_trial_files(
 
 pub fn append_correction(host: &mut dyn Host, run_dir: &Record, record: &Record) -> Done<Record> {
     makedirs(host, run_dir)?;
-    append_correction_at(host, &directory_text(run_dir), record)
-        .map(|value| Record::String(text(&value)))
+    append_correction_at(host, &path_operand(run_dir)?, record)
+        .map(|path| operation_record::path_value(&path))
 }
 
-fn append_correction_at(
-    host: &mut dyn Host,
-    run_dir: &Text<'static>,
-    record: &Record,
-) -> Done<Text<'static>> {
-    let path = join(run_dir, &Text::from("correction_history.jsonl"));
-    let mut line = operation_record::render(record, false, Layout::Compact).map_err(dump_error)?;
+fn append_correction_at(host: &mut dyn Host, run_dir: &Path, record: &Record) -> Done<PathBuf> {
+    let path = join(run_dir, String::from("correction_history.jsonl"));
     with_text(host, &path, true, |host, file| {
-        line.push_str("\n");
-        file.write_text(host, &line)
+        operation_record::write_json_line(record, |chunk| file.write_chunk(host, chunk), dump_error)
     })?;
     Ok(path)
 }
 
 pub fn write_summary(host: &mut dyn Host, run_dir: &Record, summary: &Record) -> Done<Record> {
     makedirs(host, run_dir)?;
-    write_summary_at(host, &directory_text(run_dir), summary)
-        .map(|value| Record::String(text(&value)))
+    write_summary_at(host, &path_operand(run_dir)?, summary)
+        .map(|path| operation_record::path_value(&path))
 }
 
-fn write_summary_at(
-    host: &mut dyn Host,
-    run_dir: &Text<'static>,
-    summary: &Record,
-) -> Done<Text<'static>> {
-    let path = join(run_dir, &Text::from("run_summary.json"));
+fn write_summary_at(host: &mut dyn Host, run_dir: &Path, summary: &Record) -> Done<PathBuf> {
+    let path = join(run_dir, String::from("run_summary.json"));
     with_text(host, &path, false, |host, file| {
         dump_json(host, file, summary)
     })?;
@@ -864,17 +811,17 @@ pub(crate) struct TrialLog<'a> {
 }
 
 pub(crate) struct RunLog {
-    directory: Text<'static>,
+    directory: PathBuf,
 }
 
 impl RunLog {
-    pub(crate) fn create(root: &Text<'static>, run_id: &Text<'static>) -> Done<Self> {
+    pub(crate) fn create(root: &Path, run_id: &str) -> Done<Self> {
         let directory = run_path(root, run_id);
         makedirs_text(&directory)?;
         Ok(Self { directory })
     }
 
-    pub(crate) fn path(&self) -> &Text<'static> {
+    pub(crate) fn path(&self) -> &Path {
         &self.directory
     }
 
@@ -887,12 +834,12 @@ impl RunLog {
             smoke,
         } = trial;
         makedirs_text(&self.directory)?;
-        let prefix = Text::from(format!("trial{trial_number:02}"));
+        let prefix = format!("trial{trial_number:02}");
         write_trial_files(
             &mut Plain,
             &self.directory,
             &prefix,
-            |host, file| file.write_text(host, &Text::from(log_text.to_string())),
+            |host, file| file.write_text(host, log_text),
             |host, file| dump_json(host, file, &profile.to_record()),
             |host, file| dump_candidate_yaml(host, file, candidate),
             |host, file| dump_json(host, file, &smoke.to_record()),
@@ -1013,7 +960,7 @@ pub fn call(
     match function {
         Function::NewRunDir => new_run_dir(host, &bound[0], &bound[1]),
         Function::TrialPrefix => {
-            trial_prefix(&bound[0]).map(|prefix| Record::String(text(&prefix)))
+            trial_prefix(&bound[0]).map(|prefix| crate::operation_record::string(&prefix))
         }
         Function::WriteTrial => write_trial(
             host,

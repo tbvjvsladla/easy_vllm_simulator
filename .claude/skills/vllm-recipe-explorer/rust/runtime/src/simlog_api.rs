@@ -12,7 +12,7 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
-use crate::operation_record::{self, integer, reply, string, text, Members, ObjectFields};
+use crate::operation_record::{self, integer, reply, string, Members, ObjectFields};
 use crate::simlog::{call, Done, Function, Host, Plain, Thrown, MODULE, YAML_VERSION};
 use agent_runtime_support::json::wire::Record;
 
@@ -84,7 +84,7 @@ pub fn chain_of(thrown: &Thrown) -> Record {
                     "constructor_args",
                     Record::Array(vec![
                         string("utf-8"),
-                        Record::String(text(&args.object)),
+                        args.object.clone(),
                         integer(args.start),
                         integer(args.end),
                         string("surrogates not allowed"),
@@ -100,7 +100,10 @@ pub(crate) fn exception_fields(thrown: &Thrown) -> [(&'static str, Record); 4] {
     [
         ("kind", string("exception")),
         ("type", string(thrown.raised.class())),
-        ("message", Record::String(text(&thrown.raised.message))),
+        (
+            "message",
+            crate::operation_record::string(&thrown.raised.message),
+        ),
         ("exception_chain", chain_of(thrown)),
     ]
 }

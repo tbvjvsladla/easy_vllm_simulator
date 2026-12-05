@@ -3,13 +3,13 @@
 //! program; the business functions themselves live in their own modules.
 
 use crate::error::{Error, ErrorKind};
+use crate::operation_record::{integer, string, Members};
 use crate::pyexpr::Res;
 use crate::{estimate_vram as ev, quant_table as qt, rank_recipes as rr};
 use agent_runtime_support::json::call::{optional, required, Argument, Param, Signature, Source};
+use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::{Array, Fields};
 use agent_runtime_support::serde_json::Value;
-use agent_runtime_support::json::wire::Record;
-use crate::operation_record::{integer, string, text, Members};
 use std::ops::Index;
 
 fn none() -> Value {
@@ -236,7 +236,7 @@ pub const FUNCTIONS: &[Function] = &[
         module: "rank_recipes",
         name: "_fmt_num",
         params: &[required("value"), optional("ndigits", two)],
-        body: |a| rr::fmt_num(&a[0], &a[1]).map(|value| Record::String(text(&value))),
+        body: |a| rr::fmt_num(&a[0], &a[1]).map(|value| crate::operation_record::string(&value)),
     },
     Function {
         module: "rank_recipes",
@@ -248,7 +248,10 @@ pub const FUNCTIONS: &[Function] = &[
             required("margin"),
             required("tp"),
         ],
-        body: |a| rr::render_report(&a[0], &a[1], &a[2], &a[3], &a[4]).map(|value| Record::String(text(&value))),
+        body: |a| {
+            rr::render_report(&a[0], &a[1], &a[2], &a[3], &a[4])
+                .map(|value| crate::operation_record::string(&value))
+        },
     },
 ];
 
@@ -303,10 +306,16 @@ impl Function {
     /// Binds positional and keyword arguments as a Python call does, borrowing what was supplied and creating the defaults
     /// that are needed; the failures are CPython 3.12's `TypeError`s.
     pub fn bind_borrowed<'a>(&self, args: &'a [Record], kwargs: &'a Members) -> Res<Arguments<'a>> {
-        let signature = Signature { name: self.name, params: self.params, rest: false };
-        let sources = signature.sources(args.len(), kwargs.iter().map(|(key, _)| key)).map_err(crate::api::bind_failure)?;
+        let signature = Signature {
+            name: self.name,
+            params: self.params,
+            rest: false,
+        };
+        let sources = signature
+            .sources(args.len(), kwargs.iter().map(|(key, _)| key))
+            .map_err(crate::api::bind_failure)?;
         let mut supplied: [Option<&'a Record>; MAX_PARAMS] = [None; MAX_PARAMS];
-                for (slot, source) in supplied.iter_mut().zip(sources) {
+        for (slot, source) in supplied.iter_mut().zip(sources) {
             *slot = match source {
                 Source::Positional(index) => Some(&args[index]),
                 Source::Keyword(index) => Some(&kwargs[index].1),
@@ -341,14 +350,18 @@ impl Function {
     }
 
     pub(crate) fn call_wire(&self, args: Array<'_>, kwargs: Fields<'_>) -> Res<Record> {
-        let signature = Signature { name: self.name, params: self.params, rest: false };
-        let bound = signature.bind(args, kwargs).map_err(crate::api::bind_failure)?;
-        let values: [Record; MAX_PARAMS] = std::array::from_fn(|index| {
-            match bound.get(index) {
-                Some(Argument::Supplied(value)) => Record::decode(value),
-                Some(Argument::Default(value)) => Record::from(value.clone()),
-                None => Record::Null,
-            }
+        let signature = Signature {
+            name: self.name,
+            params: self.params,
+            rest: false,
+        };
+        let bound = signature
+            .bind(args, kwargs)
+            .map_err(crate::api::bind_failure)?;
+        let values: [Record; MAX_PARAMS] = std::array::from_fn(|index| match bound.get(index) {
+            Some(Argument::Supplied(value)) => Record::decode(value),
+            Some(Argument::Default(value)) => Record::from(value.clone()),
+            None => Record::Null,
         });
         let arguments = Arguments {
             supplied: std::array::from_fn(|index| Some(&values[index])),

@@ -16,46 +16,16 @@ use crate::escalation_cli::{execute, CliHost};
 use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
-use crate::operation_record::text;
+use std::ffi::OsString;
+use std::path::Path;
+
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 
-fn rebase(value: &Record, root: &Text<'static>) -> Record {
-    match value {
-        Record::String(text) => {
-            let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-            let decoded = (text).clone().into_owned();
-            let points = decoded.code_points().collect::<Vec<_>>();
-            let mut out = Vec::with_capacity(points.len());
-            let mut at = 0;
-            while at < points.len() {
-                if points[at..].starts_with(&marker) {
-                    out.extend(root.code_points());
-                    at += marker.len();
-                } else {
-                    out.push(points[at]);
-                    at += 1;
-                }
-            }
-            Record::String(agent_runtime_support::json::wire::Text::from_code_points(
-                out,
-            ))
-        }
-        Record::Array(items) => {
-            Record::Array(items.iter().map(|item| rebase(item, root)).collect())
-        }
-        Record::Object(map) => {
-            let mut copy = Members::new();
-            for (key, item) in map.iter() {
-                copy.push((key.clone(), rebase(item, root)));
-            }
-            Record::Object(copy)
-        }
-        other => other.clone(),
-    }
+fn rebase(value: &Record, root: &Path) -> Record {
+    crate::operation_record::rebase_records(value, &[("@CASE@", root.as_os_str())])
 }
 
 fn spec_error(message: &str) -> Error {
@@ -71,13 +41,9 @@ pub struct Case {
 }
 
 impl Case {
-    pub fn parse(text: &Text<'static>) -> Res<Case> {
-        let Record::Object(members) = operation_record::parse(text).map_err(|error| {
-            spec_error(&format!(
-                "the spec is not JSON: {}",
-                error.wire_message().into_utf8().unwrap_or_default()
-            ))
-        })?
+    pub fn parse(text: &[u8]) -> Res<Case> {
+        let Record::Object(members) = operation_record::parse_bytes(text)
+            .map_err(|error| spec_error(&format!("the spec is not JSON: {}", error.message())))?
         else {
             return Err(spec_error("the spec is not an object"));
         };
@@ -126,11 +92,12 @@ impl Case {
         vocabulary
     }
 
-    pub fn cli_arguments(&self, root: &Text<'static>) -> Res<Vec<Text<'static>>> {
+    pub fn cli_arguments(&self, root: &Path) -> Res<Vec<OsString>> {
         self.args
             .iter()
             .map(|argument| match rebase(argument, root) {
-                Record::String(text) => Ok(text.clone().into_owned()),
+                value @ Record::String(_) => crate::operation_record::os_operand(&value)
+                    .map(|operand| operand.expect("string argument")),
                 _ => Err(spec_error("a command-line argument is not text")),
             })
             .collect()
@@ -138,10 +105,8 @@ impl Case {
 }
 
 /// `<root>/node/.claude/skills/vllm-recipe-explorer`.
-pub fn skill_root(root: &Text<'static>) -> Text<'static> {
-    let mut path = root.clone();
-    path.push_str("/node/.claude/skills/vllm-recipe-explorer");
-    path
+pub fn skill_root(root: &Path) -> std::path::PathBuf {
+    root.join("node/.claude/skills/vllm-recipe-explorer")
 }
 
 /// The recording host of one run.
@@ -150,12 +115,12 @@ pub struct Controlled {
     streams: Streams,
     start: StdioAtStart,
     live: bool,
-    captured: Text<'static>,
-    pending: Text<'static>,
+    captured: String,
+    pending: String,
 }
 
 impl Controlled {
-    pub fn new(root: &Text<'static>, live: bool) -> Controlled {
+    pub fn new(root: &Path, live: bool) -> Controlled {
         Controlled {
             bridge: Bridge::original_layout(&skill_root(root)).recording(),
             streams: Streams::default(),
@@ -165,28 +130,32 @@ impl Controlled {
                 StdioAtStart::OPEN
             },
             live,
-            captured: Text::default(),
-            pending: Text::default(),
+            captured: String::new(),
+            pending: String::new(),
         }
     }
 
-    fn stderr_event(&mut self, text: &Text<'static>) {
-        self.captured.push_text(text);
-        self.pending.push_text(text);
+    fn stderr_event(&mut self, text: &str) {
+        self.captured.push_str(text);
+        self.pending.push_str(text);
         let newline = u32::from('\n');
         while let Some(at) = self
             .pending
-            .code_points()
+            .chars()
+            .map(u32::from)
             .collect::<Vec<_>>()
             .iter()
             .position(|&point| point == newline)
         {
-            let points = self.pending.code_points().collect::<Vec<_>>();
-            let line = Text::from_code_points(points[..=at].to_vec());
-            self.pending = Text::from_code_points(points[at + 1..].to_vec());
+            let points = self.pending.chars().map(u32::from).collect::<Vec<_>>();
+            let line = crate::pyexpr::points_to_text(points[..=at].to_vec());
+            self.pending = crate::pyexpr::points_to_text(points[at + 1..].to_vec());
             self.bridge.note(
                 "stderr",
-                vec![("text", Record::String(operation_record::text(&line)))],
+                vec![(
+                    "text",
+                    Record::String(operation_record::text(&line.to_owned().into())),
+                )],
             );
         }
     }
@@ -204,13 +173,13 @@ impl Dependency for Controlled {
         self.bridge.load()
     }
 
-    fn utc(&mut self, value: &Text<'static>, field: &str) -> Result<Record, Raised> {
+    fn utc(&mut self, value: &str, field: &str) -> Result<Record, Raised> {
         self.bridge.utc(value, field)
     }
 
     fn kill_events(
         &mut self,
-        lines: &[Text<'static>],
+        lines: &[String],
         started: &Record,
         ended: &Record,
         tolerance_s: &BigInt,
@@ -218,7 +187,7 @@ impl Dependency for Controlled {
         self.bridge.kill_events(lines, started, ended, tolerance_s)
     }
 
-    fn take_stderr(&mut self) -> Vec<Text<'static>> {
+    fn take_stderr(&mut self) -> Vec<String> {
         self.bridge.take_stderr()
     }
 
@@ -228,7 +197,7 @@ impl Dependency for Controlled {
 }
 
 impl CliHost for Controlled {
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         if self.live && !self.start.stderr_open {
             if self.start.stdout_open {
                 print_to_stream(&mut self.streams, text);
@@ -242,7 +211,7 @@ impl CliHost for Controlled {
         Ok(())
     }
 
-    fn write_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
         if self.live && !self.start.stderr_open {
             return Err(Error::new(
                 ErrorKind::Attribute,
@@ -256,11 +225,11 @@ impl CliHost for Controlled {
         Ok(())
     }
 
-    fn write_stdout(&mut self, text: &Text<'static>) {
+    fn write_stdout(&mut self, text: &str) {
         self.streams.write(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = self.print_stderr_raw(text);
@@ -270,7 +239,7 @@ impl CliHost for Controlled {
         }
     }
 
-    fn parser_help(&mut self, help: &Text<'static>) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
             self.streams.write(help);
         } else if self.start.stderr_open {
@@ -278,7 +247,7 @@ impl CliHost for Controlled {
         }
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         if self.start.stderr_open {
             let _ = write_real_stderr(text);
         }
@@ -287,7 +256,7 @@ impl CliHost for Controlled {
 
 impl Controlled {
     /// A write to standard error that is an event when it succeeded (the parser's own writes).
-    fn print_stderr_raw(&mut self, text: &Text<'static>) -> Res<()> {
+    fn print_stderr_raw(&mut self, text: &str) -> Res<()> {
         if self.live {
             write_real_stderr(text)?;
         }
@@ -300,7 +269,7 @@ fn finish(
     mut row: Members,
     host: &Controlled,
     vocabulary: &Vocabulary,
-    streams: Option<(Text<'static>, Vec<Record>, Members)>,
+    streams: Option<(String, Vec<Record>, Members)>,
 ) -> Record {
     let (trace, rpc) = host.observations();
     row.set("trace", trace);
@@ -309,7 +278,7 @@ fn finish(
     row.set("globals_after", vocabulary.to_value());
     if let Some((stderr, args, kwargs)) = streams {
         row.set("stdout", string(""));
-        row.set("stderr", Record::String(text(&stderr)));
+        row.set("stderr", crate::operation_record::string(&stderr));
         row.set("args_after", Record::Array(args));
         row.set("kwargs_after", Record::Object(kwargs));
     }
@@ -317,7 +286,7 @@ fn finish(
 }
 
 /// Runs one API case in `root`: the control record in the original collector's format.
-pub fn run_api_case(case: &Case, root: &Text<'static>) -> Record {
+pub fn run_api_case(case: &Case, root: &Path) -> Record {
     let mut host = Controlled::new(root, false);
     let vocabulary = case.vocabulary();
     let Record::Array(args) = rebase(&Record::Array(case.args.clone()), root) else {
@@ -337,7 +306,7 @@ pub fn run_api_case(case: &Case, root: &Text<'static>) -> Record {
         Err(raised) => {
             row.set("kind", string("exception"));
             row.set("type", string(raised.class()));
-            row.set("message", Record::String(text(&raised.message)));
+            row.set("message", crate::operation_record::string(&raised.message));
             row.set("exception_chain", raised.chain_record());
         }
     }
@@ -348,14 +317,13 @@ pub fn run_api_case(case: &Case, root: &Text<'static>) -> Record {
 /// Runs one command-line case in `root` (the standard streams are the real ones): the exit status and the control record.
 pub fn run_cli_case(
     case: &Case,
-    root: &Text<'static>,
-    args: &[Text<'static>],
+    root: &Path,
+    args: &[OsString],
     columns: Option<&str>,
 ) -> (i32, Record) {
     let mut host = Controlled::new(root, true);
     let vocabulary = case.vocabulary();
-    let args = crate::cliparse::wire_arguments(args).expect("fixture CLI arguments fit OS strings");
-    let outcome = execute(&mut host, &vocabulary, &args, columns);
+    let outcome = execute(&mut host, &vocabulary, args, columns);
     let mut row = Members::new();
     row.set("id", case.id.clone());
     let status = match outcome {
@@ -368,7 +336,7 @@ pub fn run_cli_case(
             }
             row.set("kind", string("exit"));
             row.set("type", string("SystemExit"));
-            row.set("message", Record::String(text(&exit.message)));
+            row.set("message", crate::operation_record::string(&exit.message));
             row.set("exception_chain", exit.chain_record());
             row.set("status", integer(status));
             status
@@ -376,7 +344,7 @@ pub fn run_cli_case(
         Err(raised) => {
             let report = if raised.exit_status().is_some() {
                 let mut text = raised.message.clone();
-                text.push_str("\n");
+                text.push('\n');
                 text
             } else {
                 raised.report()
@@ -391,7 +359,7 @@ pub fn run_cli_case(
                 }),
             );
             row.set("type", string(raised.class()));
-            row.set("message", Record::String(text(&raised.message)));
+            row.set("message", crate::operation_record::string(&raised.message));
             row.set("exception_chain", raised.chain_record());
             row.set("status", integer(1));
             1
@@ -401,7 +369,7 @@ pub fn run_cli_case(
     let status = emit(&Run {
         status,
         stdout: streams.stdout,
-        stderr: Text::default(),
+        stderr: String::new(),
         writes: streams.writes,
     });
     (status, finish(row, &host, &vocabulary, None))

@@ -2,9 +2,8 @@
 //! strings, and the loopback HTTP fixture the capture used (extended with two stalling answers for the timeout checks).
 //! A module of the `model_checks` target, shared by its three check modules.
 
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse as loads_text;
+use recipe_runtime::operation_record::parse_str as loads_text;
 use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
 
@@ -117,7 +116,7 @@ pub fn data(relative: &str) -> PathBuf {
 
 pub fn load(relative: &str) -> Record {
     let text = std::fs::read_to_string(data(relative)).expect("saved data");
-    loads_text(&Text::from(text.to_string())).expect("saved JSON")
+    loads_text(&text).expect("saved JSON")
 }
 
 pub fn copy_tree(from: &Path, to: &Path) {
@@ -158,16 +157,18 @@ impl Scratch {
 
 /// Every string of the value with the token replaced (`token_value` for the capture directory, `base` for the HTTP base).
 pub fn rebased(value: &Record, replacements: &[(&str, String)]) -> Record {
-    let fix = |text: &agent_runtime_support::json::wire::Text<'static>| {
-        let Some(text_value) = text.as_str() else { return text.clone(); };
-        let mut owned = text_value.to_owned();
+    let fix = |text: &str| {
+        let mut owned = text.to_owned();
         for (from, to) in replacements {
             owned = owned.replace(from, to);
         }
-        owned.into()
+        owned
     };
     match value {
-        Record::String(text) => Record::String(fix(text)),
+        Record::String(text) => text.as_str().map_or_else(
+            || value.clone(),
+            |text| recipe_runtime::operation_record::string(&fix(text)),
+        ),
         Record::Array(items) => Record::Array(
             items
                 .iter()
@@ -177,7 +178,11 @@ pub fn rebased(value: &Record, replacements: &[(&str, String)]) -> Record {
         Record::Object(map) => {
             let mut copy = Members::new();
             for (key, item) in map.iter() {
-                copy.push((fix(key), rebased(item, replacements)));
+                copy.push((
+                    key.as_str()
+                        .map_or_else(|| key.clone(), |key| fix(key).into()),
+                    rebased(item, replacements),
+                ));
             }
             Record::Object(copy)
         }

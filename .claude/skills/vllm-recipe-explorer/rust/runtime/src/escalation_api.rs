@@ -10,12 +10,11 @@
 
 use crate::error::{Error, ErrorKind};
 use crate::escalation::{judge, Dependency, Loaded, Raised, Vocabulary, MODULE};
-use crate::operation_record::text;
+
 use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::operation_record::{bind, request_with, Request};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use std::io::{BufRead, Write};
 
 fn none_text() -> agent_runtime_support::serde_json::Value {
@@ -70,7 +69,7 @@ pub fn call_judge(
 fn record(
     id: Record,
     outcome: Result<Members, Raised>,
-    stderr: Text<'static>,
+    stderr: String,
     args: Vec<Record>,
     kwargs: Members,
 ) -> Record {
@@ -84,12 +83,12 @@ fn record(
         Err(raised) => {
             row.set("kind", string("exception"));
             row.set("type", string(raised.class()));
-            row.set("message", Record::String(text(&raised.message)));
+            row.set("message", crate::operation_record::string(&raised.message));
             row.set("exception_chain", raised.chain_record());
         }
     }
     row.set("stdout", string(""));
-    row.set("stderr", Record::String(text(&stderr)));
+    row.set("stderr", crate::operation_record::string(&stderr));
     row.set("args_after", Record::Array(args));
     row.set("kwargs_after", Record::Object(kwargs));
     Record::Object(row)
@@ -99,7 +98,7 @@ fn request_record(id: Record, message: &str) -> Record {
     record(
         id,
         Err(Raised::from(Error::new(ErrorKind::Request, message))),
-        Text::default(),
+        String::new(),
         Vec::new(),
         Members::new(),
     )
@@ -128,9 +127,9 @@ pub fn answer(line: &[u8], dependency: &mut dyn Dependency) -> Record {
     };
     let outcome = resolve(&request.operation)
         .and_then(|()| call_judge(dependency, &vocabulary, &request.args, &request.kwargs));
-    let mut stderr = Text::default();
+    let mut stderr = String::new();
     for text in dependency.take_stderr() {
-        stderr.push_text(&text);
+        stderr.push_str(&text);
     }
     record(request.id, outcome, stderr, request.args, request.kwargs)
 }
@@ -180,9 +179,7 @@ impl Dependency for SessionLoader<'_> {
             Ok(_) => {}
         }
         let malformed = || aborted("malformed_ack");
-        let Record::Object(ack) =
-            operation_record::parse(&Text::from_os_bytes(&reply).into_owned())
-                .map_err(|_| malformed())?
+        let Record::Object(ack) = operation_record::parse_bytes(&reply).map_err(|_| malformed())?
         else {
             return Err(malformed());
         };
@@ -210,7 +207,7 @@ impl Dependency for SessionLoader<'_> {
         }
     }
 
-    fn utc(&mut self, _value: &Text<'static>, _field: &str) -> Result<Record, Raised> {
+    fn utc(&mut self, _value: &str, _field: &str) -> Result<Record, Raised> {
         Err(Raised::plain(
             "RuntimeError",
             "a loader session serves judge only",
@@ -219,7 +216,7 @@ impl Dependency for SessionLoader<'_> {
 
     fn kill_events(
         &mut self,
-        _lines: &[Text<'static>],
+        _lines: &[String],
         _started: &Record,
         _ended: &Record,
         _tolerance_s: &num_bigint::BigInt,
@@ -232,8 +229,8 @@ impl Dependency for SessionLoader<'_> {
 }
 
 fn write_final(output: &mut dyn Write, row: &Record) -> std::io::Result<()> {
-    let line = operation_record::render_line(row)
-        .map_err(|error| std::io::Error::other(error.line().into_utf8().unwrap_or_default()))?;
+    let line =
+        operation_record::render_line(row).map_err(|error| std::io::Error::other(error.line()))?;
     writeln!(output, "{line}")?;
     output.flush()
 }
@@ -272,14 +269,14 @@ pub fn serve_session(input: &mut dyn BufRead, output: &mut dyn Write) -> std::io
             let mut row = Members::new();
             row.set("id", request.id);
             row.set("kind", string("aborted"));
-            row.set("reason", Record::String(text(&raised.message)));
+            row.set("reason", crate::operation_record::string(&raised.message));
             row.set("seq", integer(sequence));
             Record::Object(row)
         }
         other => record(
             request.id,
             other,
-            Text::default(),
+            String::new(),
             request.args,
             request.kwargs,
         ),

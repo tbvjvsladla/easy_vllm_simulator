@@ -1,15 +1,13 @@
-
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse as loads_text;
-use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::parse_str as loads_text;
 use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
-use record_checks::InspectRecord;
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
+use record_checks::InspectRecord;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -28,7 +26,7 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
 fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
@@ -95,7 +93,9 @@ fn rebase_all(value: &Record, replacements: &[(&str, String)]) -> Record {
                 }
                 points = out;
             }
-            Record::String(agent_runtime_support::json::wire::Text::from_code_points(points))
+            Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                points,
+            ))
         }
         Record::Array(entries) => Record::Array(
             entries
@@ -293,7 +293,7 @@ fn root_text(case: &Case) -> String {
 /// The control record the program wrote (a new file it was told to create).
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    loads_text(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 /// Starts `program args...` the way a caller passes a protocol descriptor (Python's `pass_fds`): the pipe the caller writes to is
@@ -553,8 +553,7 @@ fn peer_problems(case: &Record, peer: Option<&Peer>) -> Vec<String> {
     match (saved, peer) {
         (Record::Null, None) => {}
         (Record::Object(_), None) => {
-            if !matches!(member(saved, "request_count"), Record::Integer(count) if count == "0")
-            {
+            if !matches!(member(saved, "request_count"), Record::Integer(count) if count == "0") {
                 problems.push("the saved peer record has requests but no peer ran".to_string());
             }
         }
@@ -907,7 +906,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match loads_text(&Text::from(text.trim_end().to_string())) {
+        match loads_text(text.trim_end()) {
             Ok(got) => {
                 let want = rebase_all(
                     &without(
@@ -1064,7 +1063,7 @@ fn run_service(directory: &Path, lines: &[String]) -> (std::process::Output, Vec
     let output = command.output().expect("run the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| loads_text(&Text::from(line.to_string())).expect("a record"))
+        .map(|line| loads_text(line).expect("a record"))
         .collect();
     (output, records)
 }
@@ -1079,7 +1078,7 @@ mod contract_cases {
             .env_clear()
             .output()
             .expect("run");
-        let got = loads_text(&Text::from_os_bytes(&output.stdout).into_owned()).expect("constants");
+        let got = recipe_runtime::operation_record::parse_bytes(&output.stdout).expect("constants");
         let module = member(&got, "functional_smoke");
         let names: Vec<String> = match module {
             Record::Object(map) => map
@@ -1292,7 +1291,7 @@ mod new_cases {
         assert!(
             same_record(
                 member(&record, "value"),
-                &loads_text(&Text::from(r#"{"a": 1}"#)).expect("json")
+                &loads_text(r#"{"a": 1}"#).expect("json")
             ),
             "{}",
             record.repr()
@@ -1300,14 +1299,14 @@ mod new_cases {
         let until_end = raw_peer(b"HTTP/1.0 200 OK\r\n\r\n[1, 2]");
         assert!(same_record(
             member(&post(&until_end.base, "2.0"), "value"),
-            &loads_text(&Text::from("[1, 2]")).expect("json")
+            &loads_text("[1, 2]").expect("json")
         ));
         let hundred = raw_peer(
             b"HTTP/1.1 100 Continue\r\nX: y\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}",
         );
         assert!(same_record(
             member(&post(&hundred.base, "2.0"), "value"),
-            &loads_text(&Text::from("{}")).expect("json")
+            &loads_text("{}").expect("json")
         ));
         // Not an object: any JSON value is the answer.
         let scalar = raw_peer(b"HTTP/1.0 200 OK\r\nContent-Length: 4\r\n\r\nnull");
@@ -1355,10 +1354,7 @@ mod new_cases {
             let peer = raw_peer(&answer(size, "{}\r\n0\r\n\r\n"));
             let record = post(&peer.base, "2.0");
             assert!(
-                same_record(
-                    member(&record, "value"),
-                    &loads_text(&Text::from("{}")).expect("json")
-                ),
+                same_record(member(&record, "value"), &loads_text("{}").expect("json")),
                 "{size:?}: {}",
                 record.repr()
             );

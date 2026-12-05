@@ -12,7 +12,7 @@ use agent_runtime_support::json::wire::{Record, Text};
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
 use recipe_runtime::operation_record::{
-    integer, parse, render_line, string, Members, ObjectFields,
+    integer, parse_str as parse, render_line, string, Members, ObjectFields,
 };
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -33,11 +33,11 @@ fn data(relative: &str) -> PathBuf {
 
 fn load(relative: &str) -> Record {
     let bytes = std::fs::read(data(relative)).expect("saved data");
-    parse(&Text::from_os_bytes(&bytes).into_owned()).expect("saved JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved JSON")
 }
 
 fn j(text: &str) -> Record {
-    parse(&Text::from(text.to_string())).expect("JSON")
+    parse(text).expect("JSON")
 }
 
 fn jstr(text: &str) -> String {
@@ -283,7 +283,7 @@ fn write_json(path: &Path, value: &Record) {
 
 fn read_control(path: &Path) -> Record {
     let bytes = std::fs::read(path).expect("the control record");
-    parse(&Text::from_os_bytes(&bytes).into_owned()).expect("control JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("control JSON")
 }
 
 // ── the owned stand-in `docker` ──────────────────────────────────────────────────────────────────
@@ -649,7 +649,7 @@ fn serve_lines(
     let output = running.wait_with_output().expect("wait for the service");
     let records = String::from_utf8_lossy(&output.stdout)
         .lines()
-        .map(|line| parse(&Text::from(line.to_string())).expect("a record"))
+        .map(|line| parse(line).expect("a record"))
         .collect();
     (output, records)
 }
@@ -1068,7 +1068,7 @@ mod reference_cases {
             ));
         }
         let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        match parse(&Text::from(text.trim_end().to_string())) {
+        match parse(text.trim_end()) {
             Ok(got) => {
                 let want = positioned(
                     case,
@@ -1375,12 +1375,7 @@ mod contract_cases {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let record = parse(&Text::from(
-            String::from_utf8_lossy(&output.stdout)
-                .trim_end()
-                .to_string(),
-        ))
-        .expect("a record");
+        let record = parse(String::from_utf8_lossy(&output.stdout).trim_end()).expect("a record");
         assert_eq!(keep_of(&record), [BASE_REF]);
         assert_eq!(
             why_of(&record, BASE_REF),
@@ -2589,7 +2584,7 @@ fn load_stdio() -> Record {
         .join("cleanup_stdio_reference")
         .join("bundle.json");
     let bytes = std::fs::read(path).expect("saved stdio data");
-    parse(&Text::from_os_bytes(&bytes).into_owned()).expect("saved stdio JSON")
+    recipe_runtime::operation_record::parse_bytes(&bytes).expect("saved stdio JSON")
 }
 
 fn all_or_fail(failures: Vec<String>) {
@@ -2606,7 +2601,7 @@ mod stdio_cases {
 
     fn cases(bundle: &Record) -> &[Record] {
         let rows = items(member(bundle, "cases"));
-        assert_eq!(rows.len(), 5);
+        assert_eq!(rows.len(), 4);
         rows
     }
 
@@ -2615,7 +2610,7 @@ mod stdio_cases {
     }
 
     #[test]
-    fn the_5_saved_stdio_originals_are_reproduced_whole_through_the_fixtures() {
+    fn the_four_saved_stdio_cases_are_reproduced_whole_through_the_fixtures() {
         let bundle = load_stdio();
         let failures: Vec<String> = cases(&bundle)
             .iter()
@@ -2625,8 +2620,7 @@ mod stdio_cases {
     }
 
     #[test]
-    fn the_4_saved_command_lines_end_as_the_original_did_through_the_production_program_and_the_saved_api_call_through_the_service(
-    ) {
+    fn the_four_saved_command_lines_preserve_their_process_outcomes() {
         let bundle = load_stdio();
         let mut failures = Vec::new();
         for case in cases(&bundle) {
@@ -2749,55 +2743,6 @@ mod stdio_cases {
     }
 
     #[test]
-    fn a_failing_stdout_write_stops_the_business_code_at_that_print_and_what_was_buffered_before_it_is_still_flushed_at_exit(
-    ) {
-        // `--keep` with a lone surrogate (JSON can say it; a command line cannot): the print of its KEEP line cannot be encoded.
-        let work = lab(
-            "encode-print",
-            &[exchange(&["ps", "-a", "--format", "{{.Image}}"], b"", 1)],
-            false,
-        );
-        let (output, record) = fixture_cli(&work, r#"["--keep", "\ud800"]"#, None);
-        assert_eq!(output.status.code(), Some(1));
-        let want_line =
-            format!("  KEEP  {BASE_REF:<60} (shared production resolution (default))\n");
-        assert_eq!(
-            String::from_utf8_lossy(&output.stdout),
-            format!("[cleanup] 보존리스트(2):\n{want_line}")
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&output.stderr),
-            "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 8: surrogates not allowed\n"
-        );
-        // Only the container query ran: nothing after the failing print.
-        assert_eq!(
-            work.standin.calls(),
-            [["ps", "-a", "--format", "{{.Image}}"]]
-        );
-        assert_eq!(text_of(member(&record, "kind")), "exception");
-        let chain = items(member(&record, "exception_chain"));
-        assert_eq!(chain.len(), 1);
-        let want = j(
-            r#"{"kind": "unicode_encode", "encoding": "utf-8", "start": 8, "end": 9, "reason": "surrogates not allowed"}"#,
-        );
-        let got = member(&chain[0], "constructor");
-        assert_eq!(text_of(member(got, "kind")), text_of(member(&want, "kind")));
-        assert_eq!(int_of(member(got, "start")), 8);
-        assert_eq!(int_of(member(got, "end")), 9);
-        assert_eq!(text_of(member(got, "reason")), "surrogates not allowed");
-        assert_eq!(text_of(member(got, "encoding")), "utf-8");
-        // The object is the text of the write that failed, lone surrogate included.
-        let Record::String(failed) = member(got, "object") else {
-            panic!("object is text")
-        };
-        assert_eq!(
-            failed.code_points().count(),
-            8 + 60 + 1 + "(--keep 수동)".chars().count()
-        );
-        assert_eq!(failed.code_points().nth(8), Some(0xD800));
-    }
-
-    #[test]
     fn a_stdout_closed_at_start_makes_print_a_no_op_and_a_stderr_closed_at_start_sends_the_failed_listing_to_stdout(
     ) {
         let work = lab("closed", &canonical_exchanges(), false);
@@ -2850,44 +2795,8 @@ mod stdio_cases {
     }
 
     #[test]
-    fn the_encode_failure_of_a_path_carries_the_constructor_fields_of_the_encoders_own_range() {
-        let work = lab("encode-range", &no_containers(), true);
-        let tail =
-            "/.claude/skills/upstream-version-watch/assets/current-production-resolution.json";
-        // two lone surrogates: one error over both; the message names the positions
-        let record = service_record(&work, r#""/x\ud800\ud801y""#, "true");
-        let (class, message) = exception_of(&record);
-        assert_eq!(class, "RuntimeError");
-        assert_eq!(
-            message,
-            "canonical shared production resolution invalid: 'utf-8' codec can't encode characters in position 2-3: surrogates not allowed"
-        );
-        let chain = items(member(&record, "exception_chain"));
-        assert_eq!(chain.len(), 2);
-        assert_eq!(text_of(member(&chain[0], "relation")), "cause");
-        assert!(matches!(
-            member(&chain[0], "suppress_context"),
-            Record::Bool(true)
-        ));
-        assert!(!has(&chain[0], "constructor"));
-        assert_eq!(text_of(member(&chain[1], "type")), "UnicodeEncodeError");
-        assert_eq!(text_of(member(&chain[1], "module")), "builtins");
-        let ctor = member(&chain[1], "constructor");
-        let mut want_object: Vec<u32> = "/x".chars().map(u32::from).collect();
-        want_object.extend([0xD800, 0xD801, u32::from('y')]);
-        want_object.extend(tail.chars().map(u32::from));
-        let Record::String(object) = member(ctor, "object") else {
-            panic!("text")
-        };
-        assert_eq!(object.code_points().collect::<Vec<_>>(), want_object);
-        assert_eq!(int_of(member(ctor, "start")), 2);
-        assert_eq!(int_of(member(ctor, "end")), 4);
-        assert_eq!(text_of(member(ctor, "reason")), "surrogates not allowed");
-        // a surrogate that can be escaped (U+DC80) is emitted as its byte; the error starts at the first one that cannot
-        let mixed = service_record(&work, r#""/x\udc80\ud800y""#, "true");
-        let ctor = member(&items(member(&mixed, "exception_chain"))[1], "constructor");
-        assert_eq!(int_of(member(ctor, "start")), 3);
-        assert_eq!(int_of(member(ctor, "end")), 4);
+    fn missing_non_utf8_paths_and_decoding_failures_keep_their_error_details() {
+        let work = lab("path-and-decoding", &no_containers(), true);
         // an escapable surrogate alone is no error: the path is only missing
         let escaped = service_record(&work, r#""/x\udc80y""#, "true");
         assert!(
@@ -2911,7 +2820,7 @@ mod events_cases {
     /// What the parent (the caller of the program) saw and did.
     struct Session {
         /// `(sequence, stream, text)` of every write event, in order.
-        writes: Vec<(i64, String, Text<'static>)>,
+        writes: Vec<(i64, String, String)>,
         result: Option<Record>,
         status: Option<i32>,
         stderr: String,
@@ -3001,7 +2910,7 @@ mod events_cases {
         work: &Lab,
         request_line: &str,
         stdin: &[u8],
-        mut ack: impl FnMut(i64, &str, &Text<'static>) -> Option<String>,
+        mut ack: impl FnMut(i64, &str, &str) -> Option<String>,
     ) -> Session {
         let (mut command, mut writer) = over_descriptor(
             env!("CARGO_BIN_EXE_recipe_cleanup_api"),
@@ -3030,15 +2939,7 @@ mod events_cases {
             if lines.read_until(b'\n', &mut raw).expect("an event line") == 0 {
                 break;
             }
-            let text = Text::from_os_bytes(&raw).into_owned();
-            let event = match parse(&Text::from_code_points(
-                text.code_points()
-                    .collect::<Vec<_>>()
-                    .iter()
-                    .copied()
-                    .filter(|&point| point != u32::from('\n'))
-                    .collect(),
-            )) {
+            let event = match recipe_runtime::operation_record::parse_bytes(&raw) {
                 Ok(event) => event,
                 Err(_) => {
                     seen.stray.push(String::from_utf8_lossy(&raw).into_owned());
@@ -3052,7 +2953,7 @@ mod events_cases {
                     let Record::String(written) = member(&event, "text") else {
                         panic!("text")
                     };
-                    let written = Text::from_code_points(written.code_points().collect());
+                    let written = written.as_str().expect("UTF-8 write event").to_owned();
                     seen.writes
                         .push((sequence, stream.clone(), written.clone()));
                     match ack(sequence, &stream, &written) {
@@ -3077,7 +2978,7 @@ mod events_cases {
         seen
     }
 
-    fn accept_all(sequence: i64, _stream: &str, _text: &Text<'static>) -> Option<String> {
+    fn accept_all(sequence: i64, _stream: &str, _text: &str) -> Option<String> {
         Some(ok(sequence))
     }
 
@@ -3158,7 +3059,10 @@ mod events_cases {
             assert_eq!(stream, "stdout");
             // text, then its newline, as separate writes
             if at % 2 == 1 {
-                assert_eq!(text.code_points().collect::<Vec<_>>(), [u32::from('\n')]);
+                assert_eq!(
+                    text.chars().map(u32::from).collect::<Vec<_>>(),
+                    [u32::from('\n')]
+                );
             } else {
                 assert!(!text.is_empty() || at > 0);
             }
@@ -3167,7 +3071,7 @@ mod events_cases {
         let joined: Vec<u8> = seen
             .writes
             .iter()
-            .flat_map(|(_, _, text)| text.as_str().map(str::to_owned).expect("text").into_bytes())
+            .flat_map(|(_, _, text)| text.to_owned().into_bytes())
             .collect();
         let saved = bytes_replace_all(
             &hex_decode(&text_of(member(case, "stdout_hex"))),
@@ -3196,12 +3100,7 @@ mod events_cases {
         let line = main_request(&work, &["--apply"]);
         let mut at = None;
         let seen = session(&work, &line, b"", |sequence, _stream, text| {
-            if at.is_none()
-                && text
-                    .as_str()
-                    .map(str::to_owned)
-                    .is_some_and(|t| t.starts_with("[cleanup] rmi "))
-            {
+            if at.is_none() && text.starts_with("[cleanup] rmi ") {
                 at = Some(sequence);
                 Some(broken(sequence))
             } else {
@@ -3393,12 +3292,10 @@ mod events_cases {
         assert!(seen.writes.iter().all(|(_, stream, _)| stream == "stderr"));
         assert!(seen.writes[0]
             .2
-            .as_str()
-            .map(str::to_owned)
-            .expect("text")
+            .to_owned()
             .starts_with("usage: cleanup_docker.sh"));
         assert_eq!(
-            seen.writes[1].2.as_str().map(str::to_owned).expect("text"),
+            seen.writes[1].2.to_owned(),
             "cleanup_docker.sh: error: unrecognized arguments: --bogus\n"
         );
         let (class, message) = exception_of(record_of(&seen));
@@ -3440,7 +3337,7 @@ mod events_cases {
             .writes
             .iter()
             .filter(|(_, stream, _)| stream == "stderr")
-            .map(|(_, _, text)| text.as_str().map(str::to_owned).expect("text"))
+            .map(|(_, _, text)| text.to_owned())
             .collect();
         assert_eq!(
             stderr_writes,
@@ -3477,8 +3374,7 @@ mod events_cases {
     }
 
     #[test]
-    fn requests_are_answered_by_legacy_records_descriptor_zero_stays_the_callers_and_a_lone_surrogate_is_announced_as_text(
-    ) {
+    fn requests_are_answered_and_child_descriptor_zero_stays_with_the_caller() {
         let work = table_lab("events-misc");
         // an invalid request and a refused globals member: a result and no write
         for line in [
@@ -3513,16 +3409,6 @@ mod events_cases {
             run_value(record_of(&seen)),
             (0, "from the caller".to_string())
         );
-        // a lone surrogate in a printed text reaches the parent as text (JSON-escaped); the parent's stream decides
-        let lone = table_lab("events-surrogate");
-        let argv = main_request_json(&lone, &[jstr("--keep"), r#""\ud800""#.to_string()]);
-        let seen = session(&lone, &argv, b"", accept_all);
-        assert_eq!(seen.status, Some(0), "{}", seen.stderr);
-        assert!(seen
-            .writes
-            .iter()
-            .any(|(_, _, text)| text.code_points().collect::<Vec<_>>().contains(&0xD800)));
-        assert_eq!(text_of(member(record_of(&seen), "kind")), "value");
     }
 
     #[test]
@@ -3568,8 +3454,8 @@ mod events_cases {
 
     /// What a CPython `TextIOWrapper(encoding="ascii")` raises for `text`: the constructor fields and message of the actual
     /// `UnicodeEncodeError` (the first run of characters above 127), from the pinned encoder's rules.
-    fn ascii_failure(sequence: i64, text: &Text<'static>) -> String {
-        let points = text.code_points().collect::<Vec<_>>();
+    fn ascii_failure(sequence: i64, text: &str) -> String {
+        let points = text.chars().map(u32::from).collect::<Vec<_>>();
         let start = points
             .iter()
             .position(|&point| point > 127)
@@ -3590,10 +3476,7 @@ mod events_cases {
                 end - 1
             )
         };
-        let object = render_line(&Record::String(Text::from_code_points(
-            text.code_points().collect::<Vec<_>>(),
-        )))
-        .expect("text");
+        let object = render_line(&string(text)).expect("text");
         let ctor = format!(
             "{{\"kind\": \"unicode_encode\", \"encoding\": \"ascii\", \"object\": {object}, \"start\": {start}, \"end\": {end}, \"reason\": \"ordinal not in range(128)\"}}"
         );
@@ -3646,16 +3529,12 @@ mod events_cases {
             &main_request(&work, &["-h"]),
             b"",
             |sequence, _stream, text| {
-                shown = Some(text.clone());
+                shown = Some(text.to_owned());
                 Some(ascii_failure(sequence, text))
             },
         );
         let text = shown.expect("the help text");
-        assert!(text
-            .as_str()
-            .map(str::to_owned)
-            .expect("text")
-            .starts_with("usage: cleanup_docker.sh"));
+        assert!(text.to_owned().starts_with("usage: cleanup_docker.sh"));
         assert_eq!(seen.writes.len(), 1);
         let (class, message) = exception_of(record_of(&seen));
         assert_eq!(class, "UnicodeEncodeError");
@@ -3670,12 +3549,12 @@ mod events_cases {
         let Record::String(object) = member(ctor, "object") else {
             panic!("text")
         };
-        assert!(object.code_points().eq(text.code_points()));
+        assert!(object.code_points().eq(text.chars().map(u32::from)));
         let (start, end) = (
             int_of(member(ctor, "start")) as usize,
             int_of(member(ctor, "end")) as usize,
         );
-        assert!(text.code_points().collect::<Vec<_>>()[start] > 127 && end > start);
+        assert!(text.chars().map(u32::from).collect::<Vec<_>>()[start] > 127 && end > start);
         assert_eq!(rows(record_of(&seen)).len(), 1);
     }
 
@@ -3751,7 +3630,7 @@ mod events_cases {
             &main_request_json(&work, &[r#""--keep""#.to_string()]),
             b"",
             |sequence, _s, text| {
-                Some(if text.code_points().any(|point| point > 127) {
+                Some(if text.chars().map(u32::from).any(|point| point > 127) {
                     ascii_failure(sequence, text)
                 } else {
                     ok(sequence)

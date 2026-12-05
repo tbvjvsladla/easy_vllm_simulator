@@ -19,40 +19,12 @@ use crate::model_files::{join, record_path};
 use crate::operation_record::{code_text, integer, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
-use agent_runtime_support::json::wire::{self, Record, Text};
+use agent_runtime_support::json::wire::Record;
+use std::ffi::OsString;
+use std::path::Path;
 
-fn rebase_text(text: &Text<'static>, root: &Text<'static>) -> Text<'static> {
-    let marker: Vec<u32> = "@CASE@".chars().map(u32::from).collect();
-    let points = text.code_points().collect::<Vec<_>>();
-    let mut remaining = points.as_slice();
-    let mut out = Vec::with_capacity(remaining.len());
-    while let Some((&point, tail)) = remaining.split_first() {
-        if let Some(rest) = remaining.strip_prefix(marker.as_slice()) {
-            out.extend(root.code_points());
-            remaining = rest;
-        } else {
-            out.push(point);
-            remaining = tail;
-        }
-    }
-    Text::from_code_points(out)
-}
-
-fn rebase(value: &Record, root: &Text<'static>) -> Record {
-    match value {
-        Record::String(text) => code_text(&rebase_text(&(text).clone().into_owned(), root)),
-        Record::Array(items) => {
-            Record::Array(items.iter().map(|item| rebase(item, root)).collect())
-        }
-        Record::Object(map) => {
-            let mut copy = Members::new();
-            for (key, item) in map.iter() {
-                copy.push((key.clone(), rebase(item, root)));
-            }
-            Record::Object(copy)
-        }
-        other => other.clone(),
-    }
+fn rebase(value: &Record, root: &Path) -> Record {
+    crate::operation_record::rebase_records(value, &[("@CASE@", root.as_os_str())])
 }
 
 fn spec_error(message: &str) -> Error {
@@ -62,7 +34,7 @@ fn spec_error(message: &str) -> Error {
 /// A case read from its JSON text.
 pub struct Case {
     pub id: Record,
-    function: Option<Text<'static>>,
+    function: Option<String>,
     args: Vec<Record>,
     kwargs: Members,
     repo: Option<Record>,
@@ -70,10 +42,8 @@ pub struct Case {
 }
 
 impl Case {
-    pub fn parse(text: &Text<'static>) -> Res<Case> {
-        let Record::Object(members) = wire::from_code_points(text.code_points(), false)
-            .map_err(|error| spec_error(&format!("the spec is not JSON: {error}")))?
-        else {
+    pub fn parse(text: &[u8]) -> Res<Case> {
+        let Record::Object(members) = crate::operation_record::parse_bytes(text)? else {
             return Err(spec_error("the spec is not an object"));
         };
         if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE))
@@ -106,7 +76,7 @@ impl Case {
             _ => Members::new(),
         };
         let function = match members.field("function") {
-            Some(Record::String(name)) => Some((name).clone().into_owned()),
+            Some(Record::String(name)) => Some(name.to_string()),
             _ => None,
         };
         Ok(Case {
@@ -120,8 +90,8 @@ impl Case {
     }
 
     /// The globals of the case over `root`: the default `REPO` (`root/node`), the script path as `sys.argv[0]`, then `context.argv`.
-    fn globals(&self, root: &Text<'static>) -> Res<Globals> {
-        let node = join(root, &Text::from("node"));
+    fn globals(&self, root: &Path) -> Res<Globals> {
+        let node = join(root, String::from("node"));
         let mut script = node.clone();
         for part in [
             ".claude",
@@ -130,12 +100,15 @@ impl Case {
             "scripts",
             "cleanup_docker.sh",
         ] {
-            script = join(&script, &Text::from(part.to_string()));
+            script = join(&script, part);
         }
-        let mut argv = vec![script];
+        let mut argv = vec![script.into_os_string()];
         for item in &self.argv {
             match item {
-                Record::String(text) => argv.push(rebase_text(&(text).clone().into_owned(), root)),
+                Record::String(_) => argv.push(
+                    crate::operation_record::os_operand(&rebase(item, root))?
+                        .expect("string argument"),
+                ),
                 _ => return Err(spec_error("context.argv holds text only")),
             }
         }
@@ -143,17 +116,20 @@ impl Case {
             repo: self
                 .repo
                 .as_ref()
-                .map_or(code_text(&node), |repo| rebase(repo, root)),
+                .map_or(crate::operation_record::path_value(&node), |repo| {
+                    rebase(repo, root)
+                }),
             argv,
         })
     }
 
     /// The command line's arguments (after the program name), rebased.
-    pub fn cli_arguments(&self, root: &Text<'static>) -> Res<Vec<Text<'static>>> {
+    pub fn cli_arguments(&self, root: &Path) -> Res<Vec<OsString>> {
         self.args
             .iter()
             .map(|argument| match argument {
-                Record::String(text) => Ok(rebase_text(&(text).clone().into_owned(), root)),
+                Record::String(_) => crate::operation_record::os_operand(&rebase(argument, root))
+                    .map(|operand| operand.expect("string argument")),
                 _ => Err(spec_error("a command-line argument is not text")),
             })
             .collect()
@@ -167,7 +143,7 @@ fn thrown_fields(row: &mut Members, thrown: &Thrown) {
 }
 
 /// Runs one API case: the control record in the original collector's format (without `python_routing`).
-pub fn run_api_case(case: &Case, root: &Text<'static>, columns: Option<&str>) -> Record {
+pub fn run_api_case(case: &Case, root: &Path, columns: Option<&str>) -> Record {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
@@ -189,16 +165,17 @@ pub fn run_api_case(case: &Case, root: &Text<'static>, columns: Option<&str>) ->
     let function = case
         .function
         .as_ref()
-        .and_then(|name| name.as_str().map(str::to_owned))
+        .cloned()
         .map(|name| format!("{MODULE}.{name}"))
         .ok_or_else(|| {
             Raised::plain(
                 "AttributeError",
                 &format!(
                     "module '{MODULE}' has no attribute {}",
-                    case.function
-                        .as_ref()
-                        .map_or_else(|| "None".to_string(), Text::repr)
+                    case.function.as_ref().map_or_else(
+                        || "None".to_string(),
+                        |name| agent_runtime_support::repr_text::exact::repr_str(name)
+                    )
                 ),
             )
         })
@@ -242,7 +219,7 @@ struct Controlled {
     live: LiveConsole,
     start: StdioAtStart,
     trace: Vec<Record>,
-    pending: Text<'static>,
+    pending: String,
 }
 
 impl Controlled {
@@ -251,11 +228,11 @@ impl Controlled {
             live: LiveConsole::new(),
             start: startup_stdio(),
             trace: Vec::new(),
-            pending: Text::default(),
+            pending: String::new(),
         }
     }
 
-    fn write_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn write_stderr(&mut self, text: &str) -> Res<()> {
         write_real_stderr(text)?;
         trace_stderr(&mut self.pending, &mut self.trace, text);
         Ok(())
@@ -263,7 +240,7 @@ impl Controlled {
 }
 
 impl CleanupConsole for Controlled {
-    fn out(&mut self, text: &Text<'static>) -> Done<()> {
+    fn out(&mut self, text: &str) -> Done<()> {
         self.live.out(text)
     }
 
@@ -271,7 +248,7 @@ impl CleanupConsole for Controlled {
         self.live.take_parser_failure()
     }
 
-    fn err(&mut self, text: &Text<'static>) -> Done<()> {
+    fn err(&mut self, text: &str) -> Done<()> {
         if self.start.stderr_open {
             self.write_stderr(text)
                 .map_err(|failure| Thrown::plain(Raised::from(failure)))
@@ -282,7 +259,7 @@ impl CleanupConsole for Controlled {
 }
 
 impl Console for Controlled {
-    fn print_stderr(&mut self, text: &Text<'static>) -> Res<()> {
+    fn print_stderr(&mut self, text: &str) -> Res<()> {
         if self.start.stderr_open {
             self.write_stderr(text)
         } else {
@@ -291,11 +268,11 @@ impl Console for Controlled {
         }
     }
 
-    fn write_stdout(&mut self, text: &Text<'static>) {
+    fn write_stdout(&mut self, text: &str) {
         let _ = self.live.out(text);
     }
 
-    fn parser_error(&mut self, usage: &Text<'static>, message: &Text<'static>) {
+    fn parser_error(&mut self, usage: &str, message: &str) {
         if self.start.stderr_open {
             for text in [usage, message].into_iter().filter(|text| !text.is_empty()) {
                 let _ = self.write_stderr(text);
@@ -305,7 +282,7 @@ impl Console for Controlled {
         }
     }
 
-    fn parser_help(&mut self, help: &Text<'static>) {
+    fn parser_help(&mut self, help: &str) {
         if self.start.stdout_open {
             self.live.parser_stdout(help);
         } else if self.start.stderr_open {
@@ -313,7 +290,7 @@ impl Console for Controlled {
         }
     }
 
-    fn write_uncaught(&mut self, text: &Text<'static>) {
+    fn write_uncaught(&mut self, text: &str) {
         self.live.write_uncaught(text);
     }
 
@@ -321,13 +298,13 @@ impl Console for Controlled {
         self.trace.push(trace_event(name, fields));
     }
 
-    fn read_stdin(&mut self) -> Result<Text<'static>, Raised> {
+    fn read_stdin(&mut self) -> Result<String, Raised> {
         crate::transform_cli::read_process_stdin()
     }
 }
 
 /// Runs one command-line case (the standard streams are the real ones): the exit status and the control record.
-pub fn run_cli_case(case: &Case, root: &Text<'static>, columns: Option<&str>) -> (i32, Record) {
+pub fn run_cli_case(case: &Case, root: &Path, columns: Option<&str>) -> (i32, Record) {
     let mut row = Members::new();
     row.set("id", case.id.clone());
     row.set("owner", string(MODULE));
@@ -353,7 +330,7 @@ pub fn run_cli_case(case: &Case, root: &Text<'static>, columns: Option<&str>) ->
             console: &mut console,
             tracing: true,
         },
-        repo.as_ref().map_err(Clone::clone),
+        repo.as_deref().map_err(Clone::clone),
         &globals.argv,
         false,
         columns,

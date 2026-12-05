@@ -1,7 +1,6 @@
 //! `load_manifest(path)` and `_load_yaml_flat(path)`: the manifest as the common YAML reader reads it, or, where the original's `import yaml` raises
 //! `ImportError`, as the flat mini parser reads it. The import is asked of the host at the very point the original makes it.
 
-use agent_runtime_support::json::wire::Text;
 use recipe_runtime::error::ErrorKind;
 use recipe_runtime::operation_record::{object, string};
 
@@ -74,7 +73,7 @@ fn open_file(world: &mut World<'_>, name: &Path) -> Done<Vec<u8>> {
                 name,
                 vec![
                     ("type", string(thrown.raised.class())),
-                    ("message", Record::String(thrown.raised.message.clone())),
+                    ("message", string(&thrown.raised.message)),
                 ],
             );
             Err(thrown)
@@ -85,7 +84,7 @@ fn open_file(world: &mut World<'_>, name: &Path) -> Done<Vec<u8>> {
 /// A YAML failure carries the reader's message with its line and column; there is no constructor state to report.
 fn yaml_thrown(error: YamlError) -> Box<Thrown> {
     Box::new(Thrown {
-        raised: Raised::new("YAMLError", "yaml", Text::from(error.to_string())),
+        raised: Raised::new("YAMLError", "yaml", error.to_string()),
         ctors: vec![None],
         bases: None,
     })

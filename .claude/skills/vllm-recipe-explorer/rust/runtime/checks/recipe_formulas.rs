@@ -4,8 +4,8 @@
 //! option set, the hybrid-layer fallback order, stable ranking of equal results, and the benchmark program's shape.
 
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse_str as loads;
 use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::parse_str as loads;
 use recipe_runtime::operation_record::string as wire_string;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
@@ -47,16 +47,8 @@ fn exception_of(row: &Record) -> (String, String) {
         row.repr()
     );
     (
-        member(row, "type")
-            .display_text()
-            .as_str()
-            .map(str::to_owned)
-            .unwrap(),
-        member(row, "message")
-            .display_text()
-            .as_str()
-            .map(str::to_owned)
-            .unwrap(),
+        member(row, "type").display_text(),
+        member(row, "message").display_text(),
     )
 }
 
@@ -99,7 +91,10 @@ fn the_kv_term_follows_the_formula_and_the_hard_gate_the_plan_literal() {
     );
     // Key order: the skeleton, then the new keys at the end.
     let keys: Vec<String> = match &result {
-        Record::Object(dict) => dict.iter().map(|(key, _)| key.as_str().unwrap().to_owned()).collect(),
+        Record::Object(dict) => dict
+            .iter()
+            .map(|(key, _)| key.as_str().unwrap().to_owned())
+            .collect(),
         _ => unreachable!(),
     };
     assert_eq!(keys.last().map(String::as_str), Some("kv_layers_source"));
@@ -161,10 +156,7 @@ fn the_feasible_limits_floor_to_a_power_of_two_and_a_batch_and_stop_at_zero() {
     let Record::Integer(length) = &max_len else {
         panic!("{}", max_len.repr())
     };
-    assert!(
-        length.to_string().parse::<u64>().unwrap().is_power_of_two()
-            || length.to_string() == "131072"
-    );
+    assert!(length.to_string().parse::<u64>().unwrap().is_power_of_two() || length == "131072");
     let none_fit = value_of(&call(
         "estimate_vram.max_feasible_max_len",
         &format!("[{DENSE}, 1.0, 0.9, 1, null, 2, 51.1e9, 2e9]"),
@@ -300,13 +292,7 @@ fn equal_headroom_results_keep_their_candidate_order() {
     let ids = |key: &str| match member(&result, key) {
         Record::Array(items) => items
             .iter()
-            .map(|item| {
-                member(item, "id")
-                    .display_text()
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap()
-            })
+            .map(|item| member(item, "id").display_text())
             .collect::<Vec<_>>(),
         other => panic!("{}", other.repr()),
     };
@@ -404,7 +390,10 @@ fn the_constants_object_carries_every_original_constant_in_order() {
     assert_eq!(code, Some(0));
     let constants = json(out.trim());
     let keys: Vec<String> = match &constants {
-        Record::Object(dict) => dict.iter().map(|(key, _)| key.as_str().unwrap().to_owned()).collect(),
+        Record::Object(dict) => dict
+            .iter()
+            .map(|(key, _)| key.as_str().unwrap().to_owned())
+            .collect(),
         _ => panic!(),
     };
     assert_eq!(

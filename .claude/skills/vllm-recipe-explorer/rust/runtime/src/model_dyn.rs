@@ -7,7 +7,6 @@ use crate::model_files::ModelValue;
 use crate::pyexpr::{exception, Res};
 use agent_runtime_support::decimal::{float_from_int, int_from_float};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -48,9 +47,7 @@ pub(crate) fn json_to_float(value: &Value) -> Res<f64> {
         Value::Number(number) => Ok(number.as_f64().expect("a JSON number")),
         Value::Bool(flag) => Ok(f64::from(u8::from(*flag))),
         Value::String(text) => agent_runtime_support::decimal::float_from_points(
-            &Text::from(text.to_string())
-                .code_points()
-                .collect::<Vec<_>>(),
+            &text.chars().map(u32::from).collect::<Vec<_>>(),
         )
         .map_err(exception),
         other => Err(Error::new(
@@ -63,10 +60,15 @@ pub(crate) fn json_to_float(value: &Value) -> Res<f64> {
     }
 }
 
-pub(crate) fn json_text(text: &Text<'static>) -> Res<String> {
+pub(crate) fn json_text_ref<'a>(
+    text: &'a agent_runtime_support::json::wire::Text<'_>,
+) -> Res<&'a str> {
     text.as_str()
-        .map(str::to_owned)
         .ok_or_else(|| Error::new(ErrorKind::TextEncode, "JSON text contains a lone surrogate"))
+}
+
+pub(crate) fn json_text(text: &agent_runtime_support::json::wire::Text<'_>) -> Res<String> {
+    json_text_ref(text).map(str::to_owned)
 }
 
 pub(crate) fn json_truthy(value: &Value) -> bool {
@@ -101,17 +103,12 @@ pub(crate) fn json_mapping(value: &Value) -> Res<&Map<String, Value>> {
     })
 }
 
-/// `Text<'static>` from text.
-pub fn s(text: &str) -> Text<'static> {
-    Text::from(text.to_string())
-}
-
 /// The text of a message assembled from parts (`%s` of a value is its `str()`).
-pub struct Message(Text<'static>);
+pub struct Message(String);
 
 impl Message {
     pub fn new() -> Self {
-        Message(Text::default())
+        Message(String::new())
     }
 
     pub fn lit(mut self, text: &str) -> Self {
@@ -128,8 +125,8 @@ impl Message {
         self.text(&value.display_text())
     }
 
-    pub fn text(mut self, text: &Text<'static>) -> Self {
-        self.0.push_text(text);
+    pub fn text(mut self, text: &str) -> Self {
+        self.0.push_str(text);
         self
     }
 
@@ -150,7 +147,7 @@ impl Message {
         self
     }
 
-    pub fn done(self) -> Text<'static> {
+    pub fn done(self) -> String {
         self.0
     }
 }
@@ -177,10 +174,10 @@ impl<'a> Warnings<'a> {
         }
     }
 
-    pub fn push(&mut self, text: Text<'static>) -> Res<()> {
+    pub fn push(&mut self, text: String) -> Res<()> {
         match self {
             Warnings::RecordList(items) => {
-                items.push(Record::String(crate::operation_record::text(&text)));
+                items.push(crate::operation_record::string(&text));
                 Ok(())
             }
             Warnings::NotAList(type_name) => Err(Error::new(
@@ -384,7 +381,7 @@ impl<V, K> Default for KeyMap<V, K> {
 
 #[derive(Clone)]
 enum ModelKeyIdentity {
-    Text(Text<'static>),
+    Text(String),
     Null,
     Integer(BigInt),
     Float(u64),
@@ -417,7 +414,7 @@ impl ModelKey {
         use ModelKeyIdentity::*;
         let identity = if let Some(text) = value.text() {
             return Ok(Self {
-                identity: Text(agent_runtime_support::json::wire::Text::from(text)),
+                identity: Text(text.to_string()),
                 repr: String::new(),
             });
         } else if value.is_null() {
@@ -443,15 +440,11 @@ impl ModelKey {
                 format!("unhashable type: '{}'", value.type_name()),
             ));
         };
-        let repr = value
-            .display_text()
-            .as_str()
-            .map(str::to_owned)
-            .expect("numeric and null keys are ASCII");
+        let repr = value.display_text();
         Ok(Self { identity, repr })
     }
 
-    pub(crate) fn text(&self) -> Option<&Text<'static>> {
+    pub(crate) fn text(&self) -> Option<&str> {
         match &self.identity {
             ModelKeyIdentity::Text(text) => Some(text),
             _ => None,
@@ -463,12 +456,15 @@ impl ModelKey {
     }
 
     pub(crate) fn repr(&self) -> String {
-        self.text().map_or_else(|| self.repr.clone(), Text::repr)
+        self.text().map_or_else(
+            || self.repr.clone(),
+            agent_runtime_support::repr_text::exact::repr_str,
+        )
     }
 
     pub(crate) fn json_key(&self) -> agent_runtime_support::json::wire::Text<'static> {
         if let Some(text) = self.text() {
-            return crate::operation_record::text(text);
+            return text.to_owned().into();
         }
         match self.repr.as_str() {
             "None" => "null",
@@ -484,84 +480,13 @@ impl ModelKey {
     }
 }
 
-/// `str` sort order of two texts (code point order, as Python compares strings).
-pub fn compare_text(a: &Text<'static>, b: &Text<'static>) -> std::cmp::Ordering {
-    if let (Some(a), Some(b)) = (a.as_str(), b.as_str()) {
-        return a.cmp(b);
-    }
-    a.code_points().cmp(b.code_points())
+pub fn tail_from(text: &str, start: usize) -> &str {
+    let at = text
+        .char_indices()
+        .nth(start)
+        .map_or(text.len(), |(at, _)| at);
+    &text[at..]
 }
-
-/// `value[:-n]` / `rstrip` helpers on `Text<'static>`.
-pub fn rstrip_slashes(text: &Text<'static>) -> Text<'static> {
-    if let Some(text) = text.as_str() {
-        return text.trim_end_matches('/').to_owned().into();
-    }
-    let slash = u32::from('/');
-    let mut points = text.code_points().collect::<Vec<_>>();
-    while points.last() == Some(&slash) {
-        points.pop();
-    }
-    Text::from_code_points(points)
-}
-
-/// `text.lstrip("/")`.
-pub fn lstrip_slashes(text: &Text<'static>) -> Text<'static> {
-    if let Some(text) = text.as_str() {
-        return text.trim_start_matches('/').to_owned().into();
-    }
-    let slash = u32::from('/');
-    let points = text.code_points().collect::<Vec<_>>();
-    let start = points
-        .iter()
-        .position(|&c| c != slash)
-        .unwrap_or(points.len());
-    Text::from_code_points(points[start..].to_vec())
-}
-
-/// `text.startswith(prefix)`.
-pub fn starts_with(text: &Text<'static>, prefix: &Text<'static>) -> bool {
-    if let (Some(text), Some(prefix)) = (text.as_str(), prefix.as_str()) {
-        return text.starts_with(prefix);
-    }
-    let mut points = text.code_points();
-    prefix
-        .code_points()
-        .all(|point| points.next() == Some(point))
-}
-
-/// `text.endswith(suffix)`.
-pub fn ends_with(text: &Text<'static>, suffix: &str) -> bool {
-    if let Some(text) = text.as_str() {
-        return text.ends_with(suffix);
-    }
-    let suffix: Vec<u32> = suffix.chars().map(u32::from).collect();
-    text.code_points().collect::<Vec<_>>().ends_with(&suffix)
-}
-
-/// The text from code point `start` on.
-pub fn tail_from(text: &Text<'static>, start: usize) -> Text<'static> {
-    if let Some(text) = text.as_str() {
-        let at = text
-            .char_indices()
-            .nth(start)
-            .map_or(text.len(), |(at, _)| at);
-        return text[at..].to_owned().into();
-    }
-    Text::from_code_points(text.code_points().skip(start).collect())
-}
-
-/// Whether `needle` occurs in `text` (`needle in text`).
-pub fn contains(text: &Text<'static>, needle: &str) -> bool {
-    if let Some(text) = text.as_str() {
-        return text.contains(needle);
-    }
-    let needle: Vec<u32> = needle.chars().map(u32::from).collect();
-    if needle.is_empty() {
-        return true;
-    }
-    text.code_points()
-        .collect::<Vec<_>>()
-        .windows(needle.len())
-        .any(|window| window == needle.as_slice())
+pub fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
+    a.cmp(b)
 }

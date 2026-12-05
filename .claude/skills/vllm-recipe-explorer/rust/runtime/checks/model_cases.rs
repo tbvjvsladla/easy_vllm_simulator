@@ -5,13 +5,13 @@
 //! keys at every nesting level, floor division across number types, Python's argument-binding order, and the write-in-place of
 //! warnings lists supplied as arguments.
 
-use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::parse_str as loads;
-use recipe_runtime::operation_record::Members;
-use recipe_runtime::operation_record::integer;
-use recipe_runtime::operation_record::string as wire_string;
-use recipe_runtime::operation_record::ObjectFields;
 use super::record_checks::InspectRecord;
+use agent_runtime_support::json::wire::Record;
+use recipe_runtime::operation_record::integer;
+use recipe_runtime::operation_record::parse_str as loads;
+use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
+use recipe_runtime::operation_record::ObjectFields;
 
 use recipe_runtime::model_api::answer;
 use recipe_runtime::model_files::PrivateDirectory;
@@ -56,7 +56,7 @@ fn ask(
         request.push(("context", object(vec![("hf_api_base", text(base))])));
     }
     let line = object(request).dumps_unicode().expect("a request line");
-    let row = recipe_runtime::operation_record::render_line(&answer(&line.to_os_bytes().unwrap()))
+    let row = recipe_runtime::operation_record::render_line(&answer(line.as_bytes()))
         .expect("JSON reply");
     loads(&row).expect("JSON reply")
 }
@@ -246,11 +246,8 @@ fn informational_model_card_checks_emit_info_and_keep_the_skip_reason() {
         assert_eq!(member(check, "verdict"), &text("INFO"), "{name}");
     }
     let report_text = report.dumps_unicode().expect("JSON report");
-    let native = recipe_runtime::operation_record::parse(&report_text).expect("JSON report");
-    let rendered = recipe_runtime::model_card::human(&native)
-        .unwrap()
-        .into_utf8()
-        .unwrap();
+    let native = recipe_runtime::operation_record::parse_str(&report_text).expect("JSON report");
+    let rendered = recipe_runtime::model_card::human(&native).unwrap();
     assert!(
         rendered
             .lines()
@@ -409,7 +406,9 @@ fn a_header_is_decoded_as_json_loads_decodes_bytes() {
     assert_eq!(value_of(&read("utf16.st")), object(vec![("a", int(1))]));
     assert_eq!(value_of(&read("sig.st")), object(vec![("a", int(1))]));
     // An encoded surrogate survives (`surrogatepass`), as a lone surrogate in the string.
-    let lone = Record::String(agent_runtime_support::json::wire::Text::from_code_points(vec![0xD800]));
+    let lone = Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+        vec![0xD800],
+    ));
     assert_eq!(value_of(&read("pass.st")), object(vec![("a", lone)]));
     assert_eq!(value_of(&read("utf32.st")), object(vec![]));
     assert_eq!(
