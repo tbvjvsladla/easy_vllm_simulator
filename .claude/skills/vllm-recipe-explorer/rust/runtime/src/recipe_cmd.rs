@@ -448,9 +448,16 @@ fn parse_serving_model(
         ModelValue::Native(container_root),
     ) {
         Ok(parsed) => Ok(parsed),
-        Err(failure) if failure.class() == "FileNotFoundError" => {
+        Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
             Err(die_py(1, failure.wire_message()))
         }
+        Err(failure) if failure.kind() == ErrorKind::Value => Err(die_py(
+            1,
+            Message::new()
+                .lit("모델 config 해소 실패: ")
+                .text(&failure.wire_message())
+                .done(),
+        )),
         Err(failure) => Err(raised(failure)),
     }
 }

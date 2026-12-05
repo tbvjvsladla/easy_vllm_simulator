@@ -396,6 +396,44 @@ fn recipe_flag_gate_is_exit_4_in_an_unterraformed_tree() {
     }
 }
 
+#[test]
+fn recipe_estimate_reports_an_ambiguous_model_config() {
+    let s = scratch("ambiguous-model");
+    let rt = runtime_root(&s);
+    let tree = s.0.join("tree");
+    let launcher = tree.join(".claude/skills/vllm-recipe-explorer/scripts/recipe.sh");
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    std::fs::copy(skill().join("scripts/recipe.sh"), &launcher).unwrap();
+    write(
+        &tree.join("output/single/manifest.yaml"),
+        "topology: single\ngpus_per_node: 1\nmodel_source: custom\n\
+         terraforming: {complete: true, branch_verified: true}\n",
+    );
+    write(
+        &tree.join("model/config.json"),
+        r#"{"decoder": {}, "text_config": {}}"#,
+    );
+    write(
+        &tree.join("config.yaml"),
+        "target_model: {path: model}\nvram_budget_gb: 32\n",
+    );
+
+    let out = launch_from(
+        &launcher,
+        &rt,
+        &tree,
+        &["estimate", "--config", "config.yaml", "--auto"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(
+        text(&out.stderr),
+        "[recipe] 중단: 모델 config 해소 실패: Multiple valid text configs were found in the model config: \
+         ['decoder', 'text_config']. In this case, using `get_text_config()` would be ambiguous. \
+         Please specify the desired text config directly, e.g. `text_config = config.sub_config_name`\n"
+    );
+}
+
 /// `escalation_predicate --symptom KIND… --json` (adversarial-benchmark `campaign_write.rs` runs the ELF directly): exit 0
 /// (predicate ① holds) or 1 (it does not) — both are verdicts —, stdout one JSON object with `predicate_1` (bool),
 /// `model_plane_standing`·`model_plane_refuted`·`host_plane_ignored`·`unknown_symptoms`·`reasons` (lists of strings) and
