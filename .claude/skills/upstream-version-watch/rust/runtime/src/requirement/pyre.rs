@@ -8,7 +8,6 @@
 //! Supported syntax (anything else is a [`PatternError`], never a silent approximation): literals, escapes `\s \b \t \n \r` and escaped
 //! punctuation, classes with ranges and negation, `(...)`, `(?:...)`, `(?P<name>...)`, `(?<=...)`, `(?<!...)`, `|`, `* + ?`, `^`, `$`.
 
-
 /// A pattern text this module does not support or that is malformed.
 #[derive(Debug)]
 pub(super) struct PatternError(pub(super) String);

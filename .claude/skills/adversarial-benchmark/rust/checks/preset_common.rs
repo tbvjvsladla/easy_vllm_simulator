@@ -2,9 +2,9 @@
 
 #![allow(dead_code)]
 
+use agent_runtime_support::encoding::decode_file_utf8;
 pub use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::{self, Format};
-use agent_runtime_support::encoding::decode_file_utf8;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

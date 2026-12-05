@@ -12,7 +12,6 @@
 //! Exit status: 0 success, 2 for a refusal (`PresetError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (a traceback marker and the final `Class: message` line).
 
-use agent_runtime_support::decimal;
 use crate::argv::{
     self, bench_preset_args as arg, Matches, Outcome, Spec, BENCH_PRESET, BENCH_PRESET_DEFAULT,
     BENCH_PRESET_RESOLVE, BENCH_PRESET_VALIDATE,
@@ -32,6 +31,7 @@ use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
 use crate::repeat_text::cat;
 use crate::terminal;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::decimal;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;

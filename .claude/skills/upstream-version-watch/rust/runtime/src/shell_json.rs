@@ -1,13 +1,13 @@
 //! Borrowed views of ordered shell JSON and exact open-record values.
 
 use crate::{wire_text, WireText};
+use agent_runtime_support::encoding;
 use agent_runtime_support::json::{
     self,
     wire::{self, Record, Text},
 };
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{self, Value};
-use agent_runtime_support::encoding;
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, ToPrimitive};
 use recipe_runtime::error::{Error as OperationError, ErrorKind};

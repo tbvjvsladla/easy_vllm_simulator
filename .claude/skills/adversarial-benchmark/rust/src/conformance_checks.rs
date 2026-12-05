@@ -22,9 +22,9 @@ use crate::repeat_api_cli::ascii_record;
 use crate::sweep_meta_deployed::{caller_binding, DeployedProducer, ProducerRun};
 use crate::verify_fixture::TemporaryDirectory;
 use crate::wire_text::{wire_text, WireTextExt as _};
+use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::json;
-use agent_runtime_support::encoding::decode_file_utf8;
 
 /// The rows of the report: `(name, ok, detail)`, in check order.
 #[derive(Default)]
