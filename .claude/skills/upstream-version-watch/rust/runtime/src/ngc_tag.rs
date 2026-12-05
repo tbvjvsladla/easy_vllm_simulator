@@ -74,7 +74,7 @@ pub enum Where {
 /// One exception: class, `str`, constructor arguments, attributes (`name`, `obj` of an `AttributeError`) and where it came from.
 #[derive(Clone, Debug)]
 pub struct Row {
-    pub class: &'static str,
+    pub kind: ErrorKind,
     pub module: &'static str,
     pub message: String,
     pub args: Vec<Argument>,
@@ -92,10 +92,10 @@ pub enum Raised {
 }
 
 impl Raised {
-    pub fn builtin(class: &'static str, message: &str, at: Where) -> Raised {
+    pub fn builtin(kind: ErrorKind, message: &str, at: Where) -> Raised {
         let message = message.to_owned();
         Raised::Exception(Box::new(Row {
-            class,
+            kind,
             module: "builtins",
             args: vec![Argument::str(&message)],
             message,
@@ -106,7 +106,7 @@ impl Raised {
 
     fn missing_attribute(object: &Argument, name: &'static str, at: Where) -> Raised {
         let mut error = Raised::builtin(
-            "AttributeError",
+            ErrorKind::Attribute,
             &format!("'{}' object has no attribute '{name}'", object.type_name()),
             at,
         );
@@ -119,7 +119,7 @@ impl Raised {
     fn from_failure(failure: recipe_runtime::error::Error) -> Raised {
         let message = failure.message().into_owned();
         Raised::Exception(Box::new(Row {
-            class: failure.class(),
+            kind: failure.kind(),
             module: "builtins",
             args: vec![Argument::str(&message)],
             message,
@@ -133,12 +133,12 @@ pub type Call<T> = Result<T, Raised>;
 
 /// `str(exception)` of the integer conversion, as a row of the given place.
 fn conversion_error(error: NumberError, at: Where) -> Raised {
-    let class = match recipe_runtime::error::Error::number_kind(&error) {
+    let kind = match recipe_runtime::error::Error::number_kind(&error) {
         ErrorKind::Value => ErrorKind::Value,
         ErrorKind::Overflow => ErrorKind::Overflow,
         _ => ErrorKind::Type,
     };
-    Raised::builtin(class.class(), &error.message, at)
+    Raised::builtin(kind, &error.message, at)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -285,7 +285,7 @@ fn length_of(value: &Argument) -> Call<usize> {
 
 fn no_len(value: &Argument) -> Raised {
     Raised::builtin(
-        "TypeError",
+        ErrorKind::Type,
         &format!("object of type '{}' has no len()", value.type_name()),
         Where::Elsewhere,
     )
@@ -302,14 +302,14 @@ fn leading(value: &Argument, count: usize) -> Call<Argument> {
         Argument::Tuple(items) => Argument::Tuple(items[..count].to_vec()),
         Argument::Dict(_) => {
             return Err(Raised::builtin(
-                "TypeError",
+                ErrorKind::Type,
                 "unhashable type: 'slice'",
                 Where::Elsewhere,
             ))
         }
         other => {
             return Err(Raised::builtin(
-                "TypeError",
+                ErrorKind::Type,
                 &format!("'{}' object is not subscriptable", other.type_name()),
                 Where::Elsewhere,
             ))
@@ -347,7 +347,7 @@ fn two_digits(number: &BigInt) -> Call<String> {
     let digits = number.abs().to_string();
     if digits.len() > DIGIT_LIMIT {
         return Err(Raised::builtin(
-            "ValueError",
+            ErrorKind::Value,
             "Exceeds the limit (4300 digits) for integer string conversion; use sys.set_int_max_str_digits() to increase the limit",
             Where::Elsewhere,
         ));
@@ -364,9 +364,9 @@ fn start_text(start: &Argument) -> Call<&str> {
     match start.peel() {
         Argument::Str(text) => text
             .as_str()
-            .ok_or_else(|| Raised::builtin("ValueError", "start must be UTF-8", Where::GenInt)),
+            .ok_or_else(|| Raised::builtin(ErrorKind::Value, "start must be UTF-8", Where::GenInt)),
         Argument::Bytes(_) => Err(Raised::builtin(
-            "TypeError",
+            ErrorKind::Type,
             "a bytes-like object is required, not 'str'",
             Where::GenSplit,
         )),
@@ -383,7 +383,7 @@ fn year_and_month(start: &str) -> Call<(BigInt, BigInt)> {
             int_from_points(&points).map_err(|error| conversion_error(error, Where::GenInt))?;
         if at == 2 {
             return Err(Raised::builtin(
-                "ValueError",
+                ErrorKind::Value,
                 "too many values to unpack (expected 2)",
                 Where::GenUnpack,
             ));
@@ -393,7 +393,7 @@ fn year_and_month(start: &str) -> Call<(BigInt, BigInt)> {
     match <[BigInt; 2]>::try_from(numbers) {
         Ok([year, month]) => Ok((year, month)),
         Err(few) => Err(Raised::builtin(
-            "ValueError",
+            ErrorKind::Value,
             &format!(
                 "not enough values to unpack (expected 2, got {})",
                 few.len()
@@ -409,7 +409,7 @@ fn range_length(months: &Argument) -> Call<u64> {
         Argument::Int(number) => bounded_months(number),
         Argument::Bool(flag) => Ok(u64::from(*flag)),
         other => Err(Raised::builtin(
-            "TypeError",
+            ErrorKind::Type,
             &format!(
                 "'{}' object cannot be interpreted as an integer",
                 other.type_name()
@@ -571,7 +571,7 @@ fn environment_of(image: &Record, arch: &str) -> Call<ImageEnvironment> {
                     Record::Array(_) | Record::Object(_) => {}
                     other => {
                         return Err(Raised::builtin(
-                            "TypeError",
+                            ErrorKind::Type,
                             &format!("argument of type '{}' is not iterable", other.type_name()),
                             Where::EnvIn,
                         ));
@@ -591,7 +591,7 @@ fn environment_of(image: &Record, arch: &str) -> Call<ImageEnvironment> {
         }
         other => {
             return Err(Raised::builtin(
-                "TypeError",
+                ErrorKind::Type,
                 &format!("'{}' object is not iterable", other.type_name()),
                 Where::EnvLoop,
             ));
@@ -607,7 +607,7 @@ fn equals_sign(value: &Record) -> bool {
 fn insert_environment(variables: &mut ImageEnvironment, value: Option<&str>) -> Call<()> {
     let value = value.ok_or_else(|| {
         Raised::builtin(
-            "ValueError",
+            ErrorKind::Value,
             "image environment must be UTF-8",
             Where::EnvSplit,
         )
@@ -711,7 +711,7 @@ mod tests {
         let Err(Raised::Exception(row)) = release_of(&text(&format!("1.{long}.{long}"))) else {
             panic!("limit")
         };
-        assert_eq!(row.class, "ValueError");
+        assert_eq!(row.kind, ErrorKind::Value);
         assert!(row
             .message
             .to_owned()

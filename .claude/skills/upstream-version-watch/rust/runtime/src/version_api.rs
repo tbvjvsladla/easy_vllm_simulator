@@ -11,6 +11,7 @@ use crate::torch_pin::{norm_prefix, pick_bound, Raised, Returned, MODULE};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::error::ErrorKind;
 use recipe_runtime::operation_record::string;
 
 /// The two functions.
@@ -43,13 +44,13 @@ pub fn resolve_operation(operation: &str) -> Result<Function, Raised> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if module != MODULE {
         return Err(Raised::builtin(
-            "ModuleNotFoundError",
+            ErrorKind::ModuleNotFound,
             &format!("No module named '{module}'"),
         ));
     }
     Function::named(name).ok_or_else(|| {
         Raised::builtin(
-            "AttributeError",
+            ErrorKind::Attribute,
             &format!("module '{module}' has no attribute '{name}'"),
         )
     })
@@ -66,7 +67,7 @@ pub struct Request {
 fn refused(id: Record, message: &str) -> Record {
     record(
         id,
-        Err(Raised::builtin("RequestError", message)),
+        Err(Raised::builtin(ErrorKind::Request, message)),
         &[],
         &ArgumentMap::new(),
     )
@@ -131,7 +132,7 @@ fn chain_value(error: &Raised) -> Record {
             .enumerate()
             .map(|(at, row)| {
                 let mut out = Record::Object(Vec::new());
-                out.set("type", string(&row.class));
+                out.set("type", string(row.kind.class()));
                 out.set("module", string(&row.module));
                 out.set("message", string(&row.message));
                 out.set("suppress_context", Record::Bool(false));
@@ -163,7 +164,7 @@ pub fn record(
     let mut row = Record::Object(Vec::new());
     row.set("id", id);
     let shown = outcome.and_then(|returned| {
-        typed_result(&returned).map_err(|refusal| Raised::builtin("TypeError", &refusal))
+        typed_result(&returned).map_err(|refusal| Raised::builtin(ErrorKind::Type, &refusal))
     });
     match shown {
         Ok((value, origin)) => {
@@ -173,7 +174,7 @@ pub fn record(
         }
         Err(error) => {
             row.set("kind", string("exception"));
-            row.set("type", string(&error.rows[0].class));
+            row.set("type", string(error.rows[0].kind.class()));
             row.set("module", string(&error.rows[0].module));
             row.set("message", string(&error.rows[0].message));
             row.set("exception_chain", chain_value(&error));

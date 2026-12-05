@@ -258,7 +258,7 @@ fn exception_report(error: Raised, entry: Entry, world: &mut NgcWorld<'_>) -> St
     match error {
         Raised::Exception(row) => {
             world.frames = frames(entry, row.at);
-            let mut report = format!("{}: ", row.class);
+            let mut report = format!("{}: ", row.kind.class());
             report.push_str(&row.message);
             report.push('\n');
             Stop::Uncaught(report)

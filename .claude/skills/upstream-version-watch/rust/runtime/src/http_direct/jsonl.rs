@@ -26,6 +26,7 @@ use crate::torch_pin::Raised;
 use crate::version_api::{parse_request, record as refusal_record, Request};
 use agent_runtime_support::json::call::{required, Param, Signature};
 use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::error::ErrorKind;
 
 /// The one operation of this service.
 pub const OPERATION: &str = "resolve_torch_pin.fetch_http_direct";
@@ -212,7 +213,7 @@ pub(crate) fn answer_request(
     let refuse = |message: &str| {
         refusal_record(
             request.id.clone(),
-            Err(Raised::builtin("RequestError", message)),
+            Err(Raised::builtin(ErrorKind::Request, message)),
             &request.args,
             &request.kwargs,
         )

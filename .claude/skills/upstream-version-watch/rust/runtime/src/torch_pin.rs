@@ -12,7 +12,7 @@
 //!   returns the RAW original element at the end (`newest` true) or the start of that order.
 
 use agent_runtime_support::json::wire::Text;
-use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 
 use crate::dto_decode::bind_required;
 use crate::pep440::{Refusal, Version};
@@ -67,7 +67,7 @@ pub struct Returned {
 /// One exception of a chain: the class, its module, `str(exception)` and its constructor arguments.
 #[derive(Clone, Debug)]
 pub struct Row {
-    pub class: String,
+    pub kind: ErrorKind,
     pub module: String,
     pub message: String,
     pub args: Vec<Argument>,
@@ -80,25 +80,25 @@ pub struct Raised {
 }
 
 impl Raised {
-    fn builtin_text(class: &str, message: String) -> Row {
+    fn builtin_text(kind: ErrorKind, message: String) -> Row {
         Row {
-            class: class.to_string(),
+            kind,
             module: "builtins".to_string(),
             args: vec![Argument::str(&message)],
             message,
         }
     }
 
-    pub fn builtin(class: &str, message: &str) -> Raised {
+    pub fn builtin(kind: ErrorKind, message: &str) -> Raised {
         Raised {
-            rows: vec![Raised::builtin_text(class, message.to_owned())],
+            rows: vec![Raised::builtin_text(kind, message.to_owned())],
         }
     }
 
     fn from_failure(failure: OperationError) -> Raised {
         Raised {
             rows: vec![Raised::builtin_text(
-                failure.class(),
+                failure.kind(),
                 failure.message().into_owned(),
             )],
         }
@@ -116,7 +116,7 @@ fn invalid_version(text: &[u32]) -> Row {
     message.push(u32::from('\''));
     let message = Text::from_code_points(message).to_string();
     Row {
-        class: "InvalidVersion".to_string(),
+        kind: ErrorKind::InvalidVersion,
         module: "packaging.version".to_string(),
         args: vec![Argument::str(&message)],
         message,
@@ -153,13 +153,11 @@ fn version_points(points: &[u32]) -> Result<Option<Version>, Raised> {
         Ok(version) => Ok(Some(version)),
         Err(Refusal::Invalid) => Ok(None),
         Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
-            thrown.raised.class(),
-            &thrown
+            thrown
                 .raised
-                .message
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_default(),
+                .kind()
+                .expect("PEP 440 conversion has an error kind"),
+            thrown.raised.message.as_str().unwrap_or_default(),
         )),
     }
 }
@@ -168,11 +166,11 @@ fn version_of(value: &Argument) -> Result<Option<Version>, Raised> {
     match value.peel() {
         Argument::Str(text) => version_points(&text.code_points().collect::<Vec<_>>()),
         Argument::Bytes(_) => Err(Raised::builtin(
-            "TypeError",
+            ErrorKind::Type,
             "cannot use a string pattern on a bytes-like object",
         )),
         other => Err(Raised::builtin(
-            "TypeError",
+            ErrorKind::Type,
             &format!(
                 "expected string or bytes-like object, got '{}'",
                 other.type_name()
@@ -214,7 +212,7 @@ struct Element<'a> {
 
 fn not_iterable(value: &Argument) -> Raised {
     Raised::builtin(
-        "TypeError",
+        ErrorKind::Type,
         &format!("'{}' object is not iterable", value.type_name()),
     )
 }
@@ -304,14 +302,14 @@ fn first_of(versions: &Argument, base: &Origin, bad: &Argument) -> Result<Return
                     origin: Some(base.with("value", at)),
                 }),
                 None => {
-                    let mut error = Raised::builtin("KeyError", "0");
+                    let mut error = Raised::builtin(ErrorKind::MissingKey, "0");
                     error.rows[0].args = vec![Argument::int(0)];
                     Err(error.in_context_of(context()))
                 }
             }
         }
         other => Err(Raised::builtin(
-            "TypeError",
+            ErrorKind::Type,
             &format!("'{}' object is not subscriptable", other.type_name()),
         )
         .in_context_of(context())),

@@ -16,7 +16,7 @@ use crate::ngc_tag::{
 use crate::tagged::{Argument, ArgumentMap};
 use crate::torch_pin::Returned;
 use crate::version_api::{parse_request, typed_result};
-use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Function {
@@ -60,14 +60,14 @@ pub fn resolve_operation(operation: &str) -> Call<Function> {
     let (module, name) = operation.split_once('.').unwrap_or((operation, ""));
     if module != MODULE {
         return Err(Raised::builtin(
-            "ModuleNotFoundError",
+            ErrorKind::ModuleNotFound,
             &format!("No module named '{module}'"),
             Where::Elsewhere,
         ));
     }
     Function::named(name).ok_or_else(|| {
         Raised::builtin(
-            "AttributeError",
+            ErrorKind::Attribute,
             &format!("module '{module}' has no attribute '{name}'"),
             Where::Elsewhere,
         )
@@ -78,7 +78,7 @@ fn chain_row(error: &Raised) -> Record {
     let mut out = Record::Object(Vec::new());
     let (class, module, message, args, attributes) = match error {
         Raised::Exception(row) => (
-            row.class.to_string(),
+            row.kind.class().to_string(),
             row.module.to_string(),
             row.message.clone(),
             Argument::Tuple(row.args.clone()),
@@ -118,7 +118,7 @@ pub fn record(
     row.set("id", id);
     let shown = outcome.and_then(|returned| {
         typed_result(&returned)
-            .map_err(|refusal| Raised::builtin("TypeError", &refusal, Where::Elsewhere))
+            .map_err(|refusal| Raised::builtin(ErrorKind::Type, &refusal, Where::Elsewhere))
     });
     match shown {
         Ok((value, origin)) => {
