@@ -10,17 +10,15 @@
 //! raw (R49C07..C12, C15); the remaining stdlib lines (`json/__init__.py` 335, `json/decoder.py` 340 and 353) are the 3.12.3
 //! source lines of the same functions and are *derived*, not observed (see `PORTING.md`).
 
-use crate::pyprofile::{fs_path, path_points, trim_space};
+use crate::pyprofile::{fs_decode, trim_space};
 use crate::topology::{abspath, Frame};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use agent_runtime_support::text::CodePointString as PyStr;
-use std::borrow::Cow;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// The segments `REQUEST_SCHEMA = os.path.join(REPO, ".claude", "schemas", "agent-control-request.schema.json")` joins.
 pub const REQUEST_SCHEMA_SEGMENTS: [&str; 3] =
@@ -57,14 +55,6 @@ pub const STANDALONE_GLOBALS: [&str; 7] = [
 ];
 
 /// `[n for n in REVIVABLE_NAMES if n in globals()]` over the given module-namespace names.
-pub fn revived_names(module_names: &[PyStr]) -> Vec<PyStr> {
-    REVIVABLE_NAMES
-        .iter()
-        .filter(|name| module_names.iter().any(|known| known.equals(name)))
-        .map(|name| PyStr::new(name))
-        .collect()
-}
-
 // ── the owner's own source lines that appear in a traceback ──────────────────────────────
 
 fn owner(line: u32, function: &'static str, code: &'static str, expr: &'static str) -> Frame {
@@ -222,7 +212,7 @@ pub struct Raised {
     /// Keyword constructor arguments (`AttributeError(message, name=..., obj=...)`).
     pub ctor_kwargs: Box<Vec<(&'static str, Record)>>,
     /// `str(exception)` (a `SystemExit`'s message is the text the interpreter prints).
-    pub message: PyStr,
+    pub message: Text<'static>,
     /// The exception whose handler raised this one, and whether `raise ... from None` hid it.
     pub context: Option<Box<Raised>>,
     pub suppress_context: bool,
@@ -235,10 +225,6 @@ pub struct Raised {
 pub enum ExceptionArgument {
     Json(Record),
     Bytes(Vec<u8>),
-}
-
-fn text_arg(value: &PyStr) -> ExceptionArgument {
-    ExceptionArgument::Json(record_text(value))
 }
 
 fn integer_arg(value: impl ToString) -> ExceptionArgument {
@@ -259,7 +245,7 @@ impl Raised {
             class,
             ctor: vec![ExceptionArgument::Json(Record::String(message.clone().into_owned()))],
             ctor_kwargs: Box::default(),
-            message: message.into(),
+            message: message.into_owned(),
             context: None,
             suppress_context: false,
             frames,
@@ -267,7 +253,10 @@ impl Raised {
     }
 
     pub fn message_text(&self) -> String {
-        self.message.code_points().iter().map(|&point| char::from_u32(point).unwrap_or('\u{fffd}')).collect()
+        self.message
+            .code_points()
+            .map(|point| char::from_u32(point).unwrap_or('\u{fffd}'))
+            .collect()
     }
 
     pub fn is_system_exit(&self) -> bool {
@@ -343,34 +332,7 @@ fn os_class(errno: i32) -> &'static str {
     }
 }
 
-#[derive(Clone, Copy)]
-enum SchemaPath<'a> {
-    Native(&'a Path),
-    Legacy(&'a PyStr),
-}
-
-impl<'a> SchemaPath<'a> {
-    fn diagnostic_text(self) -> Text<'static> {
-        match self {
-            Self::Native(path) => {
-                Text::from_code_points(path_points(path.as_os_str().as_bytes()).collect())
-            }
-            Self::Legacy(text) => Text::from(text),
-        }
-    }
-
-    fn open_path(self) -> Result<Cow<'a, Path>, Failure> {
-        match self {
-            Self::Native(path) => {
-                check_path_nul(path)?;
-                Ok(Cow::Borrowed(path))
-            }
-            Self::Legacy(text) => os_path(text).map(Cow::Owned),
-        }
-    }
-}
-
-fn os_raised(error: &std::io::Error, filename: Option<SchemaPath<'_>>, frames: Vec<Frame>) -> Raised {
+fn os_raised(error: &std::io::Error, filename: Option<&Path>, frames: Vec<Frame>) -> Raised {
     let errno = error.raw_os_error().unwrap_or(0);
     let shown = error.to_string();
     let strerror = shown
@@ -381,7 +343,7 @@ fn os_raised(error: &std::io::Error, filename: Option<SchemaPath<'_>>, frames: V
     let mut message = format!("[Errno {errno}] {strerror}");
     let mut ctor = vec![integer_arg(errno), ExceptionArgument::Json(string(&strerror))];
     if let Some(path) = filename {
-        let name = path.diagnostic_text();
+        let name = fs_decode(path.as_os_str().as_bytes());
         message.push_str(": ");
         message.push_str(&repr_code_points(name.code_points(), 0));
         ctor.push(ExceptionArgument::Json(Record::String(name)));
@@ -390,31 +352,11 @@ fn os_raised(error: &std::io::Error, filename: Option<SchemaPath<'_>>, frames: V
         class: os_class(errno),
         ctor,
         ctor_kwargs: Box::default(),
-        message: PyStr::new(&message),
+        message: Text::from(message),
         context: None,
         suppress_context: false,
         frames,
     }
-}
-
-fn os_path(path: &PyStr) -> Result<PathBuf, Failure> {
-    let path = fs_path(path).map_err(|failure| {
-        let mut raised = Raised::new(
-            "UnicodeEncodeError",
-            &failure.message,
-            vec![frame_open()],
-        );
-        raised.ctor = vec![
-            ExceptionArgument::Json(string(failure.encoding)),
-            text_arg(path),
-            integer_arg(failure.start),
-            integer_arg(failure.end),
-            ExceptionArgument::Json(string(&failure.reason)),
-        ];
-        raised
-    })?;
-    check_path_nul(&path)?;
-    Ok(path)
 }
 
 fn check_path_nul(path: &Path) -> Result<(), Failure> {
@@ -427,9 +369,9 @@ fn check_path_nul(path: &Path) -> Result<(), Failure> {
 }
 
 /// `open(path, encoding="utf-8")` then `json.load`: the decoded document.
-fn load_document(path: SchemaPath<'_>) -> Result<String, Failure> {
-    let os = path.open_path()?;
-    let mut file = std::fs::File::open(os)
+fn load_document(path: &Path) -> Result<String, Failure> {
+    check_path_nul(path)?;
+    let mut file = std::fs::File::open(path)
         .map_err(|error| os_raised(&error, Some(path), vec![frame_open()]))?;
     let mut bytes = Vec::new();
     if let Err(error) = file.read_to_end(&mut bytes) {
@@ -554,7 +496,7 @@ fn schema_object<'a>(
 // ── schema_cap ─────────────────────────────────────────────────────────────
 
 pub fn schema_cap_at(field: &str, path: &Path) -> Result<SchemaCap, Failure> {
-    read_schema_cap(field, SchemaPath::Native(path))
+    read_schema_cap(field, path)
 }
 
 pub enum SchemaCap {
@@ -564,10 +506,6 @@ pub enum SchemaCap {
 
 fn record_integer(value: impl ToString) -> Record {
     Record::Integer(value.to_string())
-}
-
-fn record_text(value: &PyStr) -> Record {
-    Record::String(Text::from_code_points(value.code_points().to_vec()))
 }
 
 impl SchemaCap {
@@ -593,7 +531,7 @@ impl SchemaCap {
     }
 }
 
-fn read_schema_cap(field: &str, path: SchemaPath<'_>) -> Result<SchemaCap, Failure> {
+fn read_schema_cap(field: &str, path: &Path) -> Result<SchemaCap, Failure> {
     let source = load_document(path)?;
     let document = wire::from_str(&source).map_err(|error| json_raised(&error, &source))?;
     let fields = schema_fields(document.root(), frame_doc_get())?;
@@ -612,7 +550,7 @@ fn read_schema_cap(field: &str, path: SchemaPath<'_>) -> Result<SchemaCap, Failu
         }
     }
     let mut message = Text::from(format!("{FAIL_PREFIX}요청 스키마에서 {field} 상한을 읽지 못했다 — "));
-    message.extend_code_points(path.diagnostic_text().code_points());
+    message.extend_code_points(fs_decode(path.as_os_str().as_bytes()).code_points());
     let frame = owner(
         44,
         "schema_cap",
@@ -651,16 +589,25 @@ struct Inputs<'a> {
 pub struct DeclaredBudget {
     pub max_turns: Option<BigInt>,
     pub timeout_seconds: BigInt,
-    pub source: PyStr,
+    pub source: Text<'static>,
     pub wall_time: bool,
 }
 
 impl DeclaredBudget {
     fn to_record(&self) -> Record {
         let mut record = Record::Object(vec![
-            ("max_turns".to_owned().into(), self.max_turns.as_ref().map_or(Record::Null, record_integer)),
-            ("timeout_seconds".to_owned().into(), record_integer(&self.timeout_seconds)),
-            ("source".to_owned().into(), record_text(&self.source)),
+            (
+                "max_turns".to_owned().into(),
+                self.max_turns.as_ref().map_or(Record::Null, record_integer),
+            ),
+            (
+                "timeout_seconds".to_owned().into(),
+                record_integer(&self.timeout_seconds),
+            ),
+            (
+                "source".to_owned().into(),
+                Record::String(self.source.clone()),
+            ),
         ]);
         if self.wall_time {
             record.set("budget_unit", Record::String("wall_time".to_owned().into()));
@@ -678,17 +625,17 @@ pub struct CapsReport {
 pub fn declare_native(
     max_turns: Option<&BigInt>,
     timeout_seconds: Option<&BigInt>,
-    source: &PyStr,
-    default_schema: &PyStr,
+    source: &Text<'_>,
+    default_schema: &Path,
 ) -> Result<DeclaredBudget, Failure> {
     declare_budget(
         Inputs {
             max_turns: max_turns.into(),
             timeout_seconds: timeout_seconds.into(),
-            source: &Text::from(source),
+            source,
             unit: "native_turns",
         },
-        SchemaPath::Legacy(default_schema),
+        default_schema,
     )
 }
 
@@ -705,7 +652,7 @@ pub fn declare_request(
         &Record::from(timeout_seconds.clone()),
         &Text::from(source),
         unit,
-        SchemaPath::Native(path),
+        path,
     )
 }
 
@@ -714,7 +661,7 @@ fn declare_values(
     timeout_seconds: &Record,
     source: &Text<'_>,
     unit: &str,
-    schema: SchemaPath<'_>,
+    schema: &Path,
 ) -> Result<DeclaredBudget, Failure> {
     fn integer(value: &Record) -> Option<BigInt> {
         match value {
@@ -742,7 +689,7 @@ fn declare_values(
     )
 }
 
-fn declare_budget(inputs: Inputs<'_>, default_schema: SchemaPath<'_>) -> Result<DeclaredBudget, Failure> {
+fn declare_budget(inputs: Inputs<'_>, default_schema: &Path) -> Result<DeclaredBudget, Failure> {
     // Read both schema fields in the original order before checking the unit or values.
     let max_turns = read_schema_cap("max_turns", default_schema).map_err(|failure| {
         under_failure(
@@ -816,7 +763,7 @@ fn declare_budget(inputs: Inputs<'_>, default_schema: SchemaPath<'_>) -> Result<
     Ok(DeclaredBudget {
         max_turns: max_turns.cloned(),
         timeout_seconds: timeout_seconds.clone(),
-        source: source.into(),
+        source: source.into_owned(),
         wall_time,
     })
 }
@@ -899,9 +846,9 @@ fn under_failure(failure: Failure, caller: Frame) -> Failure {
 // ── --caps ───────────────────────────────────────────────────────────
 
 /// The document `--caps` dumps: both caps read from the schema now and the source line naming the schema.
-pub fn caps_document(default_schema: &PyStr) -> Result<CapsReport, Failure> {
+pub fn caps_document(default_schema: &Path) -> Result<CapsReport, Failure> {
     let call = |line: u32, code: &'static str, field: &'static str, expr: &'static str| {
-        read_schema_cap(field, SchemaPath::Legacy(default_schema))
+        read_schema_cap(field, default_schema)
             .map_err(|failure| under_failure(failure, owner(line, "main", code, expr)))
     };
     let max_turns = call(
@@ -946,14 +893,14 @@ const fn site(line: u32, code: &'static str) -> PrintSite {
 
 /// `_self_test()`: `emit(text, site)` is one `print`; the return value is the exit status (0 or 1).
 pub fn self_test<E>(
-    default_schema: &PyStr,
-    module_names: Option<&[PyStr]>,
-    emit: &mut dyn FnMut(&PyStr, PrintSite) -> Result<(), E>,
+    default_schema: &Path,
+    module_names: Option<&[&str]>,
+    emit: &mut dyn FnMut(&str, PrintSite) -> Result<(), E>,
 ) -> Result<i32, SelfTestStop<E>> {
     let mut ok = true;
     let mut chk = |cond: bool, label: &str, at: PrintSite| -> Result<(), SelfTestStop<E>> {
         let prefix = if cond { "  [PASS] " } else { "  [FAIL] " };
-        emit(&PyStr::new(&format!("{prefix}{label}")), at).map_err(|error| SelfTestStop::Print(error, at))?;
+        emit(&format!("{prefix}{label}"), at).map_err(|error| SelfTestStop::Print(error, at))?;
         ok = ok && cond;
         Ok(())
     };
@@ -967,7 +914,7 @@ pub fn self_test<E>(
     let revived = Record::Array(
         REVIVABLE_NAMES.iter().filter(|name| {
             match module_names {
-                Some(names) => names.iter().any(|known| known.equals(name)),
+                Some(names) => names.contains(name),
                 None => STANDALONE_GLOBALS.contains(name),
             }
         }).map(|name| string(name)).collect(),
@@ -982,7 +929,7 @@ pub fn self_test<E>(
     )?;
 
     const CAPS_LINE: &str = "caps = {\"max_turns\": schema_cap(\"max_turns\"), \"timeout_seconds\": schema_cap(\"timeout_seconds\")}";
-    let schema = SchemaPath::Legacy(default_schema);
+    let schema = default_schema;
     let max_turns_cap = read_schema_cap("max_turns", schema)
         .map_err(|f| wrap(f, 107, CAPS_LINE, "schema_cap(\"max_turns\")"))?;
     let timeout_cap = read_schema_cap("timeout_seconds", schema)
@@ -1075,7 +1022,7 @@ pub fn self_test<E>(
     match call(record_integer(10), Record::Null, "s", native) {
         Ok(_) => chk(false, "timeout 미선언 → fail-loud", site(124, "chk(False, \"timeout 미선언 → fail-loud\")"))?,
         Err(Failure::Raised(raised)) if raised.is_system_exit() => chk(
-            raised.message.to_utf8().is_some_and(|m| m.contains("scope ⊥ budget")),
+            raised.message.as_str().is_some_and(|m| m.contains("scope ⊥ budget")),
             "timeout 미선언 → fail-loud(두 규율을 함께 말한다)",
             site(126, "chk(\"scope ⊥ budget\" in str(e), \"timeout 미선언 → fail-loud(두 규율을 함께 말한다)\")"),
         )?,
@@ -1097,7 +1044,7 @@ pub fn self_test<E>(
         Err(Failure::Raised(raised)) if raised.is_system_exit() => chk(
             raised
                 .message
-                .to_utf8()
+                .as_str()
                 .is_some_and(|m| m.contains("쪼개라")),
             "상한 초과는 증액이 아니라 **과업 분할**을 지시한다",
             site(
@@ -1218,6 +1165,6 @@ pub fn self_test<E>(
         151,
         "print(\"self-test: %s\" % (\"PASS\" if ok else \"FAIL\"))",
     );
-    emit(&PyStr::new(summary), at).map_err(|error| SelfTestStop::Print(error, at))?;
+    emit(summary, at).map_err(|error| SelfTestStop::Print(error, at))?;
     Ok(if ok { 0 } else { EXIT_SELF_TEST_FAILED })
 }

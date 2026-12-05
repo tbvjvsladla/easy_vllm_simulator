@@ -21,11 +21,10 @@ use agent_runtime_support::{
     serde_json::{self, json, Value},
 };
 use role_contract::build_method::BuildMethod;
-use role_contract::load::load_yaml_path;
+use role_contract::load::load_yaml_at;
 use role_contract::manifest_gate::{evaluate_manifest_value, EXIT_NO_FLAG};
 use role_contract::scan_node_probe as probe;
 use role_contract::sub_assembly::{apply_confirmation, assemble_sub_manifest, assembly_summary};
-use std::ffi::OsStr;
 use std::path::Path;
 
 pub const ASSEMBLE_FLAG: &str = "--assemble-sub-manifest";
@@ -112,7 +111,7 @@ fn write_manifest(path: &str, manifest: &Value) -> Result<(), String> {
 }
 
 fn load(path: &str) -> Result<Value, String> {
-    load_yaml_path(OsStr::new(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
+    load_yaml_at(Path::new(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
 }
 
 /// Runs one of the two modes; the caller has checked [`selects`].
@@ -130,7 +129,7 @@ pub fn run(arguments: &[WireText], io: &mut crate::cli::Streams<'_>, world: &Wor
 
 fn gate(manifest: &Value, topology: &str) -> Result<(bool, i32, String), String> {
     let verdict = evaluate_manifest_value(manifest, &Value::from(topology)).map_err(|_| "Flag 계약을 평가할 수 없다".to_string())?;
-    let reason = verdict.reason().to_utf8().unwrap_or_default();
+    let reason = verdict.reason_text().to_owned();
     Ok((verdict.flag(), verdict.exit_code(), reason))
 }
 
@@ -179,8 +178,8 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         Ok(hw) => hw,
         Err(error) => return fail(io, EXIT_NOT_VALID, &format!("manifest 를 YAML 로 쓸 수 없다: {error}")),
     };
-    let clock = crate::scan_node_boundary::ContractClock(world.clock);
-    let mut manifest = match assemble_sub_manifest(&values, &hw, &clock) {
+    let clock = world.clock;
+    let mut manifest = match assemble_sub_manifest(&values, &hw, clock) {
         Ok(manifest) => manifest,
         Err(_) => return fail(io, EXIT_NOT_VALID, "서브 manifest 조립 실패 — 값 파일 형식을 확인하라"),
     };

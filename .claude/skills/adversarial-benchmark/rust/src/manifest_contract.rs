@@ -243,11 +243,7 @@ fn dispatch(args: &[Vec<u8>], env: &Environment, io: &mut Streams<'_>, probe: &m
 /// Writes the answer the way the owner's process does and returns the status.
 fn emit(io: &mut Streams<'_>, owner: &[u8], answer: &Answer, profile: &TextProfile) -> i32 {
     if let Some(printed) = &answer.stdout {
-        match encode_profiled(
-            &(&printed.text).into(),
-            profile.stdout,
-            profile.stdout_errors,
-        ) {
+        match encode_profiled(&printed.text, profile.stdout, profile.stdout_errors) {
             Ok(bytes) => {
                 if let Err(failure) = io.print_encoded(&bytes) {
                     return write_failed(io, owner, printed.site, profile, &failure);
@@ -256,14 +252,14 @@ fn emit(io: &mut Streams<'_>, owner: &[u8], answer: &Answer, profile: &TextProfi
             Err(failure) => {
                 let crash = print_failure(owner, printed.site, &failure.message);
                 if let Some(text) = &crash.stderr {
-                    write_error_stream(io, &text.into(), profile);
+                    write_error_stream(io, text, profile);
                 }
                 return crash.status;
             }
         }
     }
     if let Some(text) = &answer.stderr {
-        write_error_stream(io, &text.into(), profile);
+        write_error_stream(io, text, profile);
     }
     answer.status
 }
@@ -282,11 +278,7 @@ fn write_failed(
     profile: &TextProfile,
     failure: &PrintFailure,
 ) -> i32 {
-    let text = print_write_failure(
-        owner,
-        site,
-        &agent_runtime_support::text::LegacyContractText::new(&failure.line()),
-    );
-    write_error_stream(io, &(&text).into(), profile);
+    let text = print_write_failure(owner, site, &failure.line());
+    write_error_stream(io, &text, profile);
     1
 }

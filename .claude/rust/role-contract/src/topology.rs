@@ -16,7 +16,6 @@ use crate::pyprofile::{path_from_str, repr_path, trim_space};
 use agent_runtime_support::encoding::decode_utf8;
 use agent_runtime_support::json::wire::{self, ProjectionError, Record, Text};
 use agent_runtime_support::repr_text::exact::repr_str;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -200,7 +199,7 @@ pub enum Where {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Crash {
     pub class: &'static str,
-    pub message: PyStr,
+    pub message: String,
     pub site: Where,
     /// The constructor arguments and public attributes of the exception object beyond its message.
     pub detail: Box<Detail>,
@@ -231,7 +230,7 @@ pub enum Detail {
     /// `UnicodeEncodeError(encoding, object, start, end, reason)`.
     Encode {
         encoding: &'static str,
-        object: PyStr,
+        object: Text<'static>,
         start: usize,
         end: usize,
         reason: String,
@@ -245,19 +244,20 @@ pub enum Detail {
 }
 
 /// The `UnicodeEncodeError` crash of encoding `object` for the file system (typed constructor parts attached).
-pub fn encode_crash(object: &PyStr, failure: &crate::pyprofile::EncodeFailure) -> Crash {
-    Crash::from_message("UnicodeEncodeError", &failure.message, Where::Opaque)
-    .with_detail(Detail::Encode {
-        encoding: failure.encoding,
-        object: object.clone(),
-        start: failure.start,
-        end: failure.end,
-        reason: failure.reason.clone(),
-    })
+pub fn encode_crash(object: &Text<'_>, failure: &crate::pyprofile::EncodeFailure) -> Crash {
+    Crash::from_message("UnicodeEncodeError", &failure.message, Where::Opaque).with_detail(
+        Detail::Encode {
+            encoding: failure.encoding,
+            object: object.clone().into_owned(),
+            start: failure.start,
+            end: failure.end,
+            reason: failure.reason.clone(),
+        },
+    )
 }
 
 pub(crate) fn path_encode_crash(object: &str, failure: &crate::pyprofile::EncodeFailure) -> Crash {
-    encode_crash(&PyStr::new(object), failure)
+    encode_crash(&Text::from(object), failure)
 }
 
 /// `os.path.abspath(path)`: relative to the current directory, `..` collapsed lexically.
@@ -273,13 +273,9 @@ pub fn abspath(path: &[u8]) -> Vec<u8> {
 
 impl Crash {
     pub(crate) fn from_message(class: &'static str, message: &str, site: Where) -> Self {
-        Self::new(class, &PyStr::new(message), site)
-    }
-
-    pub fn new(class: &'static str, message: &PyStr, site: Where) -> Crash {
         Crash {
             class,
-            message: message.clone(),
+            message: message.to_owned(),
             site,
             detail: Box::new(Detail::Plain),
         }

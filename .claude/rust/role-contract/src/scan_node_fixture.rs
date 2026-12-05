@@ -3,9 +3,8 @@
 
 use crate::scan_node::{raise, Res};
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::exact::float_repr;
-use agent_runtime_support::text::CodePointString;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ pub enum FixtureValue {
     Bool(bool),
     Integer(BigInt),
     Float(f64),
-    Text(CodePointString),
+    Text(Text<'static>),
     Bytes(Vec<u8>),
     List(Vec<Self>),
     Tuple(Vec<Self>),
@@ -41,14 +40,14 @@ impl PartialEq for FixtureValue {
 
 /// Text-keyed fields in insertion order. Reassigning a key preserves its position.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct FixtureFields(Vec<(CodePointString, FixtureValue)>);
+pub struct FixtureFields(Vec<(Text<'static>, FixtureValue)>);
 
 impl FixtureFields {
     pub fn set(&mut self, name: &str, value: FixtureValue) {
-        self.insert(CodePointString::new(name), value);
+        self.insert(Text::from(name.to_owned()), value);
     }
 
-    pub fn insert(&mut self, key: CodePointString, value: FixtureValue) {
+    pub fn insert(&mut self, key: Text<'static>, value: FixtureValue) {
         if let Some((_, stored)) = self.0.iter_mut().find(|(name, _)| name == &key) {
             *stored = value;
         } else {
@@ -59,7 +58,7 @@ impl FixtureFields {
     pub fn get(&self, name: &str) -> Option<&FixtureValue> {
         self.0
             .iter()
-            .find(|(key, _)| key.equals(name))
+            .find(|(key, _)| key.as_str() == Some(name))
             .map(|(_, value)| value)
     }
 
@@ -67,7 +66,7 @@ impl FixtureFields {
         self.get(name).is_some()
     }
 
-    pub fn iter(&self) -> impl ExactSizeIterator<Item = &(CodePointString, FixtureValue)> {
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &(Text<'static>, FixtureValue)> {
         self.0.iter()
     }
 }
@@ -78,7 +77,7 @@ impl FixtureValue {
     }
 
     pub fn text(value: &str) -> Self {
-        Self::Text(CodePointString::new(value))
+        Self::Text(Text::from(value.to_owned()))
     }
 
     pub fn resolved(&self) -> &Self {
@@ -117,10 +116,10 @@ impl FixtureValue {
         }
     }
 
-    pub fn display_text(&self) -> CodePointString {
+    pub fn display_text(&self) -> Text<'static> {
         match self.resolved() {
             Self::Text(text) => text.clone(),
-            other => CodePointString::new(&other.repr()),
+            other => Text::from(other.repr()),
         }
     }
 
@@ -157,8 +156,7 @@ impl FixtureValue {
                 .collect()),
             Self::Text(text) => Ok(text
                 .code_points()
-                .iter()
-                .map(|&point| Self::Text(CodePointString::from_code_points(vec![point])))
+                .map(|point| Self::Text(Text::from_code_points(vec![point])))
                 .collect()),
             Self::Bytes(bytes) => Ok(bytes.iter().copied().map(Self::integer).collect()),
             other => Err(raise(
@@ -174,17 +172,12 @@ impl FixtureValue {
             Record::Bool(flag) => Self::Bool(flag),
             Record::Integer(number) => Self::Integer(number.parse().expect("canonical integer")),
             Record::Float(number) => Self::Float(number),
-            Record::String(text) => Self::Text(CodePointString::from_code_points(
-                text.code_points().collect(),
-            )),
+            Record::String(text) => Self::Text(text),
             Record::Array(items) => Self::List(items.into_iter().map(Self::from_record).collect()),
             Record::Object(fields) => Self::Object(FixtureFields(
                 fields
                     .into_iter()
-                    .map(|(key, value)| {
-                        let key = CodePointString::from_code_points(key.code_points().collect());
-                        (key, Self::from_record(value))
-                    })
+                    .map(|(key, value)| (key, Self::from_record(value)))
                     .collect(),
             )),
         }

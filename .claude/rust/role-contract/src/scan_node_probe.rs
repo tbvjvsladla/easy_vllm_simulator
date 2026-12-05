@@ -29,7 +29,7 @@ use agent_runtime_support::encoding::{decode_file_utf8, surrogateescaped};
 use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{json, Value};
-use agent_runtime_support::text::{is_word, CodePointString as PyStr};
+use agent_runtime_support::text::is_word;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -68,9 +68,9 @@ pub trait Host {
     /// `platform.machine()`.
     fn machine(&self) -> String;
     /// `print(text, file=sys.stderr)`: the text without its newline.
-    fn stderr_line(&self, text: &PyStr);
+    fn stderr_line(&self, text: &str);
     /// `PEER_SSH_LAST_ERROR[what] = cause`.
-    fn peer_error(&self, what: &str, cause: &PyStr);
+    fn peer_error(&self, what: &str, cause: &str);
 }
 
 // ── parsing decoded probe streams ──────────────────────────────────────────────
@@ -165,12 +165,15 @@ fn ipv4_key(address: &str) -> [u32; 4] {
 
 // ── strings and arguments of the original, as the callers pass them ─────────────────────────
 
-fn bytes_of(value: &PyStr) -> Res<Vec<u8>> {
-    value.to_surrogateescape_bytes().map_err(|_| {
-        unsupported(
-            "an argument with a lone surrogate that os.fsencode would refuse is not modelled",
-        )
-    })
+fn bytes_of(value: &Text<'_>) -> Res<Vec<u8>> {
+    value
+        .to_os_bytes()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|_| {
+            unsupported(
+                "an argument with a lone surrogate that os.fsencode would refuse is not modelled",
+            )
+        })
 }
 
 /// The text of a captured stream the way `text=True` returns it, or the `UnicodeDecodeError` text.
@@ -269,13 +272,13 @@ fn quiet_stdout(host: &dyn Host, argv: &[Vec<u8>], timeout: Option<f64>) -> Stri
 /// A command supplied by the probe fixture. A single word uses its first
 /// code point for lookup and is passed whole to the process.
 pub enum ProbeCommand<'a> {
-    List(&'a [PyStr]),
-    Tuple(&'a [PyStr]),
-    Word(&'a PyStr),
+    List(&'a [Text<'static>]),
+    Tuple(&'a [Text<'static>]),
+    Word(&'a Text<'a>),
 }
 
 /// Look up the executable before encoding the rest of argv or starting the process.
-pub fn run(host: &dyn Host, command: ProbeCommand<'_>, timeout: Option<f64>) -> Res<PyStr> {
+pub fn run(host: &dyn Host, command: ProbeCommand<'_>, timeout: Option<f64>) -> Res<String> {
     let (lookup, argv) = match command {
         ProbeCommand::List(argv) | ProbeCommand::Tuple(argv) => {
             let first = argv.first().ok_or_else(|| {
@@ -289,19 +292,19 @@ pub fn run(host: &dyn Host, command: ProbeCommand<'_>, timeout: Option<f64>) -> 
             (bytes_of(first)?, argv)
         }
         ProbeCommand::Word(word) => {
-            let &first = word
+            let first = word
                 .code_points()
-                .first()
+                .next()
                 .ok_or_else(|| raise("IndexError", "string index out of range"))?;
-            let lookup = bytes_of(&PyStr::from_code_points(vec![first]))?;
+            let lookup = bytes_of(&Text::from_code_points(vec![first]))?;
             (lookup, std::slice::from_ref(word))
         }
     };
     if !host.which(&lookup) {
-        return Ok(PyStr::default());
+        return Ok(String::new());
     }
     let argv: Vec<Vec<u8>> = argv.iter().map(bytes_of).collect::<Res<_>>()?;
-    Ok(PyStr::new(&quiet_stdout(host, &argv, timeout)))
+    Ok(quiet_stdout(host, &argv, timeout))
 }
 
 // ── the probes ──────────────────────────────────────────────────────────────────────────
@@ -736,7 +739,7 @@ pub fn git_branch(host: &dyn Host) -> Option<String> {
 }
 
 /// `_iface_ipv4(iface)`: the first IPv4 of an interface from `ip -o -4 addr show`, `None` for any failure the original folds.
-pub fn iface_ipv4(host: &dyn Host, iface: Option<&PyStr>) -> Res<Option<String>> {
+pub fn iface_ipv4(host: &dyn Host, iface: Option<&Text<'_>>) -> Res<Option<String>> {
     let name = iface
         .filter(|name| !name.is_empty())
         .map(bytes_of)
@@ -816,16 +819,11 @@ fn peer_ssh_diag(host: &dyn Host, what: &str, rc: Option<i32>, stderr: &str) {
             rc.map_or("None".to_string(), |code| code.to_string())
         )
     };
-    host.peer_error(what, &PyStr::new(&cause));
-    host.stderr_line(&PyStr::new(&format!(
-        "[scan] 서브 {what} 프로브 실패: {cause}"
-    )));
+    host.peer_error(what, &cause);
+    host.stderr_line(&format!("[scan] 서브 {what} 프로브 실패: {cause}"));
     if !detail.is_empty() {
         let start = detail.char_indices().rev().nth(499).map_or(0, |(at, _)| at);
-        host.stderr_line(&PyStr::new(&format!(
-            "[scan]   ssh stderr: {}",
-            &detail[start..]
-        )));
+        host.stderr_line(&format!("[scan]   ssh stderr: {}", &detail[start..]));
     }
 }
 
@@ -840,7 +838,7 @@ fn default_options() -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn ssh_options(options: &[PyStr]) -> Res<Vec<Vec<u8>>> {
+fn ssh_options(options: &[Text<'static>]) -> Res<Vec<Vec<u8>>> {
     if options.is_empty() {
         Ok(default_options())
     } else {
@@ -873,7 +871,11 @@ fn ssh_round(host: &dyn Host, what: &str, argv: &[Vec<u8>], input: &str, timeout
 }
 
 /// Collect the peer's report using the supplied SSH options or the scanner defaults.
-pub fn collect_peer_hw(host: &dyn Host, ssh_target: &PyStr, ssh_opts: &[PyStr]) -> Res<Record> {
+pub fn collect_peer_hw(
+    host: &dyn Host,
+    ssh_target: &Text<'_>,
+    ssh_opts: &[Text<'static>],
+) -> Res<Record> {
     let options = ssh_options(ssh_opts)?;
     let observed = peer_hardware(host, bytes_of(ssh_target)?, &options)?;
     Ok(peer_hardware_report::<Record>(observed.as_ref()))
@@ -996,16 +998,16 @@ pub fn scan_peer_model_env(
 
 pub fn collect_peer_model_env_with_options(
     host: &dyn Host,
-    ssh_target: &PyStr,
-    nas_path: Option<&PyStr>,
-    sub_work_dir: Option<&PyStr>,
-    ssh_opts: &[PyStr],
+    ssh_target: &Text<'_>,
+    nas_path: Option<&Text<'_>>,
+    sub_work_dir: Option<&Text<'_>>,
+    ssh_opts: &[Text<'static>],
 ) -> Res<PeerModelEnv> {
     let options = ssh_options(ssh_opts)?;
-    let quote_path = |path: Option<&PyStr>, what: &str| {
+    let quote_path = |path: Option<&Text<'_>>, what: &str| {
         path.filter(|word| !word.is_empty())
             .map(|word| {
-                word.to_utf8()
+                word.as_str()
                     .map(|text| shell_quote(&text))
                     .ok_or_else(|| unsupported(&format!("{what} with a lone surrogate")))
             })
@@ -1070,12 +1072,12 @@ fn collect_peer_model_env(
 
 pub fn collect_peer_egress(
     host: &dyn Host,
-    ssh_target: &PyStr,
+    ssh_target: &Text<'_>,
     hf_host: &str,
     gw_host: &str,
     gw_port: &BigInt,
     timeout_seconds: &BigInt,
-    ssh_opts: &[PyStr],
+    ssh_opts: &[Text<'static>],
 ) -> Res<Egress> {
     let options = ssh_options(ssh_opts)?;
     let port = gw_port.to_string();

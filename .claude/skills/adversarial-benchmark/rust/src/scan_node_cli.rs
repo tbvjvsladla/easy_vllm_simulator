@@ -26,7 +26,6 @@ use crate::terminal;
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
-use agent_runtime_support::text::LegacyContractText;
 use role_contract::build_method::{BuildMethod, Error as MethodError, ManifestPolicy};
 use role_contract::scan_node::{
     self as scan, Failure, GateReportValue, ObservedGate, Res, ScanTopology,
@@ -219,7 +218,7 @@ fn os_error(error: &std::io::Error) -> scan::Raised {
         }
         None => ("OSError", error.to_string()),
     };
-    scan::Raised::with_message(class, LegacyContractText::new(&text))
+    scan::Raised::with_message(class, WireText::from(text))
 }
 
 /// `getpass.getuser()` over its inputs (the environment, the passwd text, the uid) so that every branch is testable without touching the
@@ -344,12 +343,12 @@ impl Host for Tee<'_> {
     fn machine(&self) -> String {
         self.inner.machine()
     }
-    fn stderr_line(&self, text: &LegacyContractText) {
+    fn stderr_line(&self, text: &str) {
         let mut sink = self.stderr.borrow_mut();
-        sink.push_text(&text.into());
+        sink.push_str(text);
         sink.push_str("\n");
     }
-    fn peer_error(&self, _what: &str, _cause: &LegacyContractText) {}
+    fn peer_error(&self, _what: &str, _cause: &str) {}
 }
 
 fn report_os(value: &OsStr) -> ScanReport {
@@ -373,9 +372,6 @@ impl GateReportValue for ScanReport {
     }
     fn literal(value: &str) -> Self {
         Self::Native(value.into())
-    }
-    fn lossless(value: LegacyContractText) -> Self {
-        Self::from_text(WireText::from(&value))
     }
     fn wire_text(value: agent_runtime_support::json::wire::Text<'_>) -> Self {
         Self::from_text(value.into_owned())
@@ -424,7 +420,7 @@ fn ends_with(failure: &Failure, stderr: &RefCell<WireText>) -> i32 {
             sink.push_str(TRACEBACK_HEADER);
             sink.push_str(raised.class);
             sink.push_str(": ");
-            sink.push_text(&(&raised.message).into());
+            sink.push_text(&raised.message);
             sink.push_str("\n");
             1
         }
@@ -473,9 +469,8 @@ pub fn run(arguments: &[WireText], io: &mut Streams<'_>, world: &World<'_>) -> i
         }
     };
     if matches.flag(args::SELF_TEST) {
-        let clock = crate::scan_node_boundary::ContractClock(world.clock);
-        let (text, status) =
-            role_contract::scan_node_selftest::run(world.host, world.files, &clock);
+        let clock = world.clock;
+        let (text, status) = role_contract::scan_node_selftest::run(world.host, world.files, clock);
         if let Err(failure) = io.write_plain(&b(&wire_text(&text))) {
             return crate::cli::print_failed(io, &failure, "");
         }
@@ -952,7 +947,7 @@ fn scan_flow(
         stderr
             .borrow_mut()
             .push_str("[scan] FAIL(F10): manifest 가 존재하나 판독 불가 — ");
-        stderr.borrow_mut().push_text(&error.into());
+        stderr.borrow_mut().push_text(error);
         say(stderr, "\n");
         say(stderr, "[scan]        판독 불가를 '부재' 로 접으면 3자일치 게이트가 통째로 skip 된다(무증거 통과).\n");
     }
@@ -1073,12 +1068,8 @@ fn scan_flow(
     }
 
     let nodes = manifest_nodes(result.value());
-    let model_source = report_member(result.value(), "model_source")
-        .text_points()
-        .map(Into::into);
-    let nas_model_path = report_member(result.value(), "nas_model_path")
-        .text_points()
-        .map(Into::into);
+    let model_source = report_member(result.value(), "model_source").text_points();
+    let nas_model_path = report_member(result.value(), "nas_model_path").text_points();
     let manifest_scan = ManifestScan {
         topology: a.topology,
         hardware: &hardware,
@@ -1171,23 +1162,11 @@ fn manifest_nodes(report: ReportField<'_>) -> Vec<ScannedNode> {
             };
             Some(ScannedNode {
                 role,
-                host: node.get("host")?.text_points()?.into(),
-                node_id: node
-                    .get("node_id")
-                    .and_then(ReportField::text_points)
-                    .map(Into::into),
-                hostname: node
-                    .get("hostname")
-                    .and_then(ReportField::text_points)
-                    .map(Into::into),
-                ssh_user: node
-                    .get("ssh_user")
-                    .and_then(ReportField::text_points)
-                    .map(Into::into),
-                work_dir: node
-                    .get("work_dir")
-                    .and_then(ReportField::text_points)
-                    .map(Into::into),
+                host: node.get("host")?.text_points()?,
+                node_id: node.get("node_id").and_then(ReportField::text_points),
+                hostname: node.get("hostname").and_then(ReportField::text_points),
+                ssh_user: node.get("ssh_user").and_then(ReportField::text_points),
+                work_dir: node.get("work_dir").and_then(ReportField::text_points),
             })
         })
         .collect()
@@ -1217,7 +1196,7 @@ fn build_local_scan_result(
         files::NcclValidation::Compared(compared) => ScanReport::Native(compared),
         files::NcclValidation::Missing(reason) => report([
             ("checked", ScanReport::flag(false)),
-            ("reason", ScanReport::lossless(reason)),
+            ("reason", ScanReport::wire_text(reason)),
         ]),
     };
     out.set_record("cross_validation", cross_validation);

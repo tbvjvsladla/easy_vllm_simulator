@@ -226,10 +226,9 @@ fn attachment(
     if !safe_id(campaign) || (!expected_campaign.is_empty() && expected_campaign != campaign) {
         return Err("Native run requires the expected active campaign".into());
     }
-    let declaration = role_contract::load::load_yaml_path(
-        campaigns.join(campaign).join("campaign.yaml").as_os_str(),
-    )
-    .map_err(|_| "active campaign declaration is unreadable")?;
+    let declaration =
+        role_contract::load::load_yaml_at(&campaigns.join(campaign).join("campaign.yaml"))
+            .map_err(|_| "active campaign declaration is unreadable")?;
     let multi = &declaration["topology_sections"]["multi"];
     if !multi["native_cells"]
         .as_array()

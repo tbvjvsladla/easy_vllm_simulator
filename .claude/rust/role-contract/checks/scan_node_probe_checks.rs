@@ -3,9 +3,8 @@
 //! the facts - are exercised without a machine. Nothing here is measured on hardware; the real host is covered by the `sweep-stop`
 //! checks (fixture commands and injected peer reachability). Expected values follow the original's source text and the closed P23 rows.
 
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::json::wire::{Format, Record};
+use agent_runtime_support::json::wire::{Format, Record, Text};
 use role_contract::scan_node::{Failure, GateReportValue};
 use role_contract::scan_node_fixture::FixtureValue;
 use role_contract::scan_node_probe::{self as probe, Capture, Host, ProbeCommand};
@@ -82,20 +81,18 @@ impl Host for Scripted {
     fn machine(&self) -> String {
         self.machine.clone()
     }
-    fn stderr_line(&self, text: &PyStr) {
-        self.stderr
-            .borrow_mut()
-            .push(text.to_utf8().expect("utf-8"));
+    fn stderr_line(&self, text: &str) {
+        self.stderr.borrow_mut().push(text.to_owned());
     }
-    fn peer_error(&self, what: &str, cause: &PyStr) {
+    fn peer_error(&self, what: &str, cause: &str) {
         self.errors
             .borrow_mut()
-            .push((what.into(), cause.to_utf8().expect("utf-8")));
+            .push((what.into(), cause.to_owned()));
     }
 }
 
-fn s(text: &str) -> PyStr {
-    PyStr::new(text)
+fn s(text: &str) -> Text<'static> {
+    Text::from(text.to_owned())
 }
 
 const GIDS: &str = "DEV\tPORT\tINDEX\tGID\t\t\tIPv4\t\tVER\tDEV\n---\t----\t-----\t---\nrocep1s0f1\t1\t0\tfe80::1\t\t\t\t\tv1\tenp1s0f1np1\nroceP2p1s0f1\t1\t3\t0000:ffff:cb00:710b\t203.0.113.20\tv2\tenP2p1s0f1np1\nrocep1s0f1\t1\t3\t0000:ffff:cb00:710a\t203.0.113.10\tv2\tenp1s0f1np1\nrocep1s0f1\t1\t1\tfe80::1\t\t\t\t\t\tv2\tenp1s0f1np1\n";
@@ -664,14 +661,14 @@ fn git_branch_and_the_run_helper_follow_the_originals_empty_string_contract() {
     let host = Scripted::default().command("git", |_, _| out(0, "  single-node \n"));
     assert_eq!(probe::git_branch(&host).as_deref(), Some("single-node"));
     assert_eq!(probe::git_branch(&Scripted::default()), None);
-    let nvcc = PyStr::new("nvcc");
+    let nvcc = Text::from("nvcc");
     let host = Scripted::default().command("nvcc", |_, _| out(0, "available"));
     let empty = probe::run(&host, ProbeCommand::Word(&nvcc), Some(10.0)).expect("run");
     assert!(empty.is_empty(), "a word is looked up by its first code point");
     assert!(host.started.borrow().is_empty());
 
-    let invalid = PyStr::from_code_points(vec![0xd800]);
-    let args = [PyStr::new("missing"), invalid.clone()];
+    let invalid = Text::from_code_points(vec![0xd800]);
+    let args = [Text::from("missing"), invalid.clone()];
     assert!(probe::run(&host, ProbeCommand::List(&args), Some(0.25)).expect("lookup").is_empty());
     let args = [nvcc, invalid];
     assert!(matches!(probe::run(&host, ProbeCommand::List(&args), Some(0.25)), Err(Failure::Unsupported(_))));
@@ -681,7 +678,10 @@ fn git_branch_and_the_run_helper_follow_the_originals_empty_string_contract() {
             panic!("empty argv must raise");
         };
         assert_eq!(error.class, "IndexError");
-        assert_eq!(error.message.to_utf8().unwrap(), format!("{expected} index out of range"));
+        assert_eq!(
+            error.message.as_str().unwrap(),
+            format!("{expected} index out of range")
+        );
     }
 }
 
@@ -787,8 +787,8 @@ fn scanner_self_test_keeps_the_saved_gate_verdicts_with_wire_inputs() {
 
     struct FixedHour;
     impl Clock for FixedHour {
-        fn local_hour(&self) -> PyStr {
-            PyStr::new("2026090516")
+        fn local_hour(&self) -> String {
+            "2026090516".to_owned()
         }
     }
 

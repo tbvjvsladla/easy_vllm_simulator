@@ -10,8 +10,7 @@
 use crate::pyprofile::{path_from_str, repr_path, trim_space};
 use crate::topology::{path_encode_crash, Crash, Detail, Frame, Where};
 use agent_runtime_support::encoding::{decode_file_utf8, decode_utf8};
-use agent_runtime_support::json::wire::{self, Record};
-use agent_runtime_support::text::CodePointString as PyStr;
+use agent_runtime_support::json::wire::{self, Record, Text};
 use agent_runtime_support::repr_text::exact::repr_str;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -85,10 +84,10 @@ pub fn join(base: &[u8], part: &[u8]) -> Vec<u8> {
 
 /// `str(Path(base) / part)` for Python text, kept as code points (lone surrogates and NUL are legal path text; only the file
 /// system rejects them).
-pub fn join_text(base: &PyStr, part: &PyStr) -> PyStr {
-    PyStr::from_code_points(join_units(
-        base.code_points(),
-        part.code_points(),
+fn join_text(base: &Text<'_>, part: &Text<'_>) -> Text<'static> {
+    Text::from_code_points(join_units(
+        &base.code_points().collect::<Vec<_>>(),
+        &part.code_points().collect::<Vec<_>>(),
         u32::from(b'/'),
         u32::from(b'.'),
     ))
@@ -120,11 +119,6 @@ fn stat_kind(path: &[u8]) -> Result<Option<bool>, std::io::Error> {
             _ => Err(error),
         },
     }
-}
-
-/// `strerror(errno)` as Python's `OSError` text: `[Errno N] message: 'path'`.
-pub fn os_error_text(error: &std::io::Error, path: &[u8]) -> PyStr {
-    PyStr::new(&os_error_message(error, path))
 }
 
 pub(crate) fn os_error_message(error: &std::io::Error, path: &[u8]) -> String {
@@ -346,29 +340,8 @@ pub struct ModuleSite<'a> {
     pub file: &'a [u8],
 }
 
-pub fn derive_path(
-    kind: &str,
-    cell: Option<&str>,
-    sweep: Option<&str>,
-    context: Option<&str>,
-    camp_id: Option<&PyStr>,
-    repo_root: Option<&[u8]>,
-    site: ModuleSite<'_>,
-) -> Result<Derived, Crash> {
-    let Some(camp) = camp_id.filter(|id| !id.is_empty()) else {
-        return derive_path_for_id(kind, cell, sweep, context, None, repo_root, site);
-    };
-    let camp_path = crate::pyprofile::fs_path(camp)
-        .map_err(|failure| crate::topology::encode_crash(camp, &failure))?;
-    let base = join(
-        &campaigns_dir(repo_root, site.root),
-        camp_path.as_os_str().as_bytes(),
-    );
-    Ok(derive_at(base, kind, cell, sweep, context))
-}
-
 /// Derive a campaign path from a UTF-8 ID or from the active pointer.
-pub fn derive_path_for_id(
+pub fn derive_path(
     kind: &str,
     cell: Option<&str>,
     sweep: Option<&str>,
@@ -442,9 +415,9 @@ fn derive_at(
 }
 
 /// Strict UTF-8 decode helper shared with the predicate (`bytes.decode("utf-8")`).
-pub fn decode(bytes: &[u8]) -> Result<PyStr, String> {
+pub fn decode(bytes: &[u8]) -> Result<String, String> {
     decode_utf8(bytes)
-        .map(PyStr::new)
+        .map(str::to_owned)
         .map_err(|error| error.to_string())
 }
 
@@ -504,7 +477,7 @@ pub fn module_site(module: &[u8]) -> Result<OwnedModuleSite, Crash> {
 /// The campaign selector observed by the root derivation.
 pub enum RootCampaign {
     Active,
-    Named(PyStr),
+    Named(Text<'static>),
     Invalid(&'static str),
 }
 
@@ -513,7 +486,7 @@ impl From<&Record> for RootCampaign {
         if !value.is_truthy() {
             Self::Active
         } else if let Some(name) = value.text() {
-            Self::Named(PyStr::from_code_points(name.code_points().collect()))
+            Self::Named(name.clone())
         } else {
             Self::Invalid(value.type_name())
         }
@@ -521,9 +494,12 @@ impl From<&Record> for RootCampaign {
 }
 
 /// Derive the root path as text, preserving lexical components and code points.
-pub fn derive_root_path(camp_id: RootCampaign, site: ModuleSite<'_>) -> Result<PyStr, Crash> {
+pub fn derive_root_path(
+    camp_id: RootCampaign,
+    site: ModuleSite<'_>,
+) -> Result<Text<'static>, Crash> {
     let name = match camp_id {
-        RootCampaign::Active => PyStr::new(&active_campaign_id(None, site.root, site.file)?),
+        RootCampaign::Active => Text::from(active_campaign_id(None, site.root, site.file)?),
         RootCampaign::Named(name) => name,
         RootCampaign::Invalid(kind) => {
             return Err(Crash::from_message(

@@ -171,10 +171,7 @@ fn tp_multiplies_the_node_count_only_outside_single() {
         "multi",
     );
     assert_eq!(failure.class, "TypeError");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "object of type 'int' has no len()"
-    );
+    assert_eq!(failure.message, "object of type 'int' has no len()");
     assert_eq!(failure.frames, vec![CALL_MANIFEST_TP, TP_LEN]);
     let man = yaml::from_str(OK).unwrap();
     assert!(matches!(manifest_tp_value(&man, "single"), Ok(Ok(_))));
@@ -218,10 +215,7 @@ fn values_that_are_not_mappings_end_in_the_owners_attribute_errors() {
         other => panic!("{other:?}"),
     };
     assert_eq!(failure.class, "AttributeError");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'list' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message, "'list' object has no attribute 'get'");
     assert_eq!(failure.frames, vec![MAN_GET]);
     let failure = raised(
         &OK.replace(
@@ -230,15 +224,9 @@ fn values_that_are_not_mappings_end_in_the_owners_attribute_errors() {
         ),
         "single",
     );
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'str' object has no attribute 'get'"
-    );
+    assert_eq!(failure.message, "'str' object has no attribute 'get'");
     let failure = raised(&OK.replace("nodes: []", "nodes: 5"), "single");
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'int' object is not iterable"
-    );
+    assert_eq!(failure.message, "'int' object is not iterable");
     assert_eq!(failure.frames, vec![ENUMERATE_NODES]);
 }
 
@@ -314,10 +302,7 @@ fn the_tiktoken_warning_and_the_generator_exceptions() {
         ),
         "single",
     );
-    assert_eq!(
-        failure.message.to_utf8().unwrap(),
-        "'int' object has no attribute 'rstrip'"
-    );
+    assert_eq!(failure.message, "'int' object has no attribute 'rstrip'");
     assert_eq!(failure.frames, vec![NEXT_CALL, GENEXPR_RSTRIP_ATTR]);
 }
 
@@ -407,10 +392,7 @@ fn an_unhashable_role_is_the_owners_type_error() {
             "single",
         );
         assert_eq!(failure.class, "TypeError");
-        assert_eq!(
-            failure.message.to_utf8().unwrap(),
-            format!("unhashable type: '{name}'")
-        );
+        assert_eq!(failure.message, format!("unhashable type: '{name}'"));
         assert_eq!(
             failure.frames,
             vec![role_contract::manifest_gate::EFFECTIVE_KEY]

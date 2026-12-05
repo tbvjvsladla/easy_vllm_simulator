@@ -11,7 +11,6 @@
 use crate::pyprofile::{encode_str, encode_wire, encode_wire_line, path_points, with_profile, Errors, TextProfile};
 use crate::topology::{self, Crash, Detail, Frame, Where};
 use crate::topology_doc::DESCRIPTION;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::json::wire::{Format, Record, Text};
 
 pub const EXIT_OK: i32 = 0;
@@ -127,18 +126,19 @@ fn parse(args: &[Vec<u8>]) -> Parsed {
 /// `print(text)` to stdout: the profile's codec and error handler; an unencodable character is the original's crash.
 fn encode_stdout(out: &Text<'_>, profile: &TextProfile) -> Result<Vec<u8>, Crash> {
     encode_wire_line(out, profile.stdout, profile.stdout_errors).map_err(|failure| {
-        Crash::from_message(
-            "UnicodeEncodeError",
-            &failure.message,
-            Where::Print,
+        Crash::from_message("UnicodeEncodeError", &failure.message, Where::Print).with_detail(
+            Detail::Encode {
+                encoding: failure.encoding,
+                object: {
+                    let mut object = out.clone().into_owned();
+                    object.push_str("\n");
+                    object
+                },
+                start: failure.start,
+                end: failure.end,
+                reason: failure.reason,
+            },
         )
-        .with_detail(Detail::Encode {
-            encoding: failure.encoding,
-            object: PyStr::from_code_points(out.code_points().chain([u32::from('\n')]).collect()),
-            start: failure.start,
-            end: failure.end,
-            reason: failure.reason.clone(),
-        })
     })
 }
 
@@ -151,15 +151,7 @@ fn encode_stderr(out: &str, profile: &TextProfile) -> Vec<u8> {
 
 /// One traceback frame as Python 3.12 prints it: the `File` line, the stripped source line and, when the marked expression is
 /// only part of that line, the caret line. (Exposed unchanged for other Python-compatible command lines.)
-pub fn push_frame(out: &mut PyStr, frame: &Frame) {
-    let mut text = Text::from(String::new());
-    push_frame_text(&mut text, frame);
-    for point in text.code_points() {
-        out.push_code_point(point);
-    }
-}
-
-pub(crate) fn push_frame_text(out: &mut Text<'_>, frame: &Frame) {
+pub fn push_frame(out: &mut Text<'_>, frame: &Frame) {
     out.push_str("  File \"");
     out.extend_code_points(path_points(&frame.file));
     out.push_str(&format!(
@@ -185,11 +177,7 @@ pub(crate) fn push_frame_text(out: &mut Text<'_>, frame: &Frame) {
 }
 
 /// The traceback text of a crash: logical frames, then `Class: message`.
-pub fn format_traceback(crash: &Crash, env: &Environment) -> PyStr {
-    PyStr::from_code_points(traceback_text(crash, env).code_points().collect())
-}
-
-fn traceback_text(crash: &Crash, env: &Environment) -> Text<'static> {
+pub fn format_traceback(crash: &Crash, env: &Environment) -> Text<'static> {
     let mut out = Text::from("Traceback (most recent call last):\n");
     let owner = |line, function, code, expr| Frame {
         file: env.source_owner.clone(),
@@ -269,11 +257,11 @@ fn traceback_text(crash: &Crash, env: &Environment) -> Text<'static> {
         }
     }
     for frame in &frames {
-        push_frame_text(&mut out, frame);
+        push_frame(&mut out, frame);
     }
     out.push_str(crash.class);
     out.push_str(": ");
-    out.extend_code_points(crash.message.code_points().iter().copied());
+    out.push_str(&crash.message);
     out.push_str("\n");
     out
 }
@@ -410,7 +398,7 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
                 stderr: encode_stderr(
                     &format!(
                         "topology_parity: source version compatibility is required ({})\n",
-                        crash.message.to_utf8().unwrap_or_default()
+                        crash.message
                     ),
                     &env.profile,
                 ),
@@ -420,7 +408,7 @@ fn run_in_profile(args: &[Vec<u8>], env: &Environment) -> CliOutput {
             status: 1,
             stdout: Vec::new(),
             stderr: encode_wire(
-                &traceback_text(&crash, env),
+                &format_traceback(&crash, env),
                 env.profile.stdout,
                 Errors::BackslashReplace,
             )

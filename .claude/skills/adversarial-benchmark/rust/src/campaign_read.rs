@@ -363,7 +363,7 @@ pub fn import_traceback(owner: &[u8], crash: &Crash) -> WireText {
     }
     out.push_str(crash.class);
     out.push_str(": ");
-    out.push_text(&(&crash.message).into());
+    out.push_str(&crash.message);
     out.push_str("\n");
     out
 }
@@ -422,20 +422,16 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
             campaign::active_campaign_id(None, &site.root, &site.file).map(|id| wire_text(&id))
         }
         Command::Derive(request) => {
-            let camp = request
-                .campaign_id
-                .as_deref()
-                .map(agent_runtime_support::text::LegacyContractText::new);
             match campaign::derive_path(
                 &request.kind,
                 request.cell.as_deref(),
                 request.sweep.as_deref(),
                 request.context.as_deref(),
-                camp.as_ref(),
+                request.campaign_id.as_deref(),
                 None,
                 site.as_site(),
             ) {
-                Ok(Derived::Path(bytes)) => Ok((&pyprofile::fs_decode(&bytes)).into()),
+                Ok(Derived::Path(bytes)) => Ok(pyprofile::fs_decode(&bytes)),
                 Ok(Derived::Refusal(refusal)) => return Ok(Native::Refusal(wire_text(&refusal.0))),
                 Err(crash) => Err(crash),
             }
@@ -454,7 +450,7 @@ fn business(command: &Command, owner: &[u8], profile: &TextProfile) -> Result<Na
                 text: render(
                     &active_stack(&site, entry, &crash),
                     crash.class,
-                    &(&crash.message).into(),
+                    &wire_text(&crash.message),
                 ),
                 outcome: "crash",
             })

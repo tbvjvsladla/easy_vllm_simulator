@@ -4,9 +4,8 @@
 //! with the C library's `localtime_r`, exactly the source of Python's `datetime.now()`. A check supplies [`FixedClock`] with a
 //! literal hour and its provenance instead of pretending to be the current time.
 
-use agent_runtime_support::text::LegacyContractText;
 use role_contract::scan_node_files::{FileFault, Files};
-use role_contract::scan_node_manifest::Clock;
+pub use role_contract::scan_node_manifest::Clock as ScanClock;
 use std::ffi::{c_char, c_int, c_long};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
@@ -60,10 +59,6 @@ extern "C" {
 /// The system-zone wall clock (the zone comes from `TZ` / `/etc/localtime`, as it does for the interpreter).
 pub struct LocalClock;
 
-pub trait ScanClock {
-    fn local_hour(&self) -> String;
-}
-
 impl ScanClock for LocalClock {
     fn local_hour(&self) -> String {
         // SAFETY: `time` writes one i64; `tzset` takes no argument; `localtime_r` fills the caller-owned `Tm` (glibc layout of
@@ -97,14 +92,5 @@ pub struct FixedClock {
 impl ScanClock for FixedClock {
     fn local_hour(&self) -> String {
         self.hour.clone()
-    }
-}
-
-/// Adapter for the role-contract assembly and fixture callbacks.
-pub(crate) struct ContractClock<'a>(pub &'a dyn ScanClock);
-
-impl Clock for ContractClock<'_> {
-    fn local_hour(&self) -> LegacyContractText {
-        LegacyContractText::new(&self.0.local_hour())
     }
 }

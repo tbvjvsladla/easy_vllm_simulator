@@ -128,24 +128,16 @@ pub trait CampaignOwner {
 
 // ── the native owner ────────────────────────────────────────────────────────────
 
-fn text_of(value: &agent_runtime_support::text::LegacyContractText) -> WireText {
-    value.into()
-}
-
-fn runtime_text(value: &WireText) -> agent_runtime_support::text::LegacyContractText {
-    value.clone().into()
-}
-
 /// The exception a read-side function raised, as the adapter relays it: the class name and `str(exception)`.
 fn failure_of(crash: &Crash) -> Failure {
-    Failure::with_message(crash.class, text_of(&crash.message))
+    Failure::with_message(crash.class, wire_text(&crash.message))
 }
 
 /// Classify the supplied campaign id before asking the read-side owner.
 fn runtime_camp_id(value: &Record) -> RootCampaign {
     let field = CampaignField::Open(value);
     if let Some(text) = field.text_points().filter(|text| !text.is_empty()) {
-        RootCampaign::Named(runtime_text(&text))
+        RootCampaign::Named(text)
     } else if field.truthy() {
         RootCampaign::Invalid(field.type_name())
     } else {
@@ -191,7 +183,6 @@ impl OwnerSession for NativeSession {
 
     fn derive_root_path(&mut self, camp_id: &Record) -> Result<WireText, Failure> {
         campaign_read::derive_root_path(runtime_camp_id(camp_id), self.site.as_site())
-            .map(|path| text_of(&path))
             .map_err(|crash| failure_of(&crash))
     }
 }
@@ -276,10 +267,9 @@ impl ConfiguredCampaignOwner {
         match selection {
             Selection::Absent => Ok(None),
             Selection::Native { owner_path } => {
-                let bytes = role_contract::pyprofile::fs_encode(&runtime_text(owner_path))
-                    .map_err(|why| {
-                        adapter_error(format!("the owner path cannot be encoded: {why:?}"))
-                    })?;
+                let bytes = role_contract::pyprofile::fs_encode(owner_path).map_err(|why| {
+                    adapter_error(format!("the owner path cannot be encoded: {why:?}"))
+                })?;
                 NativeSession::load(&bytes).map(|session| Some(Box::new(session) as _))
             }
         }

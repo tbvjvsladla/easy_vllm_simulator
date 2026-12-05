@@ -12,7 +12,6 @@
 
 use crate::guidellm_release_http::{load_trust_roots, select_trust_sources, HttpEnvironment};
 use crate::wire_text::{os_text, WireText};
-use agent_runtime_support::text::LegacyContractText;
 use role_contract::scan_node_probe::{Capture, Host};
 use std::ffi::OsStr;
 use std::io::{Read, Write};
@@ -336,23 +335,23 @@ impl Host for StdHost {
             .into_owned()
     }
 
-    fn stderr_line(&self, text: &LegacyContractText) {
+    fn stderr_line(&self, text: &str) {
         if self.direct_stderr {
-            let mut bytes = text.to_backslashreplace_bytes();
+            let mut bytes = text.as_bytes().to_vec();
             bytes.push(b'\n');
             let _ = std::io::stderr().write_all(&bytes);
         } else {
             self.lines
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(text.into());
+                .push(text.to_owned().into());
         }
     }
 
-    fn peer_error(&self, what: &str, cause: &LegacyContractText) {
+    fn peer_error(&self, what: &str, cause: &str) {
         self.errors
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push((what.to_owned(), cause.into()));
+            .push((what.to_owned(), cause.to_owned().into()));
     }
 }

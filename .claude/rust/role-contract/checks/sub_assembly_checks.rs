@@ -1,15 +1,14 @@
 //! Contract checks of the sub self-assembly flow (evs-rust-261122 b0a-sub-manifest-fix; Flag approval ref `evs-rust-261122:h1`).
 
 use agent_runtime_support::serde_json::{self, Value};
-use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::manifest_gate::evaluate_manifest_value;
 use role_contract::scan_node_manifest::Clock;
 use role_contract::sub_assembly::{apply_confirmation, assemble_sub_manifest, assembly_summary, verify_report};
 
 struct Hour;
 impl Clock for Hour {
-    fn local_hour(&self) -> PyStr {
-        PyStr::new("2026112213")
+    fn local_hour(&self) -> String {
+        "2026112213".to_owned()
     }
 }
 

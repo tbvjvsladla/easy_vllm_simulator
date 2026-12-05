@@ -5,8 +5,7 @@ use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::decimal::{digit_value, int_from_points, is_decimal, parse_integer, NumberError, MAX_INT_DIGITS};
 use agent_runtime_support::json::wire::{Record, Text};
-use agent_runtime_support::text::CodePointString as PyStr;
-use agent_runtime_support::repr_text::exact::float_repr;
+use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
 use crate::pyprofile::trim_space;
 
 /// `TOKEN_RE`, `PRESET_RE`, `CUDA_RE`, `HOST_LABEL_RE` are character-class patterns used with `fullmatch`; they are written as predicates.
@@ -21,7 +20,7 @@ const NVSMI_ABSENT: [&str; 5] = ["[n/a]", "n/a", "not supported", "[not supporte
 #[derive(Clone, Debug, PartialEq)]
 pub struct Raised {
     pub class: &'static str,
-    pub message: PyStr,
+    pub message: Text<'static>,
     pub ctor: Vec<FixtureValue>,
     /// Keyword arguments of the constructor (`AttributeError(msg, name=..., obj=...)`); `obj` is the actual object whose attribute
     /// access failed, carried as a value (a caller's object travels as the shared-identity plan of the bridge, never as a copy).
@@ -31,7 +30,7 @@ pub struct Raised {
 
 impl Raised {
     /// A built-in exception constructed from one message (`AttributeError`, `TypeError`, `ValueError`, `OverflowError`).
-    pub fn with_message(class: &'static str, message: PyStr) -> Raised {
+    pub fn with_message(class: &'static str, message: Text<'static>) -> Raised {
         Raised {
             class,
             ctor: vec![FixtureValue::Text(message.clone())],
@@ -43,7 +42,7 @@ impl Raised {
 
     /// `AttributeError("'T' object has no attribute 'name'", name=name, obj=obj)` as CPython 3.12 raises it for a failed attribute read.
     pub fn attribute(obj: &FixtureValue, name: &str) -> Raised {
-        let message = PyStr::new(&format!(
+        let message = Text::from(format!(
             "'{}' object has no attribute '{name}'",
             obj.type_name()
         ));
@@ -72,15 +71,12 @@ pub type Res<T> = Result<T, Failure>;
 
 impl From<NumberError> for Failure {
     fn from(error: NumberError) -> Self {
-        Failure::Raised(Raised::with_message(
-            error.class,
-            PyStr::new(&error.message),
-        ))
+        Failure::Raised(Raised::with_message(error.class, Text::from(error.message)))
     }
 }
 
 pub fn raise(class: &'static str, message: &str) -> Failure {
-    Failure::Raised(Raised::with_message(class, PyStr::new(message)))
+    Failure::Raised(Raised::with_message(class, Text::from(message.to_owned())))
 }
 
 /// The `AttributeError` of `obj.name` where `obj` has no such attribute.
@@ -125,7 +121,7 @@ pub(crate) fn subscript(value: &FixtureValue, key: &str) -> Res<FixtureValue> {
             Some(found) => Ok(found.clone()),
             None => Err(Failure::Raised(Raised {
                 class: "KeyError",
-                message: PyStr::new(&PyStr::new(key).repr()),
+                message: Text::from(repr_str(key)),
                 ctor: vec![text(key)],
                 ctor_kwargs: Vec::new(),
                 cause: None,
@@ -154,11 +150,11 @@ pub(crate) fn or(left: FixtureValue, right: impl FnOnce() -> Res<FixtureValue>) 
 }
 
 /// `str(value)` of any value (an f-string field without a format spec).
-pub(crate) fn shown(value: &FixtureValue) -> PyStr {
+pub(crate) fn shown(value: &FixtureValue) -> Text<'static> {
     value.display_text()
 }
 
-pub(crate) fn as_str(value: &FixtureValue) -> Option<&PyStr> {
+pub(crate) fn as_str(value: &FixtureValue) -> Option<&Text<'static>> {
     match value.resolved() {
         FixtureValue::Text(text) => Some(text),
         _ => None,
@@ -167,7 +163,7 @@ pub(crate) fn as_str(value: &FixtureValue) -> Option<&PyStr> {
 
 /// `value == "literal"` for a value of any type.
 pub(crate) fn equals_text(value: &FixtureValue, literal: &str) -> bool {
-    matches!(value.resolved(), FixtureValue::Text(own) if own.equals(literal))
+    matches!(value.resolved(), FixtureValue::Text(own) if own.as_str() == Some(literal))
 }
 
 /// `value in ("a", "b", ...)`.
@@ -259,7 +255,9 @@ fn is_ip_address(text: &str) -> bool {
 
 /// `valid_host(value)`: an IP address, or dot-separated RFC 1123 labels (one optional trailing dot), at most 253 characters.
 pub fn valid_host(value: &FixtureValue) -> bool {
-    as_str(value).and_then(PyStr::to_utf8).as_deref().is_some_and(valid_host_text)
+    as_str(value)
+        .and_then(Text::as_str)
+        .is_some_and(valid_host_text)
 }
 
 fn valid_host_text(host: &str) -> bool {
@@ -280,9 +278,10 @@ pub fn ver_tuple(value: &FixtureValue) -> Res<FixtureValue> {
     }
     let shown_text = shown(value);
     // A non-scalar code point separates digit runs just like a replacement character.
-    let shown_text: String = shown_text.code_points().iter().map(|&point| {
-        char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER)
-    }).collect();
+    let shown_text: String = shown_text
+        .code_points()
+        .map(|point| char::from_u32(point).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect();
     let numbers = version_numbers(&shown_text)?;
     Ok(if numbers.is_empty() {
         FixtureValue::Null
@@ -300,9 +299,8 @@ fn version_numbers(shown_text: &str) -> Res<Vec<ExactInteger>> {
 }
 
 /// `_yaml_str(value)`: `json.dumps(value, ensure_ascii=False)` of a non-blank string, otherwise `null`.
-pub fn yaml_str(value: &FixtureValue) -> PyStr {
-    let text = as_str(value).map(Text::from);
-    yaml_text(text.as_ref()).into()
+pub fn yaml_str(value: &FixtureValue) -> Text<'static> {
+    yaml_text(as_str(value))
 }
 
 pub(crate) fn yaml_text(value: Option<&Text<'_>>) -> Text<'static> {
@@ -332,9 +330,9 @@ pub(crate) fn digits_only(value: &str) -> Res<bool> {
     Ok(!value.is_empty() && all_decimal)
 }
 
-pub(crate) fn scalar_text(value: &PyStr) -> Res<String> {
+pub(crate) fn scalar_text<'a>(value: &'a Text<'_>) -> Res<&'a str> {
     value
-        .to_utf8()
+        .as_str()
         .ok_or_else(|| unsupported("str.lower() of a lone surrogate is not modelled"))
 }
 
@@ -437,10 +435,11 @@ fn gpu_memory_fields(memory: &str, compute: Option<&str>) -> Res<GpuMemory> {
 pub fn parse_gpu_memory_line(line: &FixtureValue) -> Res<FixtureValue> {
     let memory = if line.is_truthy() {
         let whole = as_str(line).ok_or_else(|| attribute_error(line, "split"))?;
-        if let Some(whole) = whole.to_utf8() {
-            parse_gpu_memory(&whole)?
+        if let Some(whole) = whole.as_str() {
+            parse_gpu_memory(whole)?
         } else {
-            let mut parts = whole.code_points().split(|&point| point == u32::from(','));
+            let points: Vec<_> = whole.code_points().collect();
+            let mut parts = points.split(|&point| point == u32::from(','));
             match (parts.next(), parts.next()) {
                 (Some(memory), Some(compute)) => {
                     let memory = memory.iter().copied().map(char::from_u32).collect::<Option<String>>()
@@ -799,8 +798,8 @@ pub fn compare_hardware<'a>(
 }
 
 /// Apply POSIX dirname/join rules while preserving surrogate-escaped path bytes.
-pub fn default_env_interconnect_path(compose_path: &PyStr) -> PyStr {
-    let points = compose_path.code_points();
+pub fn default_env_interconnect_path(compose_path: &Text<'_>) -> Text<'static> {
+    let points: Vec<_> = compose_path.code_points().collect();
     let slash = u32::from(b'/');
     let cut = points
         .iter()
@@ -819,7 +818,7 @@ pub fn default_env_interconnect_path(compose_path: &PyStr) -> PyStr {
         }
         out.extend(part.chars().map(u32::from));
     }
-    PyStr::from_code_points(out)
+    Text::from_code_points(out)
 }
 
 /// `emit_gate(emit_manifest, topology)`: `3` when `--emit-manifest` is asked while the topology is still `auto`, otherwise `0`.
@@ -917,7 +916,7 @@ pub struct ObservedGate<'a> {
     pub egress_self: Option<&'a str>,
     pub egress_peer: Option<&'a str>,
     pub model_env_blocker: Option<&'a str>,
-    pub manifest_read_error: Option<&'a PyStr>,
+    pub manifest_read_error: Option<&'a Text<'static>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -926,7 +925,7 @@ enum Observation<'a> {
     Flag(bool),
     Scalar(&'a str),
     Os(&'a std::ffi::OsStr),
-    Lossless(&'a PyStr),
+    Lossless(&'a Text<'static>),
     Number(f64),
 }
 
@@ -962,7 +961,7 @@ impl GateFact for FixtureValue {
     }
     fn less_than(&self, other: &Self) -> Res<bool> {
         if let (FixtureValue::Text(a), FixtureValue::Text(b)) = (self.resolved(), other.resolved()) {
-            return Ok(a.code_points() < b.code_points());
+            return Ok(a.code_points().cmp(b.code_points()).is_lt());
         }
         less_than_numbers(
             GateNumber::from_fixture(self),
@@ -973,7 +972,7 @@ impl GateFact for FixtureValue {
     }
     fn display(&self) -> Text<'_> {
         match self.resolved() {
-            FixtureValue::Text(text) => Text::from(text),
+            FixtureValue::Text(text) => text.clone(),
             other => Text::from(other.repr()),
         }
     }
@@ -1074,7 +1073,7 @@ pub(crate) fn fixture_less_than(left: &FixtureValue, right: &FixtureValue) -> Re
     use FixtureValue::{Bytes, List, Text, Tuple};
     let (left, right) = (left.resolved(), right.resolved());
     match (left, right) {
-        (Text(a), Text(b)) => Ok(a.code_points() < b.code_points()),
+        (Text(a), Text(b)) => Ok(a.code_points().cmp(b.code_points()).is_lt()),
         (Bytes(a), Bytes(b)) => Ok(a < b),
         (List(a), List(b)) | (Tuple(a), Tuple(b)) => {
             for (a, b) in a.iter().zip(b) {
@@ -1182,7 +1181,7 @@ impl GateFact for Observation<'_> {
         match self {
             Self::Scalar(value) => *value == target,
             Self::Os(value) => *value == target,
-            Self::Lossless(value) => value.equals(target),
+            Self::Lossless(value) => value.as_str() == Some(target),
             _ => false,
         }
     }
@@ -1192,7 +1191,7 @@ impl GateFact for Observation<'_> {
     fn equal(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Scalar(value), Self::Lossless(lossless))
-            | (Self::Lossless(lossless), Self::Scalar(value)) => lossless.equals(value),
+            | (Self::Lossless(lossless), Self::Scalar(value)) => lossless.as_str() == Some(value),
             _ => self == other,
         }
     }
@@ -1211,7 +1210,7 @@ impl GateFact for Observation<'_> {
             Self::Flag(flag) => Text::from(if *flag { "True" } else { "False" }),
             Self::Scalar(value) => Text::from(*value),
             Self::Os(value) => Text::from_os_bytes(value.as_encoded_bytes()),
-            Self::Lossless(value) => Text::from(*value),
+            Self::Lossless(value) => (*value).clone(),
             Self::Number(value) => Text::from(float_repr(*value)),
         }
     }
@@ -1224,7 +1223,7 @@ impl Observation<'_> {
             Self::Flag(value) => R::flag(*value),
             Self::Scalar(value) => R::literal(value),
             Self::Os(value) => R::wire_text(Text::from_os_bytes(value.as_encoded_bytes())),
-            Self::Lossless(value) => R::wire_text(Text::from(*value)),
+            Self::Lossless(value) => R::wire_text((*value).clone()),
             Self::Number(value) => R::number(*value),
         }
     }
@@ -1237,10 +1236,7 @@ pub trait GateReportValue: Sized {
     const NULL: Self;
     fn flag(value: bool) -> Self;
     fn literal(value: &str) -> Self;
-    fn lossless(value: PyStr) -> Self;
-    fn wire_text(value: Text<'_>) -> Self {
-        Self::lossless(value.into())
-    }
+    fn wire_text(value: Text<'_>) -> Self;
     fn number(value: f64) -> Self;
     fn integer(value: BigInt) -> Self;
     fn list(values: Vec<Self>) -> Self;
@@ -1258,8 +1254,8 @@ impl GateReportValue for FixtureValue {
     fn literal(value: &str) -> Self {
         text(value)
     }
-    fn lossless(value: PyStr) -> Self {
-        Self::Text(value)
+    fn wire_text(value: Text<'_>) -> Self {
+        Self::Text(value.into_owned())
     }
     fn number(value: f64) -> Self {
         Self::Float(value)
@@ -1288,10 +1284,6 @@ impl GateReportValue for Record {
 
     fn literal(value: &str) -> Self {
         Self::String(value.to_owned().into())
-    }
-
-    fn lossless(value: PyStr) -> Self {
-        Self::wire_text(Text::from(&value))
     }
 
     fn wire_text(value: Text<'_>) -> Self {
@@ -1716,7 +1708,7 @@ pub fn observed_emission_blockers(
             if !matches!(node.role, "main" | "sub") {
                 blockers.push(format!("nodes[{index}].role"));
             }
-            if !node.host.to_utf8().as_deref().is_some_and(valid_host_text) {
+            if !node.host.as_str().is_some_and(valid_host_text) {
                 blockers.push(format!("nodes[{index}].host"));
             }
         }
@@ -1730,7 +1722,10 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     for field in ["cpu_arch", "cuda_version", "gpu_model"] {
         let got = dict_get(result, field)?;
         match as_str(&got) {
-            Some(own) if !own.strip().is_empty() => {}
+            Some(own)
+                if own
+                    .code_points()
+                    .any(|point| !char::from_u32(point).is_some_and(trim_space)) => {}
             _ => blockers.push(field.to_string()),
         }
     }
@@ -1742,7 +1737,7 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     }
     let cuda = dict_get(result, "cuda_version")?;
     if let Some(own) = as_str(&cuda) {
-        if !own.to_utf8().as_deref().is_some_and(cuda_matches) {
+        if !own.as_str().is_some_and(cuda_matches) {
             blockers.push("cuda_version".into());
         }
     }
@@ -1778,7 +1773,7 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     if hca_items.is_none_or(|items| {
         items
             .iter()
-            .any(|item| as_str(item).is_none_or(|own| !own.to_utf8().as_deref().is_some_and(token_matches)))
+            .any(|item| as_str(item).is_none_or(|own| !own.as_str().is_some_and(token_matches)))
     }) {
         blockers.push("interconnect.hca_devices".into());
     }
@@ -1801,13 +1796,15 @@ pub fn emission_blockers(result: &FixtureValue) -> Res<FixtureValue> {
     }
     let socket_iface = none_if_absent(ic.get("socket_iface"));
     if !ic.contains_key("socket_iface")
-        || (!is_none(&socket_iface) && as_str(&socket_iface).is_none_or(|own| !own.to_utf8().as_deref().is_some_and(token_matches)))
+        || (!is_none(&socket_iface)
+            && as_str(&socket_iface).is_none_or(|own| !own.as_str().is_some_and(token_matches)))
     {
         blockers.push("interconnect.socket_iface".into());
     }
     let preset = none_if_absent(ic.get("platform_preset"));
     if !ic.contains_key("platform_preset")
-        || (!is_none(&preset) && as_str(&preset).is_none_or(|own| !own.to_utf8().as_deref().is_some_and(preset_matches)))
+        || (!is_none(&preset)
+            && as_str(&preset).is_none_or(|own| !own.as_str().is_some_and(preset_matches)))
     {
         blockers.push("interconnect.platform_preset".into());
     }

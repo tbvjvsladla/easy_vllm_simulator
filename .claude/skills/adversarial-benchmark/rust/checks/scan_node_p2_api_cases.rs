@@ -1,7 +1,6 @@
 //! The scan-node command line through the native executable, over the frozen P3 rows and fake commands.
 
 use sweep_stop::wire_text::wire_text;
-use agent_runtime_support::text::LegacyContractText;
 use agent_runtime_support::json::wire::{self, Format, Record};
 use role_contract::scan_node::{GateReportValue, Res};
 use role_contract::scan_node_files::{FileFault, Files};
@@ -191,12 +190,10 @@ fn run_starts_a_listed_command_kills_a_slow_one_and_folds_bad_output() {
         argv.extend(args.iter().map(|word| wire_text(word)));
         scan_node_probe::run(
             &host,
-            ProbeCommand::List(&argv.into_iter().map(Into::into).collect::<Vec<_>>()),
+            ProbeCommand::List(&argv),
             timeout,
         )
         .expect("run probe result")
-        .to_utf8()
-        .expect("UTF-8 output")
     };
     let started = std::time::Instant::now();
     assert_eq!(run("slow", &[], Some(0.25)), "");
@@ -330,8 +327,8 @@ impl Host for ReachablePeer {
         "aarch64".into()
     }
 
-    fn stderr_line(&self, _text: &LegacyContractText) {}
-    fn peer_error(&self, _what: &str, _cause: &LegacyContractText) {}
+    fn stderr_line(&self, _text: &str) {}
+    fn peer_error(&self, _what: &str, _cause: &str) {}
 }
 
 impl Local for ReachablePeer {

@@ -506,9 +506,22 @@ pub(crate) fn request_budget(
         max_turns, timeout_seconds, source, unit, std::path::Path::new(schema),
     ).map_err(failure)?;
     let mut fields = OpenJson::object([
-        ("max_turns", budget.max_turns.map_or(OpenJson::Native(V::Null), |n| OpenJson::integer(n.to_string()))),
-        ("timeout_seconds", OpenJson::integer(budget.timeout_seconds.to_string())),
-        ("source", OpenJson::Native(V::String(budget.source.to_utf8().expect("validated UTF-8 source")))),
+        (
+            "max_turns",
+            budget.max_turns.map_or(OpenJson::Native(V::Null), |n| {
+                OpenJson::integer(n.to_string())
+            }),
+        ),
+        (
+            "timeout_seconds",
+            OpenJson::integer(budget.timeout_seconds.to_string()),
+        ),
+        (
+            "source",
+            OpenJson::Native(V::String(
+                budget.source.into_utf8().expect("validated UTF-8 source"),
+            )),
+        ),
     ]);
     if budget.wall_time {
         fields.set("budget_unit", OpenJson::Native(s("wall_time")));

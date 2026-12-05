@@ -634,9 +634,16 @@ fn require_terraform_flag(manifest_path: &str) -> Result<Option<i32>, Raised> {
             let code = ev.exit_code();
             Ok(Some(if code == 0 { 4 } else { code }))
         }
-        Err(GateFailure::Raised(r)) if r.class == "ValueError" || r.class == "OSError" => fail_closed(r.message.to_utf8().unwrap_or_default()),
-        Err(GateFailure::Raised(r)) => Err(Raised { class: r.class, message: r.message.to_utf8().unwrap_or_default() }),
-        Err(GateFailure::Unsupported { boundary, detail }) => fail_closed(format!("{boundary}: {detail}")),
+        Err(GateFailure::Raised(r)) if r.class == "ValueError" || r.class == "OSError" => {
+            fail_closed(r.message)
+        }
+        Err(GateFailure::Raised(r)) => Err(Raised {
+            class: r.class,
+            message: r.message,
+        }),
+        Err(GateFailure::Unsupported { boundary, detail }) => {
+            fail_closed(format!("{boundary}: {detail}"))
+        }
     }
 }
 

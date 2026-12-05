@@ -125,7 +125,7 @@ fn manifest_reads_preserve_raw_paths_nul_and_deferred_decode_errors() {
         trailing,
         Err(ManifestReadError::InvalidText(Failure::Raised(error)))
             if error.class == "UnicodeDecodeError"
-                && error.message.equals("'utf-8' codec can't decode byte 0xe2 in position 0: unexpected end of data")
+                && error.message.as_str() == Some("'utf-8' codec can't decode byte 0xe2 in position 0: unexpected end of data")
     ));
     assert!(matches!(absent, Ok(None)));
 }

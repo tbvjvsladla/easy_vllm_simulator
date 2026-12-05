@@ -2,7 +2,7 @@
 //! frozen cases do not all reach, and the loader over a real file.
 
 use agent_runtime_support::serde_json::Value;
-use role_contract::load::{load_yaml_path, LoadFailure};
+use role_contract::load::{load_yaml_at, LoadFailure};
 use std::path::Path;
 use role_contract::*;
 
@@ -141,8 +141,8 @@ fn the_loader_reads_the_file_like_a_text_file_and_reports_marked_errors_as_data(
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("m.yaml");
     std::fs::write(&path, "topology: multi\nnodes: [\n").unwrap();
-    let name = path.as_os_str();
-    match load_yaml_path(name) {
+    let name = &path;
+    match load_yaml_at(name) {
         Err(LoadFailure::Yaml(error)) => {
             assert!(!error.message.is_empty());
             assert!(error.line.is_some() && error.column.is_some());
@@ -154,16 +154,13 @@ fn the_loader_reads_the_file_like_a_text_file_and_reports_marked_errors_as_data(
     let big = "9".repeat(617);
     let tail = "topology: single\nnodes:\n  - role: main\n  - role: sub\n";
     std::fs::write(&path, format!("{big}: 1\n{tail}")).unwrap();
-    assert!(matches!(load_yaml_path(name), Err(LoadFailure::Yaml(_))));
+    assert!(matches!(load_yaml_at(name), Err(LoadFailure::Yaml(_))));
     std::fs::write(&path, format!("'{big}': 1\n{tail}")).unwrap();
-    let doc = load_yaml_path(name).expect("the unused big key loads");
+    let doc = load_yaml_at(name).expect("the unused big key loads");
     let evaluation = evaluate_manifest(&doc, &Value::Null, &s("sub"));
     assert!(evaluation.violations().is_empty());
     assert_eq!(evaluation.delivery_plane().value, s("dormant"));
-    assert!(matches!(
-        load_yaml_path(dir.as_os_str()),
-        Err(LoadFailure::Os { .. })
-    ));
+    assert!(matches!(load_yaml_at(&dir), Err(LoadFailure::Os { .. })));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -234,7 +231,7 @@ fn loader_failures_keep_the_owner_frame() {
     // a YAML error claims no traceback chain: the loader says so instead of guessing
     for text in ["a: @\n", "nodes: [\n"] {
         std::fs::write(&path, text).unwrap();
-        let failure = load_yaml_path(path.as_os_str()).unwrap_err();
+        let failure = load_yaml_at(&path).unwrap_err();
         assert!(matches!(failure, LoadFailure::Yaml(_)));
         assert!(failure.frames().is_none());
     }

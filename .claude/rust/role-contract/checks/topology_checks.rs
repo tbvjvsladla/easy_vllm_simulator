@@ -1,7 +1,6 @@
 //! Topology predicate and campaign reader tests with local Git trees and file fixtures.
 
 use agent_runtime_support::serde_json::{self, json, Value};
-use agent_runtime_support::text::CodePointString as PyStr;
 use role_contract::campaign::{
     active_campaign_id, derive_path, join, normalize, read_declaration, Derived, ModuleSite,
     BOOTSTRAP,
@@ -324,8 +323,6 @@ fn the_active_pointer_names_an_existing_directory_else_bootstrap() {
     assert_eq!(crash.class, "UnicodeDecodeError");
     assert!(crash
         .message
-        .to_utf8()
-        .expect("text")
         .contains("can't decode byte 0xff in position 0"));
 }
 
@@ -397,14 +394,14 @@ fn the_native_report_preserves_json_and_names_the_exact_wire_value_it_cannot_pro
 fn derive_path_follows_the_original_kinds_and_refusals() {
     let root = scratch("derive");
     let repo = bytes(&root);
-    let camp = PyStr::new("zz");
+    let camp = "zz";
     let path = |kind: &str, cell: Option<&str>, sweep: Option<&str>, context: Option<&str>| {
         derive_path(
             kind,
             cell,
             sweep,
             context,
-            Some(&camp),
+            Some(camp),
             Some(&repo),
             ModuleSite {
                 root: &repo,
@@ -664,7 +661,7 @@ fn other_combinations_follow_the_startup_rules_and_unsupported_ones_are_named() 
 
 #[test]
 fn stdout_encoding_follows_the_profile_and_stderr_never_fails() {
-    let text = agent_runtime_support::text::CodePointString::new("é를");
+    let text = agent_runtime_support::json::wire::Text::from("é를");
     assert_eq!(
         encode_stream(&text, Encoding::Utf8, Errors::Strict).expect("utf-8"),
         "é를".as_bytes()
@@ -713,11 +710,9 @@ fn git_output_is_decoded_with_the_preferred_encoding_of_the_profile() {
     assert!(
         crash
             .message
-            .to_utf8()
-            .expect("text")
             .starts_with("'ascii' codec can't decode byte 0xc3 in position"),
         "{}",
-        crash.message.to_utf8().unwrap_or_default()
+        crash.message
     );
     let utf8 = profile_of(&[("LC_ALL", "C.UTF-8")]).expect("C.UTF-8");
     let files = with_profile(&utf8, || layer_files(&repo)).expect("utf-8 decodes it");
@@ -744,11 +739,7 @@ fn a_symlink_loop_is_the_runtime_error_of_pathlib_resolve_and_chains_are_followe
     std::os::unix::fs::symlink("loop1", root.join("loop2")).expect("loop");
     let crash = resolve_checked(&bytes(&root.join("loop1"))).expect_err("loop");
     assert_eq!(crash.class, "RuntimeError");
-    assert!(crash
-        .message
-        .to_utf8()
-        .expect("text")
-        .starts_with("Symlink loop from '"));
+    assert!(crash.message.starts_with("Symlink loop from '"));
     // evaluate refuses nothing about a missing tail: a nonexistent repo resolves lexically
     assert!(evaluate(&bytes(&root.join("absent")), None).is_ok());
 }
@@ -832,14 +823,14 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
         ("PYTHONCOERCECLOCALE", "0"),
     ])
     .expect("strict C");
-    let camp = agent_runtime_support::text::CodePointString::new("é");
+    let camp = "é";
     let crash = with_profile(&ascii, || {
         derive(
             "root",
             None,
             None,
             None,
-            Some(&camp),
+            Some(camp),
             Some(&repo),
             ModuleSite {
                 root: &repo,
@@ -861,7 +852,7 @@ fn encode_and_os_crashes_carry_their_typed_constructor_details() {
                 (*encoding, *start, *end, reason.as_str()),
                 ("ascii", 0, 1, "ordinal not in range(128)")
             );
-            assert_eq!(object.to_utf8().expect("text"), "é");
+            assert_eq!(object.as_str().expect("text"), "é");
         }
         other => panic!("{other:?}"),
     }
@@ -899,13 +890,8 @@ mod owner_queries {
                 file: &file,
             },
         )
-        .map(|path| path.to_utf8().expect("text"))
-        .map_err(|crash| {
-            (
-                crash.class.to_string(),
-                crash.message.to_utf8().expect("text"),
-            )
-        })
+        .map(|path| path.into_utf8().expect("text"))
+        .map_err(|crash| (crash.class.to_string(), crash.message))
     }
 
     fn text(code_points: &[u32]) -> Record {
@@ -944,10 +930,7 @@ mod owner_queries {
     fn a_shallow_path_is_index_error_4_and_a_symlink_loop_is_the_resolve_runtime_error() {
         for shallow in [&b"/a"[..], b"/a/b/c", b"/a/b/c/d"] {
             let crash = module_site(shallow).expect_err("shallow");
-            assert_eq!(
-                (crash.class, crash.message.to_utf8().as_deref()),
-                ("IndexError", Some("4"))
-            );
+            assert_eq!((crash.class, crash.message.as_str()), ("IndexError", "4"));
         }
         let dir = scratch("loop");
         let (a, b) = (dir.join("a"), dir.join("b"));
@@ -956,11 +939,7 @@ mod owner_queries {
         let crash =
             module_site(std::os::unix::ffi::OsStrExt::as_bytes(a.as_os_str())).expect_err("loop");
         assert_eq!(crash.class, "RuntimeError");
-        assert!(crash
-            .message
-            .to_utf8()
-            .expect("text")
-            .starts_with("Symlink loop from "));
+        assert!(crash.message.starts_with("Symlink loop from "));
     }
 
     #[test]
@@ -1077,7 +1056,7 @@ mod owner_queries {
             )
             .expect("a lone surrogate is path text")
             .code_points()
-            .to_vec()
+            .collect::<Vec<_>>()
         };
         let tail = |unit: u32| {
             let mut points: Vec<u32> = "/mod/root/campaigns/".chars().map(u32::from).collect();

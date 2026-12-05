@@ -17,7 +17,6 @@
 use crate::{repr, truthy};
 use agent_runtime_support::decimal::{parse_integer, BigInt, MAX_INT_DIGITS};
 use agent_runtime_support::decimal::int_from_float;
-use agent_runtime_support::text::CodePointString as PyStr;
 use agent_runtime_support::repr_text::exact::{float_repr, repr_str};
 use agent_runtime_support::serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -149,7 +148,7 @@ pub const OWNER_FRAMES: [&OwnerFrame; 12] = [
 #[derive(Clone, Debug, PartialEq)]
 pub struct Raised {
     pub class: &'static str,
-    pub message: PyStr,
+    pub message: String,
     pub frames: Vec<OwnerFrame>,
     /// `AttributeError.name`, when the exception carries one.
     pub name: Option<String>,
@@ -189,7 +188,7 @@ pub enum GateFailure {
 fn raised(class: &'static str, message: String, frames: Vec<OwnerFrame>) -> GateFailure {
     GateFailure::Raised(Raised {
         class,
-        message: PyStr::new(&message),
+        message,
         frames,
         name: None,
         obj: None,
@@ -476,10 +475,6 @@ impl ManifestEvaluation<'_> {
     }
 
     /// Compatibility spelling for callers that still format code-point text.
-    pub fn reason(&self) -> PyStr {
-        PyStr::new(self.reason_text())
-    }
-
     pub fn tp(&self) -> Option<&BigInt> {
         self.tp.as_ref()
     }

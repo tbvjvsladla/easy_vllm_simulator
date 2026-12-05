@@ -20,8 +20,8 @@ use crate::cli::{PrintFailure, Streams};
 use crate::report_support::{json_text, JsonText};
 use crate::stdout::OutputFailure;
 use crate::terminal;
+use std::os::unix::ffi::OsStrExt;
 use agent_runtime_support::decimal::BigInt;
-use agent_runtime_support::text::LegacyContractText;
 use agent_runtime_support::json::wire::EncodeError;
 use crate::campaign_record::encode_error_text;
 use agent_runtime_support::serde_json::Value;
@@ -495,13 +495,7 @@ fn native(
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let decoded: Vec<WireText> = args
-        .iter()
-        .map(|arg| {
-            let decoded = pyprofile::fs_decode(arg);
-            (&decoded).into()
-        })
-        .collect();
+    let decoded: Vec<WireText> = args.iter().map(|arg| pyprofile::fs_decode(arg)).collect();
     let columns = terminal::columns();
     let matches = match argv::parse_with(&TURN_BUDGET, &decoded) {
         Outcome::Help => {
@@ -562,11 +556,12 @@ fn native(
         return control_failure(io, &message);
     }
     let repo = budget::repo_of(owner);
-    let schema = pyprofile::fs_decode(&budget::request_schema_of(&repo));
+    let schema_bytes = budget::request_schema_of(&repo);
+    let schema = std::path::Path::new(std::ffi::OsStr::from_bytes(&schema_bytes));
     match shape {
-        "self-test" => run_self_test(owner, env, &schema, profile, io),
-        "caps" => run_caps(owner, &schema, profile, io),
-        _ => run_declare(owner, &matches, &schema, profile, io),
+        "self-test" => run_self_test(owner, env, schema, profile, io),
+        "caps" => run_caps(owner, schema, profile, io),
+        _ => run_declare(owner, &matches, schema, profile, io),
     }
 }
 
@@ -579,7 +574,7 @@ fn die(
     raised: &Raised,
 ) -> i32 {
     if raised.is_system_exit() {
-        let mut out: WireText = (&raised.message).into();
+        let mut out: WireText = raised.message.clone();
         out.push_str("\n");
         write_error_stream(io, &out, profile);
         return 1;
@@ -588,7 +583,7 @@ fn die(
     frames.extend(raised.frames.iter().cloned());
     write_traceback(
         io,
-        &traceback(owner, &frames, raised.class, &(&raised.message).into()),
+        &traceback(owner, &frames, raised.class, &raised.message),
         profile,
     );
     1
@@ -649,7 +644,7 @@ fn write_newline(
 
 fn run_caps(
     owner: &[u8],
-    schema: &LegacyContractText,
+    schema: &std::path::Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
@@ -681,7 +676,7 @@ fn run_caps(
 fn run_declare(
     owner: &[u8],
     matches: &argv::Matches,
-    schema: &LegacyContractText,
+    schema: &std::path::Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
@@ -691,7 +686,7 @@ fn run_declare(
     let declared = match budget::declare_native(
         matches.int(arg::MAX_TURNS),
         matches.int(arg::TIMEOUT_SECONDS),
-        &source.into(),
+        &source,
         schema,
     ) {
         Ok(declared) => declared,
@@ -699,7 +694,6 @@ fn run_declare(
             return die(io, owner, profile, vec![declare_call()], &raised)
         }
     };
-    let declared_source: WireText = (&declared.source).into();
     let fields = [
         (
             "max_turns",
@@ -712,7 +706,7 @@ fn run_declare(
             "timeout_seconds",
             BudgetField::Integer(&declared.timeout_seconds),
         ),
-        ("source", BudgetField::Text(&declared_source)),
+        ("source", BudgetField::Text(&declared.source)),
     ];
     if let Err(stop) = dump(io, &fields, profile) {
         return dump_failed(
@@ -729,18 +723,17 @@ fn run_declare(
 fn run_self_test(
     owner: &[u8],
     env: &Environment,
-    schema: &LegacyContractText,
+    schema: &std::path::Path,
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let names: Option<Vec<LegacyContractText>> = env.module_names.as_ref().map(|names| {
+    let names: Option<Vec<&str>> = env.module_names.as_ref().map(|names| {
         names
             .iter()
-            .map(|name| pyprofile::fs_decode(name))
+            .filter_map(|name| std::str::from_utf8(name).ok())
             .collect()
     });
-    let mut emit =
-        |line: &LegacyContractText, _site: PrintSite| print_line(io, &line.into(), profile);
+    let mut emit = |line: &str, _site: PrintSite| print_line(io, &wire_text(line), profile);
     match budget::self_test(schema, names.as_deref(), &mut emit) {
         Ok(status) => status,
         Err(SelfTestStop::Raised(raised)) => {

@@ -9,8 +9,8 @@ use crate::scan_node::{
 };
 use crate::scan_node_probe::Interconnect;
 use agent_runtime_support::sort_schedule::sort_indices;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
+use agent_runtime_support::json::wire::Text;
 use crate::scan_node::{fixture_equal, fixture_less_than};
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Map, Value};
@@ -45,7 +45,7 @@ fn type_name_error(prefix: &str, value: &FixtureValue) -> Failure {
 }
 
 /// The `str` path of a call, or the error CPython raises for another type (`open`'s wording when `reading`, `os.stat`'s otherwise).
-fn path_text(path: &FixtureValue, reading: bool) -> Res<PyStr> {
+fn path_text(path: &FixtureValue, reading: bool) -> Res<Text<'static>> {
     match path.resolved() {
         FixtureValue::Text(own) => Ok(own.clone()),
         FixtureValue::Bool(_) | FixtureValue::Integer(_) => Err(unsupported(
@@ -63,13 +63,14 @@ fn path_text(path: &FixtureValue, reading: bool) -> Res<PyStr> {
     }
 }
 
-fn fs_bytes(path: &PyStr) -> Res<Vec<u8>> {
-    path.to_surrogateescape_bytes()
-        .map_err(|error| raise("UnicodeEncodeError", &error.message()))
+fn fs_bytes(path: &Text<'_>) -> Res<Vec<u8>> {
+    path.to_os_bytes()
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|error| raise("UnicodeEncodeError", &error.to_string()))
 }
 
-fn has_nul(path: &PyStr) -> bool {
-    path.code_points().contains(&0)
+fn has_nul(path: &Text<'_>) -> bool {
+    path.code_points().any(|point| point == 0)
 }
 
 /// The lines of a decoded text file (universal newlines) and the decode error that is raised only if the reader gets to the end.
@@ -92,7 +93,7 @@ fn unicode_decode_error(object: &[u8], start: usize, end: usize, reason: &str) -
     };
     Raised {
         class: "UnicodeDecodeError",
-        message: PyStr::new(&message),
+        message: Text::from(message),
         ctor: vec![
             text("utf-8"),
             FixtureValue::Bytes(object.to_vec()),
@@ -167,7 +168,7 @@ fn decode_lines(bytes: &[u8]) -> Res<Lines> {
 }
 
 /// The error text of `OSError(errno, strerror, filename)`: `[Errno N] strerror: 'filename'`.
-fn os_error_message(fault: &FileFault, filename: &PyStr) -> String {
+fn os_error_message(fault: &FileFault, filename: &Text<'_>) -> String {
     format!(
         "[Errno {}] {}: {}",
         fault.errno,
@@ -176,14 +177,14 @@ fn os_error_message(fault: &FileFault, filename: &PyStr) -> String {
     )
 }
 
-fn os_error(fault: &FileFault, filename: &PyStr) -> Raised {
+fn os_error(fault: &FileFault, filename: &Text<'_>) -> Raised {
     Raised {
         class: "OSError",
-        message: PyStr::new(&os_error_message(fault, filename)),
+        message: Text::from(os_error_message(fault, filename)),
         ctor: vec![
             FixtureValue::integer(fault.errno),
             text(&fault.strerror),
-            FixtureValue::Text(filename.clone()),
+            FixtureValue::Text(filename.clone().into_owned()),
         ],
         ctor_kwargs: Vec::new(),
         cause: None,
@@ -232,7 +233,7 @@ fn read_nccl(files: &dyn Files, path: &Path, sep: Option<&str>) -> Res<NcclField
     Ok(fields)
 }
 
-fn read_nccl_path(files: &dyn Files, path: &PyStr, sep: Option<&str>) -> Res<NcclFields> {
+fn read_nccl_path(files: &dyn Files, path: &Text<'_>, sep: Option<&str>) -> Res<NcclFields> {
     if has_nul(path) {
         return Err(raise("ValueError", "embedded null byte"));
     }
@@ -248,7 +249,7 @@ pub fn parse_nccl_lines(files: &dyn Files, path: &FixtureValue, sep: &FixtureVal
         ));
     };
     let mut parsed = FixtureFields::default();
-    for (key, value) in read_nccl_path(files, &path_text(path, true)?, sep.to_utf8().as_deref())? {
+    for (key, value) in read_nccl_path(files, &path_text(path, true)?, sep.as_str())? {
         parsed.set(key, text(&value));
     }
     Ok(parsed)
@@ -297,12 +298,12 @@ fn deployed_hcas(raw: &str) -> Vec<&str> {
     hcas
 }
 
-fn absent_reason(compose: &PyStr, env: Option<&PyStr>) -> PyStr {
-    let mut reason = PyStr::new("NCCL env 부재(compose+env.interconnect 둘 다): compose=");
-    reason.push_py(compose);
+fn absent_reason(compose: &Text<'_>, env: Option<&Text<'_>>) -> Text<'static> {
+    let mut reason = Text::from("NCCL env 부재(compose+env.interconnect 둘 다): compose=");
+    reason.push_text(compose);
     reason.push_str(" env=");
     match env {
-        Some(path) => reason.push_py(path),
+        Some(path) => reason.push_text(path),
         None => reason.push_str("(미지정)"),
     }
     reason
@@ -310,7 +311,7 @@ fn absent_reason(compose: &PyStr, env: Option<&PyStr>) -> PyStr {
 
 /// The missing reason can contain a surrogate-escaped filesystem name.
 pub enum NcclValidation {
-    Missing(PyStr),
+    Missing(Text<'static>),
     Compared(Value),
 }
 
@@ -341,9 +342,9 @@ pub fn validate_nccl(
         .unwrap_or_default();
     let merged = DeployedNccl::merge(env_fields, compose_fields);
     if merged.0.is_empty() {
-        let env = env.map(|path| PyStr::from_surrogateescape(path.as_os_str().as_bytes()));
+        let env = env.map(|path| Text::from_os_bytes(path.as_os_str().as_bytes()));
         return Ok(NcclValidation::Missing(absent_reason(
-            &PyStr::from_surrogateescape(compose.as_os_str().as_bytes()),
+            &Text::from_os_bytes(compose.as_os_str().as_bytes()),
             env.as_ref(),
         )));
     }
@@ -490,8 +491,8 @@ pub enum ManifestReadError {
 }
 
 impl ManifestReadError {
-    pub fn unreadable_message(path: &Path, fault: &FileFault) -> PyStr {
-        let mut message = PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+    pub fn unreadable_message(path: &Path, fault: &FileFault) -> Text<'static> {
+        let mut message = Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned();
         let cause = os_error_message(fault, &message);
         message.push_str(": ");
         message.push_str(&cause);
@@ -502,10 +503,10 @@ impl ManifestReadError {
         match self {
             Self::InvalidText(failure) => failure,
             Self::Unreadable { path, fault } => {
-                let mut message = PyStr::from_surrogateescape(path.as_os_str().as_bytes());
+                let mut message = Text::from_os_bytes(path.as_os_str().as_bytes()).into_owned();
                 let cause = os_error(&fault, &message);
                 message.push_str(": ");
-                message.push_py(&cause.message);
+                message.push_text(&cause.message);
                 Failure::Raised(Raised {
                     class: "ManifestUnreadable",
                     ctor: vec![FixtureValue::Text(message.clone())],
@@ -568,19 +569,19 @@ pub fn read_manifest_topology(
     read_manifest_line(files, path, Some("topology:"))
 }
 
-fn read_manifest_value(files: &dyn Files, path: &FixtureValue, prefix: &PyStr) -> Res<FixtureValue> {
+fn read_manifest_value(
+    files: &dyn Files,
+    path: &FixtureValue,
+    prefix: &Text<'_>,
+) -> Res<FixtureValue> {
     // A prefix containing a surrogate cannot match decoded UTF-8, but file errors still apply.
     let path = path_text(path, false)?;
     if has_nul(&path) {
         return Ok(FixtureValue::Null);
     }
     let bytes = fs_bytes(&path)?;
-    let found = read_manifest_line(
-        files,
-        Path::new(OsStr::from_bytes(&bytes)),
-        prefix.to_utf8().as_deref(),
-    )
-    .map_err(ManifestReadError::into_failure)?;
+    let found = read_manifest_line(files, Path::new(OsStr::from_bytes(&bytes)), prefix.as_str())
+        .map_err(ManifestReadError::into_failure)?;
     Ok(found.as_deref().map_or(FixtureValue::Null, text))
 }
 
@@ -616,5 +617,5 @@ pub fn read_manifest_field_value(files: &dyn Files, path: &FixtureValue, key: &F
 
 /// Replay the typed fixture's path validation before reading the topology.
 pub fn read_manifest_topology_value(files: &dyn Files, path: &FixtureValue) -> Res<FixtureValue> {
-    read_manifest_value(files, path, &PyStr::new("topology:"))
+    read_manifest_value(files, path, &Text::from("topology:"))
 }

@@ -22,7 +22,7 @@ use role_contract::load::LoadFailure;
 use std::ffi::OsStr;
 use std::fmt::Debug;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 /// Exception class reported when the role bridge cannot answer: a situation outside the library's profile, a query on
@@ -74,7 +74,7 @@ fn errno_class(errno: i32) -> &'static str {
     }
 }
 
-fn failure_of(failure: LoadFailure<PathBuf>, path: &WireText) -> RoleFailure {
+fn failure_of(failure: LoadFailure, path: &WireText) -> RoleFailure {
     match failure {
         LoadFailure::EmbeddedNull => RoleFailure::new("ValueError", "embedded null byte"),
         LoadFailure::Os { error, .. } => RoleFailure {

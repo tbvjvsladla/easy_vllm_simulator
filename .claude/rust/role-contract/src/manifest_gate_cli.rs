@@ -27,14 +27,13 @@ use crate::manifest_gate::{
 };
 use crate::pyprofile::{path_points, trim_space};
 use crate::topology::{abspath, Frame};
-use crate::topology_cli::push_frame_text;
-use agent_runtime_support::text::CodePointString as PyStr;
+use crate::topology_cli::push_frame;
 use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 // ── owner frames of `main` ───────────────────────────────────────────────────────────────
@@ -225,10 +224,6 @@ fn owner_frame(file: &[u8], row: &OwnerFrame) -> Frame {
 }
 
 /// `Traceback (most recent call last):`, the frames (outermost first) and `Class: message`.
-pub fn render_traceback(frames: &[Frame], class: &str, message: &PyStr) -> PyStr {
-    traceback_text(frames, class, &Text::from(message)).into()
-}
-
 fn traceback_text(frames: &[Frame], class: &str, message: &Text<'_>) -> Text<'static> {
     let mut out = Text::from("Traceback (most recent call last):\n");
     let mut run = 0usize;
@@ -246,7 +241,7 @@ fn traceback_text(frames: &[Frame], class: &str, message: &Text<'_>) -> Text<'st
             run = 1;
         }
         if run <= REPEAT_CUTOFF {
-            push_frame_text(&mut out, frame);
+            push_frame(&mut out, frame);
         }
         previous = Some(frame);
     }
@@ -341,7 +336,7 @@ pub fn parse_exact(args: &[Vec<u8>]) -> Option<Request> {
 /// One `print(text)` to stdout; `text` is without the newline `print` adds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Printed {
-    pub text: PyStr,
+    pub text: Text<'static>,
     pub site: PrintSite,
 }
 
@@ -349,12 +344,12 @@ pub struct Printed {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub stdout: Option<Printed>,
-    pub stderr: Option<PyStr>,
+    pub stderr: Option<Text<'static>>,
     pub status: i32,
     /// An exception the owner does not handle ended the process (the stderr text is its traceback).
     pub crashed: bool,
     /// Class and message of that exception, when modelled (the in-process caller gets the exception, not the traceback text).
-    pub exception: Option<(String, PyStr)>,
+    pub exception: Option<(String, Text<'static>)>,
 }
 
 /// A shape this port does not answer (no captured original): visible to the caller, never answered by guessing.
@@ -370,7 +365,7 @@ impl Answer {
         line.push_str("\n");
         Answer {
             stdout: None,
-            stderr: Some(line.into()),
+            stderr: Some(line.into_owned()),
             status,
             crashed: false,
             exception: None,
@@ -378,7 +373,10 @@ impl Answer {
     }
     fn printed(text: Text<'_>, site: PrintSite, status: i32) -> Answer {
         Answer {
-            stdout: Some(Printed { text: text.into(), site }),
+            stdout: Some(Printed {
+                text: text.into_owned(),
+                site,
+            }),
             stderr: None,
             status,
             crashed: false,
@@ -388,10 +386,10 @@ impl Answer {
     fn crash(frames: &[Frame], class: &str, message: Text<'_>) -> Answer {
         Answer {
             stdout: None,
-            stderr: Some(traceback_text(frames, class, &message).into()),
+            stderr: Some(traceback_text(frames, class, &message)),
             status: 1,
             crashed: true,
-            exception: Some((class.to_string(), message.into())),
+            exception: Some((class.to_string(), message.into_owned())),
         }
     }
 }
@@ -411,18 +409,18 @@ pub fn print_failure(owner: &[u8], site: PrintSite, message: &str) -> Answer {
 
 /// The traceback of a stdout `print` whose write failed at once (for example `BrokenPipeError: [Errno 32] Broken pipe`): the
 /// owner dies at that `print` with the already formed last line.
-pub fn print_write_failure(owner: &[u8], site: PrintSite, last_line: &PyStr) -> PyStr {
+pub fn print_write_failure(owner: &[u8], site: PrintSite, last_line: &str) -> Text<'static> {
     let frames = [
         owner_frame(owner, &MODULE_EXIT),
         owner_frame(owner, &site.frame()),
     ];
     let mut out = Text::from("Traceback (most recent call last):\n");
     for frame in &frames {
-        push_frame_text(&mut out, frame);
+        push_frame(&mut out, frame);
     }
-    out.push_text(&Text::from(last_line));
+    out.push_str(last_line);
     out.push_str("\n");
-    out.into()
+    out
 }
 
 fn refusal_json(reason: &Text<'_>, topology: Option<&str>) -> Text<'static> {
@@ -757,7 +755,7 @@ fn crash_of_gate(owner: &[u8], raised: &Raised) -> Answer {
         owner_frame(owner, &MAIN_EVALUATE),
     ];
     frames.extend(raised.frames.iter().map(|row| owner_frame(owner, row)));
-    Answer::crash(&frames, raised.class, Text::from(&raised.message))
+    Answer::crash(&frames, raised.class, Text::from(raised.message.as_str()))
 }
 
 /// `os.path.abspath(path)`: an absolute path never asks for the working directory; a relative one does, and CPython's `posixpath`
@@ -918,7 +916,7 @@ pub fn execute(
 }
 
 /// `print("manifest 파싱 실패: %s" % e, file=sys.stderr)` for the exception `yaml.safe_load(open(...))` raised.
-fn parse_failure(failure: LoadFailure<PathBuf>) -> Result<Answer, Unsupported> {
+fn parse_failure(failure: LoadFailure) -> Result<Answer, Unsupported> {
     let text = match failure {
         LoadFailure::Os { error, filename } => {
             os_error_message(&error, filename.as_os_str().as_bytes())

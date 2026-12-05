@@ -662,7 +662,7 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C2() -> R {
 
 pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
     use agent_runtime_support::serde_json::json;
-    use role_contract::campaign::{derive_path_for_id, Derived, ModuleSite, BOOTSTRAP};
+    use role_contract::campaign::{derive_path, Derived, ModuleSite, BOOTSTRAP};
     use sweep_stop::campaign_validator::{fill_rows, render_declaration, validate_instance, validate_template};
     use sweep_stop::campaign_write::Ctx;
     let real = repo_root();
@@ -670,7 +670,7 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
     let file_b = ps(&real.join(".claude/skills/terraforming_node/scripts/campaign_init.sh")).into_bytes();
     let site = ModuleSite { root: &root_b, file: &file_b };
     for (kind, cell, sweep) in [("config", Some("c1"), None), ("lockset", Some("c1"), None), ("sweep", None, Some("s1")), ("relay-root", None, None), ("evidence", None, None)] {
-        let got = derive_path_for_id(kind, cell, sweep, None, Some(BOOTSTRAP), Some(&root_b), site).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
+        let got = derive_path(kind, cell, sweep, None, Some(BOOTSTRAP), Some(&root_b), site).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
         let derived = match got {
             Derived::Path(p) => String::from_utf8_lossy(&p).into_owned(),
             Derived::Refusal(r) => return Err(Fail::new("PurgeGateRefusal", r.0)),
@@ -678,7 +678,7 @@ pub fn predicate_ROOT_SURFACE_REGISTRY_C3() -> R {
         req(derived.contains("/campaigns/"), format!("파생 경로가 campaigns 밖이다({kind}): {derived}"))?;
         req(!derived.trim_end_matches('/').ends_with("/tasks"), format!("폐지된 루트 원장 자리가 살아 있다({kind}): {derived}"))?;
     }
-    let refused = derive_path_for_id("config", None, None, None, Some("x"), Some(&root_b), site).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
+    let refused = derive_path("config", None, None, None, Some("x"), Some(&root_b), site).map_err(|e| Fail::new("RuntimeError", format!("{e:?}")))?;
     req(matches!(refused, Derived::Refusal(_)), "셀 없는 셀 입력 파생은 fail-closed 여야 한다")?;
 
     let ctx = Ctx { root: real.clone() };

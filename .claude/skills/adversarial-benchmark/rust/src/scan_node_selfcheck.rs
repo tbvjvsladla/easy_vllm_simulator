@@ -4,7 +4,6 @@
 
 use crate::scan_node_boundary::{FixedClock, StdFiles};
 use agent_runtime_support::json::wire::{self, Format, Record, Text};
-use agent_runtime_support::text::LegacyContractText;
 use role_contract::scan_node_fixture::{FixtureFields, FixtureValue};
 use num_bigint::{BigInt, Sign};
 use role_contract::scan_node::{self as scan, Failure, GateArgs, GateReportValue, Raised, Res};
@@ -43,12 +42,8 @@ fn canon(value: &Record) -> String {
         .expect("ASCII")
 }
 
-fn points(text: &Text<'_>) -> LegacyContractText {
-    text.clone().into()
-}
-
-fn wire_text(text: &LegacyContractText) -> Record {
-    Record::String(text.into())
+fn wire_text(text: &Text<'_>) -> Record {
+    Record::String(text.clone().into_owned())
 }
 
 fn unhex(value: &str) -> Vec<u8> {
@@ -118,7 +113,7 @@ fn fixture_input(
             Record::Bool(flag) => FixtureValue::Bool(*flag),
             _ => panic!("fixture bool"),
         },
-        "str" => FixtureValue::Text(points(get(value, "v").text().expect("fixture text"))),
+        "str" => FixtureValue::Text(get(value, "v").text().expect("fixture text").clone()),
         "bytes" => FixtureValue::Bytes(unhex(&text_of(get(value, "hex")))),
         "int" => {
             let word = text_of(get(value, "hex"));
@@ -156,7 +151,7 @@ fn fixture_input(
                 path.push(key.clone());
                 let entry = fixture_input(&pair[1], path, objects);
                 path.pop();
-                map.insert(points(key.text().expect("dictionary key")), entry);
+                map.insert(key.text().expect("dictionary key").clone(), entry);
             }
             FixtureValue::Object(map)
         }
@@ -240,7 +235,7 @@ fn replay(operation: &str, args: &FixtureFields, clock: &dyn Clock) -> Res<Fixtu
         "parse_gpu_memory_line" => scan::parse_gpu_memory_line(arg("line")),
         "check_model_env" => {
             let word = |name| match arg(name).resolved() {
-                FixtureValue::Text(value) => value.to_utf8().unwrap_or_default(),
+                FixtureValue::Text(value) => value.as_str().unwrap_or_default().to_owned(),
                 _ => String::new(),
             };
             let measured = |name| match arg(name).resolved() {
@@ -273,9 +268,9 @@ fn replay(operation: &str, args: &FixtureFields, clock: &dyn Clock) -> Res<Fixtu
         "emit_gate" => Ok(FixtureValue::integer(scan::emit_gate(
             arg("emit_manifest").is_truthy(),
             match arg("topology").resolved() {
-                FixtureValue::Text(text) => text.to_utf8(),
+                FixtureValue::Text(text) => text.as_str(),
                 _ => None,
-            }.as_deref(),
+            },
         ))),
         "evaluate_gate" => scan::evaluate_gate(&GateArgs {
             declared: arg("declared").clone(),
@@ -424,7 +419,7 @@ pub fn run_golden(source: &str) -> Outcome {
         let mut args = FixtureFields::default();
         for (name, value) in params.iter() {
             let mut path = vec![Record::String(name.clone())];
-            args.insert(points(name), fixture_input(value, &mut path, &mut objects));
+            args.insert(name.clone(), fixture_input(value, &mut path, &mut objects));
         }
         let nan_count = objects.iter().filter(|(value, _)| {
             matches!(value.resolved(), FixtureValue::Float(number) if number.is_nan())
@@ -443,11 +438,7 @@ pub fn run_golden(source: &str) -> Outcome {
             provenance: "the local hour of the row's own recorded before/after bracket",
         };
         let operation = text_of(get(row, "operation"));
-        let result = replay(
-            &operation,
-            &args,
-            &crate::scan_node_boundary::ContractClock(&clock),
-        );
+        let result = replay(&operation, &args, &clock);
         let status = match &result {
             Ok(_) => "returned",
             Err(Failure::Raised(_)) => "raised",

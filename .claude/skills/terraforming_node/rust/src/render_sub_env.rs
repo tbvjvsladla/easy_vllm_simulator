@@ -1347,7 +1347,7 @@ fn load_json(path: &str) -> Res<OpenJson> {
     crate::agent_card::load_card(path).map_err(Fail::Raise)
 }
 
-fn load_failure(e: role_contract::load::LoadFailure<PathBuf>) -> Fail {
+fn load_failure(e: role_contract::load::LoadFailure) -> Fail {
     use role_contract::load::LoadFailure as L;
     Fail::Raise(match e {
         L::Os { error, filename } => Raised::os(&error, &filename.to_string_lossy()),
@@ -1466,9 +1466,7 @@ pub fn render_tree(
             .unwrap_or(&fallback_topo);
         let res = evaluate_manifest_value(&sub_man, topo).map_err(|e| {
             Fail::Raise(match e {
-                GateFailure::Raised(r) => {
-                    Raised::new(r.class, &r.message.to_utf8().expect("manifest errors use UTF-8"))
-                }
+                GateFailure::Raised(r) => Raised::new(r.class, &r.message),
                 GateFailure::Unsupported { boundary, detail } => {
                     Raised::new("RuntimeError", &format!("unsupported {boundary}: {detail}"))
                 }

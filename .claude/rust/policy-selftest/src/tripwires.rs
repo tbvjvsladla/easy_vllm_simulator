@@ -944,7 +944,7 @@ pub fn vocabulary_offenders(root: &Path) -> Vec<String> {
 pub fn parity_evaluate(root: &Path) -> R<(String, Vec<String>, Vec<String>, Value)> {
     use std::os::unix::ffi::OsStrExt;
     let report = role_contract::topology::Predicate.report(root.as_os_str().as_bytes(), None)
-        .map_err(|c| Fail::Crash(format!("{}: {}", c.class, c.message.to_utf8().unwrap_or_default())))?;
+        .map_err(|c| Fail::Crash(format!("{}: {}", c.class, c.message)))?;
     let res = report.into_value().map_err(|e| Fail::Crash(format!("parity verdict is not JSON-shaped: {e}")))?;
     let Value::Object(d) = &res else { return Err(Fail::Crash("TypeError: parity".into())) };
     let verdict = d.get("verdict").map(str_of).unwrap_or_default();

@@ -5,11 +5,8 @@ use agent_runtime_support::encoding::surrogateescaped;
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use role_contract::load::LoadFailure;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
 
-pub(crate) fn load_message(
-    failure: LoadFailure<PathBuf>,
-) -> Result<String, (&'static str, String)> {
+pub(crate) fn load_message(failure: LoadFailure) -> Result<String, (&'static str, String)> {
     match failure {
         LoadFailure::EmbeddedNull => Ok("embedded null byte".to_owned()),
         LoadFailure::Os { error, filename } => {

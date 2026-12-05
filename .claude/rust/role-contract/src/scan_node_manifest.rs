@@ -8,14 +8,13 @@ use crate::scan_node::{
 };
 use agent_runtime_support::decimal::is_decimal;
 use agent_runtime_support::json::wire::Text;
-use agent_runtime_support::text::CodePointString as PyStr;
 use crate::scan_node_fixture::{FixtureFields, FixtureValue};
 use agent_runtime_support::repr_text::exact::float_repr;
 use agent_runtime_support::serde_json::{Map, Value};
 
 /// The local wall-clock hour as `%Y%m%d%H`: the second boundary of P1 (the first is the file reads). The pure functions never see it.
 pub trait Clock {
-    fn local_hour(&self) -> PyStr;
+    fn local_hour(&self) -> String;
 }
 
 /// `re.search(r"(\d+)\.(\d+)", text)` as the two digit runs joined (`f"{major}{minor}"`), or `None`.
@@ -49,10 +48,9 @@ fn dict_copy(value: &FixtureValue) -> Res<FixtureValue> {
             for (index, item) in items.iter().enumerate() {
                 let pair = match item.resolved() {
                     FixtureValue::List(inner) | FixtureValue::Tuple(inner) => inner.clone(),
-                    FixtureValue::Text(own) if own.len() == 2 => own
+                    FixtureValue::Text(own) if own.code_points().count() == 2 => own
                         .code_points()
-                        .iter()
-                        .map(|&point| FixtureValue::Text(PyStr::from_code_points(vec![point])))
+                        .map(|point| FixtureValue::Text(Text::from_code_points(vec![point])))
                         .collect(),
                     FixtureValue::Object(_) | FixtureValue::Text(_) | FixtureValue::Bytes(_) => item.elements()?,
                     _ => {
@@ -107,7 +105,7 @@ fn items_of(value: &FixtureValue) -> Res<Vec<FixtureValue>> {
 /// `.get(key)` where `key` is any value: strings look up, an unhashable key is a `TypeError`, any other key finds nothing in a string-keyed dict.
 fn dict_get_any(map: &FixtureValue, key: &FixtureValue) -> Res<FixtureValue> {
     match key.resolved() {
-        FixtureValue::Text(own) => match own.to_utf8() {
+        FixtureValue::Text(own) => match own.as_str() {
             Some(name) => dict_get(map, &name),
             None => match map.resolved() {
                 FixtureValue::Object(dict) => Ok(dict
@@ -188,7 +186,7 @@ impl AssemblyValue for FixtureValue {
     }
     fn display(&self) -> Text<'_> {
         match self.resolved() {
-            FixtureValue::Text(text) => Text::from(text),
+            FixtureValue::Text(text) => text.clone(),
             other => Text::from(other.repr()),
         }
     }
@@ -480,32 +478,9 @@ pub(crate) fn assemble_sub_values(
     egress: &Value,
     clock: &dyn Clock,
 ) -> Res<Value> {
-    let mut unencodable_hour = false;
-    let output = assemble(
-        issuer,
-        result,
-        local_hw,
-        values,
-        scanned_at,
-        egress,
-        || {
-            // Report encoding failure after construction, as the original JSON boundary did.
-            clock.local_hour().to_utf8().map_or_else(
-                || {
-                    unencodable_hour = true;
-                    Value::Null
-                },
-                Value::from,
-            )
-        },
-    )?;
-    if unencodable_hour {
-        return Err(raise(
-            "ValueError",
-            "$.terraforming.scanned_at: a string with a lone surrogate is not UTF-8",
-        ));
-    }
-    Ok(output)
+    assemble(issuer, result, local_hw, values, scanned_at, egress, || {
+        Value::from(clock.local_hour())
+    })
 }
 
 /// Assemble the frozen scanner fixture's lossless values.
@@ -544,18 +519,18 @@ pub(crate) fn build_sub_manifest_as(
         main_manifest,
         scanned_at.clone(),
         egress_peer,
-        || FixtureValue::Text(clock.local_hour()),
+        || FixtureValue::Text(Text::from(clock.local_hour())),
     )
 }
 
 /// Fields of a node in the scanner's manifest output.
 pub struct ScannedNode {
     pub role: &'static str,
-    pub host: PyStr,
-    pub node_id: Option<PyStr>,
-    pub hostname: Option<PyStr>,
-    pub ssh_user: Option<PyStr>,
-    pub work_dir: Option<PyStr>,
+    pub host: Text<'static>,
+    pub node_id: Option<Text<'static>>,
+    pub hostname: Option<Text<'static>>,
+    pub ssh_user: Option<Text<'static>>,
+    pub work_dir: Option<Text<'static>>,
 }
 
 pub struct ManifestScan<'a> {
@@ -565,8 +540,8 @@ pub struct ManifestScan<'a> {
     pub interconnect: &'a crate::scan_node_probe::Interconnect,
     pub bandwidth: Option<f64>,
     pub nodes: &'a [ScannedNode],
-    pub model_source: Option<&'a PyStr>,
-    pub nas_model_path: Option<&'a PyStr>,
+    pub model_source: Option<&'a Text<'static>>,
+    pub nas_model_path: Option<&'a Text<'static>>,
     pub egress: Option<&'a str>,
     pub verified_peer: Option<&'a crate::scan_node_probe::Hardware>,
 }
@@ -620,7 +595,7 @@ fn quote_verbatim(value: &Text<'_>) -> Text<'static> {
     quoted
 }
 
-fn present_text(value: &Option<PyStr>) -> Option<&PyStr> {
+fn present_text<'a>(value: &'a Option<Text<'static>>) -> Option<&'a Text<'static>> {
     value.as_ref().filter(|text| !text.is_empty())
 }
 
@@ -632,15 +607,15 @@ fn scalar(value: Option<&str>) -> Text<'static> {
     value.map_or_else(null_text, |text| Text::from(text.to_owned()))
 }
 
-fn model_source(value: &PyStr) -> bool {
+fn model_source(value: &Text<'static>) -> bool {
     ["managed", "ephemeral", "custom"]
         .iter()
-        .any(|text| value.equals(text))
+        .any(|text| value.as_str() == Some(text))
 }
 
 /// Render the observed scan without reading its serialized JSON report.
-pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res<PyStr> {
-    Ok(render_observed(scan, Text::from(&clock.local_hour())).into())
+pub fn emit_observed_manifest(scan: &ManifestScan<'_>, clock: &dyn Clock) -> Res<Text<'static>> {
+    Ok(render_observed(scan, Text::from(clock.local_hour())))
 }
 
 /// Render the observed scan with a supplied local hour.
@@ -661,15 +636,15 @@ fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'
             let hostname = if is_sub && present_text(&node.hostname).is_none() {
                 Text::from("__REQUIRED__")
             } else {
-                yaml_text(node.hostname.as_ref().map(Text::from).as_ref())
+                yaml_text(node.hostname.as_ref())
             };
             NodeBlock {
                 role: Text::from(node.role),
-                host: Text::from(&node.host),
-                node_id: present_text(&node.node_id).map(|text| yaml_text(Some(&Text::from(text)))),
+                host: node.host.clone(),
+                node_id: present_text(&node.node_id).map(|text| yaml_text(Some(text))),
                 hostname,
-                ssh_user: present_text(&node.ssh_user).map(|text| yaml_text(Some(&Text::from(text)))),
-                work_dir: present_text(&node.work_dir).map(|text| yaml_text(Some(&Text::from(text)))),
+                ssh_user: present_text(&node.ssh_user).map(|text| yaml_text(Some(text))),
+                work_dir: present_text(&node.work_dir).map(|text| yaml_text(Some(text))),
                 is_sub,
                 verified: scan.verified_peer.filter(|_| is_sub).map(|peer| {
                     [
@@ -702,11 +677,11 @@ fn render_observed(scan: &ManifestScan<'_>, scanned_at: Text<'static>) -> Text<'
         model_source: scan
             .model_source
             .filter(|source| model_source(source))
-            .map(Text::from),
+            .cloned(),
         nas: scan
             .nas_model_path
             .filter(|path| !path.is_empty())
-            .map(|text| yaml_text(Some(&Text::from(text)))),
+            .map(|text| yaml_text(Some(text))),
         egress: scan.egress.map(|text| Text::from(text.to_owned())),
         nodes,
         empty_roster: scan.nodes.is_empty(),
@@ -744,13 +719,12 @@ fn nullable(value: &FixtureValue) -> Text<'static> {
     if is_none(value) {
         null_text()
     } else {
-        Text::from(&shown(value))
+        shown(value)
     }
 }
 
 fn fixture_yaml(value: &FixtureValue) -> Text<'static> {
-    let text = as_str(value).map(Text::from);
-    yaml_text(text.as_ref())
+    yaml_text(as_str(value))
 }
 
 fn yaml_member(result: &FixtureValue, key: &str) -> Res<Option<Text<'static>>> {
@@ -759,7 +733,7 @@ fn yaml_member(result: &FixtureValue, key: &str) -> Res<Option<Text<'static>>> {
 }
 
 /// Replay the fixture's dynamic operations in their original order, including the clock call.
-pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PyStr> {
+pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<Text<'static>> {
     let ic = subscript(result, "interconnect")?;
     let hca_items = subscript(&ic, "hca_devices")?;
     let mut hcas = Text::from("[");
@@ -774,7 +748,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         if index != 0 {
             hcas.push_str(", ");
         }
-        hcas.extend_code_points(name.code_points().iter().copied());
+        hcas.extend_code_points(name.code_points());
     }
     hcas.push_str("]");
     let topo = if equals_text(&subscript(result, "topology_declared")?, "multi") {
@@ -786,20 +760,20 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
     let cuda = if is_none(&cuda_value) {
         null_text()
     } else {
-        quote_verbatim(&Text::from(&shown(&cuda_value)))
+        quote_verbatim(&shown(&cuda_value))
     };
     let gpus = nullable(&subscript(result, "gpus_per_node")?);
     let gpu_model = fixture_yaml(&dict_get(result, "gpu_model")?);
     let driver = fixture_yaml(&dict_get(result, "driver_version")?);
-    let scanned_at = Text::from(&clock.local_hour());
-    let cpu_arch = Text::from(&shown(&subscript(result, "cpu_arch")?));
+    let scanned_at = Text::from(clock.local_hour());
+    let cpu_arch = shown(&subscript(result, "cpu_arch")?);
     let memory_model = fixture_yaml(&dict_get(result, "gpu_memory_model")?);
     let vram = nullable(&dict_get(result, "gpu_vram_mib")?);
     let compute = fixture_yaml(&dict_get(result, "compute_capability")?);
     let source = dict_get(result, "model_source")?;
     let model_source = as_str(&source)
         .filter(|source| model_source(source))
-        .map(Text::from);
+        .cloned();
     let nas = yaml_member(result, "nas_model_path")?;
     let egress_all = or(dict_get(result, "egress")?, || {
         Ok(FixtureValue::Object(FixtureFields::default()))
@@ -808,14 +782,14 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         Ok(FixtureValue::Object(FixtureFields::default()))
     })?;
     let egress = dict_get(&self_egress, "egress")?;
-    let egress = egress.is_truthy().then(|| Text::from(&shown(&egress)));
+    let egress = egress.is_truthy().then(|| shown(&egress));
     let nodes_value = or(dict_get_or(result, "nodes", FixtureValue::List(vec![]))?, || {
         Ok(FixtureValue::List(vec![]))
     })?;
     let mut nodes = Vec::new();
     for node in items_of(&nodes_value)? {
         let role = subscript(&node, "role")?;
-        let host = Text::from(&shown(&subscript(&node, "host")?));
+        let host = shown(&subscript(&node, "host")?);
         let node_id = yaml_member(&node, "node_id")?;
         let is_sub = equals_text(&role, "sub");
         let hostname = if is_sub {
@@ -842,7 +816,7 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
             None
         };
         nodes.push(NodeBlock {
-            role: Text::from(&shown(&role)),
+            role: shown(&role),
             host,
             node_id,
             hostname,
@@ -853,9 +827,10 @@ pub fn emit_manifest_block(result: &FixtureValue, clock: &dyn Clock) -> Res<PySt
         });
     }
     let empty_roster = !dict_get(result, "nodes")?.is_truthy();
-    let model = as_str(&dict_get(result, "gpu_model")?).map(scalar_text).transpose()?;
-    let (preset, preset_source) = platform_preset(model.as_deref());
-    let ic_type = Text::from(&shown(&subscript(&ic, "type")?));
+    let model = dict_get(result, "gpu_model")?;
+    let model = as_str(&model).map(scalar_text).transpose()?;
+    let (preset, preset_source) = platform_preset(model);
+    let ic_type = shown(&subscript(&ic, "type")?);
     let gid = nullable(&subscript(&ic, "gid_index")?);
     let socket = nullable(&subscript(&ic, "socket_iface")?);
     let mtu = nullable(&dict_get(&ic, "mtu")?);

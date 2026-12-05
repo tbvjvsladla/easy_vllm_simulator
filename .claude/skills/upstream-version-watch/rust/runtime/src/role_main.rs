@@ -107,14 +107,14 @@ fn print_json(host: &mut dyn Sink, mut value: JsonValue) {
     print_to(host, &wire_text(&json::python_default(&value)));
 }
 
-fn load_doc(path: &Path) -> Result<Option<JsonValue>, LoadFailure<PathBuf>> {
+fn load_doc(path: &Path) -> Result<Option<JsonValue>, LoadFailure> {
     if !path.is_file() {
         return Ok(None);
     }
     load_yaml_at(path).map(Some)
 }
 
-fn failure_text(failure: LoadFailure<PathBuf>) -> Result<WireText, Refusal> {
+fn failure_text(failure: LoadFailure) -> Result<WireText, Refusal> {
     crate::role_errors::load_message(failure)
         .map(WireText::from)
         .map_err(|(boundary, detail)| refusal(boundary, detail))

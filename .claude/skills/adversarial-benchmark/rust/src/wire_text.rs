@@ -2,7 +2,7 @@
 
 use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::json::wire::Text;
-use agent_runtime_support::text::{is_space_point, LegacyContractText};
+use agent_runtime_support::text::is_space_point;
 use role_contract::pyprofile::{EncodeFailure, Encoding, Errors};
 
 pub type WireText = Text<'static>;
@@ -20,13 +20,11 @@ pub(crate) fn encode_profiled(
     encoding: Encoding,
     errors: Errors,
 ) -> Result<Vec<u8>, EncodeFailure> {
-    role_contract::pyprofile::encode_stream(&text.clone().into(), encoding, errors)
+    role_contract::pyprofile::encode_stream(text, encoding, errors)
 }
 
 pub(crate) fn push_owner_frame(out: &mut WireText, frame: &role_contract::topology::Frame) {
-    let mut rendered = LegacyContractText::default();
-    role_contract::topology_cli::push_frame(&mut rendered, frame);
-    out.push_text(&(&rendered).into());
+    role_contract::topology_cli::push_frame(out, frame);
 }
 
 pub trait WireTextExt {

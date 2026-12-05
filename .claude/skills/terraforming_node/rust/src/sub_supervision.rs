@@ -13,9 +13,9 @@ use crate::relay::core::task_report_schema;
 use agent_runtime_support::json;
 use agent_runtime_support::serde_json::{self, Map, Value};
 use agent_runtime_support::yaml;
-use role_contract::load::load_yaml_path;
+use role_contract::load::load_yaml_at;
 use role_contract::sub_assembly::verify_report;
-use std::ffi::OsStr;
+use std::path::Path;
 
 pub const VERIFY_FLAG: &str = "--verify-sub-assembly";
 /// The values file name inside `output/<topology>/` of the sub.
@@ -34,7 +34,7 @@ const VALUE_KEYS: [&str; 10] = [
 ];
 
 fn load_manifest(path: &str) -> Result<Value, String> {
-    load_yaml_path(OsStr::new(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
+    load_yaml_at(Path::new(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
 }
 
 /// The values file text for `topology` from the main manifest at `manifest_path`.

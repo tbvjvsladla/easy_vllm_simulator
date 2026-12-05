@@ -13,7 +13,6 @@ use crate::scan_node_manifest::{assemble_sub_values, emit_observed_manifest, Clo
 use crate::scan_node_probe::{scan_iface_ipv4, scan_loopback_address, Hardware, Host, Interconnect};
 use agent_runtime_support::json::wire::{self, Record, Text};
 use std::path::Path;
-use agent_runtime_support::text::CodePointString as PyStr;
 
 fn j(text: &str) -> Record {
     Record::decode(wire::from_str(text).expect("self-test fixture JSON").root())
@@ -84,20 +83,29 @@ fn fixture_interconnect(record: &Record) -> Interconnect {
     )
 }
 
-fn fixture_manifest(record: &Record, clock: &dyn Clock) -> Res<PyStr> {
+fn fixture_manifest(record: &Record, clock: &dyn Clock) -> Res<Text<'static>> {
     let topology = field_text(record, "topology_declared").and_then(ScanTopology::parse)
         .expect("self-test fixture topology");
-    let nodes = g(record, "nodes").items().unwrap_or_default().iter().map(|node| {
-        let field = |name| field_text(node, name).map(PyStr::new);
-        ScannedNode {
-            role: if eqs(g(node, "role"), "sub") { "sub" } else { "main" },
-            host: field("host").expect("self-test fixture host"),
-            node_id: field("node_id"),
-            hostname: field("hostname"),
-            ssh_user: field("ssh_user"),
-            work_dir: field("work_dir"),
-        }
-    }).collect::<Vec<_>>();
+    let nodes = g(record, "nodes")
+        .items()
+        .unwrap_or_default()
+        .iter()
+        .map(|node| {
+            let field = |name| field_text(node, name).map(|text| Text::from(text.to_owned()));
+            ScannedNode {
+                role: if eqs(g(node, "role"), "sub") {
+                    "sub"
+                } else {
+                    "main"
+                },
+                host: field("host").expect("self-test fixture host"),
+                node_id: field("node_id"),
+                hostname: field("hostname"),
+                ssh_user: field("ssh_user"),
+                work_dir: field("work_dir"),
+            }
+        })
+        .collect::<Vec<_>>();
     let interconnect = g(record, "interconnect");
     let homogeneity = g(record, "homogeneity");
     let verified_peer = g(homogeneity, "verified").is_truthy()
@@ -106,18 +114,25 @@ fn fixture_manifest(record: &Record, clock: &dyn Clock) -> Res<PyStr> {
         Record::Float(value) => Some(*value),
         _ => None,
     };
-    emit_observed_manifest(&ManifestScan {
-        topology,
-        hardware: &fixture_hardware(record, "cuda_version", "driver_version")?,
-        memory: &GpuMemory::default(),
-        interconnect: &fixture_interconnect(interconnect),
-        bandwidth,
-        nodes: &nodes,
-        model_source: field_text(record, "model_source").map(PyStr::new).as_ref(),
-        nas_model_path: field_text(record, "nas_model_path").map(PyStr::new).as_ref(),
-        egress: None,
-        verified_peer: verified_peer.as_ref(),
-    }, clock)
+    emit_observed_manifest(
+        &ManifestScan {
+            topology,
+            hardware: &fixture_hardware(record, "cuda_version", "driver_version")?,
+            memory: &GpuMemory::default(),
+            interconnect: &fixture_interconnect(interconnect),
+            bandwidth,
+            nodes: &nodes,
+            model_source: field_text(record, "model_source")
+                .map(|text| Text::from(text.to_owned()))
+                .as_ref(),
+            nas_model_path: field_text(record, "nas_model_path")
+                .map(|text| Text::from(text.to_owned()))
+                .as_ref(),
+            egress: None,
+            verified_peer: verified_peer.as_ref(),
+        },
+        clock,
+    )
 }
 
 fn gate_args(kwargs: &str) -> GateArgs<Record> {
@@ -251,7 +266,7 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
     for (name, result, roles) in emit_cases {
         let blk = fixture_manifest(&j(result), clock)
             .ok()
-            .and_then(|v| v.to_utf8())
+            .and_then(Text::into_utf8)
             .unwrap_or_default();
         let no_none = !blk.contains("None");
         let nodes_ok = blk.contains("nodes:") && roles.iter().all(|r| blk.contains(&format!("role: {r}")));
@@ -346,15 +361,18 @@ pub fn run(host: &dyn Host, files: &dyn Files, clock: &dyn Clock) -> (String, i3
         let _ = std::fs::write(path, body);
     };
     let interconnect = fixture_interconnect(&ic);
-    let cv = |compose: &str, env: &str| {
-        match validate_nccl(&interconnect, Path::new(compose), Some(Path::new(env)), files) {
-            Ok(NcclValidation::Compared(report)) => Record::from(report),
-            Ok(NcclValidation::Missing(reason)) => Record::record(vec![
-                ("checked", Record::Bool(false)),
-                ("reason", Record::lossless(reason)),
-            ]),
-            Err(_) => Record::Null,
-        }
+    let cv = |compose: &str, env: &str| match validate_nccl(
+        &interconnect,
+        Path::new(compose),
+        Some(Path::new(env)),
+        files,
+    ) {
+        Ok(NcclValidation::Compared(report)) => Record::from(report),
+        Ok(NcclValidation::Missing(reason)) => Record::record(vec![
+            ("checked", Record::Bool(false)),
+            ("reason", Record::String(reason)),
+        ]),
+        Err(_) => Record::Null,
     };
     write(&comp, "services:\n  vllm:\n    environment:\n      NCCL_IB_HCA: \"=rocep1s0f1,roceP2p1s0f1\"\n      NCCL_SOCKET_IFNAME: enp1s0f1np1\n");
     write(&envf, "# rendered\nNCCL_IB_GID_INDEX=3\nNCCL_IB_HCA==rocep1s0f1,roceP2p1s0f1\nNCCL_SOCKET_IFNAME=enp1s0f1np1\n");
