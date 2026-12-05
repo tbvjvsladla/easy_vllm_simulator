@@ -759,15 +759,18 @@ impl Drop for OwnedDescendants {
 
 fn helper_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     let script = dir.join(name);
-    std::fs::write(&script, format!("#!/bin/bash\n{body}")).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(&script, body).unwrap();
     script
 }
 
 fn run_helper(docker: &ProcessDocker, script: &Path) -> (Option<Finished>, Duration) {
     let started = Instant::now();
-    let outcome = docker.run(&[script.as_os_str().as_encoded_bytes().to_vec()]);
+    // A simultaneous fork can briefly inherit a fixture's writable file
+    // descriptor. Open the script as data so exec cannot fail with ETXTBSY.
+    let outcome = docker.run(&[
+        b"/bin/bash".to_vec(),
+        script.as_os_str().as_encoded_bytes().to_vec(),
+    ]);
     (outcome, started.elapsed())
 }
 

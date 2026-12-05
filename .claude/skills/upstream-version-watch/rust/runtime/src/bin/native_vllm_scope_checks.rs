@@ -1,6 +1,6 @@
 use super::*;
 use std::io::{PipeReader, PipeWriter};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -105,6 +105,17 @@ impl Fixture {
 
     fn events(&self, content: &str) {
         fs::write(self.cgroup.join(GROUP).join("cgroup.events"), content).unwrap();
+    }
+
+    fn clear_population(&self) {
+        // The supervisor holds the original inode and may read it concurrently.
+        // Change only the value so both the old and the new snapshot are valid.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(self.root.join("events"))
+            .unwrap()
+            .write_all_at(b"0", b"populated ".len() as u64)
+            .unwrap();
     }
 
     fn request(&self, program: &str, args: &[&OsStr]) -> Request {
@@ -409,7 +420,7 @@ fn terminated_leader_requires_scope_population_result() {
             assert!(observe(&mut observations).starts_with("ARMED "));
             release.write_all(b"G").unwrap();
             assert!(!input_ready(&observations, Duration::from_millis(250)).unwrap());
-            f.events("populated 0\n");
+            f.clear_population();
             assert_eq!(observe(&mut observations), f.scope_report("CLEAN"));
             owner.join().unwrap().unwrap();
         });
