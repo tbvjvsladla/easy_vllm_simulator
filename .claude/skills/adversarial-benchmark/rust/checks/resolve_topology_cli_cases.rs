@@ -33,7 +33,13 @@ fn run(scratch: &Scratch, argv: &[Record]) -> Output {
 fn the_self_test_reports_success_without_stderr() {
     let scratch = Scratch::new("selftest");
     let output = run(&scratch, &[record_text("--self-test")]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stdout {}\nstderr {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     assert!(String::from_utf8_lossy(&output.stdout).contains("[resolve_topology] --self-test OK"));
     assert!(
         output.stderr.is_empty(),

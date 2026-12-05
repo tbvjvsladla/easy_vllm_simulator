@@ -9,14 +9,14 @@
 //! Exit status: 0 success, 2 for a refusal (`RepeatAxisError` or an argument error), 1 for a failed self-test or an
 //! exception the original does not handle (reported as a traceback marker and the final `Class: message` line).
 
-use agent_runtime_support::decimal;
+use std::ffi::OsString;
 
 use crate::argv::{
-    self, repeat_axis_args as arg, Matches, Outcome, Spec, REPEAT_AXIS,
-    REPEAT_AXIS_AGGREGATE_LEVEL, REPEAT_AXIS_RECORD_RUN, REPEAT_AXIS_RESOLVE,
+    self, repeat_axis_args as arg, Matches, Spec, REPEAT_AXIS, REPEAT_AXIS_AGGREGATE_LEVEL,
+    REPEAT_AXIS_RECORD_RUN, REPEAT_AXIS_RESOLVE,
 };
+use crate::campaign_record::record_text;
 use crate::campaign_record::CampaignField;
-use crate::campaign_record::{record_points, record_text};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::repeat_axis::REPEAT_KIND_WARM;
@@ -24,9 +24,8 @@ use crate::repeat_fs::{aggregate_level, record_run_from_cli, AggregateRequest, R
 use crate::repeat_owner::{resolve_repeats, ConfiguredCampaignOwner, RepoRoot, ResolveRequest};
 use crate::repeat_selftest::run_self_test;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 
 /// What a run of the program is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -49,10 +48,9 @@ const SUBCOMMANDS: [(&str, &Spec); 3] = [
     ("record-run", &REPEAT_AXIS_RECORD_RUN),
     ("aggregate-level", &REPEAT_AXIS_AGGREGATE_LEVEL),
 ];
-const UNRECOGNIZED: &str = "unrecognized arguments: ";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, runtime, io);
     io.finish(status)
 }
@@ -69,166 +67,69 @@ enum Parsed {
     /// `-h` was reached first: print that parser's help, exit 0.
     Help(&'static Spec),
     /// `parser.error(message)` of that parser: its usage and the message on stderr, exit 2.
-    Failed(&'static Spec, WireText),
+    Failed(&'static Spec, String),
     Run {
         self_test: bool,
         command: Option<Command>,
     },
 }
 
-fn points(text: &str) -> Vec<u32> {
-    text.chars().map(u32::from).collect()
-}
-
-/// `^-\d+$|^-\d*\.\d+$` with Unicode digits; `$` also matches before one trailing newline.
-fn looks_like_negative_number(arg: &[u32]) -> bool {
-    let candidates = [arg, arg.strip_suffix(&[0x0A]).unwrap_or(arg)];
-    candidates.iter().any(|body| {
-        let Some(rest) = body.strip_prefix(&[u32::from('-')]) else {
-            return false;
-        };
-        let digits = |slice: &[u32]| {
-            slice
-                .iter()
-                .all(|&c| char::from_u32(c).is_some_and(decimal::is_decimal))
-        };
-        match rest.iter().position(|&c| c == u32::from('.')) {
-            None => !rest.is_empty() && digits(rest),
-            Some(dot) => {
-                digits(&rest[..dot]) && !rest[dot + 1..].is_empty() && digits(&rest[dot + 1..])
-            }
-        }
-    })
-}
-
-/// Whether the top parser classifies `arg` as an option (`O`) rather than a positional (`A`) - argparse's
-/// `_parse_optional` against the options `-h`, `--help` and `--self-test`.
-fn top_parser_sees_option(arg: &[u32]) -> bool {
-    let dash = u32::from('-');
-    // `--` is the separator argparse recognises before it classifies anything else.
-    if arg.first() != Some(&dash) || arg == [dash, dash] {
-        return false;
-    }
-    let known: Vec<Vec<u32>> = ["-h", "--help", "--self-test"]
-        .iter()
-        .map(|o| points(o))
-        .collect();
-    if known.iter().any(|option| option == arg) {
-        return true;
-    }
-    if arg.len() == 1 {
-        return false;
-    }
-    if let Some(at) = arg.iter().position(|&c| c == u32::from('=')) {
-        if known.iter().any(|option| option == &arg[..at]) {
-            return true;
-        }
-    }
-    let prefix_matches = if arg[1] == dash {
-        let prefix = match arg.iter().position(|&c| c == u32::from('=')) {
-            Some(at) => &arg[..at],
-            None => arg,
-        };
-        known.iter().any(|option| option.starts_with(prefix))
-    } else {
-        known
-            .iter()
-            .any(|option| option.as_slice() == &arg[..2] || option.starts_with(arg))
-    };
-    if prefix_matches {
-        return true;
-    }
-    !(looks_like_negative_number(arg) || arg.contains(&u32::from(' ')))
-}
-
-fn error_text(message: &str) -> WireText {
-    wire_text(message)
-}
-
-fn unrecognized_tail(message: &WireText) -> Option<WireText> {
-    let prefix = points(UNRECOGNIZED);
-    message
-        .code_points()
-        .collect::<Vec<_>>()
-        .strip_prefix(prefix.as_slice())
-        .map(|tail| WireText::from_code_points(tail.to_vec()))
-}
-
-fn unrecognized(tail: &WireText) -> WireText {
-    let mut message = wire_text(UNRECOGNIZED);
-    message.push_text(tail);
-    message
-}
-
-fn join_extras(first: Option<WireText>, second: WireText) -> WireText {
-    match first {
-        Some(mut text) => {
-            text.push_str(" ");
-            text.push_text(&second);
-            text
-        }
-        None => second,
-    }
-}
-
-/// `ArgumentParser.parse_args` of the original: options of the top parser, then the subcommand word and the
-/// subparser's arguments. Unrecognized arguments of either are reported together by the top parser after the
-/// subparser has finished (so a subparser error or `-h` wins over them).
-fn parse_command_line(args: &[Text<'_>]) -> Parsed {
+/// Parse the options before the subcommand, then the selected command’s options.
+fn parse_command_line(args: &[OsString]) -> Parsed {
     let split = args
         .iter()
-        .position(|arg| !top_parser_sees_option(&arg.code_points().collect::<Vec<_>>()))
+        .position(|arg| arg == "--" || matches!(argv::is_option_like(&REPEAT_AXIS, arg), Ok(false)))
         .unwrap_or(args.len());
     let (leading, rest) = args.split_at(split);
-
-    let mut self_test = false;
-    let mut leftover: Option<WireText> = None;
-    match argv::parse_with(&REPEAT_AXIS, leading) {
-        Outcome::Help => return Parsed::Help(&REPEAT_AXIS),
-        Outcome::Error(message) => match unrecognized_tail(&message) {
-            Some(tail) => leftover = Some(tail),
-            None => return Parsed::Failed(&REPEAT_AXIS, message),
-        },
-        Outcome::Run(matches) => self_test = matches.flag(arg::SELF_TEST),
-    }
-
+    let (self_test, mut extras) = match argv::parse_known_with(&REPEAT_AXIS, leading) {
+        argv::Known::Help => return Parsed::Help(&REPEAT_AXIS),
+        argv::Known::Error(message) => return Parsed::Failed(&REPEAT_AXIS, message),
+        argv::Known::Run(matches, extras) => (matches.flag(arg::SELF_TEST), extras),
+    };
     let Some(word) = rest.first() else {
-        return match leftover {
-            Some(tail) => Parsed::Failed(&REPEAT_AXIS, unrecognized(&tail)),
-            None => Parsed::Run {
+        return if extras.is_empty() {
+            Parsed::Run {
                 self_test,
                 command: None,
-            },
+            }
+        } else {
+            Parsed::Failed(&REPEAT_AXIS, argv::unrecognized(&extras))
         };
     };
-    if word.matches_text("--") && rest.len() == 1 {
+    if word == "--" && rest.len() == 1 {
+        extras.push(word.clone());
+        return Parsed::Failed(&REPEAT_AXIS, argv::unrecognized(&extras));
+    }
+    let Some(word) = word.to_str() else {
         return Parsed::Failed(
             &REPEAT_AXIS,
-            unrecognized(&join_extras(leftover, wire_text("--"))),
+            "argument cmd: value is not valid UTF-8".to_owned(),
         );
-    }
-    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| word.matches_text(name)) else {
-        let choices: Vec<String> = SUBCOMMANDS
+    };
+    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| *name == word) else {
+        let choices: Vec<_> = SUBCOMMANDS
             .iter()
-            .map(|(name, _)| wire_text(name).repr())
+            .map(|(name, _)| agent_runtime_support::repr_text::exact::repr_str(name))
             .collect();
-        let mut message = error_text("argument cmd: invalid choice: ");
-        message.push_str(&word.repr());
-        message.push_str(&format!(" (choose from {})", choices.join(", ")));
-        return Parsed::Failed(&REPEAT_AXIS, message);
+        let shown = agent_runtime_support::repr_text::exact::repr_str(word);
+        return Parsed::Failed(
+            &REPEAT_AXIS,
+            format!(
+                "argument cmd: invalid choice: {shown} (choose from {})",
+                choices.join(", ")
+            ),
+        );
     };
-    let matches = match argv::parse_with(spec, &rest[1..]) {
-        Outcome::Help => return Parsed::Help(spec),
-        Outcome::Error(message) => match unrecognized_tail(&message) {
-            Some(tail) => {
-                return Parsed::Failed(&REPEAT_AXIS, unrecognized(&join_extras(leftover, tail)))
-            }
-            None => return Parsed::Failed(spec, message),
-        },
-        Outcome::Run(matches) => matches,
+    let matches = match argv::parse_known_with(spec, &rest[1..]) {
+        argv::Known::Help => return Parsed::Help(spec),
+        argv::Known::Error(message) => return Parsed::Failed(spec, message),
+        argv::Known::Run(matches, more) => {
+            extras.extend(more);
+            matches
+        }
     };
-    if let Some(tail) = leftover {
-        return Parsed::Failed(&REPEAT_AXIS, unrecognized(&tail));
+    if !extras.is_empty() {
+        return Parsed::Failed(&REPEAT_AXIS, argv::unrecognized(&extras));
     }
     let command = match *name {
         "resolve" => Command::Resolve(matches),
@@ -251,7 +152,7 @@ fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
     1
 }
 
-fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let (self_test, command) = match parse_command_line(args) {
         Parsed::Help(spec) => {
             io.print_help(spec.help(terminal::columns()));
@@ -261,7 +162,7 @@ fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             let mut text = wire_text(spec.usage(terminal::columns()));
             text.push_str(spec.prog);
             text.push_str(": error: ");
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -334,8 +235,9 @@ fn traceback_line(failure: &Failure) -> WireText {
 
 fn text_value(matches: &Matches, action: usize) -> Record {
     matches
-        .value(action)
-        .map_or(Record::Null, |text| record_points(text.clone()))
+        .path(action)
+        .map(crate::campaign_record::record_path)
+        .unwrap_or_else(|| matches.value(action).map_or(Record::Null, record_text))
 }
 
 fn int_value(matches: &Matches, action: usize) -> Record {
@@ -385,17 +287,18 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
             };
             record_run_from_cli(
                 matches
-                    .value(option::RUN_DIR)
+                    .path(option::RUN_DIR)
+                    .map(crate::wire_text::path_text)
+                    .as_ref()
                     .expect("required run directory"),
                 &boundary,
             )
         }
         Command::AggregateLevel(matches) => {
             use arg::aggregate_level as option;
-            let kind = matches.value(option::KIND).map_or_else(
-                || record_text(REPEAT_KIND_WARM),
-                |text| record_points(text.clone()),
-            );
+            let kind = matches
+                .value(option::KIND)
+                .map_or_else(|| record_text(REPEAT_KIND_WARM), record_text);
             let requested = int_value(matches, option::REQUESTED);
             let document = aggregate_level(
                 &text_value(matches, option::LEVEL_DIR),
@@ -414,8 +317,8 @@ fn execute(command: &Command, runtime: &Runtime) -> Result<WireText, Failure> {
             let mut line = wire_text("[repeat_axis] ");
             line.push_text(
                 &matches
-                    .value(option::LEVEL_DIR)
-                    .cloned()
+                    .path(option::LEVEL_DIR)
+                    .map(crate::wire_text::path_text)
                     .unwrap_or_default(),
             );
             line.push_str(" 완주 ");

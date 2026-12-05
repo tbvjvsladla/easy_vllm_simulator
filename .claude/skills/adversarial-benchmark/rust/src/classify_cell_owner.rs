@@ -126,7 +126,7 @@ impl Owners {
         let Some(directory) = &self.scripts_dir else {
             return Err(Failure::ClassifyCellConfiguration(format!(
                     "the scripts directory the owners are looked up from is not configured; set {SCRIPTS_DIR_ENV} (the original derived it from its own file location)"
-                ).into()));
+                )));
         };
         ospath::abspath(directory)
     }
@@ -225,7 +225,7 @@ impl Owners {
                 let Some(helper) = helper else {
                     return Err(Failure::ClassifyCellConfiguration(format!(
                             "the native node-identity helper `{HELPER_NAME}` is not installed next to this program; build the package's normal binaries (it stands in for the original's `node_identity.sh --resolve`, nothing else is tried)"
-                        ).into()));
+                        )));
                 };
                 vec![
                     os_text(helper.as_os_str().as_bytes()),

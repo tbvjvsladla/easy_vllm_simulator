@@ -90,7 +90,7 @@ impl RepoRoot {
         match &self.0 {
             RootState::Given(path) => Ok(path),
             RootState::Invalid(message) => Err(Failure::builtin(ErrorKind::TypeError, message)),
-            RootState::Unset => Err(Failure::RepeatAxisConfiguration(format!("the repository root is not configured; set {REPO_ROOT_ENV} (the original derived it from its own file location)").into())),
+            RootState::Unset => Err(Failure::RepeatAxisConfiguration(format!("the repository root is not configured; set {REPO_ROOT_ENV} (the original derived it from its own file location)"))),
         }
     }
 }
@@ -306,9 +306,9 @@ impl ConfiguredCampaignOwner {
             .open(path)
             .and_then(|mut file| writeln!(file, "{text}"))
             .map_err(|error| {
-                Failure::CampaignRouteObserver(
-                    format!("the route observation cannot be written: {error}").into(),
-                )
+                Failure::CampaignRouteObserver(format!(
+                    "the route observation cannot be written: {error}"
+                ))
             })
     }
 }

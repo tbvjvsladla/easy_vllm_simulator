@@ -1,6 +1,4 @@
-use sweep_stop::wire_text::{WireText, os_text};
 use std::io::{stderr, stdin, stdout, Write};
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use sweep_stop::cli::Streams;
 use sweep_stop::scan_node_boundary::{LocalClock, StdFiles};
@@ -37,10 +35,7 @@ fn main() -> ExitCode {
         };
         return ExitCode::from(u8::try_from(status).unwrap_or(1));
     }
-    let arguments: Vec<WireText> = std::env::args_os()
-        .skip(1)
-        .map(|arg| os_text(arg.as_bytes()))
-        .collect();
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let (mut input, mut output, mut errors) = (stdin().lock(), stdout().lock(), stderr().lock());
     let (host, files, clock, local) = (StdHost::direct(), StdFiles, LocalClock, StdLocal);
     let world = World {

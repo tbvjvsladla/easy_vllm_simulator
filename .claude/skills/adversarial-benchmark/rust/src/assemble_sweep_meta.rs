@@ -254,7 +254,7 @@ fn int_failure(error: agent_runtime_support::decimal::NumberError) -> Failure {
 }
 
 fn scan_failure(failure: scan::ScanFailure) -> Failure {
-    Failure::from_external(failure.class, failure.message.into())
+    Failure::from_external(failure.class, failure.message)
 }
 
 /// `or "NA"` over an optional text that is nothing when absent or empty.

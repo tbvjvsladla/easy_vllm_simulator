@@ -30,7 +30,7 @@ use crate::repeat_api_cli::{
     ascii_record, print_failed, record_exception, record_operation_lines, record_result,
     RecordArguments, RequestRow, Signature,
 };
-use crate::wire_text::{wire_text, WireText};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{Record, Text};
 
 const NATIVE_HELP: &str = "resolve_bench_tool_api Rust-only commands:\n  resolve_bench_tool_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_bench_tool_api constants        the module constants as one JSON object\n  resolve_bench_tool_api native-help      this text\n";
@@ -76,26 +76,8 @@ const SELF_TEST: Signature = owner_signature!("_self_test"; [], []);
 const CONSTANTS: Signature = owner_signature!("constants"; [], []);
 
 /// `main(argv)` with `argv` a list of strings (absent: the process's own arguments, which a transport has none of).
-fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
-    match value {
-        Record::Null => Ok(Vec::new()),
-        Record::Array(items) => items
-            .iter()
-            .map(|item| match item {
-                Record::String(text) => {
-                    Ok(WireText::from_code_points(text.code_points().collect()))
-                }
-                other => Err(Failure::builtin(
-                    ErrorKind::TypeError,
-                    &format!("argument of type '{}' is not iterable", other.type_name()),
-                )),
-            })
-            .collect(),
-        other => Err(Failure::builtin(
-            ErrorKind::TypeError,
-            &format!("'{}' object is not iterable", other.type_name()),
-        )),
-    }
+fn argv_of(value: &Record) -> Result<Vec<std::ffi::OsString>, Failure> {
+    crate::campaign_record::record_argv(value)
 }
 
 /// One operation, with what it wrote to the two standard streams kept in `streams`. The transport never forwards the

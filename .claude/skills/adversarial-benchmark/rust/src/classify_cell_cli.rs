@@ -31,9 +31,9 @@ use crate::report_support::ReportValue;
 use crate::terminal;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::int_from_code_points;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::{self, Record};
 use num_bigint::BigInt;
+use std::ffi::OsString;
 
 /// What the heavy part of a run hands back to the thread that owns the streams: the lines `print` is called with, in
 /// order, then the stderr text and the status.
@@ -63,36 +63,40 @@ struct CliArgs {
 
 impl CliArgs {
     fn from_matches(matches: &argv::Matches) -> Self {
-        let text = |action: usize| matches.value(action).cloned();
+        let text = |action: usize| matches.value(action).map(wire_text);
+        let path = |action| matches.path(action).map(crate::wire_text::path_text);
         CliArgs {
             serve_rc: matches.int(arg::SERVE_RC).cloned(),
             measure_rc: text(arg::MEASURE_RC),
             started_utc: text(arg::STARTED_UTC),
             ended_utc: text(arg::ENDED_UTC),
-            events: matches.values_of(arg::EVENTS).to_vec(),
-            events_from_repo: text(arg::EVENTS_FROM_REPO),
+            events: matches
+                .paths_of(arg::EVENTS)
+                .map(crate::wire_text::path_text)
+                .collect(),
+            events_from_repo: path(arg::EVENTS_FROM_REPO),
             topology: text(arg::TOPOLOGY),
-            manifest: text(arg::MANIFEST),
+            manifest: path(arg::MANIFEST),
             tolerance_s: matches
                 .int(arg::TOLERANCE_S)
                 .cloned()
                 .unwrap_or_else(|| BigInt::from(0)),
             cross_node_tolerance_s: matches.int(arg::CROSS_NODE_TOLERANCE_S).cloned(),
             cross_node_tolerance_source: text(arg::CROSS_NODE_TOLERANCE_SOURCE),
-            sweep_index: text(arg::SWEEP_INDEX),
+            sweep_index: path(arg::SWEEP_INDEX),
             write_bench_mode: matches.flag(arg::WRITE_BENCH_MODE),
-            lite_raw: text(arg::LITE_RAW),
+            lite_raw: path(arg::LITE_RAW),
         }
     }
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let status = run_legacy(args, owners, io);
     io.finish(status)
 }
 
-fn run_legacy(args: &[Text<'_>], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], owners: &Owners, io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&CLASSIFY_CELL, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -105,7 +109,7 @@ fn run_legacy(args: &[Text<'_>], owners: &Owners, io: &mut Streams<'_>) -> i32 {
                 CLASSIFY_CELL.usage(terminal::columns()),
                 CLASSIFY_CELL.prog
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;

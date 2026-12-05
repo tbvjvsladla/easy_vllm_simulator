@@ -10,11 +10,11 @@
 //!
 //! Both are decided before the argparse interface of the original (like `--narrow-env-mode`), so the original usage and help stay as they were.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::scan_node_build_method::{
     initialize_at, parse_capability, CAPABILITY_FLAG, METHOD_FLAG,
 };
 use crate::scan_node_cli::World;
+use crate::wire_text::wire_text;
 use agent_runtime_support::yaml::to_block_text;
 use agent_runtime_support::{
     json,
@@ -25,7 +25,8 @@ use role_contract::load::load_yaml_at;
 use role_contract::manifest_gate::{evaluate_manifest_value, EXIT_NO_FLAG};
 use role_contract::scan_node_probe as probe;
 use role_contract::sub_assembly::{apply_confirmation, assemble_sub_manifest, assembly_summary};
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 pub const ASSEMBLE_FLAG: &str = "--assemble-sub-manifest";
 pub const CONFIRM_FLAG: &str = "--confirm-sub-manifest";
@@ -35,35 +36,38 @@ const EXIT_REFUSED: i32 = 3;
 const EXIT_NOT_VALID: i32 = 5;
 
 /// True when the first argument selects one of the two sub-side modes.
-pub fn selects(arguments: &[WireText]) -> bool {
+pub fn selects(arguments: &[OsString]) -> bool {
     arguments
         .first()
-        .and_then(|first| first.to_utf8())
         .is_some_and(|word| word == ASSEMBLE_FLAG || word == CONFIRM_FLAG)
 }
 
 struct Options {
     mode: String,
-    input: String,
+    input: PathBuf,
     topology: Option<String>,
-    target: Option<String>,
+    target: Option<PathBuf>,
     build_method: Option<BuildMethod>,
     docker_capable: Option<bool>,
 }
 
-fn parse(arguments: &[WireText]) -> Result<Options, String> {
-    let words: Vec<String> = arguments
-        .iter()
-        .map(|argument| argument.to_utf8().ok_or_else(|| "인자가 UTF-8 이 아니다".to_string()))
-        .collect::<Result<_, _>>()?;
-    let target_flag = if words[0] == ASSEMBLE_FLAG { "--out" } else { "--manifest" };
+fn parse(arguments: &[OsString]) -> Result<Options, String> {
+    let words = arguments;
+    let target_flag = if words[0] == ASSEMBLE_FLAG {
+        "--out"
+    } else {
+        "--manifest"
+    };
     let input = words.get(1).cloned().unwrap_or_default();
-    if input.is_empty() || input.starts_with("--") {
-        return Err(format!("{} 는 입력 파일 경로가 필요하다", words[0]));
+    if input.is_empty() || input.as_encoded_bytes().starts_with(b"--") {
+        return Err(format!(
+            "{} 는 입력 파일 경로가 필요하다",
+            words[0].to_string_lossy()
+        ));
     }
     let mut options = Options {
-        mode: words[0].clone(),
-        input,
+        mode: words[0].to_str().expect("subcommand recognized").to_owned(),
+        input: PathBuf::from(input),
         topology: None,
         target: None,
         build_method: None,
@@ -71,24 +75,27 @@ fn parse(arguments: &[WireText]) -> Result<Options, String> {
     };
     let mut index = 2;
     while index < words.len() {
-        let word = &words[index];
-        let value = words.get(index + 1).ok_or_else(|| format!("{word} 의 값이 없다"))?;
+        let word = words[index].to_str().ok_or("인자가 UTF-8 이 아니다")?;
+        let value = words
+            .get(index + 1)
+            .ok_or_else(|| format!("{word} 의 값이 없다"))?;
+        let text = || value.to_str().ok_or("인자가 UTF-8 이 아니다");
         if word == "--topology" {
             if value != "single" && value != "multi" {
                 return Err("--topology 는 single|multi".into());
             }
-            options.topology = Some(value.clone());
+            options.topology = Some(text()?.to_owned());
         } else if word == target_flag {
-            options.target = Some(value.clone());
+            options.target = Some(value.into());
         } else if options.mode == ASSEMBLE_FLAG && word == METHOD_FLAG {
             options.build_method = Some(
-                value
+                text()?
                     .parse::<BuildMethod>()
                     .map_err(|error| error.to_string())?,
             );
         } else if options.mode == ASSEMBLE_FLAG && word == CAPABILITY_FLAG {
             options.docker_capable =
-                Some(parse_capability(value).map_err(|error| error.to_string())?);
+                Some(parse_capability(text()?).map_err(|error| error.to_string())?);
         } else {
             return Err(format!("알 수 없는 인자: {word}"));
         }
@@ -102,20 +109,21 @@ fn fail(io: &mut crate::cli::Streams<'_>, code: i32, message: &str) -> i32 {
     io.finish(code)
 }
 
-fn write_manifest(path: &str, manifest: &Value) -> Result<(), String> {
+fn write_manifest(path: &Path, manifest: &Value) -> Result<(), String> {
     let body = to_block_text(manifest);
-    if let Some(parent) = std::path::Path::new(path).parent() {
-        std::fs::create_dir_all(parent).map_err(|error| format!("{path} 의 디렉터리를 만들 수 없다: {error}"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("{} 의 디렉터리를 만들 수 없다: {error}", path.display()))?;
     }
-    std::fs::write(path, body).map_err(|error| format!("{path} 를 쓸 수 없다: {error}"))
+    std::fs::write(path, body).map_err(|error| format!("{} 를 쓸 수 없다: {error}", path.display()))
 }
 
-fn load(path: &str) -> Result<Value, String> {
-    load_yaml_at(Path::new(path)).map_err(|_| format!("{path} 를 읽을 수 없다(YAML)"))
+fn load(path: &Path) -> Result<Value, String> {
+    load_yaml_at(path).map_err(|_| format!("{} 를 읽을 수 없다(YAML)", path.display()))
 }
 
 /// Runs one of the two modes; the caller has checked [`selects`].
-pub fn run(arguments: &[WireText], io: &mut crate::cli::Streams<'_>, world: &World<'_>) -> i32 {
+pub fn run(arguments: &[OsString], io: &mut crate::cli::Streams<'_>, world: &World<'_>) -> i32 {
     let options = match parse(arguments) {
         Ok(options) => options,
         Err(message) => return fail(io, EXIT_USAGE, &format!("usage: scan_node {ASSEMBLE_FLAG} <main-values.yaml> [--topology T] [--out P] [--build-method docker|native] [--docker-capable true|false] | {CONFIRM_FLAG} <record.json> [--topology T] [--manifest P] — {message}")),
@@ -128,7 +136,8 @@ pub fn run(arguments: &[WireText], io: &mut crate::cli::Streams<'_>, world: &Wor
 }
 
 fn gate(manifest: &Value, topology: &str) -> Result<(bool, i32, String), String> {
-    let verdict = evaluate_manifest_value(manifest, &Value::from(topology)).map_err(|_| "Flag 계약을 평가할 수 없다".to_string())?;
+    let verdict = evaluate_manifest_value(manifest, &Value::from(topology))
+        .map_err(|_| "Flag 계약을 평가할 수 없다".to_string())?;
     let reason = verdict.reason_text().to_owned();
     Ok((verdict.flag(), verdict.exit_code(), reason))
 }
@@ -147,17 +156,27 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
         Ok(values) => values,
         Err(message) => return fail(io, EXIT_USAGE, &message),
     };
-    let topology_name = options.topology.clone().unwrap_or_else(|| values["topology"].as_str().unwrap_or_default().to_owned());
+    let topology_name = options
+        .topology
+        .clone()
+        .unwrap_or_else(|| values["topology"].as_str().unwrap_or_default().to_owned());
     if topology_name != "single" && topology_name != "multi" {
-        return fail(io, EXIT_USAGE, "값 파일에도 --topology 에도 single|multi 가 없다");
+        return fail(
+            io,
+            EXIT_USAGE,
+            "값 파일에도 --topology 에도 single|multi 가 없다",
+        );
     }
     let target = options
         .target
         .clone()
-        .unwrap_or_else(|| format!("output/{topology_name}/manifest.yaml"));
+        .unwrap_or_else(|| PathBuf::from(format!("output/{topology_name}/manifest.yaml")));
+    let Some(written) = target.to_str() else {
+        return fail(io, EXIT_USAGE, "manifest 출력 경로가 UTF-8 이 아니다");
+    };
     let policy = match initialize_at(
         world.files,
-        Path::new(&target),
+        &target,
         &topology_name,
         options.build_method,
         options.docker_capable,
@@ -168,7 +187,13 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     let hardware = probe::collect_local_hw(world.host);
     let memory = match probe::scan_gpu_memory(world.host) {
         Ok(memory) => memory,
-        Err(_) => return fail(io, EXIT_NOT_VALID, "GPU 메모리 측정 실패 — 서브 manifest 를 쓰지 않는다"),
+        Err(_) => {
+            return fail(
+                io,
+                EXIT_NOT_VALID,
+                "GPU 메모리 측정 실패 — 서브 manifest 를 쓰지 않는다",
+            )
+        }
     };
     let mut values = values;
     if let Some(map) = values.as_object_mut() {
@@ -176,12 +201,24 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     }
     let hw = match hardware.assembly_report(&memory) {
         Ok(hw) => hw,
-        Err(error) => return fail(io, EXIT_NOT_VALID, &format!("manifest 를 YAML 로 쓸 수 없다: {error}")),
+        Err(error) => {
+            return fail(
+                io,
+                EXIT_NOT_VALID,
+                &format!("manifest 를 YAML 로 쓸 수 없다: {error}"),
+            )
+        }
     };
     let clock = world.clock;
     let mut manifest = match assemble_sub_manifest(&values, &hw, clock) {
         Ok(manifest) => manifest,
-        Err(_) => return fail(io, EXIT_NOT_VALID, "서브 manifest 조립 실패 — 값 파일 형식을 확인하라"),
+        Err(_) => {
+            return fail(
+                io,
+                EXIT_NOT_VALID,
+                "서브 manifest 조립 실패 — 값 파일 형식을 확인하라",
+            )
+        }
     };
     for (key, value) in policy.fields() {
         manifest[&key] = value;
@@ -196,45 +233,74 @@ fn assemble(options: &Options, io: &mut crate::cli::Streams<'_>, world: &World<'
     }
     // The gate stops at the first missing confirmation, so it cannot see a missing field or a GPU-less manifest behind it. Run it on a
     // copy that carries a stand-in confirmation: that copy must be a ready Flag, or nothing is written over the existing manifest.
-    let (stand_in_flag, stand_in_code, stand_in_reason) = match gate(&with_stand_in_confirmation(&manifest), &topology_name) {
-        Ok(verdict) => verdict,
-        Err(message) => return fail(io, EXIT_NOT_VALID, &message),
-    };
+    let (stand_in_flag, stand_in_code, stand_in_reason) =
+        match gate(&with_stand_in_confirmation(&manifest), &topology_name) {
+            Ok(verdict) => verdict,
+            Err(message) => return fail(io, EXIT_NOT_VALID, &message),
+        };
     if !stand_in_flag {
         return fail(io, EXIT_NOT_VALID, &format!("확인을 가정해도 계약을 통과하지 못한다(GPU 미관측·필드 누락) — exit {stand_in_code}: {stand_in_reason} — 아무것도 쓰지 않았다"));
     }
     if let Err(message) = write_manifest(&target, &manifest) {
         return fail(io, EXIT_REFUSED, &message);
     }
-    emit(io, &json!({
-        "assembly_summary": assembly_summary(&manifest),
-        "written": target,
-        "readiness": false,
-        "pending": "메인 감독 대조 확인(confirmed_by: main) 대기 — 확인 기록 적용 전에는 readiness 가 아니다",
-    }))
+    emit(
+        io,
+        &json!({
+            "assembly_summary": assembly_summary(&manifest),
+            "written": written,
+            "readiness": false,
+            "pending": "메인 감독 대조 확인(confirmed_by: main) 대기 — 확인 기록 적용 전에는 readiness 가 아니다",
+        }),
+    )
 }
 
 fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
     let raw = match std::fs::read_to_string(&options.input) {
         Ok(raw) => raw,
-        Err(error) => return fail(io, EXIT_USAGE, &format!("{} 를 읽을 수 없다: {error}", options.input)),
+        Err(error) => {
+            return fail(
+                io,
+                EXIT_USAGE,
+                &format!("{} 를 읽을 수 없다: {error}", options.input.display()),
+            )
+        }
     };
     let record = match serde_json::from_str::<Value>(&raw) {
         Ok(record) => record,
         Err(_) => return fail(io, EXIT_USAGE, "확인 기록이 JSON 이 아니다"),
     };
-    let topology_name = options.topology.clone().unwrap_or_else(|| record["topology"].as_str().unwrap_or_default().to_owned());
+    let topology_name = options
+        .topology
+        .clone()
+        .unwrap_or_else(|| record["topology"].as_str().unwrap_or_default().to_owned());
     if topology_name != "single" && topology_name != "multi" {
-        return fail(io, EXIT_USAGE, "확인 기록에도 --topology 에도 single|multi 가 없다");
+        return fail(
+            io,
+            EXIT_USAGE,
+            "확인 기록에도 --topology 에도 single|multi 가 없다",
+        );
     }
-    let target = options.target.clone().unwrap_or_else(|| format!("output/{topology_name}/manifest.yaml"));
+    let target = options
+        .target
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(format!("output/{topology_name}/manifest.yaml")));
+    let Some(written) = target.to_str() else {
+        return fail(io, EXIT_USAGE, "manifest 출력 경로가 UTF-8 이 아니다");
+    };
     let own = match load(&target) {
         Ok(own) => own,
         Err(message) => return fail(io, EXIT_USAGE, &message),
     };
     let confirmed = match apply_confirmation(&own, &record) {
         Ok(confirmed) => confirmed,
-        Err(mismatches) => return fail(io, EXIT_REFUSED, &format!("확인 기록을 적지 않는다 — {}", mismatches.join(" | "))),
+        Err(mismatches) => {
+            return fail(
+                io,
+                EXIT_REFUSED,
+                &format!("확인 기록을 적지 않는다 — {}", mismatches.join(" | ")),
+            )
+        }
     };
     match gate(&confirmed, &topology_name) {
         Ok((true, _, _)) => {}
@@ -244,11 +310,14 @@ fn confirm(options: &Options, io: &mut crate::cli::Streams<'_>) -> i32 {
     if let Err(message) = write_manifest(&target, &confirmed) {
         return fail(io, EXIT_REFUSED, &message);
     }
-    emit(io, &json!({
-        "assembly_summary": assembly_summary(&confirmed),
-        "written": target,
-        "readiness": true,
-    }))
+    emit(
+        io,
+        &json!({
+            "assembly_summary": assembly_summary(&confirmed),
+            "written": written,
+            "readiness": true,
+        }),
+    )
 }
 
 fn emit(io: &mut crate::cli::Streams<'_>, report: &Value) -> i32 {

@@ -356,7 +356,7 @@ impl Drop for TempDir {
 
 /// The original's `main(argv)` called in process with its streams captured: `(exit status, stdout JSON or {})`.
 fn cli(owners: &Owners, argv: &[&str]) -> (i32, Record) {
-    let args: Vec<WireText> = argv.iter().map(|item| wire_text(item)).collect();
+    let args: Vec<_> = argv.iter().map(std::ffi::OsString::from).collect();
     let (mut input, mut output, mut errors) =
         (std::io::empty(), Vec::<u8>::new(), Vec::<u8>::new());
     let status = classify_cell_cli::run(

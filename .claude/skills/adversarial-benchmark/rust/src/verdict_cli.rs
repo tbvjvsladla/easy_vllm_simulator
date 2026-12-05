@@ -32,20 +32,21 @@ use crate::verdict::{
 use crate::verdict_selftest::run_self_test;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::NumberError;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::serde_json::Value;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 const NATIVE_HELP: &str = "verdict_rule Rust-only commands (the legacy options are unchanged; see -h):\n  verdict_rule evaluate-jsonl      JSON lines on stdin: {id, operation, ...} (API differential transport)\n  verdict_rule spec-row --index PATH --measured PATH --human-value TEXT --level-rel TEXT\n                                   the SPEC_ROW of judge_bench.sh (Unit Separator joined fields)\n  verdict_rule authority-check --state PATH\n                                   the rubric_authority check of broad_search.sh\n  verdict_rule native-help         this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(Text::as_str);
+fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(|arg| arg.to_str());
     match (first, args.len()) {
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
         (Some("spec-row"), _) => run_spec_row(&args[1..], io),
@@ -66,12 +67,12 @@ fn load_error_text(error: &wire::Error) -> String {
 }
 
 /// `_load(path, label)`: open + `json.load`, every failure becomes the message printed with exit 2.
-fn load(path: &WireText) -> Result<JsonRecord, String> {
+fn load(path: &Path) -> Result<JsonRecord, String> {
     let bytes = read_path(path)?;
     JsonRecord::parse_file(&bytes).map_err(|error| load_error_text(&error))
 }
 
-fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&VERDICT_RULE, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -84,7 +85,7 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
                 VERDICT_RULE.usage(terminal::columns()),
                 VERDICT_RULE.prog
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -100,8 +101,12 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         write_stderr(io, &wire_text(&report.stderr));
         return report.exit_code;
     }
-    let measured_path = matches.value(arg::MEASURED).filter(|p| !p.is_empty());
-    let roofline_path = matches.value(arg::ROOFLINE).filter(|p| !p.is_empty());
+    let measured_path = matches
+        .path(arg::MEASURED)
+        .filter(|path| !path.as_os_str().is_empty());
+    let roofline_path = matches
+        .path(arg::ROOFLINE)
+        .filter(|path| !path.as_os_str().is_empty());
     let (Some(measured_path), Some(roofline_path)) = (measured_path, roofline_path) else {
         write_stderr(
             io,
@@ -114,7 +119,7 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         Record::from_text(
             matches
                 .value(action)
-                .cloned()
+                .map(wire_text)
                 .unwrap_or_else(|| wire_text(default)),
         )
     };
@@ -126,8 +131,7 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         tolerance: Record::Float(matches.float(arg::TOLERANCE).unwrap_or(0.15)),
         node_vram_gib: matches
             .value(arg::NODE_VRAM_GIB)
-            .cloned()
-            .map_or(Record::Null, Record::from_text),
+            .map_or(Record::Null, Record::string),
         balance_tol: Record::Float(matches.float(arg::BALANCE_TOL).unwrap_or(0.10)),
         spec_declared: text(arg::SPEC_DECLARED, "unknown"),
     };
@@ -153,11 +157,11 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         "e_search",
         matches
             .value(arg::E_SEARCH)
-            .cloned()
+            .map(str::to_owned)
             .map_or_else(|| JsonRecord::Native("no".into()), JsonRecord::from_text),
     );
 
-    let (measured_path, roofline_path) = (measured_path.clone(), roofline_path.clone());
+    let (measured_path, roofline_path) = (measured_path.to_path_buf(), roofline_path.to_path_buf());
     let finished = on_large_stack(
         move || -> Result<Result<WireText, NumberError>, (&'static str, String)> {
             let measured = load(&measured_path).map_err(|message| ("measured", message))?;
@@ -348,17 +352,17 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
 
 const SPEC_ROW_USAGE: &str = "usage: verdict_rule spec-row --index PATH --measured PATH --human-value TEXT --level-rel TEXT\n";
 
-fn run_spec_row(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
-    let mut values: [Option<WireText>; 4] = [None, None, None, None];
+fn run_spec_row(args: &[OsString], io: &mut Streams<'_>) -> i32 {
+    let mut values: [Option<&OsString>; 4] = [None, None, None, None];
     let names = ["--index", "--measured", "--human-value", "--level-rel"];
     let mut at = 0;
     while at < args.len() {
         let slot = args[at]
-            .to_utf8()
+            .to_str()
             .and_then(|name| names.iter().position(|n| *n == name));
         match (slot, args.get(at + 1)) {
             (Some(slot), Some(value)) if values[slot].is_none() => {
-                values[slot] = Some(value.clone().into_owned());
+                values[slot] = Some(value);
                 at += 2;
             }
             _ => {
@@ -371,7 +375,21 @@ fn run_spec_row(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         write_stderr(io, &wire_text(SPEC_ROW_USAGE));
         return 2;
     };
-    match on_large_stack(move || spec_row(&index, &measured, &human, &level_rel)) {
+    let (Some(human), Some(level_rel)) = (human.to_str(), level_rel.to_str()) else {
+        write_stderr(
+            io,
+            &wire_text("human-value and level-rel must be valid UTF-8\n"),
+        );
+        return 2;
+    };
+    match on_large_stack(move || {
+        spec_row(
+            &crate::wire_text::path_text(Path::new(index)),
+            &crate::wire_text::path_text(Path::new(measured)),
+            &wire_text(human),
+            &wire_text(level_rel),
+        )
+    }) {
         Ok(line) => match io.print(&line) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
@@ -494,7 +512,7 @@ fn spec_row(
 // ── authority-check ─────────────────────────────────────────────────────────────
 
 /// The snippet of `broad_search.sh`: `(json.load(state) or {}).get("rubric_authority")` must be an authority.
-fn run_authority_check(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_authority_check(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let [flag, path] = args else {
         write_stderr(
             io,
@@ -502,17 +520,17 @@ fn run_authority_check(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         );
         return 2;
     };
-    if !flag.matches_text("--state") {
+    if flag != "--state" {
         write_stderr(
             io,
             &wire_text("usage: verdict_rule authority-check --state PATH\n"),
         );
         return 2;
     }
-    let path = path.clone().into_owned();
+    let path = PathBuf::from(path);
     let checked = on_large_stack(
         move || -> Result<Result<Authority, WireText>, NumberError> {
-            let document = json_record(&path)?;
+            let document = json_record(&crate::wire_text::path_text(&path))?;
             let empty = JsonRecord::object();
             let document = if document.value().truthy() {
                 document.value()

@@ -12,7 +12,7 @@ use crate::guidellm::Failure;
 use crate::report_support::Diagnostics;
 use crate::terminal;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
-use agent_runtime_support::json::wire::Text;
+use std::ffi::OsString;
 
 /// One write to `sys.stdout`.
 pub enum StdoutWrite {
@@ -49,7 +49,7 @@ fn status_of(run: &mut Run, failure: &Failure) -> i32 {
     match failure {
         Failure::Exit(status) => return *status,
         Failure::ExitReason(reason) => {
-            run.diagnostics.write(&crate::wire_text::wire_text(&reason));
+            run.diagnostics.write(&crate::wire_text::wire_text(reason));
             run.diagnostics.write_str("\n");
             return 1;
         }
@@ -94,7 +94,7 @@ pub fn finish(run: Run, outcome: Result<i32, Failure>, io: &mut Streams<'_>) -> 
 /// complete runs (help, or the usage and error text with status 2).
 pub fn parse_or_finish(
     spec: &Spec,
-    args: &[Text<'_>],
+    args: &[OsString],
     io: &mut Streams<'_>,
 ) -> Result<argv::Matches, i32> {
     match argv::parse_with(spec, args) {
@@ -109,7 +109,7 @@ pub fn parse_or_finish(
                 spec.usage(terminal::columns()),
                 spec.prog
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             Err(io.finish(2))

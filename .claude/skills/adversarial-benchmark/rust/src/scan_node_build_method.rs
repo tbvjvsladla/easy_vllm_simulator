@@ -1,5 +1,5 @@
 use crate::cli::{print_failed, write_stderr, Streams};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::wire_text;
 use role_contract::build_method::{self, BuildMethod, Error, ManifestPolicy};
 use role_contract::scan_node_files::Files;
 use std::os::unix::ffi::OsStrExt;
@@ -41,7 +41,7 @@ pub(crate) fn initialize_at(
 const USAGE: &str = "usage: scan_node --resolve-build-method --topology single|multi [--repo ROOT] [--build-method docker|native] [--docker-capable true|false]\n\
 Terraforming emission and sub assembly accept --build-method and --docker-capable as installation inputs.\n";
 
-fn resolve(arguments: &[WireText]) -> Result<BuildMethod, String> {
+fn resolve(arguments: &[std::ffi::OsString]) -> Result<BuildMethod, String> {
     let mut topology = None;
     let mut repo = None;
     let mut requested = None;
@@ -50,34 +50,34 @@ fn resolve(arguments: &[WireText]) -> Result<BuildMethod, String> {
         let [flag, value] = arguments else {
             return Err("each option requires a value".into());
         };
-        let flag = flag.to_utf8().ok_or("option must be UTF-8")?;
-        let value = value.to_utf8().ok_or("option value must be UTF-8")?;
-        match flag.as_str() {
-            "--topology" if topology.is_none() => topology = Some(value),
+        let flag = flag.to_str().ok_or("option must be UTF-8")?;
+        let text = || value.to_str().ok_or("option value must be UTF-8");
+        match flag {
+            "--topology" if topology.is_none() => topology = Some(text()?),
             "--repo" if repo.is_none() && !value.is_empty() => repo = Some(PathBuf::from(value)),
             METHOD_FLAG if requested.is_none() => {
                 requested = Some(
-                    value
+                    text()?
                         .parse::<BuildMethod>()
                         .map_err(|err| err.to_string())?,
                 );
             }
             CAPABILITY_FLAG if capability.is_none() => {
-                capability = Some(parse_capability(&value).map_err(|err| err.to_string())?);
+                capability = Some(parse_capability(text()?).map_err(|err| err.to_string())?);
             }
             _ => return Err(format!("invalid or repeated option {flag}")),
         }
     }
     let topology = topology.ok_or("--topology is required")?;
     let repo = repo.as_deref().unwrap_or(Path::new("."));
-    build_method::read_installed(repo, &topology)
+    build_method::read_installed(repo, topology)
         .and_then(|policy| policy.resolve(requested, capability))
         .map_err(|err| err.to_string())
 }
 
-pub(crate) fn run_resolver(arguments: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub(crate) fn run_resolver(arguments: &[std::ffi::OsString], io: &mut Streams<'_>) -> i32 {
     if let [help] = arguments {
-        if help.matches_text("--help") || help.matches_text("-h") {
+        if help == "--help" || help == "-h" {
             io.print_help(USAGE);
             return io.finish(0);
         }

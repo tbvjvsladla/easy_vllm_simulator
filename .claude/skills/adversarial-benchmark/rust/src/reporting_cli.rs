@@ -14,6 +14,7 @@
 //! the certificate runs after the certificate exists. Exceptions the original does not catch end the program with
 //! the traceback marker and `Class: message` (status 1).
 use crate::error::ErrorKind;
+use std::ffi::OsString;
 
 use agent_runtime_support::decimal;
 
@@ -41,7 +42,6 @@ use crate::report_support::{
 use crate::reporting_selftest::{run_naming_self_test, run_sweep_map_self_test};
 use crate::wire_text::{WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use std::process::{Command, Stdio};
 
 type Matches = crate::argv::Matches;
@@ -49,9 +49,9 @@ type Matches = crate::argv::Matches;
 /// A command-line value, with Python's truthiness: an empty string is "not given".
 fn option_text(matches: &Matches, action: usize) -> Option<WireText> {
     matches
-        .value(action)
-        .filter(|text| !text.is_empty())
-        .cloned()
+        .path(action)
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(crate::wire_text::path_text)
 }
 
 fn as_value(text: &WireText) -> Record {
@@ -91,7 +91,7 @@ fn runs_to_status(run: Run, outcome: Res<i32>, io: &mut Streams<'_>) -> i32 {
 const TAG_REPORT: &str = "[render_report]";
 
 /// `render_report`: runs the program and returns its exit status. `args` excludes the program name.
-pub fn run_render_report(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run_render_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match parse_or_finish(&RENDER_REPORT, args, io) {
         Ok(matches) => matches,
         Err(status) => return status,
@@ -372,7 +372,7 @@ fn publish_lite_report<V: ReportValue>(
 // ── render_sweep_map ──────────────────────────────────────────────────────────
 
 /// `render_sweep_map`: runs the program and returns its exit status. `args` excludes the program name.
-pub fn run_render_sweep_map(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run_render_sweep_map(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match parse_or_finish(&RENDER_SWEEP_MAP, args, io) {
         Ok(matches) => matches,
         Err(status) => return status,
@@ -529,7 +529,7 @@ fn write_sweep_map(
 const TAG_MAX: &str = "[render_max]";
 
 /// `render_max_report`: runs the program and returns its exit status. `args` excludes the program name.
-pub fn run_render_max_report(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run_render_max_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match parse_or_finish(&RENDER_MAX_REPORT, args, io) {
         Ok(matches) => matches,
         Err(status) => return status,
@@ -544,17 +544,18 @@ pub fn run_render_max_report(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
 
 fn max_report_body(matches: &Matches, run: &mut Run) -> Res<i32> {
     let max_index = matches
-        .value(max_report_args::MAX_INDEX)
+        .path(max_report_args::MAX_INDEX)
+        .map(crate::wire_text::path_text)
         .expect("argparse enforces --max-index");
     let out_dir = option_text(matches, max_report_args::OUT_DIR);
     let to_stdout = matches.flag(max_report_args::STDOUT);
-    let index = load_report_record_or_exit(max_index, TAG_MAX, "max-index", &mut run.diagnostics)?;
+    let index = load_report_record_or_exit(&max_index, TAG_MAX, "max-index", &mut run.diagnostics)?;
     let markdown = render_max_report::render(index.value())?;
     let index = index.into_open();
     let meta = index
         .checked_field("meta")?
         .unwrap_or_else(|| Record::empty_object());
-    let directory = output_directory(&out_dir, max_index)?;
+    let directory = output_directory(&out_dir, &max_index)?;
     let generated = index.get_or_null("generated_utc")?;
     let name = report_output_name(&directory, "max_envelope", "md", meta, generated, to_stdout)?;
     if to_stdout {
@@ -581,7 +582,7 @@ const CAMPAIGN_WRITER_REL: [&str; 4] = [".claude", "skills", "terraforming_node"
 const CAMPAIGN_WRITER_LAUNCHER: &str = "campaign_init.sh";
 
 /// `publish_benchmark_record`: runs the program and returns its exit status. `args` excludes the program name.
-pub fn run_publish_benchmark_record(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run_publish_benchmark_record(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match parse_or_finish(&PUBLISH_BENCHMARK_RECORD, args, io) {
         Ok(matches) => matches,
         Err(status) => return status,
@@ -983,7 +984,7 @@ fn register_campaign_evidence<V: ReportValue>(
 // ── bench_doc_naming ──────────────────────────────────────────────────────────
 
 /// `bench_doc_naming`: the naming owner's self-test. The original runs it whatever the arguments are.
-pub fn run_bench_doc_naming(_args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run_bench_doc_naming(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let report = on_large_stack(run_naming_self_test);
     let mut run = Run::default();
     for line in report.stdout.lines() {

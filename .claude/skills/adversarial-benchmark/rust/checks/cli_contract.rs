@@ -5,11 +5,13 @@
 #[path = "common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::Format;
 use common::{oracle_dir, wire_file, wire_integer, wire_record, wire_text};
+use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use agent_runtime_support::json::wire::Format;
 
 const NOW: &str = "2026-09-04T09:30:00Z";
 
@@ -78,11 +80,18 @@ fn stdin_runs_reproduce_the_recorded_python_cli_output() {
                 wire_text(entry.get("stdout")),
                 "self-test transcript is the original's, line for line"
             );
-            assert_eq!(got.stderr, wire_text(entry.get("stderr")), "self-test stderr");
+            assert_eq!(
+                got.stderr,
+                wire_text(entry.get("stderr")),
+                "self-test stderr"
+            );
             compared += 1;
             continue;
         }
-        let case = cases.items().expect("input rows").iter()
+        let case = cases
+            .items()
+            .expect("input rows")
+            .iter()
             .find(|case| wire_text(case.get("id")) == name)
             .expect("case exists");
         let now = wire_text(case.get("now_utc"));
@@ -130,6 +139,59 @@ fn file_input_matches_stdin_and_is_left_untouched() {
         text,
         "the state file is read only"
     );
+}
+
+#[test]
+fn state_path_can_contain_non_utf8_bytes() {
+    let text = state_json("[]", "[\"pending\"]");
+    let path = scratch("native-path-placeholder").with_file_name(OsString::from_vec(
+        format!("native-path-{}-", std::process::id())
+            .into_bytes()
+            .into_iter()
+            .chain([0xff])
+            .chain(b".json".iter().copied())
+            .collect(),
+    ));
+    std::fs::write(&path, &text).expect("write state");
+    let binary = env!("CARGO_BIN_EXE_sweep_stop");
+    let output = Command::new(binary)
+        .arg("--state")
+        .arg(&path)
+        .args(["--now-utc", NOW])
+        .output()
+        .expect("read state through native path");
+    std::fs::remove_file(&path).expect("remove state");
+    let from_stdin = run(&["--state", "-", "--now-utc", NOW], &text);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, from_stdin.stdout.as_bytes());
+    assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn non_utf8_text_values_and_options_are_usage_errors() {
+    let binary = env!("CARGO_BIN_EXE_sweep_stop");
+    for (args, diagnostic) in [
+        (
+            vec![
+                "--state".into(),
+                "-".into(),
+                "--now-utc".into(),
+                OsString::from_vec(b"2026-09-04\xff09:30:00Z".to_vec()),
+            ],
+            "argument --now-utc: value is not valid UTF-8",
+        ),
+        (
+            vec![OsString::from_vec(b"--bad\xff".to_vec())],
+            "unrecognized argument is not valid UTF-8",
+        ),
+    ] {
+        let output = Command::new(binary).args(args).output().expect("run CLI");
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)
+            .unwrap()
+            .ends_with(&format!("{diagnostic}\n")));
+    }
 }
 
 #[test]
@@ -203,7 +265,9 @@ fn options_follow_argparse_conventions() {
         assert_eq!(rejected.code, 2, "{args:?}");
         assert!(rejected.stdout.is_empty(), "{args:?}");
         assert!(
-            rejected.stderr.ends_with(&format!("sweep_stop.sh: error: {diagnostic}\n")),
+            rejected
+                .stderr
+                .ends_with(&format!("sweep_stop.sh: error: {diagnostic}\n")),
             "{args:?}: {}",
             rejected.stderr
         );

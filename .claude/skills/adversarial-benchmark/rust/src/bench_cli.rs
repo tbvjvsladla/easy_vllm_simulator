@@ -12,8 +12,6 @@
 //! happens after the load is not guarded: those exceptions end the program with status 1 and a traceback, of
 //! which only the final `Class: message` line is reproduced. Engine-log problems are warnings.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, wire_text};
 use crate::argv::{self, Outcome, BENCH_JSON, ENGINE_LOG, PARSE_BENCH};
 use crate::bench_selftest::run_self_test;
 use crate::campaign_record::CampaignRecord;
@@ -21,8 +19,11 @@ use crate::cli::{
     on_large_stack, print_failed, read_path, write_stderr, Streams, TRACEBACK_HEADER,
 };
 use crate::parse_bench::measure_record;
-use agent_runtime_support::json::wire::Error;
 use crate::terminal;
+use crate::wire_text::{wire_text, WireText};
+use agent_runtime_support::json::wire::Error;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 const NATIVE_HELP: &str = "parse_bench Rust-only commands (the legacy options are unchanged; see -h):\n  parse_bench self-test     native checks on in-memory fixtures (not a measurement)\n  parse_bench native-help   this text\n";
 
@@ -34,13 +35,13 @@ struct Finished {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(Text::as_str);
+fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(|arg| arg.to_str());
     match (first, args.len()) {
         (Some("self-test"), 1) => {
             let report = run_self_test();
@@ -58,7 +59,7 @@ fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     }
 }
 
-fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&PARSE_BENCH, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -71,23 +72,22 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
                 PARSE_BENCH.usage(terminal::columns()),
                 PARSE_BENCH.prog
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
         }
     };
     let bench_path = matches
-        .value(BENCH_JSON)
-        .cloned()
+        .path(BENCH_JSON)
         .expect("argparse enforces --bench-json");
     // `if args.engine_log:` - an empty path means "not given".
     let engine_path = matches
-        .value(ENGINE_LOG)
-        .filter(|path| !path.is_empty())
-        .cloned();
+        .path(ENGINE_LOG)
+        .filter(|path| !path.as_os_str().is_empty())
+        .map(Path::to_path_buf);
 
-    let bytes = match read_path(&bench_path) {
+    let bytes = match read_path(bench_path) {
         Ok(bytes) => bytes,
         Err(message) => {
             write_stderr(
@@ -117,7 +117,7 @@ fn bench_json_error(message: &str) -> Finished {
 
 /// Decodes and loads the bench file, measures, and renders the result. Runs on the large-stack thread because the
 /// document may be nested close to CPython's limit.
-fn process(bytes: &[u8], engine_path: Option<WireText>) -> Finished {
+fn process(bytes: &[u8], engine_path: Option<PathBuf>) -> Finished {
     let document = match CampaignRecord::parse_file(bytes) {
         Ok(document) => document,
         // `except Exception` also catches the RecursionError of a too deeply nested document.
@@ -160,6 +160,9 @@ fn process(bytes: &[u8], engine_path: Option<WireText>) -> Finished {
                 stderr,
             }
         }
-        Err(error) => failure(&mut stderr, crate::campaign_record::encode_error_text(error)),
+        Err(error) => failure(
+            &mut stderr,
+            crate::campaign_record::encode_error_text(error),
+        ),
     }
 }

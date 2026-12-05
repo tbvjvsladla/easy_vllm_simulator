@@ -190,25 +190,8 @@ pub fn parse_fixture(fixture: &Record) -> Result<FixtureTransport, Failure> {
 }
 
 /// `main(argv)`'s argument list (absent: the process's own arguments, which a transport has none of).
-fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
-    match value {
-        Record::Null => Ok(Vec::new()),
-        Record::Array(items) => items
-            .iter()
-            .map(|item| {
-                item.as_text().ok_or_else(|| {
-                    Failure::builtin(
-                        ErrorKind::TypeError,
-                        &format!("argument of type '{}' is not iterable", item.type_name()),
-                    )
-                })
-            })
-            .collect(),
-        other => Err(Failure::builtin(
-            ErrorKind::TypeError,
-            &format!("'{}' object is not iterable", other.type_name()),
-        )),
-    }
+fn argv_of(value: &Record) -> Result<Vec<std::ffi::OsString>, Failure> {
+    crate::campaign_record::record_argv(value)
 }
 
 /// One operation, with what it wrote to the two standard streams kept in `streams`. The transport never forwards the

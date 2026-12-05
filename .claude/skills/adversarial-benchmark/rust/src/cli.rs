@@ -15,21 +15,22 @@
 //! UTF-8 with `surrogateescape`, stderr is UTF-8 with `backslashreplace`. A `--state` *file* is opened with
 //! strict UTF-8, as the original opens it.
 
-use agent_runtime_support::json::wire::Text;
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::argv::{self, LegacyArgs, Parsed, PROG};
 use crate::campaign_record::CampaignRecord;
 use crate::evaluate::evaluate_record;
 use crate::jsonl::evaluate_lines;
-use agent_runtime_support::json::wire;
-use agent_runtime_support::encoding::decode_file_utf8;
-use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use crate::report;
 use crate::selftest::run_self_test;
 use crate::stdout::{OutputFailure, StdoutModel, StdoutProfile, EXIT_FLUSH_FAILED};
 use crate::terminal;
 use crate::utc::parse_utc_field;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::encoding::decode_file_utf8;
+use agent_runtime_support::encoding::EncodeError as EncodeFailure;
+use agent_runtime_support::json::wire::{self, Text};
+use std::ffi::OsString;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::sync::Mutex;
 
 const NATIVE_HELP: &str = "sweep_stop Rust-only commands (the legacy options are unchanged; see -h):\n  sweep_stop report stopped-by --stop-json PATH\n  sweep_stop report status-line --stop-json PATH\n  sweep_stop report declared-repeats --state PATH\n  sweep_stop evaluate-jsonl            JSON lines on stdin: {id, state, now_utc}\n  sweep_stop native-help               this text\n";
@@ -194,13 +195,13 @@ impl PrintFailure {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(Text::as_str);
+fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(|arg| arg.to_str());
     match (first, args.len()) {
         (Some("report"), _) => run_report(&args[1..], io),
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
@@ -281,11 +282,21 @@ pub(crate) fn raise(
     1
 }
 
-/// Bytes of a file named by a Python string (`os.fsencode`, i.e. UTF-8 with `surrogateescape`).
-pub(crate) fn read_path(path: &Text<'_>) -> Result<Vec<u8>, String> {
-    use std::os::unix::ffi::OsStringExt;
-    let bytes = path.os_bytes().map_err(|failure| failure.to_string())?;
-    std::fs::read(std::ffi::OsString::from_vec(bytes)).map_err(|error| os_error_text(&error, path))
+/// Read a file without decoding its filesystem path.
+pub(crate) fn read_path(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|error| os_path_error(&error, path))
+}
+
+pub(crate) fn os_path_error(error: &std::io::Error, path: &Path) -> String {
+    os_error_text_for_repr(error, &path_repr(path))
+}
+
+pub(crate) fn path_repr(path: &Path) -> String {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    agent_runtime_support::repr_text::exact::repr_code_points(
+        agent_runtime_support::encoding::surrogateescaped(bytes),
+        bytes.len(),
+    )
 }
 
 // ── legacy interface ─────────────────────────────────────────────────────────────
@@ -307,7 +318,7 @@ impl Finished {
     }
 }
 
-fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let LegacyArgs {
         state,
         now_utc,
@@ -323,7 +334,7 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
                 "{}{PROG}: error: ",
                 argv::usage(terminal::columns())
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -338,7 +349,7 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         return report.exit_code;
     }
     let (Some(state), Some(now_utc)) = (
-        state.filter(|s| !s.is_empty()),
+        state.filter(|path| !path.as_os_str().is_empty()),
         now_utc.filter(|s| !s.is_empty()),
     ) else {
         write_stderr(
@@ -348,7 +359,7 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         return 2;
     };
 
-    let from_stdin = state.matches_text("-");
+    let from_stdin = state.as_os_str() == "-";
     let raw = if from_stdin {
         let mut bytes = Vec::new();
         io.stdin
@@ -383,9 +394,9 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
 
 /// Decodes and parses the state, evaluates it and renders the verdict; all of the original's `main` after the
 /// argument checks. Runs on the large-stack thread because the parsed state may be deeply nested.
-fn judge(bytes: &[u8], from_stdin: bool, now_utc: WireText) -> Finished {
+fn judge(bytes: &[u8], from_stdin: bool, now_utc: String) -> Finished {
     let state = if from_stdin {
-        CampaignRecord::parse_text(&os_text(bytes))
+        CampaignRecord::parse_stdin(bytes)
     } else {
         CampaignRecord::parse_file(bytes)
     };
@@ -401,8 +412,11 @@ fn judge(bytes: &[u8], from_stdin: bool, now_utc: WireText) -> Finished {
             );
         }
     };
-    let verdict = parse_utc_field(CampaignRecord::from_text(now_utc).value(), "--now-utc")
-        .and_then(|now| evaluate_record(state.value(), &now));
+    let verdict = parse_utc_field(
+        CampaignRecord::Native(agent_runtime_support::serde_json::Value::String(now_utc)).value(),
+        "--now-utc",
+    )
+    .and_then(|now| evaluate_record(state.value(), &now));
     match verdict {
         Ok(evaluation) => match evaluation.to_record().dumps_cli_pretty() {
             Ok(mut json) => {
@@ -413,7 +427,10 @@ fn judge(bytes: &[u8], from_stdin: bool, now_utc: WireText) -> Finished {
                     stderr: String::new(),
                 }
             }
-            Err(error) => Finished::failure(1, format!("{}\n", crate::campaign_record::encode_error_text(error))),
+            Err(error) => Finished::failure(
+                1,
+                format!("{}\n", crate::campaign_record::encode_error_text(error)),
+            ),
         },
         Err(error) if error.is_declaration_error() => {
             Finished::failure(2, format!("[sweep_stop] ERROR {error}\n"))
@@ -424,17 +441,21 @@ fn judge(bytes: &[u8], from_stdin: bool, now_utc: WireText) -> Finished {
 
 // ── Rust-only subcommands ────────────────────────────────────────────────────────
 
-fn run_report(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let usage = "usage: sweep_stop report (stopped-by|status-line) --stop-json PATH | report declared-repeats --state PATH\n";
     let [kind, flag, path] = args else {
         write_stderr(io, &wire_text(usage));
         return 2;
     };
-    let (Some(kind), Some(flag)) = (kind.to_utf8(), flag.to_utf8()) else {
-        write_stderr(io, &wire_text(usage));
+    let (Some(kind), Some(flag)) = (kind.to_str(), flag.to_str()) else {
+        write_stderr(
+            io,
+            &wire_text("report operation and option must be valid UTF-8\n"),
+        );
         return 2;
     };
-    let line = match (kind.as_str(), flag.as_str()) {
+    let path = Path::new(path);
+    let line = match (kind, flag) {
         ("stopped-by", "--stop-json") => on_large_stack(|| report::stopped_by_line(path)),
         ("status-line", "--stop-json") => on_large_stack(|| report::status_line(path)),
         ("declared-repeats", "--state") => on_large_stack(|| report::declared_repeats_line(path)),
@@ -444,7 +465,7 @@ fn run_report(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         }
     };
     match line {
-        Ok(line) => match io.print(&line) {
+        Ok(line) => match io.print_encoded(line.as_bytes()) {
             Ok(()) => 0,
             Err(failure) => print_failed(io, &failure, ""),
         },

@@ -13,6 +13,7 @@
 //!   line, the verdict line and one line per reason; the status stays 0 whatever the verdict (the caller derives
 //!   the exit code from the stored verdict).
 use crate::error::ErrorKind;
+use std::ffi::OsString;
 
 use crate::argv::{self, lite_args, Outcome, LITE_METRICS};
 use crate::campaign_record::CampaignRecord;
@@ -27,7 +28,6 @@ use crate::terminal;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::EncodeError as EncodeFailure;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use std::io::Write;
 use std::path::Path;
 
@@ -55,7 +55,7 @@ impl Finished {
         }
         if let Failure::ExitReason(reason) = failure {
             let mut text = reason.clone();
-            text.push_str("\n");
+            text.push('\n');
             return Finished::fail(1, text.into());
         }
         let mut text = wire_text(TRACEBACK_HEADER);
@@ -66,12 +66,12 @@ impl Finished {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let status = run_legacy(args, io);
     io.finish(status)
 }
 
-fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&LITE_METRICS, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -84,15 +84,15 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
                 LITE_METRICS.usage(terminal::columns()),
                 LITE_METRICS.prog
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
         }
     };
     let raw_path = matches
-        .value(lite_args::RAW_JSON)
-        .cloned()
+        .path(lite_args::RAW_JSON)
+        .map(crate::wire_text::path_text)
         .expect("argparse enforces --raw-json");
     let as_json = matches.flag(lite_args::JSON);
     let judge = matches.flag(lite_args::JUDGE);

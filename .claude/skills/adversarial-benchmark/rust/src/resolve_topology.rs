@@ -141,7 +141,7 @@ fn retired_route(named: &WireText) -> Failure {
     Failure::ResolveTopologyConfiguration(format!(
             "the Python owner route is retired (plan_26111615): the parity predicate is the native helper `{HELPER_NAME}`; an interpreter ({}) is not used - unset {PYTHON_ENV} / pass no `python`",
             named.repr()
-        ).into())
+        ))
 }
 
 /// The helper next to the running program (`.../target/<profile>/topology_parity`; a test or bench binary under `deps/`
@@ -607,7 +607,7 @@ pub(crate) fn resolve_repository(
     let Some(helper) = context.helper_path() else {
         return Err(Failure::ResolveTopologyConfiguration(format!(
                 "the native topology helper `{HELPER_NAME}` is not installed next to this program; build the package's normal binaries (it is the Rust owner of `topology_parity.sh`; nothing else is tried)"
-            ).into()));
+            )));
     };
     let argv = [
         os_text(helper.as_os_str().as_bytes()),

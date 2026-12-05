@@ -95,10 +95,6 @@ impl Environment {
     }
 }
 
-fn text(value: &WireText) -> WireText {
-    WireText::from_code_points(value.code_points().collect())
-}
-
 // ── the owner's own source lines that appear in a traceback ──────────────────────────────
 
 fn main_frame(line: u32, code: &'static str, expr: &'static str) -> Frame {
@@ -497,7 +493,11 @@ fn native(
     profile: &TextProfile,
     io: &mut Streams<'_>,
 ) -> i32 {
-    let decoded: Vec<WireText> = args.iter().map(|arg| pyprofile::fs_decode(arg)).collect();
+    let decoded: Vec<_> = args
+        .iter()
+        .cloned()
+        .map(std::os::unix::ffi::OsStringExt::from_vec)
+        .collect();
     let columns = terminal::columns();
     let matches = match argv::parse_with(&TURN_BUDGET, &decoded) {
         Outcome::Help => {
@@ -540,7 +540,7 @@ fn native(
             let mut out = wire_text(TURN_BUDGET.usage(columns));
             out.push_str(TURN_BUDGET.prog);
             out.push_str(": error: ");
-            out.push_text(&text(&message));
+            out.push_str(&message);
             out.push_str("\n");
             write_error_stream(io, &out, profile);
             return EXIT_USAGE;
@@ -687,7 +687,7 @@ fn run_declare(
 ) -> i32 {
     let source = matches
         .value(arg::SOURCE)
-        .map_or_else(WireText::default, text);
+        .map_or_else(WireText::default, wire_text);
     let declared = match budget::declare_native(
         matches.int(arg::MAX_TURNS),
         matches.int(arg::TIMEOUT_SECONDS),

@@ -6,6 +6,7 @@
 //! straight to the shared descriptor comes first), flushed after every `print` when it is a terminal. An uncaught
 //! exception ends with a traceback marker and `Class: message` on standard error and status 1.
 use crate::error::ErrorKind;
+use std::ffi::OsString;
 
 use crate::argv::{
     self, dataset_prepare_args as prepare, dataset_slice_args as slice,
@@ -22,9 +23,8 @@ use crate::guidellm::Failure;
 use crate::report_support::ReportValue;
 use crate::stdout::OutputFailure;
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 
 /// The subcommands in the order `add_subparsers` registered them.
 const COMMANDS: [&str; 3] = ["prepare", "slice", "synthetic-sidecar"];
@@ -90,7 +90,7 @@ impl Console for StreamsConsole<'_, '_> {
 
 /// Runs the program and returns its exit status. `args` excludes the program name. Deeply nested JSON needs the
 /// large stack of [`crate::cli::on_large_stack`]; the binary runs this inside it.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console) {
         Ok(status) => status,
@@ -125,7 +125,7 @@ fn traceback_line(failure: &Failure) -> WireText {
 enum Dispatch {
     Run(&'static str, Record),
     Help(&'static Spec),
-    Error(&'static Spec, WireText),
+    Error(&'static Spec, String),
 }
 
 fn text_value(text: Option<&WireText>, default: &str) -> Record {
@@ -135,8 +135,10 @@ fn text_value(text: Option<&WireText>, default: &str) -> Record {
 fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
     let mut fields = Record::Object(Vec::new());
     let mut put = |name: &str, action: usize, default: Option<&str>| {
-        if let Some(text) = matches.value(action) {
-            fields.set(name, Record::from_text(text.clone()));
+        if let Some(path) = matches.path(action) {
+            fields.set(name, crate::campaign_record::record_path(path));
+        } else if let Some(text) = matches.value(action) {
+            fields.set(name, Record::string(text));
         } else if let Some(default) = default {
             fields.set(name, text_value(None, default));
         }
@@ -180,8 +182,8 @@ fn namespace_of(command: &str, matches: &argv::Matches) -> Record {
 
 /// `ap.parse_args(argv)`: the top-level parser takes its own options up to the first word, and that word (the
 /// subcommand) hands the rest of the line to its parser. Leftovers of either are refused by the top-level parser.
-fn dispatch(args: &[Text<'_>]) -> Dispatch {
-    let dashes = wire_text("--");
+fn dispatch(args: &[OsString]) -> Dispatch {
+    let dashes = "--";
     let mut command_at = None;
     for (index, argument) in args.iter().enumerate() {
         if *argument == dashes {
@@ -206,7 +208,7 @@ fn dispatch(args: &[Text<'_>]) -> Dispatch {
     let required = || {
         Dispatch::Error(
             &DATASET_TOP,
-            wire_text("the following arguments are required: cmd"),
+            "the following arguments are required: cmd".to_owned(),
         )
     };
     let Some(at) = command_at else {
@@ -215,18 +217,21 @@ fn dispatch(args: &[Text<'_>]) -> Dispatch {
     if args[at] == dashes && at + 1 == args.len() {
         return required();
     }
-    let command = if args[at].matches_text("prepare-native") {
+    let command = if args[at] == "prepare-native" {
         Some("prepare-native")
     } else {
-        COMMANDS
-            .iter()
-            .copied()
-            .find(|name| args[at].matches_text(name))
+        COMMANDS.iter().copied().find(|name| args[at] == *name)
     };
     let Some(command) = command else {
         let choices: Vec<String> = COMMANDS.iter().map(|name| wire_text(name).repr()).collect();
-        let mut message = wire_text("argument cmd: invalid choice: ");
-        message.push_str(&args[at].repr());
+        let Some(word) = args[at].to_str() else {
+            return Dispatch::Error(
+                &DATASET_TOP,
+                "argument cmd: value is not valid UTF-8".to_owned(),
+            );
+        };
+        let mut message = String::from("argument cmd: invalid choice: ");
+        message.push_str(&agent_runtime_support::repr_text::exact::repr_str(word));
         message.push_str(&format!(" (choose from {})", choices.join(", ")));
         return Dispatch::Error(&DATASET_TOP, message);
     };
@@ -251,8 +256,8 @@ fn dispatch(args: &[Text<'_>]) -> Dispatch {
 }
 
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
-pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Failure> {
-    if args.len() == 1 && args[0].matches_text("--self-test") {
+pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Failure> {
+    if args.len() == 1 && args[0] == "--self-test" {
         return self_test(console);
     }
     match dispatch(args) {
@@ -264,7 +269,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
             let mut text = wire_text(spec.usage(terminal::columns()));
             text.push_str(spec.prog);
             text.push_str(": error: ");
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             console.error(&text);
             Err(Failure::Exit(2))

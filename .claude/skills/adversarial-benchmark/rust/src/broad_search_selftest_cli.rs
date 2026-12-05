@@ -49,7 +49,7 @@ fn run_verifier(verifier: Verifier, io: &mut Streams<'_>) -> i32 {
         // error, without a traceback, and exits 1.
         Err(raised) if raised.is_system_exit() => {
             let mut text = raised.failure().message().clone();
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(console.io, &crate::wire_text::wire_text(&text));
             1
         }

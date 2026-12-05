@@ -705,7 +705,7 @@ impl SkillDir {
         match &self.0 {
             Location::Given(path) => Ok(path),
             Location::Invalid(message) => Err(type_error(message)),
-            Location::Unset => Err(Failure::BenchPresetConfiguration(format!("the skill directory is not configured; set {SKILL_DIR_ENV} (the original derived it from its own file location)").into())),
+            Location::Unset => Err(Failure::BenchPresetConfiguration(format!("the skill directory is not configured; set {SKILL_DIR_ENV} (the original derived it from its own file location)"))),
         }
     }
 }

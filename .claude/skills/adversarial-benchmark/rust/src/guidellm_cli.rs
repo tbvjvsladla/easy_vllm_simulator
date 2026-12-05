@@ -24,12 +24,12 @@
 //! already written stay. Engine-log read problems are warnings.
 use crate::error::ErrorKind;
 use crate::pyfs::os_error_kind;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::argv::{self, guidellm_args as arg, Outcome, PARSE_GUIDELLM};
 use crate::campaign_record::{CampaignField, CampaignRecord as JsonRecord, RecordNumber};
-use crate::cli::{
-    on_large_stack, os_error_text, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER,
-};
+use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::engine_log::{decode_replacing, generation_throughputs};
 use crate::guidellm::{
     build_record, classify_errors, inherit_result, prefix_cache_record, BuildRequest, Failure,
@@ -41,27 +41,25 @@ use crate::repeat_api_cli::{
     record_exception, record_operation_lines, record_result, PreparedArguments, RequestRow,
 };
 use crate::terminal;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::decimal::{float_from_text, round_to_two_places};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
-use std::os::unix::ffi::OsStringExt;
 
 const NATIVE_HELP: &str = "parse_guidellm Rust-only commands (the legacy options are unchanged; see -h):\n  parse_guidellm evaluate-jsonl                JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  parse_guidellm spec-source --lite-raw PATH   the _spec_axis_args helper of sweep_bench.sh (prints the warm JSON path)\n  parse_guidellm bench-tool                    the BENCH_TOOL token written into every measurement\n  parse_guidellm native-help                   this text\n";
 const SPEC_SOURCE_USAGE: &str = "usage: parse_guidellm spec-source --lite-raw PATH\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, io);
     io.finish(status)
 }
 
-fn dispatch(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
-    let first = args.first().and_then(Text::as_str);
+fn dispatch(args: &[OsString], io: &mut Streams<'_>) -> i32 {
+    let first = args.first().and_then(|arg| arg.to_str());
     match (first, args.len()) {
         (Some("evaluate-jsonl"), 1) => run_jsonl(io),
         (Some("spec-source"), _) => run_spec_source(&args[1..], io),
@@ -127,16 +125,17 @@ fn diagnosed(failure: Failure) -> Termination {
 }
 
 /// `open(path, ...).read()`: the bytes, or the `OSError` class and `str(exception)`.
-fn read_file(path: &WireText) -> Result<Vec<u8>, (ErrorKind, String)> {
-    let bytes = path
-        .os_bytes()
-        .map_err(|failure| (ErrorKind::UnicodeEncodeError, failure.to_string()))?;
-    std::fs::read(std::ffi::OsString::from_vec(bytes))
-        .map_err(|error| (os_error_kind(&error), os_error_text(&error, path)))
+fn read_file(path: &Path) -> Result<Vec<u8>, (ErrorKind, String)> {
+    std::fs::read(path).map_err(|error| {
+        (
+            os_error_kind(&error),
+            crate::cli::os_path_error(&error, path),
+        )
+    })
 }
 
 /// `_load`: the JSON document of a file, or the reason the original stops (status 2 with the label).
-fn load_json(path: &WireText, label: &str) -> Result<JsonRecord, Termination> {
+fn load_json(path: &Path, label: &str) -> Result<JsonRecord, Termination> {
     let bytes = read_file(path)
         .map_err(|(_, message)| Termination::Handled(error_line(label, &wire_text(&message))))?;
     let parsed = JsonRecord::parse_file(&bytes);
@@ -155,7 +154,7 @@ fn load_json(path: &WireText, label: &str) -> Result<JsonRecord, Termination> {
 ///
 /// Only `OSError` is handled (a warning); a figure that is not a number (the pattern also matches a lone comma)
 /// ends the program, unlike `parse_bench`.
-fn engine_max(path: &WireText, stderr: &mut WireText) -> Result<Option<f64>, Termination> {
+fn engine_max(path: &Path, stderr: &mut WireText) -> Result<Option<f64>, Termination> {
     let bytes = match read_file(path) {
         Ok(bytes) => bytes,
         Err((_, message)) => {
@@ -180,14 +179,23 @@ pub(crate) fn prefix_cache_run(
     path: Option<&WireText>,
     stderr: &mut WireText,
 ) -> Result<Record, Termination> {
-    load_prefix_cache(path, stderr).map(JsonRecord::into_open)
+    let path = path
+        .map(crate::pyfs::os_string)
+        .transpose()
+        .map_err(|error| {
+            Termination::Handled(error_line(
+                "--prefix-cache-json",
+                &wire_text(&error.into_failure().message()),
+            ))
+        })?;
+    load_prefix_cache(path.as_deref().map(Path::new), stderr).map(JsonRecord::into_open)
 }
 
 fn load_prefix_cache(
-    path: Option<&WireText>,
+    path: Option<&Path>,
     stderr: &mut WireText,
 ) -> Result<JsonRecord, Termination> {
-    let Some(path) = path.filter(|path| !path.is_empty()) else {
+    let Some(path) = path.filter(|path| !path.as_os_str().is_empty()) else {
         return Ok(JsonRecord::Native(Value::Null));
     };
     let observation = load_json(path, "--prefix-cache-json")?;
@@ -202,12 +210,12 @@ fn load_prefix_cache(
 
 /// The parsed, truthiness-normalised options (an empty path counts as not given).
 struct Options {
-    benchmarks_json: WireText,
-    engine_log: Option<WireText>,
+    benchmarks_json: PathBuf,
+    engine_log: Option<PathBuf>,
     benchmark_index: BigInt,
-    accept_len_src: Option<WireText>,
-    post_health_json: Option<WireText>,
-    prefix_cache_json: Option<WireText>,
+    accept_len_src: Option<PathBuf>,
+    post_health_json: Option<PathBuf>,
+    prefix_cache_json: Option<PathBuf>,
     max_error_rate: f64,
 }
 
@@ -220,7 +228,7 @@ struct Finished {
 
 const SPEC_AXIS_REQUIRED: &str = "[parse_guidellm] ERROR spec 축을 정하라 — --accept-len-src(lite 레그 승계) 또는 --spec-axis-absent(부재 명시) 중 **정확히 하나**.\n  GuideLLM 은 수용길이를 보고하지 않는데 verdict_rule 은 spec_on 으로 물리 상한을\n  R_token/R_fp 중에서 고른다. 조용히 False 를 적으면 spec 이 켜진 모델의 상한이 낮게\n  잡혀 거짓 판정이 된다 — 부재와 결측을 가른다.\n";
 
-fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_legacy(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let matches = match argv::parse_with(&PARSE_GUIDELLM, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -233,7 +241,7 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
                 PARSE_GUIDELLM.usage(terminal::columns()),
                 PARSE_GUIDELLM.prog
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -249,9 +257,9 @@ fn run_legacy(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
     }
     let given = |action: usize| {
         matches
-            .value(action)
-            .filter(|path| !path.is_empty())
-            .cloned()
+            .path(action)
+            .filter(|path| !path.as_os_str().is_empty())
+            .map(Path::to_path_buf)
     };
     let Some(benchmarks_json) = given(arg::BENCHMARKS_JSON) else {
         write_stderr(
@@ -321,7 +329,8 @@ fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termina
     let mut spec = SpecAxis::declared_absent();
     if let Some(path) = &options.accept_len_src {
         let source = load_json(path, "--accept-len-src")?;
-        spec = inherit_result(source.value(), path).map_err(diagnosed)?;
+        spec = inherit_result(source.value(), &crate::wire_text::path_text(path))
+            .map_err(diagnosed)?;
     }
     let engine_max = match &options.engine_log {
         Some(path) => engine_max(path, stderr)?,
@@ -355,7 +364,7 @@ fn produce(options: &Options, stderr: &mut WireText) -> Result<WireText, Termina
         server_alive_at_bench_end: liveness.value(),
     };
     let mut measurement = build_record(document.value(), &request).map_err(diagnosed)?;
-    let prefix = load_prefix_cache(options.prefix_cache_json.as_ref(), stderr)?;
+    let prefix = load_prefix_cache(options.prefix_cache_json.as_deref(), stderr)?;
     measurement.set_record("prefix_cache_run", prefix);
     let mut json = measurement.dumps_pretty().map_err(|error| {
         crate::campaign_record::record_encode_failure(error)
@@ -474,7 +483,7 @@ fn run_jsonl(io: &mut Streams<'_>) -> i32 {
 /// What a lite raw document's `bench_warm_json` names to `os.stat` and `open`: a path, or - for a JSON integer
 /// or boolean - an open file descriptor of this process (`os.stat(3)` and `open(3)` take the number as one).
 enum WarmTarget {
-    Path(WireText),
+    Path(PathBuf),
     Descriptor(i32),
 }
 
@@ -484,7 +493,10 @@ impl WarmTarget {
     /// is caught by `os.path.isfile`.
     fn of(warm: CampaignField<'_>) -> Result<Self, Failure> {
         if let Some(path) = warm.text_points() {
-            return Ok(WarmTarget::Path(path));
+            return crate::pyfs::os_string(&path)
+                .map(PathBuf::from)
+                .map(WarmTarget::Path)
+                .map_err(crate::pyfs::FsFailure::into_failure);
         }
         let Some(RecordNumber::Int(number)) = warm.number() else {
             return Err(Failure::builtin(
@@ -513,10 +525,7 @@ impl WarmTarget {
     /// kernel's `fstat` of that descriptor); a descriptor that is not open, or a negative number, is `None`.
     fn status(&self) -> Option<std::fs::Metadata> {
         match self {
-            WarmTarget::Path(path) => {
-                let bytes = path.os_bytes().ok()?;
-                std::fs::metadata(std::ffi::OsString::from_vec(bytes)).ok()
-            }
+            WarmTarget::Path(path) => std::fs::metadata(path).ok(),
             WarmTarget::Descriptor(number) if *number >= 0 => {
                 std::fs::metadata(format!("/proc/self/fd/{number}")).ok()
             }
@@ -573,7 +582,7 @@ fn read_descriptor(number: i32) -> Result<Vec<u8>, (ErrorKind, String)> {
 
 /// The inline body of `_spec_axis_args`: `Ok(warm)` is what it prints, `Err` is `sys.exit(f"{Class}: {msg}")`
 /// (status 1) or an exception the body does not handle.
-fn spec_source(raw: &WireText) -> Result<WireText, SpecSourceStop> {
+fn spec_source(raw: &Path) -> Result<WireText, SpecSourceStop> {
     let document = read_json_file(raw)?;
     let warm = document
         .value()
@@ -613,7 +622,7 @@ enum SpecSourceStop {
 }
 
 /// `json.load(open(path, encoding="utf-8"))` with the handler of the helper around it.
-fn read_json_file(path: &WireText) -> Result<JsonRecord, SpecSourceStop> {
+fn read_json_file(path: &Path) -> Result<JsonRecord, SpecSourceStop> {
     read_json_bytes(read_file(path))
 }
 
@@ -632,16 +641,16 @@ fn read_json_bytes(
     })
 }
 
-fn run_spec_source(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+fn run_spec_source(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let [flag, path] = args else {
         write_stderr(io, &wire_text(SPEC_SOURCE_USAGE));
         return 2;
     };
-    if !flag.matches_text("--lite-raw") {
+    if flag != "--lite-raw" {
         write_stderr(io, &wire_text(SPEC_SOURCE_USAGE));
         return 2;
     }
-    let path = path.clone().into_owned();
+    let path = PathBuf::from(path);
     match on_large_stack(move || spec_source(&path)) {
         Ok(warm) => match io.print(&warm) {
             Ok(()) => 0,
@@ -649,7 +658,7 @@ fn run_spec_source(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
         },
         Err(SpecSourceStop::Exit(failure)) => {
             let mut text = failure.line();
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(io, &crate::wire_text::wire_text(&text));
             1
         }

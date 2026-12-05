@@ -22,10 +22,10 @@ use crate::guidellm::Failure;
 use crate::repeat_text::cat;
 use crate::terminal;
 use crate::wire_text::{wire_text, WireText};
-use agent_runtime_support::json::wire::Text;
+use std::ffi::OsString;
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console) {
         Ok(status) => status,
@@ -57,12 +57,8 @@ fn traceback_line(failure: &Failure) -> WireText {
     text
 }
 
-fn text_or<'a>(value: Option<&'a WireText>, default: &'a WireText) -> &'a WireText {
-    value.unwrap_or(default)
-}
-
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
-pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Failure> {
+pub fn main_with(args: &[OsString], console: &mut dyn Console) -> Result<i32, Failure> {
     let matches = match argv::parse_with(&BENCH_TOOL, args) {
         Outcome::Run(matches) => matches,
         Outcome::Help => {
@@ -73,7 +69,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
             let mut text = wire_text(BENCH_TOOL.usage(terminal::columns()));
             text.push_str(BENCH_TOOL.prog);
             text.push_str(": error: ");
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             console.error(&text);
             return Err(Failure::Exit(2));
@@ -82,15 +78,14 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
     if matches.flag(arg::SELF_TEST) {
         return self_test(console);
     }
-    let default_tool = wire_text(DEFAULT_TOOL);
-    let tool = text_or(matches.value(arg::TOOL), &default_tool);
-    let version = matches.value(arg::TOOL_VERSION);
+    let tool = wire_text(matches.value(arg::TOOL).unwrap_or(DEFAULT_TOOL));
+    let version = matches.value(arg::TOOL_VERSION).map(wire_text);
     let pin = matches
-        .value(arg::PIN)
-        .cloned()
+        .path(arg::PIN)
+        .map(crate::wire_text::path_text)
         .unwrap_or_else(default_pin_path);
 
-    let pin = match load_installed_pin(&pin, tool, version) {
+    let pin = match load_installed_pin(&pin, &tool, version.as_ref()) {
         Ok(pin) => pin,
         Err(failure) if is_pin_error(&failure) => {
             let mut text = wire_text("[resolve_bench_tool] ERROR ");
@@ -111,7 +106,7 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
                 .cloned()
                 .map_or(CampaignRecord::NULL, CampaignRecord::from_text)
         };
-        result.set_record("tool", text(Some(tool)));
+        result.set_record("tool", text(Some(&tool)));
         result.set_record("version", CampaignRecord::from_text(pin.version));
         result.set_record("version_source", pin.version_source);
         result.set_record("image_ref", text(Some(&pin.image_ref)));
@@ -119,7 +114,14 @@ pub fn main_with(args: &[Text<'_>], console: &mut dyn Console) -> Result<i32, Fa
         result.set_record("observed_digest", text(observed));
         result.set("digest_source", DIGEST_SOURCE.into());
         result.set("matches_record", classification.matches_record.into());
-        result.set_record("platform_note", text(matches.value(arg::PLATFORM)));
+        result.set_record(
+            "platform_note",
+            matches
+                .value(arg::PLATFORM)
+                .map_or(CampaignRecord::NULL, |value| {
+                    CampaignRecord::from_text(value.to_owned())
+                }),
+        );
         result.set("status", classification.resolution.status().into());
         let document = crate::json_stream::render_indented(&result.into_open(), 2)?;
         console.print(&document)?;

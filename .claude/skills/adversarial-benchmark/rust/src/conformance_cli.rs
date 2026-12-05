@@ -36,7 +36,7 @@ pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<
         // is still a string reason, never a numeric status.
         Err(raised) if raised.is_system_exit() => {
             let mut text = raised.failure().message().clone();
-            text.push_str("\n");
+            text.push('\n');
             write_stderr(console.io, &crate::wire_text::wire_text(&text));
             1
         }

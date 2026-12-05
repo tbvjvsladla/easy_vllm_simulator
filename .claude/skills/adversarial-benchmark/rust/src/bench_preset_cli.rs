@@ -13,7 +13,7 @@
 //! exception the original does not handle (a traceback marker and the final `Class: message` line).
 
 use crate::argv::{
-    self, bench_preset_args as arg, Matches, Outcome, Spec, BENCH_PRESET, BENCH_PRESET_DEFAULT,
+    self, bench_preset_args as arg, Matches, Spec, BENCH_PRESET, BENCH_PRESET_DEFAULT,
     BENCH_PRESET_RESOLVE, BENCH_PRESET_VALIDATE,
 };
 use crate::bench_preset::{
@@ -23,7 +23,7 @@ use crate::bench_preset::{
 };
 use crate::bench_preset_selftest::run_self_test;
 use crate::campaign_record::CampaignRecord as JsonRecord;
-use crate::campaign_record::{record_points, record_text, CampaignField};
+use crate::campaign_record::{record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, PrintFailure, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
 use crate::pyfs;
@@ -31,10 +31,9 @@ use crate::repeat_owner::{ConfiguredCampaignOwner, RepoRoot};
 use crate::repeat_text::cat;
 use crate::terminal;
 use crate::wire_text::{wire_text, WireText, WireTextExt as _};
-use agent_runtime_support::decimal;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
+use std::ffi::OsString;
 
 /// What a run is configured with besides its arguments.
 #[derive(Clone, Debug)]
@@ -59,10 +58,9 @@ const SUBCOMMANDS: [(&str, &Spec); 3] = [
     ("default", &BENCH_PRESET_DEFAULT),
     ("resolve", &BENCH_PRESET_RESOLVE),
 ];
-const UNRECOGNIZED: &str = "unrecognized arguments: ";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let status = dispatch(args, runtime, io);
     io.finish(status)
 }
@@ -79,161 +77,71 @@ enum Parsed {
     /// `-h` was reached first: print that parser's help, exit 0.
     Help(&'static Spec),
     /// `parser.error(message)` of that parser: its usage and the message on stderr, exit 2.
-    Failed(&'static Spec, WireText),
+    Failed(&'static Spec, String),
     Run {
         self_test: bool,
         command: Option<Command>,
     },
 }
 
-fn points(text: &str) -> Vec<u32> {
-    text.chars().map(u32::from).collect()
-}
-
-/// `^-\d+$|^-\d*\.\d+$` with Unicode digits; `$` also matches before one trailing newline.
-fn looks_like_negative_number(arg: &[u32]) -> bool {
-    let candidates = [arg, arg.strip_suffix(&[0x0A]).unwrap_or(arg)];
-    candidates.iter().any(|body| {
-        let Some(rest) = body.strip_prefix(&[u32::from('-')]) else {
-            return false;
-        };
-        let digits = |slice: &[u32]| {
-            slice
-                .iter()
-                .all(|&c| char::from_u32(c).is_some_and(decimal::is_decimal))
-        };
-        match rest.iter().position(|&c| c == u32::from('.')) {
-            None => !rest.is_empty() && digits(rest),
-            Some(dot) => {
-                digits(&rest[..dot]) && !rest[dot + 1..].is_empty() && digits(&rest[dot + 1..])
-            }
-        }
-    })
-}
-
-/// Whether the top parser classifies `arg` as an option rather than a positional (`_parse_optional` against the
-/// options `-h`, `--help` and `--self-test`).
-fn top_parser_sees_option(arg: &[u32]) -> bool {
-    let dash = u32::from('-');
-    if arg.first() != Some(&dash) || arg == [dash, dash] {
-        return false;
-    }
-    let known: Vec<Vec<u32>> = ["-h", "--help", "--self-test"]
-        .iter()
-        .map(|o| points(o))
-        .collect();
-    if known.iter().any(|option| option == arg) {
-        return true;
-    }
-    if arg.len() == 1 {
-        return false;
-    }
-    if let Some(at) = arg.iter().position(|&c| c == u32::from('=')) {
-        if known.iter().any(|option| option == &arg[..at]) {
-            return true;
-        }
-    }
-    let prefix_matches = if arg[1] == dash {
-        let prefix = match arg.iter().position(|&c| c == u32::from('=')) {
-            Some(at) => &arg[..at],
-            None => arg,
-        };
-        known.iter().any(|option| option.starts_with(prefix))
-    } else {
-        known
-            .iter()
-            .any(|option| option.as_slice() == &arg[..2] || option.starts_with(arg))
-    };
-    if prefix_matches {
-        return true;
-    }
-    !(looks_like_negative_number(arg) || arg.contains(&u32::from(' ')))
-}
-
-fn unrecognized_tail(message: &WireText) -> Option<WireText> {
-    let prefix = points(UNRECOGNIZED);
-    message
-        .code_points()
-        .collect::<Vec<_>>()
-        .strip_prefix(prefix.as_slice())
-        .map(|tail| WireText::from_code_points(tail.to_vec()))
-}
-
-fn unrecognized(tail: &WireText) -> WireText {
-    let mut message = wire_text(UNRECOGNIZED);
-    message.push_text(tail);
-    message
-}
-
-fn join_extras(first: Option<WireText>, second: WireText) -> WireText {
-    match first {
-        Some(mut text) => {
-            text.push_str(" ");
-            text.push_text(&second);
-            text
-        }
-        None => second,
-    }
-}
-
-/// `ArgumentParser.parse_args` of the original: options of the top parser, then the subcommand word and the
-/// subparser's arguments. Unrecognized arguments of either are reported together by the top parser after the
-/// subparser has finished (so a subparser error or `-h` wins over them).
-fn parse_command_line(args: &[Text<'_>]) -> Parsed {
+/// Parse the options before the subcommand, then the selected command’s options.
+fn parse_command_line(args: &[OsString]) -> Parsed {
     let split = args
         .iter()
-        .position(|arg| !top_parser_sees_option(&arg.code_points().collect::<Vec<_>>()))
+        .position(|arg| {
+            arg == "--" || matches!(argv::is_option_like(&BENCH_PRESET, arg), Ok(false))
+        })
         .unwrap_or(args.len());
     let (leading, rest) = args.split_at(split);
-
-    let mut self_test = false;
-    let mut leftover: Option<WireText> = None;
-    match argv::parse_with(&BENCH_PRESET, leading) {
-        Outcome::Help => return Parsed::Help(&BENCH_PRESET),
-        Outcome::Error(message) => match unrecognized_tail(&message) {
-            Some(tail) => leftover = Some(tail),
-            None => return Parsed::Failed(&BENCH_PRESET, message),
-        },
-        Outcome::Run(matches) => self_test = matches.flag(arg::SELF_TEST),
-    }
-
+    let (self_test, mut extras) = match argv::parse_known_with(&BENCH_PRESET, leading) {
+        argv::Known::Help => return Parsed::Help(&BENCH_PRESET),
+        argv::Known::Error(message) => return Parsed::Failed(&BENCH_PRESET, message),
+        argv::Known::Run(matches, extras) => (matches.flag(arg::SELF_TEST), extras),
+    };
     let Some(word) = rest.first() else {
-        return match leftover {
-            Some(tail) => Parsed::Failed(&BENCH_PRESET, unrecognized(&tail)),
-            None => Parsed::Run {
+        return if extras.is_empty() {
+            Parsed::Run {
                 self_test,
                 command: None,
-            },
+            }
+        } else {
+            Parsed::Failed(&BENCH_PRESET, argv::unrecognized(&extras))
         };
     };
-    if word.matches_text("--") && rest.len() == 1 {
+    if word == "--" && rest.len() == 1 {
+        extras.push(word.clone());
+        return Parsed::Failed(&BENCH_PRESET, argv::unrecognized(&extras));
+    }
+    let Some(word) = word.to_str() else {
         return Parsed::Failed(
             &BENCH_PRESET,
-            unrecognized(&join_extras(leftover, wire_text("--"))),
+            "argument cmd: value is not valid UTF-8".to_owned(),
         );
-    }
-    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| word.matches_text(name)) else {
-        let choices: Vec<String> = SUBCOMMANDS
+    };
+    let Some((name, spec)) = SUBCOMMANDS.iter().find(|(name, _)| *name == word) else {
+        let choices: Vec<_> = SUBCOMMANDS
             .iter()
-            .map(|(name, _)| wire_text(name).repr())
+            .map(|(name, _)| agent_runtime_support::repr_text::exact::repr_str(name))
             .collect();
-        let mut message = wire_text("argument cmd: invalid choice: ");
-        message.push_str(&word.repr());
-        message.push_str(&format!(" (choose from {})", choices.join(", ")));
-        return Parsed::Failed(&BENCH_PRESET, message);
+        let shown = agent_runtime_support::repr_text::exact::repr_str(word);
+        return Parsed::Failed(
+            &BENCH_PRESET,
+            format!(
+                "argument cmd: invalid choice: {shown} (choose from {})",
+                choices.join(", ")
+            ),
+        );
     };
-    let matches = match argv::parse_with(spec, &rest[1..]) {
-        Outcome::Help => return Parsed::Help(spec),
-        Outcome::Error(message) => match unrecognized_tail(&message) {
-            Some(tail) => {
-                return Parsed::Failed(&BENCH_PRESET, unrecognized(&join_extras(leftover, tail)))
-            }
-            None => return Parsed::Failed(spec, message),
-        },
-        Outcome::Run(matches) => matches,
+    let matches = match argv::parse_known_with(spec, &rest[1..]) {
+        argv::Known::Help => return Parsed::Help(spec),
+        argv::Known::Error(message) => return Parsed::Failed(spec, message),
+        argv::Known::Run(matches, more) => {
+            extras.extend(more);
+            matches
+        }
     };
-    if let Some(tail) = leftover {
-        return Parsed::Failed(&BENCH_PRESET, unrecognized(&tail));
+    if !extras.is_empty() {
+        return Parsed::Failed(&BENCH_PRESET, argv::unrecognized(&extras));
     }
     let command = match *name {
         "validate" => Command::Validate(matches),
@@ -256,7 +164,7 @@ fn print_failed(io: &mut Streams<'_>, failure: &PrintFailure) -> i32 {
     1
 }
 
-fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+fn dispatch(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let (self_test, command) = match parse_command_line(args) {
         Parsed::Help(spec) => {
             io.print_help(spec.help(terminal::columns()));
@@ -266,7 +174,7 @@ fn dispatch(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
             let mut text = wire_text(spec.usage(terminal::columns()));
             text.push_str(spec.prog);
             text.push_str(": error: ");
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return 2;
@@ -354,19 +262,13 @@ fn traceback_line(failure: &Failure) -> WireText {
 
 fn text_value(matches: &Matches, action: usize) -> Record {
     matches
-        .value(action)
-        .map_or(Record::Null, |text| record_points(text.clone()))
+        .path(action)
+        .map(crate::campaign_record::record_path)
+        .unwrap_or_else(|| matches.value(action).map_or(Record::Null, record_text))
 }
 
 fn texts_value(matches: &Matches, action: usize) -> Record {
-    Record::Array(
-        matches
-            .values_of(action)
-            .iter()
-            .cloned()
-            .map(record_points)
-            .collect(),
-    )
+    Record::Array(matches.values_of(action).map(record_text).collect())
 }
 
 /// What the command prints (one `print` per line); the file side effects have happened by then.
@@ -387,7 +289,7 @@ fn default_line(matches: &Matches, runtime: &Runtime) -> Result<Vec<WireText>, F
     let loaded = load_native_preset(&preset, &runtime.skill_dir)?;
     let knob = matches
         .value(arg::default::KNOB)
-        .cloned()
+        .map(wire_text)
         .unwrap_or_default();
     let knob_map = loaded.document["knobs"]
         .as_object()
@@ -542,8 +444,8 @@ fn write_resolution<V: ResolveValue>(
     );
     let record_out = crate::pyfs::normalize(
         &matches
-            .value(option::RECORD_OUT)
-            .cloned()
+            .path(option::RECORD_OUT)
+            .map(crate::wire_text::path_text)
             .unwrap_or_default(),
     );
     pyfs::mkdir_parents_exist_ok(&pyfs::parent(&record_out))?;

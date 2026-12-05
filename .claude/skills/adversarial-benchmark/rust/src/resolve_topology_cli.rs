@@ -17,7 +17,7 @@ use crate::resolve_topology::{
 use crate::resolve_topology_selftest::{self_test, SelfTestSources};
 use crate::terminal;
 use crate::wire_text::{wire_text, WireText};
-use agent_runtime_support::json::wire::Text;
+use std::ffi::OsString;
 
 /// What the command line needs besides its arguments: the interpreter of the parity owner and the sources of the
 /// self-test (both come from the environment of the process; checks build their own).
@@ -37,12 +37,12 @@ impl Runtime {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_with(args, &Runtime::from_environment(), io)
 }
 
 /// [`run`] with an explicit runtime.
-pub fn run_with(args: &[Text<'_>], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+pub fn run_with(args: &[OsString], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, runtime, &mut console) {
         Ok(status) => status,
@@ -71,7 +71,7 @@ fn traceback_line(failure: &Failure) -> WireText {
 
 /// `main(argv)`: the exit status, or the exception that ends the program (`SystemExit` included).
 pub fn main_with(
-    args: &[Text<'_>],
+    args: &[OsString],
     runtime: &Runtime,
     console: &mut dyn Console,
 ) -> Result<i32, Failure> {
@@ -85,7 +85,7 @@ pub fn main_with(
             let mut text = wire_text(RESOLVE_TOPOLOGY.usage(terminal::columns()));
             text.push_str(RESOLVE_TOPOLOGY.prog);
             text.push_str(": error: ");
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             console.error(&text);
             return Err(Failure::Exit(2));
@@ -94,14 +94,14 @@ pub fn main_with(
     if matches.flag(arg::SELF_TEST) {
         return self_test(console, &runtime.resolve, &runtime.sources);
     }
-    let repo = match matches.value(arg::REPO) {
-        Some(repo) if !repo.is_empty() => repo.clone(),
+    let repo = match matches.path(arg::REPO) {
+        Some(repo) if !repo.as_os_str().is_empty() => repo.to_path_buf(),
         _ => {
             console.error(&wire_text(&format!("{TAG} ERROR --repo 가 필요하다\n")));
             return Ok(EXIT_USAGE);
         }
     };
-    let outcome = resolve_repository(&runtime.resolve, || Ok(repo))?;
+    let outcome = resolve_repository(&runtime.resolve, || Ok(crate::wire_text::path_text(&repo)))?;
     if outcome.code == EXIT_OK {
         let topology = outcome.topology.value().display_text();
         let mut origin = wire_text(&format!("{TAG} topology="));

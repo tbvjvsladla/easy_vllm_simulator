@@ -24,10 +24,10 @@ use crate::report_support::ReportValue;
 use crate::terminal;
 use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::json::wire::Text;
+use std::ffi::OsString;
 
 /// Runs the program with the production HTTPS transport and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let mut console = StreamsConsole { io };
     let status = match main_with(args, &mut console, &HttpsTransport::from_process()) {
         Ok(status) => status,
@@ -65,7 +65,7 @@ fn traceback_line(failure: &Failure) -> WireText {
 /// `main(argv)` with the given transport for the release lookup: the exit status, or the exception that ends the
 /// program (`SystemExit` included).
 pub fn main_with(
-    args: &[Text<'_>],
+    args: &[OsString],
     console: &mut dyn Console,
     transport: &dyn ReleaseTransport,
 ) -> Result<i32, Failure> {
@@ -79,7 +79,7 @@ pub fn main_with(
             let mut text = wire_text(RESOLVE_GUIDELLM.usage(terminal::columns()));
             text.push_str(RESOLVE_GUIDELLM.prog);
             text.push_str(": error: ");
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             console.error(&text);
             return Err(Failure::Exit(2));
@@ -88,17 +88,16 @@ pub fn main_with(
     if matches.flag(arg::SELF_TEST) {
         return self_test(console);
     }
-    let repo = matches.value(arg::REPO).map_or_else(
-        || Record::string(REPO_DEFAULT),
-        |repo| Record::from_text(repo.clone()),
-    );
+    let repo = matches
+        .value(arg::REPO)
+        .map_or_else(|| Record::string(REPO_DEFAULT), Record::string);
 
     let declared = matches
         .value(arg::VERSION)
         .filter(|version| !version.is_empty());
     let mut res = match declared {
         Some(version) => resolution(
-            &Record::from_text(version.clone()),
+            &Record::string(version),
             &Record::string("declared(--version)"),
             &repo,
             &Record::Null,
@@ -128,8 +127,8 @@ pub fn main_with(
 
     if matches.flag(arg::RECORD) {
         let record_path = matches
-            .value(arg::RECORD_PATH)
-            .cloned()
+            .path(arg::RECORD_PATH)
+            .map(crate::wire_text::path_text)
             .unwrap_or_else(default_record_path);
         let recorded = merge_record(&Record::from_text(record_path), &res, &Record::Null)?;
         res.set("record_path", recorded);

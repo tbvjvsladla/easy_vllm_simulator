@@ -95,6 +95,15 @@ impl CampaignRecord {
         }
     }
 
+    pub(crate) fn parse_stdin(bytes: &[u8]) -> Result<Self, wire::Error> {
+        match std::str::from_utf8(bytes) {
+            Ok(text) => Self::parse(text).map(Self::into_native_if_lossless),
+            Err(_) => {
+                wire::from_stdin(bytes).map(|document| Self::Open(Record::decode(document.root())))
+            }
+        }
+    }
+
     pub(crate) fn load_optional(path: &WireText) -> Result<Option<Self>, Failure> {
         let Some(bytes) = crate::pyfs::read_optional_json_bytes(path) else {
             return Ok(None);
@@ -928,6 +937,41 @@ pub fn record_points(text: WireText) -> Record {
 /// A native text field from a Rust string.
 pub fn record_text(text: &str) -> Record {
     Record::String(text.to_owned().into())
+}
+
+/// A filesystem path carried through an open JSON record.
+pub fn record_path(path: &std::path::Path) -> Record {
+    Record::String(Text::from_os_bytes(path.as_os_str().as_encoded_bytes()).into_owned())
+}
+
+/// Decode argv from the JSON API, leaving path bytes to the OS parser.
+pub(crate) fn record_argv(value: &Record) -> Result<Vec<std::ffi::OsString>, Failure> {
+    use std::os::unix::ffi::OsStringExt;
+    match value {
+        Record::Null => Ok(Vec::new()),
+        Record::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Record::String(text) => text
+                    .to_os_bytes()
+                    .map(|bytes| std::ffi::OsString::from_vec(bytes.into_owned()))
+                    .map_err(|_| {
+                        Failure::builtin(
+                            ErrorKind::ArgumentError,
+                            "argument is not valid UTF-8 or a filesystem path",
+                        )
+                    }),
+                other => Err(type_error(&format!(
+                    "argument of type '{}' is not iterable",
+                    other.type_name()
+                ))),
+            })
+            .collect(),
+        other => Err(type_error(&format!(
+            "'{}' object is not iterable",
+            other.type_name()
+        ))),
+    }
 }
 
 /// A native integer field with its exact decimal spelling.

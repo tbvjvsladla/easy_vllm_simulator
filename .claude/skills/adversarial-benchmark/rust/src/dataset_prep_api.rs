@@ -33,7 +33,7 @@ use crate::repeat_api_cli::{
     BoundRecords, RecordArguments, RequestRow, Signature,
 };
 use crate::report_support::ReportValue;
-use crate::wire_text::{wire_text, WireText};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 
 const NATIVE_HELP: &str = "dataset_prep_api Rust-only commands:\n  dataset_prep_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  dataset_prep_api constants        the module constants as one JSON object\n  dataset_prep_api native-help      this text\n";
@@ -100,25 +100,8 @@ fn with_namespace(
 }
 
 /// `main(argv)` with `argv` a list of strings (absent: the process's own arguments, which a transport has none of).
-fn argv_of(value: &Record) -> Result<Vec<WireText>, Failure> {
-    match value {
-        Record::Null => Ok(Vec::new()),
-        Record::Array(items) => items
-            .iter()
-            .map(|item| {
-                item.as_text().ok_or_else(|| {
-                    Failure::builtin(
-                        ErrorKind::TypeError,
-                        &format!("argument of type '{}' is not iterable", item.type_name()),
-                    )
-                })
-            })
-            .collect(),
-        other => Err(Failure::builtin(
-            ErrorKind::TypeError,
-            &format!("'{}' object is not iterable", other.type_name()),
-        )),
-    }
+fn argv_of(value: &Record) -> Result<Vec<std::ffi::OsString>, Failure> {
+    crate::campaign_record::record_argv(value)
 }
 
 /// One operation, with what it wrote to the two standard streams kept in `streams`. The transport never forwards the
@@ -204,7 +187,7 @@ fn evaluate_arguments(
                     Ok(code) => die(streams, code, &message),
                     Err(_) => {
                         streams.error(&wire_text(&format!("[dataset_prep] {}\n", message.repr())));
-                        Failure::ExitReason(number.to_string().into())
+                        Failure::ExitReason(number.to_string())
                     }
                 },
                 other => {

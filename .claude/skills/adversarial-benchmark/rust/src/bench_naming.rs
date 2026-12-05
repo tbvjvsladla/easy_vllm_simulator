@@ -749,5 +749,5 @@ pub(crate) fn filename_for_measurement<V: ReportValue>(
             "bench_filename: suffix slot {} is occupied by OTHER measurement(s) [{}] of a sibling kind — canon permits only unsuffixed or a single _MM_SS suffix",
             suffixed.repr(),
             names.join(", ")
-        ).into()))
+        )))
 }

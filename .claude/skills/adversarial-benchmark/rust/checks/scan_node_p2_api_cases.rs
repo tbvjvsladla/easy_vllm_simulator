@@ -1,6 +1,5 @@
 //! The scan-node command line through the native executable, over the frozen P3 rows and fake commands.
 
-use sweep_stop::wire_text::wire_text;
 use agent_runtime_support::json::wire::{self, Format, Record};
 use role_contract::scan_node::{GateReportValue, Res};
 use role_contract::scan_node_files::{FileFault, Files};
@@ -13,6 +12,7 @@ use sweep_stop::cli::Streams;
 use sweep_stop::scan_node_boundary::FixedClock;
 use sweep_stop::scan_node_cli::{self, Local, World};
 use sweep_stop::stdout::StdoutProfile;
+use sweep_stop::wire_text::wire_text;
 
 const SCENARIOS: &str = include_str!("data/scan_node/p23_scenarios.json");
 const CLI_GOLDEN: &str = include_str!("data/scan_node/p23_cli_golden.json");
@@ -27,11 +27,17 @@ fn member<'a>(value: &'a Record, key: &str) -> &'a Record {
 }
 
 fn text_of(value: &Record) -> String {
-    value.text().and_then(|text| text.as_str()).expect("UTF-8 text").to_owned()
+    value
+        .text()
+        .and_then(|text| text.as_str())
+        .expect("UTF-8 text")
+        .to_owned()
 }
 
 fn items(value: &Record) -> &[Record] {
-    value.items().unwrap_or_else(|| panic!("not a list: {}", value.repr()))
+    value
+        .items()
+        .unwrap_or_else(|| panic!("not a list: {}", value.repr()))
 }
 
 fn shell_quote(text: &str) -> String {
@@ -192,12 +198,7 @@ fn run_starts_a_listed_command_kills_a_slow_one_and_folds_bad_output() {
     let run = |name: &str, args: &[&str], timeout| {
         let mut argv = vec![wire_text(&format!("{dir}/{name}"))];
         argv.extend(args.iter().map(|word| wire_text(word)));
-        scan_node_probe::run(
-            &host,
-            ProbeCommand::List(&argv),
-            timeout,
-        )
-        .expect("run probe result")
+        scan_node_probe::run(&host, ProbeCommand::List(&argv), timeout).expect("run probe result")
     };
     let started = std::time::Instant::now();
     assert_eq!(run("slow", &[], Some(0.25)), "");
@@ -220,7 +221,10 @@ fn put(value: &mut Record, path: &[&str], new: Record) {
         return;
     };
     if let Record::Object(fields) = value {
-        if let Some((_, field)) = fields.iter_mut().find(|(name, _)| name.as_str() == Some(key)) {
+        if let Some((_, field)) = fields
+            .iter_mut()
+            .find(|(name, _)| name.as_str() == Some(key))
+        {
             put(field, rest, new);
         }
     }
@@ -386,7 +390,7 @@ fn reachable_peer_row(case: &Path, args: &[String], row: &Record) -> (i32, Vec<u
         local: &fixture,
     };
     let (mut input, mut stdout, mut stderr) = (std::io::empty(), Vec::new(), Vec::new());
-    let args: Vec<_> = args.iter().map(|arg| wire_text(arg)).collect();
+    let args: Vec<_> = args.iter().map(std::ffi::OsString::from).collect();
     let mut io = Streams::new(
         &mut input,
         &mut stdout,

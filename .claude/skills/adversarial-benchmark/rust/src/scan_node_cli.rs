@@ -17,26 +17,26 @@
 //! **Effects.** The probes are real (`scan_node_host`); in this module the host-local facts (`platform.node()`,
 //! `getpass.getuser()`, `os.getcwd()`, `os.path.isdir`) come from [`Local`], so an own check can hand in fixed values.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
 use crate::argv::{parse_with, ActionDef, Conversion, Kind, Outcome, Spec};
 use crate::campaign_record::{CampaignField as ReportField, CampaignRecord as ScanReport};
 use crate::cli::{on_large_stack, write_stderr, Streams, TRACEBACK_HEADER};
+use crate::scan_node_boundary::ScanClock;
 use crate::scan_node_build_method::{self as method_cli, CAPABILITY_FLAG, METHOD_FLAG};
 use crate::terminal;
+use crate::wire_text::{os_text, wire_text, WireText};
 use agent_runtime_support::decimal::BigInt;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
-use role_contract::build_method::{BuildMethod, Error as MethodError, ManifestPolicy};
+use role_contract::build_method::{BuildMethod, ManifestPolicy};
 use role_contract::scan_node::{
     self as scan, Failure, GateReportValue, ObservedGate, Res, ScanTopology,
 };
 use role_contract::scan_node_files::{self as files, Files, ManifestReadError};
 use role_contract::scan_node_manifest::{self as manifest, ManifestScan, ScannedNode};
-use crate::scan_node_boundary::ScanClock;
 use role_contract::scan_node_probe::{self as probe, Host};
 use std::cell::RefCell;
 use std::ffi::{OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// Exit status of a boundary the port does not carry.
@@ -84,7 +84,11 @@ pub fn narrow_env_mode(owner: Option<&std::path::Path>) -> (Result<String, Strin
     };
     let narrowing = narrow(&root);
     let line = agent_runtime_support::json::python_default(&narrowing_value(&narrowing));
-    let status = if narrowing.action == NarrowAction::Unknown { EXIT_NOT_NARROWED } else { 0 };
+    let status = if narrowing.action == NarrowAction::Unknown {
+        EXIT_NOT_NARROWED
+    } else {
+        0
+    };
     (Ok(line), status)
 }
 
@@ -139,23 +143,23 @@ pub const SCAN_NODE: Spec = Spec::with_layouts(
         action("--peer-ip", Kind::Value, Conversion::Text, &[]),
         action("--peer-port", Kind::Value, Conversion::Int, &[]),
         action("--peer-ssh", Kind::Value, Conversion::Text, &[]),
-        action("--compose", Kind::Value, Conversion::Text, &[]),
-        action("--env-interconnect", Kind::Value, Conversion::Text, &[]),
+        action("--compose", Kind::Value, Conversion::Path, &[]),
+        action("--env-interconnect", Kind::Value, Conversion::Path, &[]),
         action("--bandwidth-gbps", Kind::Value, Conversion::Float, &[]),
         action("--per-port-gbps", Kind::Value, Conversion::Float, &[]),
         action("--per-port-floor", Kind::Value, Conversion::Float, &[]),
         action("--bw-floor", Kind::Value, Conversion::Float, &[]),
         action("--emit-manifest", Kind::Flag, Conversion::Text, &[]),
-        action("--manifest", Kind::Value, Conversion::Text, &[]),
+        action("--manifest", Kind::Value, Conversion::Path, &[]),
         action("--check-egress", Kind::Flag, Conversion::Text, &[]),
-        action("--sub-work-dir", Kind::Value, Conversion::Text, &[]),
+        action("--sub-work-dir", Kind::Value, Conversion::Path, &[]),
         action(
             "--model-source",
             Kind::Value,
             Conversion::Text,
             &["managed", "ephemeral", "custom"],
         ),
-        action("--emit-sub-manifest", Kind::Value, Conversion::Text, &[]),
+        action("--emit-sub-manifest", Kind::Value, Conversion::Path, &[]),
         action("--self-test", Kind::Flag, Conversion::Text, &[]),
         action(METHOD_FLAG, Kind::Value, Conversion::Text, &[]),
         action(CAPABILITY_FLAG, Kind::Value, Conversion::Text, &[]),
@@ -283,7 +287,8 @@ impl Local for StdLocal {
 
     fn hf_token_present(&self) -> Option<bool> {
         let owner = std::env::var_os(OWNER_ENV).map(std::path::PathBuf::from);
-        workspace_of_owner(owner.as_deref()).map(|root| role_contract::env_secret::hf_token_present(&root))
+        workspace_of_owner(owner.as_deref())
+            .map(|root| role_contract::env_secret::hf_token_present(&root))
     }
 }
 
@@ -434,9 +439,9 @@ fn ends_with(failure: &Failure, stderr: &RefCell<WireText>) -> i32 {
 }
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(arguments: &[WireText], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
+pub fn run(arguments: &[OsString], io: &mut Streams<'_>, world: &World<'_>) -> i32 {
     if let Some((first, rest)) = arguments.split_first() {
-        if first.matches_text(method_cli::RESOLVE_FLAG) {
+        if first == method_cli::RESOLVE_FLAG {
             return method_cli::run_resolver(rest, io);
         }
     }
@@ -455,7 +460,7 @@ pub fn run(arguments: &[WireText], io: &mut Streams<'_>, world: &World<'_>) -> i
                 SCAN_NODE.usage(terminal::columns()),
                 SCAN_NODE.prog
             ));
-            text.push_text(&message);
+            text.push_str(&message);
             text.push_str("\n");
             write_stderr(io, &text);
             return io.finish(2);
@@ -506,18 +511,11 @@ fn parse_install_method(
         ));
     }
     let method = method
-        .map(|value| {
-            value
-                .to_utf8()
-                .ok_or(MethodError::InvalidMethod)?
-                .parse::<BuildMethod>()
-        })
+        .map(str::parse::<BuildMethod>)
         .transpose()
         .map_err(|error| error.to_string())?;
     let capable = capable
-        .map(|value| {
-            method_cli::parse_capability(&value.to_utf8().ok_or(MethodError::InvalidCapability)?)
-        })
+        .map(method_cli::parse_capability)
         .transpose()
         .map_err(|error| error.to_string())?;
     Ok((method, capable))
@@ -570,46 +568,33 @@ impl Parsed {
         build_method: Option<BuildMethod>,
         docker_capable: Option<bool>,
     ) -> Res<Parsed> {
-        let os_arg = |id| {
-            matches
-                .value(id)
-                .map(|value| {
-                    value
-                        .os_bytes()
-                        .map(OsString::from_vec)
-                        .map_err(|error| scan::raise("UnicodeEncodeError", &error.to_string()))
-                })
-                .transpose()
-        };
-        let path_arg = |id| os_arg(id).map(|value| value.map(PathBuf::from));
+        let os_arg = |id| matches.value(id).map(OsString::from);
+        let path_arg = |id| matches.path(id).map(Path::to_path_buf);
         Ok(Parsed {
             topology: matches
                 .value(args::TOPOLOGY)
                 .map_or(ScanTopology::Auto, |value| {
-                    ScanTopology::parse(&value.to_utf8().expect("validated topology text"))
-                        .expect("validated topology choice")
+                    ScanTopology::parse(value).expect("validated topology choice")
                 }),
-            peer_ip: os_arg(args::PEER_IP)?,
+            peer_ip: os_arg(args::PEER_IP),
             peer_port: matches
                 .int(args::PEER_PORT)
                 .cloned()
                 .unwrap_or_else(|| 22.into()),
-            peer_ssh: os_arg(args::PEER_SSH)?,
-            compose: path_arg(args::COMPOSE)?
+            peer_ssh: os_arg(args::PEER_SSH),
+            compose: path_arg(args::COMPOSE)
                 .unwrap_or_else(|| "output/multi/docker-compose.yaml".into()),
-            env_interconnect: path_arg(args::ENV_INTERCONNECT)?,
+            env_interconnect: path_arg(args::ENV_INTERCONNECT),
             bandwidth: matches.float(args::BANDWIDTH_GBPS),
             per_port_gbps: matches.float(args::PER_PORT_GBPS),
             per_port_floor: matches.float(args::PER_PORT_FLOOR).unwrap_or(100.0),
             bw_floor: matches.float(args::BW_FLOOR).unwrap_or(180.0),
             emit_manifest: matches.flag(args::EMIT_MANIFEST),
-            manifest: path_arg(args::MANIFEST)?,
+            manifest: path_arg(args::MANIFEST),
             check_egress: matches.flag(args::CHECK_EGRESS),
-            sub_work_dir: path_arg(args::SUB_WORK_DIR)?,
-            model_source: matches
-                .value(args::MODEL_SOURCE)
-                .and_then(WireText::to_utf8),
-            emit_sub_manifest: path_arg(args::EMIT_SUB_MANIFEST)?,
+            sub_work_dir: path_arg(args::SUB_WORK_DIR),
+            model_source: matches.value(args::MODEL_SOURCE).map(str::to_owned),
+            emit_sub_manifest: path_arg(args::EMIT_SUB_MANIFEST),
             build_method,
             docker_capable,
         })
@@ -1108,16 +1093,22 @@ fn scan_flow(
     if let Some(homogeneity) = homogeneity {
         result.set_record("homogeneity", homogeneity);
     }
-    let rendered = result
-        .dumps_cli_pretty()
-        .map_err(|error| scan::raise("ValueError", &crate::campaign_record::encode_error_text(error)))?;
+    let rendered = result.dumps_cli_pretty().map_err(|error| {
+        scan::raise(
+            "ValueError",
+            &crate::campaign_record::encode_error_text(error),
+        )
+    })?;
     stdout.push(rendered);
     stdout.push(wire_text("\n"));
     if a.emit_manifest && gate_ok && (a.topology.equals("single") || a.topology.equals("multi")) {
         stdout.push(wire_text(
             "\n# ===== manifest 기입 블록 (검증 통과 — 사람 확인 후 manifest.yaml 반영) =====\n",
         ));
-        stdout.push(manifest::emit_observed_manifest_text(&manifest_scan, &clock.local_hour()));
+        stdout.push(manifest::emit_observed_manifest_text(
+            &manifest_scan,
+            &clock.local_hour(),
+        ));
         stdout.push(wire_text(&yaml::to_block_text(&Value::Object(
             install_policy.fields(),
         ))));

@@ -14,6 +14,10 @@ pub fn os_text(bytes: &[u8]) -> WireText {
     Text::from_os_bytes(bytes).into_owned()
 }
 
+pub(crate) fn path_text(path: &std::path::Path) -> WireText {
+    Text::from_os_bytes(path.as_os_str().as_encoded_bytes()).into_owned()
+}
+
 pub(crate) fn encode_profiled(
     text: &Text<'_>,
     encoding: Encoding,

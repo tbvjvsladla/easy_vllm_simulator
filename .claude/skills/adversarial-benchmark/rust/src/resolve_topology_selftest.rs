@@ -182,7 +182,7 @@ impl SelfTestSources {
         env: &str,
     ) -> Result<&'a Path, Failure> {
         value.as_deref().ok_or_else(|| {
-            Failure::ResolveTopologyConfiguration(format!("{what} is not configured; set {env} (the original derived it from its own file location)").into())
+            Failure::ResolveTopologyConfiguration(format!("{what} is not configured; set {env} (the original derived it from its own file location)"))
         })
     }
 }
