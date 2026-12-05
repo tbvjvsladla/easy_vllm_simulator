@@ -999,7 +999,7 @@ pub fn main(
     let pointer = pointer_document("lite_warm_x.json");
     match crate::guidellm::inherit_result(
         crate::campaign_record::CampaignField::Open(&pointer),
-        &wire_text("lite_raw_x.json"),
+        "lite_raw_x.json",
     ) {
         Ok(_) => failures
             .push("W1 음성대조: 포인터 문서가 승계원으로 수용됐다(조용한 None 승계)".to_string()),

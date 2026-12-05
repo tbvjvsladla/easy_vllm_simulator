@@ -72,7 +72,10 @@ pub fn constants() -> Record {
         "LATEST_API",
         Record::string(&format!("{API_ORIGIN}/repos/%s/releases/latest")),
     );
-    map.set("RECORD_PATH", Record::from_text(default_record_path()));
+    map.set(
+        "RECORD_PATH",
+        crate::campaign_record::record_path(&default_record_path()),
+    );
     map.set("RC_OK", Record::int(RC_OK.into()));
     map.set("RC_ARGS", Record::int(RC_ARGS.into()));
     map.set("RC_UNRESOLVED", Record::int(RC_UNRESOLVED.into()));
@@ -215,11 +218,11 @@ fn dispatch(
     match operation {
         "version_from_tag" => {
             let call = VERSION_FROM_TAG.bind_records(arguments)?;
-            Ok(Record::from_text(version_from_tag(&call.get("tag"))?))
+            Ok(Record::string(&version_from_tag(&call.get("tag"))?))
         }
         "image_ref" => {
             let call = IMAGE_REF.bind_records(arguments)?;
-            Ok(Record::from_text(image_ref(
+            Ok(Record::string(&image_ref(
                 &call.get("version"),
                 &call.get_or("repo", default_repo),
             )))

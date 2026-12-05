@@ -14,7 +14,6 @@
 use crate::error::ErrorKind;
 
 use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::decimal::{float_from_int, round_to_two_places};
 
 use crate::report_support::ReportValue;
@@ -195,7 +194,7 @@ pub struct ErrorSplit {
     pub tool_boundary: usize,
     pub server: usize,
     /// Up to three reasons (first 200 characters) of the requests counted as server faults.
-    pub unclassified_samples: Vec<WireText>,
+    pub unclassified_samples: Vec<String>,
     /// The observation exactly as the caller gave it (the original stores whatever value arrived).
     pub server_alive_at_bench_end: Record,
 }
@@ -245,8 +244,7 @@ impl ErrorSplit {
                 Record::Array(
                     self.unclassified_samples
                         .iter()
-                        .cloned()
-                        .map(Record::from_text)
+                        .map(|text| Record::string(text))
                         .collect(),
                 ),
             ),
@@ -290,8 +288,8 @@ fn errored_records<'a>(run: JsonField<'a>, index: JsonField<'_>) -> Option<JsonF
     } else {
         match benchmarks {
             JsonField::Native(Value::Object(map)) => {
-                let key = index.text_points()?;
-                JsonField::Native(map.get(&key.to_utf8()?)?)
+                let key = index.text()?;
+                JsonField::Native(map.get(key.as_ref())?)
             }
             JsonField::Open(Record::Object(map)) => {
                 let key = index.text_points()?;
@@ -337,7 +335,7 @@ pub fn classify_errors(
 struct ErrorCounts {
     tool_boundary: usize,
     server: usize,
-    samples: Vec<WireText>,
+    samples: Vec<String>,
 }
 
 fn split_errors(
@@ -358,7 +356,7 @@ fn split_errors(
         let info = dict_get_or_empty(Some(record), "info")?;
         let message = match dict_get(info, "error")? {
             Some(value) if value.truthy() => value.display_text(),
-            _ => WireText::default().to_string(),
+            _ => String::new(),
         };
         let produced = if truthy(dict_get(Some(record), "output_tokens")?) {
             true
@@ -375,9 +373,7 @@ fn split_errors(
         } else {
             counts.server += 1;
             if !message.is_empty() && counts.samples.len() < 3 {
-                counts.samples.push(WireText::from_code_points(
-                    message.chars().take(200).map(u32::from).collect(),
-                ));
+                counts.samples.push(message.chars().take(200).collect());
             }
         }
     }
@@ -406,7 +402,7 @@ impl SpecAxis {
     pub fn declared_absent() -> Self {
         SpecAxis {
             accept_len: Record::Null,
-            source: Record::from_text(WireText::from("declared-absent")),
+            source: Record::from_text("declared-absent".into()),
         }
     }
 
@@ -495,23 +491,15 @@ fn spec_enabled(accept_len: JsonField<'_>) -> Outcome<bool> {
 /// (for example a lite raw pointer document) is refused, because inheriting `None` from it silently was the root
 /// of every spec-declared sweep being recorded as missing.
 pub fn inherit_accept_len(src: &Record, path: &Record) -> Outcome<SpecAxis> {
-    inherit_result(
-        JsonField::Open(src),
-        &crate::wire_text::wire_text(&path.display()),
-    )
+    inherit_result(JsonField::Open(src), &path.display())
 }
 
-pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<SpecAxis> {
-    let with_path = |prefix: &str, suffix: &str| {
-        let mut text = wire_text(prefix);
-        text.push_text(path);
-        text.push_str(suffix);
-        text
-    };
+pub(crate) fn inherit_result(src: JsonField<'_>, path: &str) -> Outcome<SpecAxis> {
+    let with_path = |prefix: &str, suffix: &str| format!("{prefix}{path}{suffix}");
     if !report_object(src) {
         return Err(Failure::Builtin(
             ErrorKind::ValueError,
-            with_path("--accept-len-src 는 JSON 객체여야 한다: ", "").to_string(),
+            with_path("--accept-len-src 는 JSON 객체여야 한다: ", ""),
         ));
     }
     let value = src
@@ -530,7 +518,7 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<Spe
             with_path(
                 "--accept-len-src 가 `vllm bench serve` 결과가 아니다(수용길이 키도 completed 도 없다): ",
                 &hint,
-            ).to_string(),
+            ),
         ));
     }
     let accept_len = match (value, real_number(value)?) {
@@ -548,8 +536,21 @@ pub(crate) fn inherit_result(src: JsonField<'_>, path: &WireText) -> Outcome<Spe
     };
     Ok(SpecAxis {
         accept_len,
-        source: Record::from_text(with_path("inherited(", ")")),
+        source: Record::string(&with_path("inherited(", ")")),
     })
+}
+
+/// Attach the path spelling directly to the open JSON provenance field.
+pub(crate) fn inherit_file_result(src: JsonField<'_>, path: &std::path::Path) -> Outcome<SpecAxis> {
+    if let Some(path) = path.to_str() {
+        return inherit_result(src, path);
+    }
+    let mut spec = inherit_result(src, &crate::cli::path_display(path))?;
+    let mut provenance = std::ffi::OsString::from("inherited(");
+    provenance.push(path.as_os_str());
+    provenance.push(")");
+    spec.source = crate::campaign_record::record_path(std::path::Path::new(&provenance));
+    Ok(spec)
 }
 
 // ── build ───────────────────────────────────────────────────────────────────────
@@ -671,7 +672,11 @@ fn declared_concurrency(
             .code_points()
             .collect::<Vec<_>>()
             .get(position)
-            .map(|&point| JsonRecord::from_text(WireText::from_code_points(vec![point]))))
+            .map(|&point| {
+                JsonRecord::Open(Record::String(
+                    agent_runtime_support::json::wire::Text::from_code_points(vec![point]),
+                ))
+            }))
     } else {
         Err(Failure::builtin(ErrorKind::KeyError, position_repr))
     }
@@ -796,7 +801,7 @@ pub(crate) fn build_record(
     let (server_failed, error_split_source) = match &split {
         None => (
             failed.clone(),
-            WireText::from("unavailable(requests.errored 부재 — 전량을 서버 오류로 센다)"),
+            "unavailable(requests.errored 부재 — 전량을 서버 오류로 센다)",
         ),
         Some(split) => {
             // The list may be longer than the aggregate (warm-up requests are left out of the latter); summing
@@ -804,7 +809,7 @@ pub(crate) fn build_record(
             let incomplete_count = incomplete.clone().unwrap_or_else(BigInt::zero);
             (
                 Some(BigInt::from(split.server) + incomplete_count),
-                WireText::from("measured(requests.errored[].info.error + output_tokens)"),
+                "measured(requests.errored[].info.error + output_tokens)",
             )
         }
     };
@@ -923,7 +928,7 @@ pub(crate) fn build_record(
         ("unclassified_error_samples", unclassified_samples),
         (
             "error_split_source",
-            JsonRecord::from_text(error_split_source),
+            JsonRecord::Native(error_split_source.into()),
         ),
         ("server_alive_at_bench_end", server_alive),
         ("boundary_exemption", JsonRecord::from_text(exemption)),

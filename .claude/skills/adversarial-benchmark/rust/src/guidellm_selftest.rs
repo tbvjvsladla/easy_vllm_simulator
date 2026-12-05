@@ -14,11 +14,11 @@ use crate::guidellm::{build, inherit_accept_len, p99, BuildRequest, Failure, Spe
 use crate::guidellm_cli::{prefix_cache_run, Termination};
 use crate::report_support::ReportValue;
 use crate::selftest::SelfTestReport;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::{self, Record};
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_bigint::BigInt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const FIXTURE_ENV: &str = "PARSE_GUIDELLM_FIXTURE";
 const FIXTURE_FILE: &str = "guidellm_benchmarks_sample.json";
@@ -166,12 +166,9 @@ fn fixture_path() -> Option<PathBuf> {
 }
 
 /// `json.load(open(sample))`: the real report, read now.
-fn load_fixture(path: &PathBuf) -> Result<Record, Failure> {
+fn load_fixture(path: &Path) -> Result<Record, Failure> {
     let bytes = std::fs::read(path).map_err(|error| {
-        Failure::builtin(
-            ErrorKind::OsError,
-            &crate::cli::os_error_text(&error, &wire_text(&path.to_string_lossy())),
-        )
+        Failure::builtin(ErrorKind::OsError, &crate::cli::os_path_error(&error, path))
     })?;
     decode_file_utf8(&bytes)
         .map_err(wire::Error::Encoding)
@@ -490,7 +487,7 @@ fn scenarios(t: &mut Transcript) -> Run {
     }
 
     // ── G26~G28 prefix cache 실행 차분 운반 ─────────────────────────────────────
-    let mut ignored = WireText::default();
+    let mut ignored = String::new();
     t.check(
         "G26 관측 파일 없음 = None(0 으로 접지 않는다)",
         matches!(prefix_cache_run(None, &mut ignored), Ok(Record::Null)),
@@ -502,19 +499,19 @@ fn scenarios(t: &mut Transcript) -> Run {
         &observed,
         r#"{"provenance": "measured", "queries_delta": 100, "hits_delta": 90, "requests_delta": 18, "hit_rate_run": 0.9, "junk": 1}"#,
     )?;
-    let mut warnings = WireText::default();
-    let record = carried(prefix_cache_run(Some(&wire_text(&observed)), &mut warnings))?;
+    let mut warnings = String::new();
+    let record = carried(prefix_cache_run(Some(&observed), &mut warnings))?;
     t.check(
         "G27 measured 운반 · 키 닫힌 목록 · 높은 적중률 경고",
         equals_number(field(&record, "hit_rate_run"), 0.9)
             && record.is_object()
             && record.get("junk").is_none()
-            && warnings.to_utf8().unwrap_or_default().contains("WARN"),
+            && warnings.contains("WARN"),
         &format!("({})", record.repr()),
     );
     directory.write(&observed, r#"{"provenance": "unobserved", "reason": "x"}"#)?;
-    let mut warnings = WireText::default();
-    let record = carried(prefix_cache_run(Some(&wire_text(&observed)), &mut warnings))?;
+    let mut warnings = String::new();
+    let record = carried(prefix_cache_run(Some(&observed), &mut warnings))?;
     t.check(
         "G28 unobserved 는 값 없이 사유째 운반",
         record.is_object()
@@ -614,7 +611,7 @@ fn number(value: &Record) -> Result<f64, Failure> {
 
 /// `latency_run["requests"]["successful"]`.
 fn successful_requests(doc: &Record) -> Result<Vec<Record>, Failure> {
-    let missing = |key: &str| Failure::builtin(ErrorKind::KeyError, &wire_text(key).repr());
+    let missing = |key: &str| Failure::builtin(ErrorKind::KeyError, &repr_str(key));
     let run = doc
         .get("benchmarks")
         .and_then(Record::items)
@@ -656,11 +653,11 @@ impl ScratchDirectory {
         Ok(ScratchDirectory(path))
     }
 
-    fn path(&self, name: &str) -> String {
-        self.0.join(name).to_string_lossy().into_owned()
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
     }
 
-    fn write(&self, path: &str, text: &str) -> Result<(), Failure> {
+    fn write(&self, path: &Path, text: &str) -> Result<(), Failure> {
         std::fs::write(path, text)
             .map_err(|error| Failure::builtin(ErrorKind::OsError, &error.to_string()))
     }
@@ -688,7 +685,7 @@ pub fn run_self_test() -> SelfTestReport {
             let names: Vec<String> = transcript
                 .failures
                 .iter()
-                .map(|name| wire_text(name).repr())
+                .map(|name| repr_str(name))
                 .collect();
             stderr = format!(
                 "[parse_guidellm --self-test] FAIL {} 건: [{}]\n",

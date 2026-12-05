@@ -8,6 +8,7 @@
 //! `Class: message` on standard error and status 1.
 
 use crate::argv::{self, resolve_guidellm_args as arg, Outcome, RESOLVE_GUIDELLM};
+use crate::campaign_record::record_path;
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
@@ -22,9 +23,9 @@ use crate::guidellm_release_selftest::self_test;
 use crate::json_stream::render_indented;
 use crate::report_support::ReportValue;
 use crate::terminal;
-use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::Record;
 use std::ffi::OsString;
+use std::path::Path;
 
 /// Runs the program with the production HTTPS transport and returns its exit status. `args` excludes the program name.
 pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
@@ -126,11 +127,10 @@ pub fn main_with(
     };
 
     if matches.flag(arg::RECORD) {
-        let record_path = matches
+        let path = matches
             .path(arg::RECORD_PATH)
-            .map(crate::wire_text::path_text)
-            .unwrap_or_else(default_record_path);
-        let recorded = merge_record(&Record::from_text(record_path), &res, &Record::Null)?;
+            .map_or_else(default_record_path, Path::to_path_buf);
+        let recorded = merge_record(&record_path(&path), &res, &Record::Null)?;
         res.set("record_path", recorded);
     }
     if matches.flag(arg::JSON) {
@@ -161,13 +161,11 @@ pub fn latest_resolution(
     let release = fetch_latest(repo, transport)?;
     let tag = release.get_or_null("tag_name")?;
     let version = version_from_tag(tag)?;
-    let mut source = wire_text("measured(GitHub Releases latest · ");
-    source.push_text(&crate::wire_text::wire_text(&repo.display()));
-    source.push_str(")");
+    let source = format!("measured(GitHub Releases latest · {})", repo.display());
     let published = release.get_or_null("published_at")?;
     Ok(resolution(
-        &Record::from_text(version),
-        &Record::from_text(source),
+        &Record::string(&version),
+        &Record::string(&source),
         repo,
         published,
     ))

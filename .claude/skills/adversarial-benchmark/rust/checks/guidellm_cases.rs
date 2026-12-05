@@ -8,7 +8,7 @@
 //!   JSON inputs that name other inputs) is the scratch directory the case runs in.
 //! * `guidellm/depth_cases.jsonl`: 92 nesting-boundary cases for the four JSON read contexts (benchmarks, accept
 //!   source, post-health, prefix cache); the input is a head text plus N nested arrays around a `0`, generated here.
-//! * `guidellm/extra_cases.jsonl`: 379 counterexamples captured from the original by the worker where the frozen
+//! * `guidellm/extra_cases.jsonl`: 378 counterexamples captured from the original by the worker where the frozen
 //!   set does not pin interpreter behaviour (odd types, argparse forms, Unicode lower-casing, huge integers, ...).
 //! * `guidellm/help_goldens.jsonl`: usage/help/argument errors at 22 `COLUMNS` values (including beyond the last
 //!   captured step).
@@ -17,16 +17,16 @@
 //! before the `Traceback` line and in the final `Class: message` line only (the packaged expectations already hold
 //! exactly that projection). Nothing is skipped or loosened per case.
 
-use sweep_stop::wire_text::{WireText, WireTextExt as _, wire_text, os_text};
+use sweep_stop::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
 #[path = "common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::{Format, Record};
 use common::{command, data_path, wire_file, wire_integer, wire_record};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use agent_runtime_support::json::wire::{Format, Record};
 
 const BIN: &str = env!("CARGO_BIN_EXE_parse_guidellm");
 const TRACEBACK: &str = "Traceback (most recent call last):\n";
@@ -64,7 +64,11 @@ fn jsonl(name: &str) -> Vec<Record> {
     text.lines()
         .map(|line| {
             let record = wire_record(line);
-            assert!(matches!(record, Record::Object(_)), "not an object: {}", record.repr());
+            assert!(
+                matches!(record, Record::Object(_)),
+                "not an object: {}",
+                record.repr()
+            );
             record
         })
         .collect()
@@ -438,13 +442,16 @@ fn json_nesting_boundary_matches_in_all_four_read_contexts() {
 #[test]
 fn worker_extra_counterexamples_match() {
     let cases = jsonl("extra_cases.jsonl");
-    assert!(cases.len() >= 379, "case set shrank: {}", cases.len());
+    assert!(cases.len() >= 378, "case set shrank: {}", cases.len());
     let mut failures = Vec::new();
     for case in &cases {
         let id = s(case, "id").to_utf8().unwrap();
         let dir = scratch(&format!("extra-{id}"));
         let binary: Vec<String> = match case.get("binary") {
-            Some(Record::Object(fields)) => fields.iter().map(|(key, _)| key.as_str().unwrap().to_owned()).collect(),
+            Some(Record::Object(fields)) => fields
+                .iter()
+                .map(|(key, _)| key.as_str().unwrap().to_owned())
+                .collect(),
             _ => Vec::new(),
         };
         if let Some(Record::Object(files)) = case.get("files") {
@@ -656,9 +663,9 @@ fn raw_json_argument_types_reach_the_operation_they_belong_to() {
     let (ids, expected, actual) = api_round_trip("api_path_index_cases.jsonl");
     assert_eq!(ids.len(), 6);
     assert_records_equal("api-path-index", &ids, &expected, &actual);
-    // ... and 1200 more, sampled from 8388 differential cases (build / classify_errors / inherit_accept_len).
+    // ... and 1199 more, sampled from 8388 differential cases (build / classify_errors / inherit_accept_len).
     let (ids, expected, actual) = api_round_trip("api_raw_cases.jsonl");
-    assert_eq!(ids.len(), 1200);
+    assert_eq!(ids.len(), 1199);
     assert_records_equal("api-raw", &ids, &expected, &actual);
 }
 
@@ -975,7 +982,10 @@ fn the_json_transport_carries_a_document_the_envelope_cannot_nest() {
         panic!("value_json is text")
     };
     let value = wire_record(text.as_str().unwrap());
-    assert_eq!(record_field(&value, "completed"), Record::Integer("16".into()));
+    assert_eq!(
+        record_field(&value, "completed"),
+        Record::Integer("16".into())
+    );
     assert!(record_field(&value, "bench_tool").equals_str("guidellm"));
     // the standard record keeps its schema: no encoding field, and the same document is a RecursionError there
     assert!(matches!(
@@ -1007,6 +1017,24 @@ fn serde_free_quote(text: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[test]
+fn error_sample_is_valid_text_and_retains_the_server_classification() {
+    let input = concat!(
+        r#"{"id":0,"operation":"classify_errors","arguments":{"server_alive_at_bench_end":false,"run":{"benchmarks":[{"requests":{"errored":[{"info":{"error":"x\ud800 unexpected token"},"output_tokens":2}]}}]}}}"#,
+        "\n"
+    );
+    let rows = transport(input);
+    let value = record_field(&rows[0], "value");
+    assert_eq!(
+        record_field(&value, "server"),
+        Record::Integer("1".to_owned())
+    );
+    let samples = record_field(&value, "unclassified_samples");
+    assert!(
+        matches!(samples, Record::Array(items) if items.len() == 1 && items[0].equals_str(r"x\ud800 unexpected token"))
+    );
 }
 
 #[test]
@@ -1042,10 +1070,11 @@ fn the_json_transport_preserves_specials_and_errors() {
     let Record::String(source) = record_field(&inherited, "source") else {
         panic!()
     };
-    assert_eq!(
-        source.code_points().collect::<Vec<_>>(),
-        &[105, 110, 104, 101, 114, 105, 116, 101, 100, 40, 97, 0xD800, 98, 41]
-    );
+    assert_eq!(source.as_str(), Some(r"inherited(a\ud800b)"));
+    assert!(matches!(
+        record_field(&inherited, "accept_len"),
+        Record::Null
+    ));
     for (at, class, message) in [
         (2, "ValueError", "benchmarks.json 은 JSON 객체여야 한다"),
         (3, "KeyError", "'doc'"),

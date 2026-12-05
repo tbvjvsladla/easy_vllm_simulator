@@ -12,9 +12,9 @@ use crate::guidellm_release::{
 use crate::pyfs;
 use crate::repeat_api_cli::ascii_record;
 use crate::report_support::ReportValue;
-use crate::wire_text::{os_text, WireText, WireTextExt as _};
 use agent_runtime_support::json::wire::Record;
 use std::io::{Cursor, Read};
+use std::path::PathBuf;
 
 fn object(entries: &[(&str, Record)]) -> Record {
     Record::object(entries.iter().cloned())
@@ -73,10 +73,8 @@ impl ScratchFolder {
         }
     }
 
-    fn file(&self, name: &str) -> WireText {
-        os_text(std::os::unix::ffi::OsStrExt::as_bytes(
-            self.0.join(name).as_os_str(),
-        ))
+    fn file(&self, name: &str) -> PathBuf {
+        self.0.join(name)
     }
 }
 
@@ -135,12 +133,12 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
 
     report.check(
         "T1 태그 v0.7.3 → 0.7.3",
-        version_from_tag(&Record::string("v0.7.3")).is_ok_and(|v| v.matches_text("0.7.3")),
+        version_from_tag(&Record::string("v0.7.3")).is_ok_and(|v| v.eq("0.7.3")),
         "",
     )?;
     report.check(
         "T2 v 없는 태그도 읽는다",
-        version_from_tag(&Record::string("0.8.0")).is_ok_and(|v| v.matches_text("0.8.0")),
+        version_from_tag(&Record::string("0.8.0")).is_ok_and(|v| v.eq("0.8.0")),
         "",
     )?;
     for bad in [
@@ -165,7 +163,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     report.check(
         "T4 이미지 참조 조립",
         image_ref(&Record::string("0.7.3"), &default_repo)
-            .matches_text("ghcr.io/vllm-project/guidellm:v0.7.3"),
+            .eq("ghcr.io/vllm-project/guidellm:v0.7.3"),
         "",
     )?;
 
@@ -179,7 +177,7 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
     let tag = release.required("tag_name")?;
     let published = release.get_or_null("published_at")?;
     let res = resolution(
-        &Record::from_text(version_from_tag(tag)?),
+        &Record::string(&version_from_tag(tag)?),
         &Record::string("measured(GitHub Releases latest)"),
         &default_repo,
         published,
@@ -236,9 +234,9 @@ pub fn self_test(console: &mut dyn Console) -> Result<i32, Failure> {
             ),
         ]);
         let initial = ascii_record(&start)?;
-        pyfs::write_bytes(&path, initial.as_bytes())?;
+        pyfs::native::write_bytes(&path, initial.as_bytes())?;
         merge_record(
-            &Record::from_text(path.clone()),
+            &crate::campaign_record::record_path(&path),
             &res,
             &Record::string("sha256:new"),
         )?;
