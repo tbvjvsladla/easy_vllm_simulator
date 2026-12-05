@@ -847,7 +847,14 @@ pub(crate) fn run_session_with_candidate(
     audit_fields(fields, &docker_cmd)?;
     let command = docker_cmd;
 
-    let watchdog = start_memwatch(&root, container, simlog_dir, trial_number, memwatch_thresh);
+    let watchdog = start_memwatch(
+        &root,
+        container,
+        // Keep the watchdog log with the other trial evidence.
+        simlog_dir,
+        trial_number,
+        memwatch_thresh,
+    );
 
     // Serving budget declaration — right after the narrow watchdog, before the load (declare → honored → up, as the multi smoke).
     let served_text = served_model_name.value().display_text();

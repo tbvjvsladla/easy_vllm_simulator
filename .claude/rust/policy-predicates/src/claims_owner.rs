@@ -131,8 +131,14 @@ pub fn predicate_MODEL_ACQUISITION_TERNARY_GATE_C2() -> R {
     req(src[stop_idx..exit_idx].contains("다운로드하지 않음"), "the exit(2) STOP path must literally state the no-download rule")?;
     let ccsrc = read(".claude/skills/vllm-recipe-explorer/rust/runtime/src/model_cli.rs")?;
     let spec = rust_top_fn(&ccsrc, "crosscheck_spec").unwrap_or_default();
-    req(search("opt\\(\\s*&\\[\"--hf-repo-id\"\\],\\s*\"hf_repo_id\",\\s*Kind::Text,", &spec).is_some() && !spec.contains("default"),
-        "--hf-repo-id must have no default -- each fetch names its target explicitly, per-event")?;
+    let repo_option = search(
+        "opt\\(\\s*&\\[\"--hf-repo-id\"\\],\\s*\"hf_repo_id\",\\s*Kind::Utf8,",
+        &spec,
+    );
+    req(
+        repo_option.is_some() && !spec.contains("default"),
+        "--hf-repo-id must have no default -- each fetch names its target explicitly, per-event",
+    )?;
     for flag in ["--yes", "--auto-approve", "--no-confirm", "--skip-confirm", "--force"] {
         req(!spec.contains(flag), format!("no blanket-authorization flag ({flag}) may exist on the external-fetch CLI"))?;
     }

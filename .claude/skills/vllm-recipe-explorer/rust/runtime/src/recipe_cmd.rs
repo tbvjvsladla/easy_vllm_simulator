@@ -566,6 +566,10 @@ fn write_text(dir: &Path, path: &Path, text: &str) -> Res<()> {
 }
 
 /// `cmd_estimate(args)`, after the Flag gate.
+#[expect(
+    clippy::unnecessary_map_or,
+    reason = "the KV portability predicate reads the exact Phase-1 guard"
+)]
 fn cmd_estimate(
     streams: &mut Streams,
     config_path: &Path,
@@ -575,7 +579,7 @@ fn cmd_estimate(
     feedback_dir: &Path,
 ) -> Step<()> {
     let cfg = load_config(config_path)?;
-    if get(&cfg, "target_gpu").is_ok_and(|v| v.is_truthy()) {
+    if get(&cfg, "target_gpu").map_or(false, |v| v.is_truthy()) {
         return Err(die(
             7,
             "config.target_gpu 정의됨 — Phase-1(estimate)은 gmu-only 라 절대 KV 클램프를 emit 하지 않는다(헌법 §KV 절대클램프 따름정리 · plan_26070809_47_07 §2). `recipe.sh simulate --config <config> --candidate <lockset.json>` 로 Phase-2 측정경로를 사용하세요(타겟 예산은 config.target_gpu 가 그대로 소비됨).",
@@ -1254,6 +1258,10 @@ fn find_recipe<'a>(
 }
 
 /// `cmd_generate(args)`, after the Flag gate.
+#[expect(
+    clippy::unnecessary_map_or,
+    reason = "the KV portability predicate reads the exact Phase-1 guard"
+)]
 fn cmd_generate(
     streams: &mut Streams,
     config_path: &Path,
@@ -1264,7 +1272,7 @@ fn cmd_generate(
     feedback_dir: &Path,
 ) -> Step<()> {
     let cfg = load_config(config_path)?;
-    if get(&cfg, "target_gpu").is_ok_and(|v| v.is_truthy()) {
+    if get(&cfg, "target_gpu").map_or(false, |v| v.is_truthy()) {
         return Err(die(
             7,
             "config.target_gpu 정의됨 — Phase-1(generate)은 gmu-only 라 절대 KV 클램프를 emit 하지 않는다(헌법 §KV 절대클램프 따름정리 · plan_26070809_47_07 §2). `recipe.sh simulate --config <config> --candidate <lockset.json>` 로 Phase-2 측정경로를 사용하세요(타겟 예산은 config.target_gpu 가 그대로 소비됨).",
