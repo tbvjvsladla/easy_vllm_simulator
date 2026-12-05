@@ -366,7 +366,7 @@ mod tests {
             stage: Stage::WheelIdentity,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &(SCRIPT).to_owned()));
+        let shown = text(report(&error, &site, SCRIPT));
         let expected = "Traceback (most recent call last):\n  File \"/x/regen_requirements.py\", line 188, in <module>\n    main()\n  File \"/x/regen_requirements.py\", line 164, in main\n    (reqs, version), src = wheel_metadata(a.from_wheel_url), a.from_wheel_url\n                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/x/regen_requirements.py\", line 101, in wheel_metadata\n    return _metadata_fields(Parser().parsestr(txt))\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/x/regen_requirements.py\", line 77, in _metadata_fields\n    raise RuntimeError(\"vLLM METADATA Name/Version missing, malformed or ambiguous\")\nRuntimeError: vLLM METADATA Name/Version missing, malformed or ambiguous\n";
         assert_eq!(shown, expected);
     }
@@ -378,7 +378,7 @@ mod tests {
             stage: Stage::ZipOpen,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &(SCRIPT).to_owned()));
+        let shown = text(report(&error, &site, SCRIPT));
         assert!(shown.contains("  File \"/usr/lib/python3.12/zipfile/__init__.py\", line 1432, in _RealGetContents\n    raise BadZipFile(\"File is not a zip file\")\nzipfile.BadZipFile: File is not a zip file\n"));
         assert!(shown.contains("line 1365, in __init__\n    self._RealGetContents()\n  File"));
     }
@@ -390,7 +390,7 @@ mod tests {
             stage: Stage::Urlretrieve,
             scheme: Scheme::Other,
         };
-        let shown = text(report(&error, &site, &(SCRIPT).to_owned()));
+        let shown = text(report(&error, &site, SCRIPT));
         assert!(
             shown.contains("line 318, in __init__\n    self.full_url = url\n    ^^^^^^^^^^^^^\n")
         );
@@ -417,7 +417,7 @@ mod tests {
             stage: Stage::Urlretrieve,
             scheme: Scheme::File,
         };
-        let shown = text(report(&error, &site, &(SCRIPT).to_owned()));
+        let shown = text(report(&error, &site, SCRIPT));
         let first = shown.find("line 1506, in open_local_file").unwrap();
         let link = shown
             .find("During handling of the above exception, another exception occurred:")
@@ -437,7 +437,7 @@ mod tests {
             scheme: Scheme::Https,
         };
         assert_eq!(
-            text(report(&error, &site, &(SCRIPT).to_owned())),
+            text(report(&error, &site, SCRIPT)),
             "OSError: Tunnel connection failed: 403 Forbidden\n"
         );
     }
@@ -449,14 +449,10 @@ mod tests {
             "builtins",
             "[Errno 21] Is a directory: 'output-dir'",
         );
-        let shown = text(report(&error, &Site::OpenOutput, &(SCRIPT).to_owned()));
+        let shown = text(report(&error, &Site::OpenOutput, SCRIPT));
         assert!(shown.contains("line 176, in main\n    with open(a.out, \"w\", encoding=\"utf-8\") as f:\n         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"));
         let block = ("BrokenPipeError: [Errno 32] Broken pipe\n").to_owned();
-        let shown = text(print_report(
-            PrintSite::Written,
-            &block,
-            &(SCRIPT).to_owned(),
-        ));
+        let shown = text(print_report(PrintSite::Written, &block, SCRIPT));
         assert!(shown.contains("line 178, in main\n    print(f\"[regen] {a.out} : {len(lines)} packages (source: {src})\")\nBrokenPipeError"));
     }
 }

@@ -117,7 +117,7 @@ pub fn unicode_decode_error(
     PyException {
         kind: ErrorKind::TextDecode,
         module: "builtins",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![
             ErrorValue::text(encoding),
             ErrorValue::bytes(object.to_vec()),
@@ -322,7 +322,7 @@ pub fn json_decode_error(
     PyException {
         kind: ErrorKind::JsonDecode,
         module: "json.decoder",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![ErrorValue::text(&message)],
         attributes: vec![
             ("msg", ErrorValue::text(msg)),

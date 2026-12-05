@@ -169,7 +169,7 @@ pub(crate) fn decode_record(dto: &Record) -> Result<Argument, String> {
         ("bool", Record::Bool(flag)) => Ok(Argument::Bool(*flag)),
         ("int", Record::String(text)) => {
             let shown = text.as_str().unwrap_or_default();
-            let digits = shown.strip_prefix('-').unwrap_or(&shown);
+            let digits = shown.strip_prefix('-').unwrap_or(shown);
             if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
                 return Err(bad("an int is a decimal string"));
             }

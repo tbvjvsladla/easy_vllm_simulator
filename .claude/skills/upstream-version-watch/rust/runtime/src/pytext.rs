@@ -60,9 +60,7 @@ pub fn py_str(value: &Argument) -> Text<'static> {
     if let Argument::Special(opaque) = value.peel() {
         match &opaque.typed {
             SpecialKind::Date(iso) => return Text::from((iso).to_string()),
-            SpecialKind::DateTime(iso) => {
-                return Text::from((&iso.replacen('T', " ", 1)).to_string())
-            }
+            SpecialKind::DateTime(iso) => return Text::from(iso.replacen('T', " ", 1).to_string()),
             _ => {}
         }
     }

@@ -882,7 +882,7 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
     };
     let topology = gate_cli::text(&values, "topology").unwrap_or_else(|| "multi".into());
     let repo: PathBuf = match gate_cli::path(&values, "repo") {
-        Some(r) => std::fs::canonicalize(&r).unwrap_or_else(|_| PathBuf::from(r)),
+        Some(r) => std::fs::canonicalize(&r).unwrap_or(r),
         None => {
             // the scripts directory sits at <repo>/.claude/skills/upstream-version-watch/scripts
             let scripts = gate_cli::scripts_dir(script, "render_native_triplet");

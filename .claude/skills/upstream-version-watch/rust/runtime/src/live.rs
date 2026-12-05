@@ -71,7 +71,7 @@ impl LiveConsole {
                         "Exception ignored in: <_io.TextIOWrapper name='<stdout>' mode='w' encoding='utf-8'>\n",
                     );
                     report.push_str(&os_failure(&error).to_string());
-                    report.push_str("\n");
+                    report.push('\n');
                     let _ = std::io::stderr().write_all(report.as_bytes());
                 }
                 120

@@ -668,7 +668,7 @@ fn config_precision_of(map: ModelObject<'_>, quant: Option<ModelObject<'_>>) -> 
     let display = |value: ModelValue<'_>| {
         value
             .text()
-            .map_or_else(|| value.display_text(), |text| Text::from(text))
+            .map_or_else(|| value.display_text(), Text::from)
     };
     let Some(quant) = quant else {
         return Ok(map.get("torch_dtype").map_or_else(|| s("?"), display));

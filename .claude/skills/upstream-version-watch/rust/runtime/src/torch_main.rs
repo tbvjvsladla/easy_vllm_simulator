@@ -103,12 +103,12 @@ pub fn spec(prog: &str) -> Spec {
 
 fn print(world: &mut TorchWorld<'_>, text: &str) -> Done<()> {
     world.host.out(text)?;
-    world.host.out(&("\n").to_owned())
+    world.host.out("\n")
 }
 
 fn print_error(world: &mut TorchWorld<'_>, text: &str) -> Done<()> {
     world.host.err(text)?;
-    world.host.err(&("\n").to_owned())
+    world.host.err("\n")
 }
 
 /// The usage and the help of this parser name the required positional `vllm_version`; the recipe package's `cliparse` can only model an optional one
@@ -134,7 +134,7 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<String> {
     let program = crate::gate_cli::program_name(program);
     let spec = spec(&program);
     let width = terminal_width(world.columns);
-    let usage = requiring_positional(&(&format_usage(&spec, width)).to_owned());
+    let usage = requiring_positional(&format_usage(&spec, width).to_owned());
     let required_error =
         || format!("{program}: error: the following arguments are required: vllm_version\n");
     let (status, stdout, stderr, head, rest) = match crate::gate_cli::validate_text_positional(
@@ -157,7 +157,7 @@ fn parse_arguments(world: &mut TorchWorld<'_>) -> Flow<String> {
             stdout,
             stderr,
         } => {
-            let stdout = String::from(crate::gate_cli::compact_help(&stdout));
+            let stdout = crate::gate_cli::compact_help(&stdout);
             let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             // the same arguments without the unrecognized ones: when no version is left, the required-argument error comes first
@@ -359,7 +359,7 @@ fn first_text_requirement<'a>(
         let observation = project_text(points, world.secret)
             .map_err(|domain| refusal("requirement", domain.detail()))?;
         if !observation.stderr.is_empty() {
-            world.host.err(&(&observation.stderr).to_owned())?;
+            world.host.err(&observation.stderr.to_owned())?;
         }
         let Projection::Accepted(accepted) = observation.projection else {
             continue;
@@ -421,17 +421,17 @@ fn dump_value(value: &TomlValue, out: &mut String) -> Result<(), DumpFailure> {
         TomlValue::Time(_) => return Err(DumpFailure::Unserializable("time")),
         TomlValue::DateTime(_) => return Err(DumpFailure::Unserializable("datetime")),
         TomlValue::Array(items) => {
-            out.push_str("[");
+            out.push('[');
             for (position, item) in items.iter().enumerate() {
                 if position > 0 {
                     out.push_str(", ");
                 }
                 dump_value(item, out)?;
             }
-            out.push_str("]");
+            out.push(']');
         }
         TomlValue::Table(table) => {
-            out.push_str("{");
+            out.push('{');
             for (position, (name, item)) in table.iter().enumerate() {
                 if position > 0 {
                     out.push_str(", ");
@@ -450,7 +450,7 @@ fn dump_value(value: &TomlValue, out: &mut String) -> Result<(), DumpFailure> {
                 out.push_str(": ");
                 dump_value(item, out)?;
             }
-            out.push_str("}");
+            out.push('}');
         }
     }
     Ok(())
@@ -472,7 +472,7 @@ fn no_torch_report(world: &mut TorchWorld<'_>, requires: &TomlValue) -> Flow<Str
         ("{\"error\": \"build-system.requires 에 torch 없음\", \"requires\": ").to_owned();
     match dump_value(requires, &mut text) {
         Ok(()) => {
-            text.push_str("}");
+            text.push('}');
             Ok(text)
         }
         Err(DumpFailure::Unserializable(class)) => Err(uncaught(
@@ -630,13 +630,13 @@ mod tests {
 
     #[test]
     fn the_required_positional_loses_its_brackets_everywhere_it_is_formatted() {
-        let text = requiring_positional(&("usage: p [-h] [vllm_version]\n").to_owned());
+        let text = requiring_positional("usage: p [-h] [vllm_version]\n");
         assert_eq!(text, "usage: p [-h] vllm_version\n");
     }
 
     #[test]
     fn a_candidate_url_inserts_the_version_into_the_ref() {
-        let url = candidate_url(REFS[1], &("0.21.0").to_owned());
+        let url = candidate_url(REFS[1], "0.21.0");
         assert_eq!(
             url,
             "https://raw.githubusercontent.com/vllm-project/vllm/releases/v0.21.0/pyproject.toml"

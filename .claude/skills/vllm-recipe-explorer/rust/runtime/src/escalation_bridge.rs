@@ -478,13 +478,7 @@ impl Raised {
 
 /// `_raise(record)`: the exception the classifier owner reported, as the module raises it.
 fn reported(record: ModelObject<'_>) -> Raised {
-    let text = |key| {
-        record
-            .field(key)
-            .text()
-            .map(|text| Text::from(text))
-            .unwrap_or_default()
-    };
+    let text = |key| record.field(key).text().map(Text::from).unwrap_or_default();
     let (name, message) = (
         text("type").as_str().map(str::to_owned).unwrap_or_default(),
         text("message"),

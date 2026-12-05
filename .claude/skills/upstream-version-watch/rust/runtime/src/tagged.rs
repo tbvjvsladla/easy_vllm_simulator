@@ -275,8 +275,7 @@ impl ArgumentMap {
                     self.fields[*index].1 = value;
                 } else {
                     self.typed.push((self.fields.len(), key.clone()));
-                    self.fields
-                        .push((Text::from((&key.repr).to_string()), value));
+                    self.fields.push((Text::from(key.repr.to_string()), value));
                 }
             }
         }
@@ -452,7 +451,7 @@ impl Argument {
     pub fn display_text(&self) -> Text<'static> {
         match self.peel() {
             Self::Str(value) => value.clone(),
-            value => Text::from((&value.repr()).to_string()),
+            value => Text::from(value.repr().to_string()),
         }
     }
 

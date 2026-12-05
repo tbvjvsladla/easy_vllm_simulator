@@ -223,7 +223,7 @@ impl ShellJson {
                     Layout::Compact => json::python_default(value),
                     Layout::Tight => json::tight(value),
                 };
-                Ok(Text::from((&text).to_string()))
+                Ok(Text::from(text.to_string()))
             }
             Self::Wire(value) => {
                 sort_fields(value);

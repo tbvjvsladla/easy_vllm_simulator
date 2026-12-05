@@ -584,10 +584,10 @@ fn frame_lines(frame: &Frame, script: &str, out: &mut String) {
     let indent = frame.text.len() - stripped.len();
     out.push_str("    ");
     out.push_str(stripped);
-    out.push_str("\n");
+    out.push('\n');
     if let Some(carets) = caret_line(frame, stripped, indent) {
         out.push_str(&carets);
-        out.push_str("\n");
+        out.push('\n');
     }
 }
 
@@ -602,7 +602,7 @@ pub fn exception_block(error: &PyException) -> String {
         block.push_str(": ");
         block.push_str(&error.message);
     }
-    block.push_str("\n");
+    block.push('\n');
     block
 }
 
@@ -673,7 +673,7 @@ mod tests {
     #[test]
     fn a_subscript_is_marked_with_tilde_under_the_value_and_carets_under_the_brackets() {
         let error = crate::http_direct::failure::value_error("m");
-        let report = text(script_report(&error, &[MAIN_NAME], &(SCRIPT).to_owned()));
+        let report = text(script_report(&error, &[MAIN_NAME], SCRIPT));
         let lines: Vec<&str> = report.lines().collect();
         assert_eq!(
             lines[4],
@@ -685,11 +685,7 @@ mod tests {
     #[test]
     fn spans_follow_the_source_line_and_wide_characters_take_two_columns() {
         let error = crate::http_direct::failure::value_error("m");
-        let report = text(script_report(
-            &error,
-            &[HIGHEST_KEY, MAIN_HIGHEST],
-            &(SCRIPT).to_owned(),
-        ));
+        let report = text(script_report(&error, &[HIGHEST_KEY, MAIN_HIGHEST], SCRIPT));
         let lines: Vec<&str> = report.lines().collect();
         // under the 43-character `sorted(...)` call of line 83, then the 14-character `int(c["cuda"])` of the lambda
         assert_eq!(
@@ -709,7 +705,7 @@ mod tests {
         let report = text(print_report(
             MAIN_PRINT_RESULT,
             &exception_block(&error),
-            &(SCRIPT).to_owned(),
+            SCRIPT,
         ));
         assert_eq!(
             report,
@@ -720,7 +716,7 @@ mod tests {
     #[test]
     fn the_report_of_an_http_status_names_the_urllib_chain_of_the_saved_original() {
         let error = http_error("https://x/y", 404, "Not Found", &[]);
-        let report = text(fetch_report(&error, Origin::UrlOpen, &(SCRIPT).to_owned()));
+        let report = text(fetch_report(&error, Origin::UrlOpen, SCRIPT));
         let frames: Vec<&str> = report
             .lines()
             .filter(|line| line.starts_with("  File"))
@@ -750,7 +746,7 @@ mod tests {
                 site: JsonSite::ExpectingValue,
                 from_none: true,
             },
-            &(SCRIPT).to_owned(),
+            SCRIPT,
         ));
         assert!(report.contains("  File \"/usr/lib/python3.12/json/decoder.py\", line 355, in raw_decode\n    raise JSONDecodeError(\"Expecting value\", s, err.value) from None\n"));
         assert!(report.ends_with(
@@ -764,7 +760,7 @@ mod tests {
         let error =
             crate::http_direct::failure::os_error("Tunnel connection failed: 403 Forbidden");
         assert_eq!(
-            text(fetch_report(&error, Origin::UrlOpen, &(SCRIPT).to_owned())),
+            text(fetch_report(&error, Origin::UrlOpen, SCRIPT)),
             "OSError: Tunnel connection failed: 403 Forbidden\n"
         );
     }

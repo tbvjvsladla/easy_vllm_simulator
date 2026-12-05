@@ -179,7 +179,7 @@ fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
         .unwrap_or_else(|| PROGRAM.to_owned());
     let spec = spec(&program);
     let width = terminal_width(world.columns);
-    let usage = requiring_positional(&(&format_usage(&spec, width)).to_owned());
+    let usage = requiring_positional(&format_usage(&spec, width).to_owned());
     let required_error =
         || format!("{program}: error: the following arguments are required: vllm_version\n");
     let (status, stdout, stderr, head, rest) = match crate::gate_cli::validate_text_positional(
@@ -202,7 +202,7 @@ fn parse_arguments(world: &mut WheelWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
-            let stdout = String::from(crate::gate_cli::compact_help(&stdout));
+            let stdout = crate::gate_cli::compact_help(&stdout);
             let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             let unrecognized = unrecognized_in(&rest);
@@ -304,10 +304,7 @@ fn print_result(world: &mut WheelWorld<'_>, text: &str, script: &str) -> Flow<()
             )));
         }
     }
-    let written: Done<()> = world
-        .host
-        .out(text)
-        .and_then(|()| world.host.out(&("\n").to_owned()));
+    let written: Done<()> = world.host.out(text).and_then(|()| world.host.out("\n"));
     written.map_err(|failure| {
         Stop::Rendered(print_report(
             MAIN_PRINT_RESULT,
@@ -330,7 +327,7 @@ fn print_error(world: &mut WheelWorld<'_>, text: &str, frame: Frame, script: &st
     world
         .host
         .err(text)
-        .and_then(|()| world.host.err(&("\n").to_owned()))
+        .and_then(|()| world.host.err("\n"))
         .map_err(|failure| {
             Stop::Rendered(print_report(
                 frame,
@@ -432,7 +429,7 @@ pub fn main(world: &mut WheelWorld<'_>) -> Flow<()> {
         } => {
             let mut wheel_url = (DOWNLOAD_BASE).to_owned();
             wheel_url.push_str(&arguments.vllm_version);
-            wheel_url.push_str("/");
+            wheel_url.push('/');
             wheel_url.push_str(&chosen.name);
             let report = Report::Object(vec![
                 ("vllm_version", Report::Text(arguments.vllm_version)),

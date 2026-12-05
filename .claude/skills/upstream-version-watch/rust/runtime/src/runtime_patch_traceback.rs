@@ -181,7 +181,7 @@ mod tests {
             &script,
             Action::Verify,
             ResolveCall::Parent,
-            &name,
+            name,
         ));
         let at = |text: &[String]| {
             let line = text
@@ -203,7 +203,7 @@ mod tests {
     #[test]
     fn the_chain_is_two_tracebacks_joined_by_the_context_sentence() {
         let report = symlink_loop_report(
-            &("/x/validate_runtime_patch.py").to_owned(),
+            "/x/validate_runtime_patch.py",
             Action::Stamp,
             ResolveCall::Patch,
             std::path::Path::new("/r/loop"),

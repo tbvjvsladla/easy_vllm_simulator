@@ -62,7 +62,7 @@ impl<'a> LayoutWorld<'a> {
     pub fn script_file(&self) -> String {
         let path = self.argv.program_path();
         match path {
-            Some(path) if crate::gate_cli::program_name(&path) == crate::layout_main::PROGRAM => {
+            Some(path) if crate::gate_cli::program_name(path) == crate::layout_main::PROGRAM => {
                 crate::gate_cli::display_path(Path::new(&path))
             }
             _ => crate::layout_main::PROGRAM.to_owned(),
@@ -526,7 +526,7 @@ fn weight_keys(weight_map: ShellJson) -> Done<Vec<Text<'static>>> {
     match weight_map {
         ShellJson::Native(Value::Object(fields)) => Ok(fields
             .into_iter()
-            .map(|(key, _)| Text::from((&key).to_string()))
+            .map(|(key, _)| Text::from(key.to_string()))
             .collect()),
         ShellJson::Wire(Record::Object(fields)) => Ok(fields
             .into_iter()

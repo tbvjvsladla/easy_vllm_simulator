@@ -231,7 +231,7 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
         |path| crate::gate_cli::program_name(path),
     );
     let spec = spec(&program);
-    let usage = (&format_usage(&spec, terminal_width(world.columns))).to_owned();
+    let usage = format_usage(&spec, terminal_width(world.columns)).to_owned();
     let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[1..], world.columns) {
         Outcome::Values(values) => return Ok(arguments_of(&values)),
         Outcome::Exit {
@@ -239,7 +239,7 @@ fn parse_arguments(world: &mut RegenWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
-            let stdout = String::from(crate::gate_cli::compact_help(&stdout));
+            let stdout = crate::gate_cli::compact_help(&stdout);
             let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
@@ -323,7 +323,7 @@ fn print_line_bytes(
     let written: Done<()> = world
         .host
         .out_bytes(text)
-        .and_then(|()| world.host.out(&("\n").to_owned()));
+        .and_then(|()| world.host.out("\n"));
     written.map_err(|failure| {
         Stop::Rendered(print_report(
             site,
@@ -352,7 +352,7 @@ fn build_header(source: &str, version: &str, requirements: &[String], parsed: &P
     if !parsed.applied.is_empty() {
         header.push_str("# ⚠ KNOWN_INCOMPAT 천장 적용(시간드리프트 회귀 차단; upstream 수정 시 regen_requirements.sh KNOWN_INCOMPAT 에서 제거): ");
         header.push_str(&parsed.applied.join("; "));
-        header.push_str("\n");
+        header.push('\n');
     }
     let exact_version = version == EXEMPT_VERSION;
     if exact_version && mentions_transformers(requirements) {
@@ -476,12 +476,7 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
     let script = crate::gate_cli::display_path(std::path::Path::new(&script_file(
         world.argv.first().map(|arg| arg.as_os_str()),
     )));
-    print_line(
-        world,
-        &(SELF_TEST_PASS).to_owned(),
-        PrintSite::Written,
-        &script,
-    )
+    print_line(world, SELF_TEST_PASS, PrintSite::Written, &script)
 }
 
 pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
@@ -522,7 +517,7 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
         exemption_printed,
     } = build_header(&source, &version, &requirements, &parsed);
     body.push_str(&parsed.lines.join("\n"));
-    body.push_str("\n");
+    body.push('\n');
     write_output(&arguments.out, &body)?;
     let suffix = format!(" : {} packages (source: {source})", parsed.lines.len());
     let written = [
@@ -536,16 +531,11 @@ pub fn main(world: &mut RegenWorld<'_>) -> Flow<()> {
     shown_version.push_str(&version);
     print_line(world, &shown_version, PrintSite::Version, &script)?;
     if exemption_printed {
-        print_line(
-            world,
-            &(EXEMPTION_PRINT).to_owned(),
-            PrintSite::Exemption,
-            &script,
-        )?;
+        print_line(world, EXEMPTION_PRINT, PrintSite::Exemption, &script)?;
     }
     if !parsed.applied.is_empty() {
         let text = format!("[regen] ⚠ KNOWN_INCOMPAT 천장 적용: {} — S1 게이트서 재평가/만료 확인(KNOWN_INCOMPAT).", parsed.applied.join(", "));
-        print_line(world, &(&text).to_owned(), PrintSite::Ceilings, &script)?;
+        print_line(world, &text.to_owned(), PrintSite::Ceilings, &script)?;
     }
     Ok(())
 }
@@ -558,7 +548,7 @@ mod header_tests {
     fn render(source: &str, version: &str, requirements: &[&str]) -> (String, bool) {
         let requirements: Vec<_> = requirements.iter().map(|item| (*item).to_owned()).collect();
         let parsed = parse_utf8_requirements(&requirements, version);
-        let report = build_header(&(source).to_owned(), version, &requirements, &parsed);
+        let report = build_header(source, version, &requirements, &parsed);
         (report.header.to_owned(), report.exemption_printed)
     }
 

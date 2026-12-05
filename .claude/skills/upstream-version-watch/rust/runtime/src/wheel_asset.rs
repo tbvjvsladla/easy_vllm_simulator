@@ -528,13 +528,7 @@ mod tests {
 
     fn pick(names: &[&str], arch: &str, cuda: Option<&str>) -> Selection {
         let cuda = cuda.map(str::to_owned);
-        select(
-            &release(names),
-            &("0.32.0").to_owned(),
-            &(arch).to_owned(),
-            cuda.as_deref(),
-        )
-        .expect("selected")
+        select(&release(names), "0.32.0", arch, cuda.as_deref()).expect("selected")
     }
 
     fn chosen_name(selection: &Selection) -> String {
@@ -625,12 +619,7 @@ mod tests {
 
     #[test]
     fn isdigit_accepts_what_int_refuses() {
-        let Err(raised) = select(
-            &release(&[CU129]),
-            &("0.32.0").to_owned(),
-            &("aarch64").to_owned(),
-            Some(&("²3").to_owned()),
-        ) else {
+        let Err(raised) = select(&release(&[CU129]), "0.32.0", "aarch64", Some("²3")) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::RequestedMajor);
@@ -638,12 +627,7 @@ mod tests {
             raised.error.message.to_owned(),
             "invalid literal for int() with base 10: '²'"
         );
-        let Err(raised) = select(
-            &release(&[CU129]),
-            &("0.32.0").to_owned(),
-            &("aarch64").to_owned(),
-            Some(&("1²").to_owned()),
-        ) else {
+        let Err(raised) = select(&release(&[CU129]), "0.32.0", "aarch64", Some("1²")) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::RequestedMinor);
@@ -682,17 +666,12 @@ mod tests {
     #[test]
     fn version_and_arch_are_literal_text() {
         let names = ["vllm-0.32.0+dev(1)+cu129-cp38-abi3-manylinux_2_34_arch.+().whl"];
-        let selection = select(
-            &release(&names),
-            &("0.32.0+dev(1)").to_owned(),
-            &("arch.+()").to_owned(),
-            None,
-        );
+        let selection = select(&release(&names), "0.32.0+dev(1)", "arch.+()", None);
         assert!(matches!(selection, Ok(Selection::Chosen { .. })));
         let selection = select(
             &release(&["vllm-0X32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl"]),
-            &("0.32.0").to_owned(),
-            &("aarch64").to_owned(),
+            "0.32.0",
+            "aarch64",
             None,
         );
         assert!(matches!(selection, Ok(Selection::NoWheelAssets { .. })));
@@ -738,12 +717,7 @@ mod tests {
             ),
             ("KeyError", "'name'")
         );
-        let Err(raised) = select(
-            &fixture(r#"{"assets":[{"name":7}]}"#),
-            &("1").to_owned(),
-            &("a").to_owned(),
-            None,
-        ) else {
+        let Err(raised) = select(&fixture(r#"{"assets":[{"name":7}]}"#), "1", "a", None) else {
             panic!("TypeError")
         };
         assert_eq!(raised.site, RaiseSite::NameMatch);
@@ -759,12 +733,7 @@ mod tests {
             "vllm-0.32.0+cu{}-cp38-abi3-manylinux_2_34_aarch64.whl",
             "7".repeat(4301)
         );
-        let Err(raised) = select(
-            &release(&[long.as_str()]),
-            &("0.32.0").to_owned(),
-            &("aarch64").to_owned(),
-            None,
-        ) else {
+        let Err(raised) = select(&release(&[long.as_str()]), "0.32.0", "aarch64", None) else {
             panic!("ValueError")
         };
         assert_eq!(raised.site, RaiseSite::HighestKey);

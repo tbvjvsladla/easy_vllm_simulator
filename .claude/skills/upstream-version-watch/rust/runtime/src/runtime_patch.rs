@@ -546,7 +546,7 @@ pub fn main(world: &mut World<'_>) -> Result<(), Stop> {
 fn report_failure(world: &mut World<'_>, message: &str) -> Result<(), Stop> {
     let mut line = ("runtime-patch-provenance FAIL: ").to_owned();
     line.push_str(message);
-    line.push_str("\n");
+    line.push('\n');
     if world.profile == StdioProfile::AsciiStrict && !line.is_ascii() {
         return Err(Stop::Refused(Refusal {
             boundary: "ascii_stream_message",

@@ -162,7 +162,7 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
     let host = host_architecture(&world.machine);
     let spec = spec(&program, host);
     let width = terminal_width(world.columns);
-    let usage = requiring_positional(&(&format_usage(&spec, width)).to_owned());
+    let usage = requiring_positional(&format_usage(&spec, width).to_owned());
     let required_error =
         || format!("{program}: error: the following arguments are required: torch_pin\n");
     let (status, stdout, stderr, head, rest) = match crate::gate_cli::validate_text_positional(
@@ -185,7 +185,7 @@ fn parse_arguments(world: &mut NgcWorld<'_>) -> Flow<Arguments> {
             stdout,
             stderr,
         } => {
-            let stdout = String::from(crate::gate_cli::compact_help(&stdout));
+            let stdout = crate::gate_cli::compact_help(&stdout);
             let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &requiring_positional(&stderr));
             let unrecognized = unrecognized_in(&rest);
@@ -260,7 +260,7 @@ fn exception_report(error: Raised, entry: Entry, world: &mut NgcWorld<'_>) -> St
             world.frames = frames(entry, row.at);
             let mut report = format!("{}: ", row.class);
             report.push_str(&row.message);
-            report.push_str("\n");
+            report.push('\n');
             Stop::Uncaught(report)
         }
         Raised::Limit(detail) => Stop::Refused(Refusal {
@@ -278,10 +278,7 @@ fn print(world: &mut NgcWorld<'_>, text: &str) -> Flow<()> {
             return Err(Stop::Uncaught(report));
         }
     }
-    let written: Done<()> = world
-        .host
-        .out(text)
-        .and_then(|()| world.host.out(&("\n").to_owned()));
+    let written: Done<()> = world.host.out(text).and_then(|()| world.host.out("\n"));
     written.map_err(|failure| {
         world.frames = print_match();
         Stop::Uncaught(failure.raised.report().to_string())
@@ -301,7 +298,7 @@ fn print_error(world: &mut NgcWorld<'_>, text: &str) -> Flow<()> {
     world
         .host
         .err(text)
-        .and_then(|()| world.host.err(&("\n").to_owned()))
+        .and_then(|()| world.host.err("\n"))
         .map_err(|failure| Stop::Uncaught(failure.raised.report().to_string()))
 }
 
@@ -349,7 +346,7 @@ pub fn main(world: &mut NgcWorld<'_>) -> Flow<()> {
         .map_err(|error| exception_report(error, Entry::Candidates, world))?,
         _ => {
             let report = serde_json::json!({ "error": NO_CANDIDATES });
-            print_error(world, &(&json::python_default(&report)).to_owned())?;
+            print_error(world, &json::python_default(&report).to_owned())?;
             return Err(Stop::Exit(2));
         }
     };

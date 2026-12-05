@@ -87,22 +87,22 @@ fn spec() -> Spec {
 }
 
 fn say(host: &mut dyn Sink, text: &str) {
-    let _ = host.out(&(text).to_owned());
+    let _ = host.out(text);
 }
 
 fn print_to(host: &mut dyn Sink, text: &str) {
     let _ = host.out(text);
-    let _ = host.out(&("\n").to_owned());
+    let _ = host.out("\n");
 }
 
 fn eprint(host: &mut dyn Sink, text: &str) {
     let _ = host.err(text);
-    let _ = host.err(&("\n").to_owned());
+    let _ = host.err("\n");
 }
 
 fn print_json(host: &mut dyn Sink, mut value: JsonValue) {
     value.sort_all_objects();
-    print_to(host, &(&json::python_default(&value)).to_owned());
+    print_to(host, &json::python_default(&value).to_owned());
 }
 
 fn load_doc(path: &Path) -> Result<Option<JsonValue>, LoadFailure> {
@@ -119,7 +119,7 @@ fn failure_text(failure: LoadFailure) -> Result<String, Refusal> {
 
 fn parse_evaluate(world: &mut RoleWorld<'_>) -> Result<Result<Evaluate, i32>, Refusal> {
     let spec = spec();
-    let usage = (&format_usage(&spec, terminal_width(world.columns))).to_owned();
+    let usage = format_usage(&spec, terminal_width(world.columns)).to_owned();
     let (status, stdout, stderr) = match parse(&spec, &world.argv[2..], world.columns) {
         Outcome::Values(values) => {
             let text = |dest: &str| match values.get(dest) {
@@ -193,7 +193,7 @@ fn cmd_sub_workspace_shared(world: &mut RoleWorld<'_>, args: &Evaluate) -> Resul
     if args.manifest.is_some() || args.topology.is_some() {
         eprint(
             world.host,
-            &("[node-role] FAIL: --field sub_workspace_shared 는 --repo 의 두 토폴로지 manifest 쌍을 읽는다 — --manifest·--topology 와 함께 쓰지 않는다.").to_owned(),
+            "[node-role] FAIL: --field sub_workspace_shared 는 --repo 의 두 토폴로지 manifest 쌍을 읽는다 — --manifest·--topology 와 함께 쓰지 않는다.",
         );
         return Ok(2);
     }
@@ -204,10 +204,7 @@ fn cmd_sub_workspace_shared(world: &mut RoleWorld<'_>, args: &Evaluate) -> Resul
     });
     let verdict = role_contract::sub_workspace_shared(docs[0].as_ref(), docs[1].as_ref());
     if args.format == "value" {
-        print_to(
-            world.host,
-            &(verdict.value_text().unwrap_or_default()).to_owned(),
-        );
+        print_to(world.host, verdict.value_text().unwrap_or_default());
         return Ok(0);
     }
     print_json(
@@ -227,7 +224,7 @@ fn print_evaluation(host: &mut dyn Sink, mut value: JsonValue, path: &Path) -> R
     {
         value["manifest_path"] = JsonValue::String(path);
         value.sort_all_objects();
-        print_to(host, &(&json::pretty(&value)).to_owned());
+        print_to(host, &json::pretty(&value).to_owned());
         return Ok(());
     }
     value["manifest_path"] = JsonValue::Null;
@@ -259,8 +256,7 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
             let Some(topology) = args.topology.as_deref() else {
                 eprint(
                     world.host,
-                    &("[node-role] FAIL: --manifest 또는 --topology 중 하나는 있어야 한다.")
-                        .to_owned(),
+                    "[node-role] FAIL: --manifest 또는 --topology 중 하나는 있어야 한다.",
                 );
                 return Ok(2);
             };
@@ -302,7 +298,7 @@ fn cmd_evaluate(world: &mut RoleWorld<'_>, args: Evaluate) -> Result<i32, Refusa
                 JsonValue::Null if name != "topology" => String::default(),
                 JsonValue::String(text) => (text).to_owned(),
                 JsonValue::Number(number) if !number.is_f64() => number.to_string(),
-                other => (&Field::Native(other).display()).to_owned(),
+                other => Field::Native(other).display().to_owned(),
             };
             print_to(world.host, &text);
         } else {

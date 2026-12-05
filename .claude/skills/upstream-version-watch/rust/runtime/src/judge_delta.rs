@@ -711,7 +711,10 @@ fn axis_b(
                 ProbeVerdict::Undetermined,
                 "상류 @to_ref 에 파일 부재 — 번들이 삭제된 파일을 되살린다. 자동 판정 대상 아님(사람 판정 필요)".into(),
             )
-        } else if str_eq(bundle_sha.as_ref().unwrap(), &sha_to) {
+        } else if bundle_sha
+            .as_ref()
+            .is_some_and(|bundle| str_eq(bundle, &sha_to))
+        {
             (
                 ProbeVerdict::NoRevert,
                 "번들 사본이 상류 @to_ref 와 byte-identical".into(),

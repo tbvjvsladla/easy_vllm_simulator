@@ -186,7 +186,7 @@ fn file_error(errno: i32, path: &str) -> Option<PyException> {
     Some(PyException {
         kind,
         module: "builtins",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![ErrorValue::integer(errno), ErrorValue::text(strerror)],
         attributes: vec![
             ("errno", ErrorValue::integer(errno)),

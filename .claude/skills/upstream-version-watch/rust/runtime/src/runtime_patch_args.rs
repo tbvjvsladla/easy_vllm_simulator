@@ -102,12 +102,12 @@ fn without_brackets(text: &str) -> String {
 /// The usage argparse formats: the model's text without the positional's brackets; a text the model wrapped only because of those two characters
 /// is the single line.
 fn usage_text(spec: &Spec, width: usize) -> String {
-    let one_line = without_brackets(&(&format_usage(spec, 100_000)).to_owned());
+    let one_line = without_brackets(&format_usage(spec, 100_000).to_owned());
     let columns = one_line.chars().count().saturating_sub(1);
     if columns <= width {
         return one_line;
     }
-    without_brackets(&(&format_usage(spec, width)).to_owned())
+    without_brackets(&format_usage(spec, width).to_owned())
 }
 
 /// The common help formatter puts a description paragraph after the usage; this parser has none, so the four line breaks after the usage are two.
@@ -195,7 +195,7 @@ pub fn parse_arguments(
         error: format!("{program}: error: {message}\n"),
     };
     let arguments = &argv[argv.len().min(1)..];
-    let relaxed_usage = (&format_usage(&relaxed, width)).to_owned();
+    let relaxed_usage = format_usage(&relaxed, width).to_owned();
     let outcome = match parse(&relaxed, arguments, columns) {
         Outcome::Exit {
             status: 2, stderr, ..
@@ -235,7 +235,7 @@ pub fn parse_arguments(
             status,
             // the relaxed pass printed its own help; the program's help is the required spec's
             help: without_extra_blank_line(&without_brackets(
-                &(&format_help(&required, width)).to_owned(),
+                &format_help(&required, width).to_owned(),
             )),
             usage: String::default(),
             error: String::default(),

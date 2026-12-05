@@ -81,7 +81,7 @@ pub fn unicode_decode_exception(
     PyException {
         kind: ErrorKind::TextDecode,
         module: "builtins",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![
             ErrorValue::text(encoding),
             ErrorValue::bytes(object.to_vec()),

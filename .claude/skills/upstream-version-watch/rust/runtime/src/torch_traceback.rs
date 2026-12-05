@@ -146,7 +146,7 @@ fn source_lines(site: &Site, out: &mut String) {
     let stripped = site.text.trim_start_matches([' ', '\t', '\u{c}']);
     out.push_str("    ");
     out.push_str(stripped);
-    out.push_str("\n");
+    out.push('\n');
     let Some((start_byte, end_byte)) = site.columns else {
         return;
     };
@@ -161,7 +161,7 @@ fn source_lines(site: &Site, out: &mut String) {
     out.push_str("    ");
     out.push_str(&" ".repeat(width_of(&site.text[indent..start])));
     out.push_str(&"^".repeat(width_of(&site.text[start..end])));
-    out.push_str("\n");
+    out.push('\n');
 }
 
 /// The report: the header, the frames outermost first (`stamps` are innermost first, as they were stamped while the exception propagated) and the
@@ -189,8 +189,8 @@ mod tests {
     fn a_two_line_call_shows_carets_from_the_call_to_the_end_of_its_first_line() {
         let text = render(
             &json_encoder_frames()[3..],
-            &("/x/resolve_torch_pin.py").to_owned(),
-            &("E: m\n").to_owned(),
+            "/x/resolve_torch_pin.py",
+            "E: m\n",
         );
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(

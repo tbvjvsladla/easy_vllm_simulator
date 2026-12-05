@@ -515,14 +515,14 @@ fn ram_gate(
             log: LogChoice::Default,
         },
     )?;
-    if emit && ckpt_i.is_some() {
+    if let Some(checkpoint) = ckpt_i.filter(|_| emit) {
         let kvm = read_config_kv_mib(cfg);
         let n0 = warn_list(&warns).len();
         let ple = memory::offloadable_bytes_for(&hp, &string("ple_mmap"), Some(&mut warns))?;
         print_new_warnings(&warns, n0);
         console.out(&format!(
             "[NAS-check] BUDGET_PARAMS ckpt_mib={} tp={} kv_mib={} ple_mib={} engram_mib={}\n",
-            ckpt_i.unwrap() / MIB,
+            checkpoint / MIB,
             tp,
             kvm.map(|k| k.to_string()).unwrap_or_else(|| "none".into()),
             as_int(&ple)

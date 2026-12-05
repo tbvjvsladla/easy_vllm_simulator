@@ -32,7 +32,7 @@ fn source_lines(site: &Site, text: &str, out: &mut String) {
     let stripped = text.trim_start_matches([' ', '\t', '\u{c}']);
     out.push_str("    ");
     out.push_str(stripped);
-    out.push_str("\n");
+    out.push('\n');
     let Some((start_byte, end_byte)) = site.columns else {
         return;
     };
@@ -57,9 +57,9 @@ fn source_lines(site: &Site, text: &str, out: &mut String) {
             Some((left, right)) if column < left || column >= right => '~',
             _ => '^',
         };
-        out.push_str(&mark.to_string());
+        out.push(mark);
     }
-    out.push_str("\n");
+    out.push('\n');
 }
 
 /// The file name a frame shows: the script is the caller's `script`, the standard library the reference interpreter's prefix, a frozen module its
@@ -94,11 +94,7 @@ mod tests {
     use super::*;
 
     fn rendered(stamps: &[SiteId], last: &str) -> String {
-        render(
-            stamps,
-            &("/x/check_spec_layout.py").to_owned(),
-            &(last).to_owned(),
-        )
+        render(stamps, "/x/check_spec_layout.py", last)
     }
 
     #[test]

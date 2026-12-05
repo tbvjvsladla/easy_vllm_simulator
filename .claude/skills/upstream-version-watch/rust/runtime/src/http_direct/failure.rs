@@ -212,7 +212,7 @@ pub fn ascii_encode_error(object: &[u32], start: usize, end: usize) -> PyExcepti
     PyException {
         kind: ErrorKind::TextEncode,
         module: "builtins",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![
             ErrorValue::text("ascii"),
             text().into(),
@@ -283,7 +283,7 @@ pub fn incomplete_read(partial: Vec<u8>, expected: Option<BigInt>) -> PyExceptio
     PyException {
         kind: ErrorKind::IncompleteRead,
         module: HTTP_CLIENT_MODULE,
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![ErrorScalar::Bytes(partial.clone()).into()],
         attributes: vec![
             ("partial", ErrorScalar::Bytes(partial).into()),
@@ -365,7 +365,7 @@ pub fn ssl_cert_verification_error(verify_code: i64, verify_message: &str) -> Py
     PyException {
         kind: ErrorKind::Certificate,
         module: "ssl",
-        message: (&text).to_owned(),
+        message: text.to_owned(),
         args: vec![ErrorValue::integer(1), ErrorValue::text(&text)],
         attributes: Vec::new(),
         http_headers: None,
@@ -394,7 +394,7 @@ pub fn url_error(reason: PyException) -> PyException {
     let mut error = PyException {
         kind: ErrorKind::Url,
         module: "urllib.error",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![ErrorValue::Exception(Box::new(reason.clone()))],
         attributes: Vec::new(),
         http_headers: None,

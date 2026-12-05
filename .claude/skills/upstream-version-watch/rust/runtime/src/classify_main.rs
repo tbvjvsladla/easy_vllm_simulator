@@ -116,7 +116,7 @@ fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &Path) -> Fl
         |path| crate::gate_cli::program_name(path),
     );
     let spec = spec(&program);
-    let usage = (&format_usage(&spec, terminal_width(world.columns))).to_owned();
+    let usage = format_usage(&spec, terminal_width(world.columns)).to_owned();
     let values: BTreeMap<&'static str, Value>;
     let (status, stdout, stderr, head, rest) = match parse(&spec, &world.argv[1..], world.columns) {
         Outcome::Values(found) => {
@@ -132,7 +132,7 @@ fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &Path) -> Fl
             stdout,
             stderr,
         } => {
-            let stdout = String::from(crate::gate_cli::compact_help(&stdout));
+            let stdout = crate::gate_cli::compact_help(&stdout);
             let stderr = stderr.to_string();
             let (head, rest) = split_usage(&usage, &stderr);
             (status, stdout, stderr, head, rest)
@@ -169,8 +169,8 @@ fn read_log(path: &Path, script_path: &str) -> Flow<String> {
         Some(exception) => Stop::Rendered(report(&exception, Site::OpenLog, script_path)),
         None => refusal("open_failure", error.to_string()),
     };
-    let metadata = std::fs::metadata(&path);
-    let bytes = match std::fs::File::open(&path) {
+    let metadata = std::fs::metadata(path);
+    let bytes = match std::fs::File::open(path) {
         Err(error) => return Err(failed(&error)),
         Ok(file) => {
             if metadata.map(|m| m.is_dir()).unwrap_or(false) {
@@ -251,10 +251,7 @@ fn print_report(
             return Err(Stop::Rendered(block_report(&block, site, script_path)));
         }
     }
-    let written: Done<()> = world
-        .host
-        .out(text)
-        .and_then(|()| world.host.out(&("\n").to_owned()));
+    let written: Done<()> = world.host.out(text).and_then(|()| world.host.out("\n"));
     written.map_err(|failure| {
         Stop::Rendered(block_report(
             &failure.raised.report().to_string(),
@@ -269,7 +266,7 @@ fn object_text<const N: usize>(fields: [(&str, &str); N]) -> String {
         .into_iter()
         .map(|(key, value)| (key.to_owned(), JsonValue::String(value.to_owned())))
         .collect();
-    (&json::pretty(&JsonValue::Object(fields))).to_owned()
+    json::pretty(&JsonValue::Object(fields)).to_owned()
 }
 
 pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
@@ -305,7 +302,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
     let subject = text;
     for record in &loaded.patterns {
         let pattern = &record.signature;
-        let compiled = Regex::new(&pattern)
+        let compiled = Regex::new(pattern)
             .map_err(|error| refusal("signature_compile", format!("{pattern:?}: {error}")))?;
         let first = compiled
             .find(&subject)
@@ -331,7 +328,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
         };
         let out = object_text([
             ("class", class),
-            ("matched_signature", &pattern),
+            ("matched_signature", pattern),
             ("note", note),
             ("evidence", &evidence),
         ]);

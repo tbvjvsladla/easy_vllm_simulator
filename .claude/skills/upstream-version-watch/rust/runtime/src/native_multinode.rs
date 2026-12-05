@@ -1968,9 +1968,9 @@ pub fn down_from_state(
             match r.get(&i.node).stop(i, 10, false) {
                 Ok(v) => cleanup.push(v),
                 Err(e) => {
-                    nodes
-                        .get_mut(i.node.as_str())
-                        .map(|n| n.unknown.push(format!("{}: {}", i.role, e.msg())));
+                    if let Some(n) = nodes.get_mut(i.node.as_str()) {
+                        n.unknown.push(format!("{}: {}", i.role, e.msg()))
+                    }
                     errors.push(e.msg().into());
                 }
             }

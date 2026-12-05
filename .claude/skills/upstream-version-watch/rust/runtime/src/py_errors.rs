@@ -122,7 +122,7 @@ pub fn os_error_with_filename(
     Some(PyException {
         kind: os_kind(errno),
         module: "builtins",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![ErrorValue::integer(errno), ErrorValue::text(&text)],
         attributes: vec![
             ("errno", ErrorValue::integer(errno)),
@@ -146,7 +146,7 @@ pub fn os_error_without_filename(error: &std::io::Error) -> Option<PyException> 
     Some(PyException {
         kind: os_kind(errno),
         module: "builtins",
-        message: (&message).to_owned(),
+        message: message.to_owned(),
         args: vec![ErrorValue::integer(errno), ErrorValue::text(&text)],
         attributes: vec![
             ("errno", ErrorValue::integer(errno)),
@@ -165,6 +165,20 @@ pub fn during(exception: PyException, context: PyException) -> PyException {
         link: Some(Link::Context(Box::new(context))),
         ..exception
     }
+}
+
+pub(crate) fn path_repr(path: &std::path::Path) -> String {
+    use agent_runtime_support::{encoding::surrogateescaped, repr_text::exact::repr_code_points};
+    use std::os::unix::ffi::OsStrExt;
+    repr_code_points(surrogateescaped(path.as_os_str().as_bytes()), 0)
+}
+
+pub(crate) fn path_failure(error: &std::io::Error, path: &std::path::Path) -> OperationError {
+    let failure = recipe_runtime::model_files::os_failure(error, None);
+    OperationError::new(
+        failure.kind(),
+        format!("{}: {}", failure.message(), path_repr(path)),
+    )
 }
 
 #[cfg(test)]
@@ -226,18 +240,4 @@ mod tests {
         );
         assert_eq!(error.attributes.len(), 2);
     }
-}
-
-pub(crate) fn path_repr(path: &std::path::Path) -> String {
-    use agent_runtime_support::{encoding::surrogateescaped, repr_text::exact::repr_code_points};
-    use std::os::unix::ffi::OsStrExt;
-    repr_code_points(surrogateescaped(path.as_os_str().as_bytes()), 0)
-}
-
-pub(crate) fn path_failure(error: &std::io::Error, path: &std::path::Path) -> OperationError {
-    let failure = recipe_runtime::model_files::os_failure(error, None);
-    OperationError::new(
-        failure.kind(),
-        format!("{}: {}", failure.message(), path_repr(path)),
-    )
 }
