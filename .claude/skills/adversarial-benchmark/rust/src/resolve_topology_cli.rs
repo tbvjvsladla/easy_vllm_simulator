@@ -101,13 +101,13 @@ pub fn main_with(
             return Ok(EXIT_USAGE);
         }
     };
-    let outcome = resolve_repository(&runtime.resolve, || Ok(crate::wire_text::path_text(&repo)))?;
+    let outcome = resolve_repository(&runtime.resolve, || Ok(repo))?;
     if outcome.code == EXIT_OK {
         let topology = outcome.topology.value().display_text();
         let mut origin = wire_text(&format!("{TAG} topology="));
         origin.push_text(&crate::wire_text::wire_text(&topology));
         origin.push_str(" ← ");
-        origin.push_text(&outcome.why);
+        origin.push_str(&outcome.why);
         origin.push_str("\n");
         console.error(&origin);
         console.print(&crate::wire_text::wire_text(&topology))?;
@@ -118,7 +118,7 @@ pub fn main_with(
             "해소 불가"
         };
         let mut refusal = wire_text(&format!("{TAG} {label} — "));
-        refusal.push_text(&outcome.why);
+        refusal.push_str(&outcome.why);
         refusal.push_str("\n");
         console.error(&refusal);
     }

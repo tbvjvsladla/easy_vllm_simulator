@@ -157,11 +157,8 @@ pub(crate) fn read_json(path: &WireText) -> Result<JsonRecord, Failure> {
 }
 
 /// The count in one prepared row, after the line reader has validated UTF-8.
-pub(crate) fn prepared_count(line: &WireText) -> Result<Record, Failure> {
-    let text = line
-        .to_utf8()
-        .expect("prepared lines were decoded as UTF-8");
-    let doc = wire::from_str(&text).map_err(|error| wire_load_failure(&error))?;
+pub(crate) fn prepared_count(line: &str) -> Result<Record, Failure> {
+    let doc = wire::from_str(line).map_err(|error| wire_load_failure(&error))?;
     let row = Record::decode(doc.root());
     Ok(row.get_or_null(PROMPT_COUNT_COL)?.clone())
 }
@@ -648,7 +645,7 @@ const READ_CHUNK: usize = 8192;
 /// start of the pending bytes of that chunk. Universal newlines turn `\r\n` and `\r` into `\n`; a `\r` that ends a
 /// chunk waits for the next chunk.
 pub struct TextLines {
-    pub lines: Vec<WireText>,
+    pub lines: Vec<String>,
     pub failure: Option<Failure>,
 }
 
@@ -683,37 +680,30 @@ pub(crate) const TEXT_READ_CHUNK: usize = READ_CHUNK;
 /// reader that needs only the first lines can stop feeding once it has them, as the interpreter's iteration does.
 #[derive(Default)]
 pub(crate) struct LineDecoder {
-    pub(crate) lines: Vec<WireText>,
-    current: Vec<u32>,
+    pub(crate) lines: Vec<String>,
+    current: String,
     pending: Vec<u8>,
     held_return: bool,
 }
 
 impl LineDecoder {
     fn push_text(&mut self, text: &str) {
-        let newline = u32::from('\n');
-        let carriage_return = u32::from('\r');
         for character in text.chars() {
-            let point = u32::from(character);
             if self.held_return {
                 self.held_return = false;
-                self.current.push(newline);
-                self.lines.push(WireText::from_code_points(std::mem::take(
-                    &mut self.current,
-                )));
-                if point == newline {
+                self.current.push('\n');
+                self.lines.push(std::mem::take(&mut self.current));
+                if character == '\n' {
                     continue;
                 }
             }
-            if point == carriage_return {
+            if character == '\r' {
                 self.held_return = true;
-            } else if point == newline {
-                self.current.push(newline);
-                self.lines.push(WireText::from_code_points(std::mem::take(
-                    &mut self.current,
-                )));
+            } else if character == '\n' {
+                self.current.push('\n');
+                self.lines.push(std::mem::take(&mut self.current));
             } else {
-                self.current.push(point);
+                self.current.push(character);
             }
         }
     }
@@ -742,15 +732,11 @@ impl LineDecoder {
             return Err(invalid_utf8(&self.pending));
         }
         if self.held_return {
-            self.current.push(u32::from('\n'));
-            self.lines.push(WireText::from_code_points(std::mem::take(
-                &mut self.current,
-            )));
+            self.current.push('\n');
+            self.lines.push(std::mem::take(&mut self.current));
         }
         if !self.current.is_empty() {
-            self.lines.push(WireText::from_code_points(std::mem::take(
-                &mut self.current,
-            )));
+            self.lines.push(std::mem::take(&mut self.current));
         }
         Ok(())
     }
@@ -762,6 +748,6 @@ fn invalid_utf8(bytes: &[u8]) -> Failure {
     Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string())
 }
 
-pub(crate) fn ends_with_newline(line: &WireText) -> bool {
-    line.ends_with_code_point(u32::from('\n'))
+pub(crate) fn ends_with_newline(line: &str) -> bool {
+    line.ends_with('\n')
 }

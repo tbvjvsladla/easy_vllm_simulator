@@ -24,20 +24,19 @@ const USAGE: &str = "usage: assemble_sweep_meta [--self-test]\n";
 
 /// The name a traceback prints for the class of a failure: an exception of the owners the original imported carries
 /// its module (`repeat_axis_native.RepeatAxisError`); the builtins are bare.
-fn traceback_class(class: &str) -> String {
-    match class {
-        "RepeatAxisError" => "repeat_axis_native.RepeatAxisError".to_string(),
-        "JSONDecodeError" => "json.decoder.JSONDecodeError".to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn traceback_line(failure: &Failure) -> WireText {
-    let class = traceback_class(failure.class());
-    if failure.message().is_empty() {
-        wire_text(&class)
+fn traceback_line(failure: &Failure) -> String {
+    let class = match failure {
+        Failure::RepeatAxis(_) => "repeat_axis_native.RepeatAxisError",
+        Failure::Builtin(crate::error::ErrorKind::JsonDecodeError, _) => {
+            "json.decoder.JSONDecodeError"
+        }
+        _ => failure.class(),
+    };
+    let message = failure.message();
+    if message.is_empty() {
+        class.to_owned()
     } else {
-        cat!(class, ": ", failure.message())
+        format!("{class}: {message}")
     }
 }
 
@@ -71,7 +70,10 @@ fn produce(env: &dyn EnvSource, io: &mut Streams<'_>) -> i32 {
             1
         }
         Ending::Uncaught(failure) => {
-            write_stderr(io, &format!("{TRACEBACK_HEADER}{}\n", failure.line()));
+            write_stderr(
+                io,
+                &format!("{TRACEBACK_HEADER}{}\n", traceback_line(&failure)),
+            );
             1
         }
     };

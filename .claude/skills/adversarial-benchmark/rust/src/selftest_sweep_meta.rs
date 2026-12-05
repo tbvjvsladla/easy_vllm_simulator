@@ -281,9 +281,9 @@ cuda_version: 132\n",
 /// at once (the order between the two is not observable, they are separate streams).
 pub fn replay_streams(console: &mut dyn Console, run: &ProducerRun) -> Result<(), Raised> {
     console
-        .write(&ProducerRun::text(&run.stdout)?)
+        .write(&ProducerRun::text(&run.stdout)?.into())
         .map_err(Raised::from_failure)?;
-    console.error(&ProducerRun::text(&run.stderr)?);
+    console.error(&ProducerRun::text(&run.stderr)?.into());
     Ok(())
 }
 
@@ -806,9 +806,7 @@ fn run_spec_axis(
     .map_err(Raised::from_failure)?;
     if captured.status != 0 {
         let error_text = crate::captured_process::captured_text(&captured.stderr)
-            .map_err(Raised::from_failure)?
-            .to_utf8()
-            .unwrap_or_default();
+            .map_err(Raised::from_failure)?;
         return Err(Raised::new(
             ErrorKind::RuntimeError,
             &format!(

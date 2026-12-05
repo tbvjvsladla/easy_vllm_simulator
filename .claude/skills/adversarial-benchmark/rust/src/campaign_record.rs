@@ -736,6 +736,24 @@ impl<'a> CampaignField<'a> {
         }
     }
 
+    /// Decode a path field at the open JSON boundary, preserving filesystem bytes.
+    pub(crate) fn path(self) -> Result<std::path::PathBuf, Failure> {
+        use std::os::unix::ffi::OsStringExt;
+        match self {
+            Self::Native(Value::String(text)) => Ok(text.into()),
+            Self::Open(Record::String(text)) => text
+                .to_os_bytes()
+                .map(|bytes| std::ffi::OsString::from_vec(bytes.into_owned()).into())
+                .map_err(|error| {
+                    Failure::Builtin(ErrorKind::UnicodeEncodeError, error.to_string())
+                }),
+            other => Err(type_error(&format!(
+                "expected str, bytes or os.PathLike object, not {}",
+                other.type_name()
+            ))),
+        }
+    }
+
     pub(crate) fn text_points(self) -> Option<WireText> {
         match self {
             Self::Native(value) => value.as_str().map(wire_text),

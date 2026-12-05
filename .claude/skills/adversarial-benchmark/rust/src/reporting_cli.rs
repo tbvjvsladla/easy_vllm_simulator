@@ -976,7 +976,7 @@ fn register_campaign_evidence<V: ReportValue>(
     if !output.status.success() {
         let stderr = crate::captured_process::captured_text(&output.stderr)?;
         let mut message = py("[publish_record] ⚠ 캠페인 증거 포인터 등재 실패 — ");
-        message.push_text(&stderr.strip());
+        message.push_str(stderr.trim());
         message.push_str("\n");
         run.diagnostics.write(&message);
     }

@@ -416,9 +416,7 @@ fn produced_lite_block(context: &Context, lite: &mut Record) -> Result<(), Raise
         environment.push(("LITE_RAW", raw_path.to_string_lossy().into_owned()));
         let run = producer.run(&environment)?;
         if run.status != 0 {
-            let shown = ProducerRun::text(&run.stderr)?
-                .to_utf8()
-                .unwrap_or_default();
+            let shown = ProducerRun::text(&run.stderr)?;
             return Err(runtime_error(&format!(
                 "생성부가 비정상 종료했다(rc={}): {}",
                 run.status,

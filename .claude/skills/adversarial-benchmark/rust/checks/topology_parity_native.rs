@@ -236,12 +236,7 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
     let native = ResolveContext::native().with_native_helper(PathBuf::from(HELPER));
     // no owner file at all: the native helper still judges (the reviewed fixture checkout passes as single)
     let without = resolve(&repo, &Record::Null, &native).expect("resolve");
-    assert_eq!(
-        without.code,
-        0,
-        "{}",
-        without.why.into_utf8().unwrap_or_default()
-    );
+    assert_eq!(without.code, 0, "{}", without.why);
     assert!(without.topology.text().and_then(|text| text.as_str()) == Some("single"));
     // a stand-in owner in the checkout changes nothing: it is never run
     std::fs::write(owner_dir.join("topology_parity.sh"), MARKER_OWNER).expect("owner");
@@ -253,11 +248,7 @@ fn the_resolver_runs_only_the_native_helper_and_names_a_request_for_the_retired_
     ] {
         let judged = resolve(&repo, &falsy, &native).expect("resolve");
         assert_eq!(judged.code, 0);
-        assert!(!judged
-            .why
-            .into_utf8()
-            .unwrap_or_default()
-            .contains("PYTHON-OWNER-RAN"));
+        assert!(!judged.why.contains("PYTHON-OWNER-RAN"));
     }
     // a truthy interpreter argument asks for the retired route: a named configuration error, nothing runs
     let refused =

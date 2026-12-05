@@ -14,7 +14,7 @@
 //! the run, never a shorter run. Printed check names are the original's. Nothing replays a transcript.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
+use crate::campaign_record::{record_int, record_text, CampaignField};
 use crate::captured_process::ChildSettings;
 use crate::dataset_prep::Console;
 use crate::guidellm::Failure;
@@ -23,13 +23,12 @@ use crate::resolve_topology::{
     capture_text, resolve, Resolution, ResolveContext, RunLimit, EXIT_UNRESOLVED,
     EXIT_UNTERRAFORMED, TAG,
 };
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{self, Record};
 
 /// The Rust launcher of the parity predicate, relative to a checkout.
 const PARITY_LAUNCHER_REL: &str = ".claude/policies/runtime/topology_parity.sh";
 use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 /// The repository root: the checkout whose parity owner and configuration the checks use.
@@ -189,23 +188,19 @@ impl SelfTestSources {
 
 // ── plumbing ────────────────────────────────────────────────────────────────────
 
-fn path_text(path: &Path) -> WireText {
-    os_text(path.as_os_str().as_bytes())
-}
-
 /// `text` as one single-quoted shell word (a `'` inside is closed, escaped and reopened).
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 fn path_value(path: &Path) -> Record {
-    record_points(path_text(path))
+    crate::campaign_record::record_path(path)
 }
 
 fn os_failure(error: &std::io::Error, path: &Path) -> Failure {
     Failure::builtin(
         pyfs::os_error_kind(error),
-        &crate::cli::os_error_text(error, &path_text(path)),
+        &crate::cli::os_path_error(error, path),
     )
 }
 
@@ -288,10 +283,10 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), Failure> {
 }
 
 /// `open(path, encoding="utf-8").read()` of a text the checks inspect or copy: universal newlines, strict UTF-8.
-fn read_text(path: &Path) -> Result<WireText, Failure> {
+fn read_text(path: &Path) -> Result<String, Failure> {
     let bytes = std::fs::read(path).map_err(|error| os_failure(&error, path))?;
     agent_runtime_support::encoding::decode_file_utf8(&bytes)
-        .map(|text| wire_text(&text))
+        .map(std::borrow::Cow::into_owned)
         .map_err(|error| Failure::builtin(ErrorKind::UnicodeDecodeError, &error.to_string()))
 }
 
@@ -307,8 +302,8 @@ fn which(name: &str) -> Option<PathBuf> {
         })
 }
 
-fn contains(text: &WireText, needle: &str) -> bool {
-    text.to_utf8().unwrap_or_default().contains(needle)
+fn contains(text: &str, needle: &str) -> bool {
+    text.contains(needle)
 }
 
 fn words(items: &[&str]) -> Record {
@@ -367,7 +362,7 @@ fn diagnostic_tuple(items: &[Record]) -> Record {
 }
 
 fn resolved(rc: &Resolution) -> Record {
-    diagnostic_tuple(&[record_int(rc.code), record_points(rc.why.clone())])
+    diagnostic_tuple(&[record_int(rc.code), record_text(&rc.why)])
 }
 
 // ── the checks ──────────────────────────────────────────────────────────────────
@@ -511,7 +506,7 @@ fn parity_checks(report: &mut Report<'_>, context: &ResolveContext) -> Result<()
     let multi = CampaignField::Open(&outcome.topology).text_is("multi");
     report.check(
         "P1 메인 multi-node 체크아웃 · 특화 헤더 multi · output/multi manifest 일치 → multi · 출처 4자일치",
-        outcome.code == 0 && multi && outcome.why.to_utf8().is_some_and(|why| why.starts_with("topology_parity(")),
+        outcome.code == 0 && multi && outcome.why.starts_with("topology_parity("),
         || outcome.to_value(),
     )?;
 
@@ -577,9 +572,7 @@ fn parity_checks(report: &mut Report<'_>, context: &ResolveContext) -> Result<()
 /// S0: no caller infers a branch name, and each calls the resolver launcher.
 fn caller_source_checks(report: &mut Report<'_>, scripts_dir: &Path) -> Result<(), Failure> {
     for name in CALLERS {
-        let text = read_text(&scripts_dir.join(name))?
-            .to_utf8()
-            .unwrap_or_default();
+        let text = read_text(&scripts_dir.join(name))?;
         let found: Vec<&str> = BRANCH_FORMS
             .iter()
             .copied()
@@ -611,7 +604,7 @@ fn caller_source_checks(report: &mut Report<'_>, scripts_dir: &Path) -> Result<(
 /// What a caller printed: its exit status and its two streams, standard output first.
 struct CallerRun {
     code: Option<i64>,
-    output: WireText,
+    output: String,
 }
 
 /// The fresh checkout the S scenarios run in, with the environment its callers get.
@@ -633,7 +626,7 @@ impl CallerCheckout {
             &self.settings,
         )?;
         let mut output = ran.stdout.clone();
-        output.push_text(&ran.stderr);
+        output.push_str(&ran.stderr);
         Ok(CallerRun {
             code: ran.code,
             output,
@@ -645,7 +638,7 @@ impl CallerCheckout {
         if !self.marker.is_file() {
             return Ok(None);
         }
-        let text = read_text(&self.marker)?.to_utf8().unwrap_or_default();
+        let text = read_text(&self.marker)?;
         let last = text
             .lines()
             .last()
@@ -665,7 +658,8 @@ impl CallerCheckout {
             return Ok(Record::Null);
         }
         let text = read_text(&self.state)?;
-        let document = wire::from_code_points(text.code_points(), false)
+        let document = wire::from_str(&text)
+            .map(|document| Record::decode(document.root()))
             .map_err(|error| crate::repeat_api_cli::wire_load_failure(&error))?;
         match document {
             value @ Record::Object(_) => Ok(value.get("topology").cloned().unwrap_or(Record::Null)),
@@ -759,7 +753,7 @@ fn build_caller_checkout(
         &root.join(".claude/skills/terraforming_node/scripts/manifest_contract.sh"),
         &format!(
             "#!/bin/bash\n[ \"${{MANIFEST_CONTRACT_VALIDATE_ONLY:-}}\" = 1 ] && exit 0\nprintf '%s\\n' \"$*\" >> {}\nexit 3\n",
-            shell_quote(&path_text(&marker).to_utf8().unwrap_or_default())
+            shell_quote(&marker.to_string_lossy())
         ),
         Some(0o755),
     )?;
@@ -807,7 +801,7 @@ fn caller_execution_checks(
 ) -> Result<(), Failure> {
     let temp = TempDir::create("resolve_topology_S.")?;
     let checkout = build_caller_checkout(&temp, sources, repo_root, scripts_dir, real_parity)?;
-    let state_path = path_text(&checkout.state).to_utf8().unwrap_or_default();
+    let state_path = checkout.state.to_string_lossy().into_owned();
     let init_arguments: Vec<String> = [
         "init",
         "--sweep-id",
@@ -844,7 +838,7 @@ fn caller_execution_checks(
     report.check(
         "S1 judge_bench(--topology 없음) → manifest 통로 multi 로 해소(output/multi 경로에서 멈춘다)",
         ran.code == Some(2) && contains(&ran.output, "output/multi/benchlog") && contains(&ran.output, TAG),
-        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
+        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_text(&ran.output)]),
     )?;
     let ran = checkout.run("sweep_bench.sh", &sweep_arguments())?;
     report.check(
@@ -853,7 +847,7 @@ fn caller_execution_checks(
         || {
             diagnostic_tuple(&[
                 ran.code.map_or(Record::Null, record_int),
-                record_points(ran.output.clone()),
+                record_text(&ran.output),
             ])
         },
     )?;
@@ -866,7 +860,7 @@ fn caller_execution_checks(
             diagnostic_tuple(&[
                 ran.code.map_or(Record::Null, record_int),
                 gate_value(&gate),
-                record_points(ran.output.clone()),
+                record_text(&ran.output),
             ])
         },
     )?;
@@ -880,7 +874,7 @@ fn caller_execution_checks(
             diagnostic_tuple(&[
                 ran.code.map_or(Record::Null, record_int),
                 gate_value(&gate),
-                record_points(ran.output.clone()),
+                record_text(&ran.output),
             ])
         },
     )?;
@@ -894,7 +888,7 @@ fn caller_execution_checks(
             diagnostic_tuple(&[
                 ran.code.map_or(Record::Null, record_int),
                 recorded.clone(),
-                record_points(ran.output.clone()),
+                record_text(&ran.output),
             ])
         },
     )?;
@@ -905,7 +899,7 @@ fn caller_execution_checks(
         || {
             diagnostic_tuple(&[
                 ran.code.map_or(Record::Null, record_int),
-                record_points(ran.output.clone()),
+                record_text(&ran.output),
             ])
         },
     )?;
@@ -930,7 +924,7 @@ fn caller_execution_checks(
     report.check(
         "S7 broad_search cell 의 --confirm-risk 게이트(exit 5)는 토폴로지 해소보다 앞선다(인자 평면 가드 보존)",
         ran.code == Some(5) && !contains(&ran.output, TAG),
-        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
+        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_text(&ran.output)]),
     )?;
 
     // Negative control: a branch that is not an operating one - the old idiom silently chose `single` here.
@@ -967,7 +961,7 @@ fn caller_execution_checks(
                 && !contains(&ran.output, "topo=single")
                 && !checkout.marker.is_file()
                 && !checkout.state.is_file(),
-            || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
+            || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_text(&ran.output)]),
         )?;
     }
     let ran = checkout.run(
@@ -982,7 +976,7 @@ fn caller_execution_checks(
         || {
             diagnostic_tuple(&[
                 ran.code.map_or(Record::Null, record_int),
-                record_points(ran.output.clone()),
+                record_text(&ran.output),
             ])
         },
     )?;
@@ -996,7 +990,7 @@ fn caller_execution_checks(
     report.check(
         "S10 manifest 가 한 장도 없는 트리 → run_bench exit 4(미테라포밍 info-only · smoke_clone A8 계약 보존)",
         ran.code == Some(4) && contains(&ran.output, "미테라포밍") && !checkout.marker.is_file(),
-        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_points(ran.output.clone())]),
+        || diagnostic_tuple(&[ran.code.map_or(Record::Null, record_int), record_text(&ran.output)]),
     )?;
     let ran = checkout.run("judge_bench.sh", &["_probe", "--authority", "weak"])?;
     report.check(
@@ -1005,7 +999,7 @@ fn caller_execution_checks(
         || {
             diagnostic_tuple(&[
                 ran.code.map_or(Record::Null, record_int),
-                record_points(ran.output.clone()),
+                record_text(&ran.output),
             ])
         },
     )

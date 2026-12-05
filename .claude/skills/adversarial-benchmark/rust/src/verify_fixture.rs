@@ -432,10 +432,7 @@ fn command_words(words: &[OsString]) -> (Vec<WireText>, Vec<OsString>) {
 }
 
 fn decode_stream(bytes: &[u8]) -> Result<String, Raised> {
-    let text = captured_text(bytes).map_err(from_failure)?;
-    Ok(text
-        .to_utf8()
-        .expect("strictly decoded text holds no surrogates"))
+    captured_text(bytes).map_err(from_failure)
 }
 
 /// `subprocess.run(command, cwd=..., env=..., capture_output=True, text=True, timeout=120)`.

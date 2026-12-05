@@ -14,7 +14,7 @@
 //! * `native-help` - this list.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_int, record_points, record_text, CampaignField};
+use crate::campaign_record::{record_int, record_path, record_text, CampaignField};
 use crate::cli::{on_large_stack, write_stderr, Streams};
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::owner_signature;
@@ -96,18 +96,16 @@ fn dispatch(
     match operation {
         "_manifests" => {
             let call = MANIFESTS.bind_records(arguments)?;
-            let found = manifests_of(&crate::ospath::fspath_field(CampaignField::Open(
-                &call.get("repo"),
-            ))?);
+            let found = manifests_of(&CampaignField::Open(&call.get("repo")).path()?);
             Ok(Record::Array(
-                found.into_iter().map(record_points).collect(),
+                found.iter().map(|path| record_path(path)).collect(),
             ))
         }
         "_manifest_topology_line" => {
             let call = MANIFEST_TOPOLOGY_LINE.bind_records(arguments)?;
             Ok(
                 manifest_topology_field(CampaignField::Open(&call.get("path")))?
-                    .map_or(Record::Null, record_points),
+                    .map_or(Record::Null, |text| record_text(&text)),
             )
         }
         "_run" => {
@@ -126,7 +124,7 @@ fn dispatch(
             Ok(Record::Array(vec![
                 record_int(resolved.code),
                 resolved.topology.into_open(),
-                record_points(resolved.why),
+                record_text(&resolved.why),
             ]))
         }
         "constants" => {

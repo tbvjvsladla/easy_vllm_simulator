@@ -5,7 +5,7 @@
 use crate::campaign_record::CampaignField;
 use crate::evaluate::{evaluate_record, DeclaredLimits, Evaluation, StopReason};
 use crate::utc::{parse_utc_field, UtcInstant};
-use crate::wire_text::{wire_text, WireTextExt as _};
+use crate::wire_text::wire_text;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 

@@ -413,7 +413,7 @@ pub(crate) fn read_text_or_empty(path: &impl ReportValue) -> Res<String> {
 
 /// `open(path, encoding="utf-8").read()` with strict decoding: `Ok(None)` for an `OSError`, the decoder's failure
 /// otherwise.
-pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<WireText>> {
+pub(crate) fn read_text_strict_or_none(path: &impl ReportValue) -> Res<Option<String>> {
     let path = ospath::fspath_field(path.as_record_field())?;
     match pyfs::read_bytes(&path) {
         Ok(bytes) => crate::captured_process::captured_text(&bytes).map(Some),
@@ -605,7 +605,7 @@ pub(crate) fn manifest_path_labels(
     let Some(text) = read_text_strict_or_none(manifest_path)? else {
         return Ok(Vec::new());
     };
-    let text = text.code_points().collect::<Vec<_>>();
+    let text = text.chars().map(u32::from).collect::<Vec<_>>();
     let mut found: Vec<(WireText, WireText)> = Vec::new();
     let mut position = 0;
     while position <= text.len() {

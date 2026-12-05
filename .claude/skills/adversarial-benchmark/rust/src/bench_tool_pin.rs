@@ -588,10 +588,7 @@ fn classify_digests(observed: BTreeSet<Vec<u32>>, known: &AcceptedDigests) -> Cl
 
 // ── inspect ─────────────────────────────────────────────────────────────────────
 
-fn inspect_document(
-    image_ref: &WireText,
-    reference: OsString,
-) -> Result<Option<WireText>, Failure> {
+fn inspect_document(image_ref: &WireText, reference: OsString) -> Result<Option<String>, Failure> {
     let command = [
         OsString::from("docker"),
         OsString::from("image"),
@@ -617,11 +614,11 @@ fn inspect_document(
     if captured.status != 0 {
         return Ok(None);
     }
-    Ok(Some(stdout.strip()))
+    Ok(Some(stdout.trim().to_owned()))
 }
 
-fn decode_inspection(document: &WireText) -> Result<Option<Vec<Record>>, Failure> {
-    match wire::from_code_points(document.code_points(), false) {
+fn decode_inspection(document: &str) -> Result<Option<Vec<Record>>, Failure> {
+    match wire::from_str(document).map(|document| Record::decode(document.root())) {
         Ok(Record::Array(items)) => Ok(Some(items)),
         Ok(_) => Ok(None),
         Err(error @ wire::Error::TooDeep { .. }) => {
@@ -650,18 +647,15 @@ pub(crate) fn resolve_installed_pin(pin: &Pin) -> Result<Classification, Failure
     let Some(document) = inspect_document(&pin.image_ref, reference)? else {
         return Ok(Classification::absent());
     };
-    let observed = match document
-        .to_utf8()
-        .and_then(|text| serde_json::from_str::<Vec<String>>(&text).ok())
-    {
-        Some(items) => {
+    let observed = match serde_json::from_str::<Vec<String>>(&document) {
+        Ok(items) => {
             let mut observed = BTreeSet::new();
             for item in items {
                 record_digest(&mut observed, &wire_text(&item));
             }
             observed
         }
-        None => match decode_inspection(&document)? {
+        Err(_) => match decode_inspection(&document)? {
             Some(items) => observed_digests(CampaignField::Open(&Record::Array(items)))?,
             None => return Ok(Classification::absent()),
         },

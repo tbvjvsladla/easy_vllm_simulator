@@ -199,7 +199,7 @@ impl DeployedProducer {
 
 impl ProducerRun {
     /// The text of a stream as a verifier prints it.
-    pub fn text(bytes: &[u8]) -> Result<WireText, Raised> {
+    pub fn text(bytes: &[u8]) -> Result<String, Raised> {
         captured_text(bytes).map_err(Raised::from_failure)
     }
 }

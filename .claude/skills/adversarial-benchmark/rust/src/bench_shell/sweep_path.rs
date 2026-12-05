@@ -36,7 +36,7 @@ fn is_symlink(path: &WireText) -> Result<bool, Failure> {
         Err(error) if matches!(error.raw_os_error(), Some(2 | 20 | 9 | 40)) => Ok(false),
         Err(error) => Err(FsFailure::Os {
             error,
-            path: path.clone(),
+            path: std::path::PathBuf::from(os),
         }
         .into_failure()),
     }

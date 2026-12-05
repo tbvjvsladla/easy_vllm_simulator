@@ -15,7 +15,7 @@ use crate::native_guidellm::Runner;
 use crate::pyfs;
 use crate::repeat_text::cat;
 use crate::report_support::ReportValue;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{os_text, wire_text, WireText};
 use agent_runtime_support::decimal::float_from_int;
 use agent_runtime_support::json::wire::Record;
 use num_bigint::BigInt;
@@ -56,12 +56,8 @@ fn int_value(number: &BigInt) -> Record {
 }
 
 /// `str.join` of the lines of a selection.
-fn join_lines(lines: &[&WireText]) -> WireText {
-    let mut text = WireText::default();
-    for line in lines {
-        text.push_text(line);
-    }
-    text
+fn join_lines(lines: &[&str]) -> String {
+    lines.concat()
 }
 
 // ── synthetic-sidecar ───────────────────────────────────────────────────────────
@@ -106,7 +102,7 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
     let mut counts = Vec::new();
     let mut lines = Vec::new();
     for mut line in prepared.lines {
-        if line.is_blank() {
+        if line.trim().is_empty() {
             continue;
         }
         let count = prepared_count(&line)?;
@@ -162,14 +158,13 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
     } else {
         BigInt::zero()
     };
-    let (chosen, duplicate, how): (Vec<&WireText>, bool, WireText) = if &start + &count <= available
-    {
+    let (chosen, duplicate, how): (Vec<&str>, bool, WireText) = if &start + &count <= available {
         let rows_used = count.to_usize().expect("a count within the pool fits");
         let first = (&base + &start)
             .to_usize()
             .expect("an offset within the pool fits");
         let chosen = (0..rows_used)
-            .map(|offset| &lines[selected.indices[(first + offset) % pool_len]])
+            .map(|offset| lines[selected.indices[(first + offset) % pool_len]].as_str())
             .collect();
         let last = &start + &count - 1;
         let how = if base.is_zero() {
@@ -196,7 +191,7 @@ pub fn cmd_slice(a: &Namespace<'_>, console: &mut dyn Console) -> Result<i32, Fa
             .to_usize()
             .ok_or_else(|| Failure::builtin(ErrorKind::MemoryError, ""))?;
         let pool_len = u64::try_from(pool_len).expect("a pool length fits 64 bits");
-        let mut chosen: Vec<&WireText> = Vec::with_capacity(rows_used.min(1 << 20));
+        let mut chosen: Vec<&str> = Vec::with_capacity(rows_used.min(1 << 20));
         for _ in 0..rows_used {
             let at = usize::try_from(generator.randbelow(pool_len)).expect("an index fits");
             chosen.push(&lines[selected.indices[at]]);
@@ -235,7 +230,7 @@ fn finish_slice(
     a: &Namespace<'_>,
     console: &mut dyn Console,
     run: &SliceRun<'_>,
-    chosen: &[&WireText],
+    chosen: &[&str],
     duplicate: bool,
     how: WireText,
 ) -> Result<i32, Failure> {
@@ -248,7 +243,7 @@ fn finish_slice(
         base,
     } = *run;
     let out = a.path("out")?;
-    pyfs::write_text(&out, &join_lines(chosen))?;
+    pyfs::native::write_text(&pyfs::native_path(&out)?, &join_lines(chosen))?;
     let mut side = JsonRecord::object();
     for key in crate::bench_preset::DATASET_KNOBS {
         side.set_record(key, spec.get_or_null(key)?.to_record());
@@ -688,7 +683,7 @@ fn prepare(
     let produced = text_lines(&prepared_file)?;
     let (mut rows, mut exact) = (0_u64, 0_u64);
     for line in &produced.lines {
-        if line.is_blank() {
+        if line.trim().is_empty() {
             continue;
         }
         rows += 1;

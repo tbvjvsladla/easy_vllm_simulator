@@ -27,7 +27,7 @@
 //! also accept extended wire values and report type failures at the original operation.
 use crate::error::ErrorKind;
 
-use crate::campaign_record::{record_int, record_points};
+use crate::campaign_record::{record_int, record_text};
 use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::captured_process::{
     captured_text, run_captured_in_with_display, Captured, ChildSettings,
@@ -35,16 +35,14 @@ use crate::captured_process::{
 use crate::dataset_commands::exec_argument;
 use crate::dataset_prep::{LineDecoder, TEXT_READ_CHUNK};
 use crate::guidellm::Failure;
-use crate::ospath;
-use crate::repeat_text::cat;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
+use crate::ospath::native as ospath;
 use agent_runtime_support::json::wire::{self, Record};
 use agent_runtime_support::repr_text::exact::float_repr;
+use agent_runtime_support::repr_text::exact::repr_str;
 use num_traits::ToPrimitive;
 use std::ffi::OsString;
 use std::io::Read;
-use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Resolved.
@@ -77,7 +75,7 @@ const QUOTED_TAIL: usize = 300;
 pub struct ResolveContext {
     helper: Option<PathBuf>,
     /// The non-empty [`PYTHON_ENV`] value the context was built from (a configuration error at resolution time).
-    retired_interpreter: Option<WireText>,
+    retired_interpreter: Option<OsString>,
     /// The resolver's limit of the helper run, in milliseconds ([`RUN_TIMEOUT_SECONDS`]).
     outer_ms: u64,
 }
@@ -104,9 +102,8 @@ impl ResolveContext {
     /// configuration error it is (the route it asked for is retired).
     pub fn from_environment() -> Self {
         let mut context = ResolveContext::native();
-        context.retired_interpreter = std::env::var_os(PYTHON_ENV)
-            .filter(|value| !value.is_empty())
-            .map(|value| os_text(OsStrExt::as_bytes(value.as_os_str())));
+        context.retired_interpreter =
+            std::env::var_os(PYTHON_ENV).filter(|value| !value.is_empty());
         context
     }
 
@@ -137,10 +134,10 @@ impl ResolveContext {
 }
 
 /// The configuration error of a request for the retired Python owner route.
-fn retired_route(named: &WireText) -> Failure {
+fn retired_route(named: &str) -> Failure {
     Failure::ResolveTopologyConfiguration(format!(
             "the Python owner route is retired (plan_26111615): the parity predicate is the native helper `{HELPER_NAME}`; an interpreter ({}) is not used - unset {PYTHON_ENV} / pass no `python`",
-            named.repr()
+            named
         ))
 }
 
@@ -163,60 +160,33 @@ fn installed_helper() -> Option<PathBuf> {
 
 /// The `manifest.yaml` files one level below `<repo>/output/`, sorted by path: each non-hidden entry of `output` that holds a regular
 /// file `manifest.yaml`.
-pub fn manifests_of(repo: &WireText) -> Vec<WireText> {
+pub fn manifests_of(repo: &Path) -> Vec<PathBuf> {
     let output = ospath::join_all(repo, &["output"]);
-    let mut found: Vec<WireText> = ospath::entries_ending_with(&output, "")
+    let mut found: Vec<PathBuf> = ospath::entries_ending_with(&output, "")
         .into_iter()
         .map(|topology| ospath::join_all(&topology, &["manifest.yaml"]))
-        .filter(ospath::isfile)
+        .filter(|path| ospath::isfile(path))
         .collect();
-    found.sort_by(|a, b| a.code_points().cmp(b.code_points()));
+    found.sort_by(|a, b| {
+        let points = |path: &PathBuf| {
+            agent_runtime_support::encoding::surrogateescaped(path.as_os_str().as_encoded_bytes())
+                .collect::<Vec<_>>()
+        };
+        points(a).cmp(&points(b))
+    });
     found
 }
 
-/// `_manifests(repo)` for a caller-supplied value: only a string is a path (`os.fspath`).
-pub fn manifests(repo: &Record) -> Result<Vec<WireText>, Failure> {
-    Ok(manifests_of(&ospath::fspath_field(CampaignField::Open(
-        repo,
-    ))?))
+/// `_manifests(repo)` for a caller-supplied path in an open JSON record.
+pub fn manifests(repo: &Record) -> Result<Vec<PathBuf>, Failure> {
+    Ok(manifests_of(&CampaignField::Open(repo).path()?))
 }
 
-// ── _manifest_topology_line ─────────────────────────────────────────────────────
-
-/// The value of a line that starts with `topology:`: what follows the first colon up to the first `#`, stripped of
-/// white space and then of quote characters; `None` when nothing is left.
-fn topology_value(line: &WireText) -> Option<WireText> {
-    let colon = line
-        .code_points()
-        .collect::<Vec<_>>()
-        .iter()
-        .position(|&point| point == u32::from(':'))?;
-    let rest = line.code_points().skip(colon + 1).collect::<Vec<_>>();
-    let end = rest
-        .iter()
-        .position(|&point| point == u32::from('#'))
-        .unwrap_or(rest.len());
-    let stripped = WireText::from_code_points(rest[..end].to_vec()).strip();
-    let is_quote = |point: &u32| *point == u32::from('\'') || *point == u32::from('"');
-    let points = stripped.code_points().collect::<Vec<_>>();
-    let from = points.iter().position(|point| !is_quote(point));
-    let value = match from {
-        None => Vec::new(),
-        Some(from) => {
-            let to = points
-                .iter()
-                .rposition(|point| !is_quote(point))
-                .expect("one is not a quote")
-                + 1;
-            points[from..to].to_vec()
-        }
-    };
-    (!value.is_empty()).then(|| WireText::from_code_points(value))
-}
-
-fn starts_with_topology_key(line: &WireText) -> bool {
-    let key: Vec<u32> = "topology:".chars().map(u32::from).collect();
-    line.code_points().collect::<Vec<_>>().starts_with(&key)
+/// Read the value after the first colon, excluding any comment.
+fn topology_value(line: &str) -> Option<String> {
+    let (_, rest) = line.split_once(':')?;
+    let value = rest.split('#').next()?.trim().trim_matches(['\'', '"']);
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 /// The first `topology:` line of the file, read the way `for line in open(path, encoding="utf-8")` reads it: one raw
@@ -224,9 +194,14 @@ fn starts_with_topology_key(line: &WireText) -> bool {
 /// byte fails the read that holds it, so a first match in an earlier read is returned before the bad byte is seen,
 /// while a bad byte in the same read as the match is an error. Any `OSError` (missing file, a directory, no
 /// permission, a failing read) means no value.
-fn first_topology_line(path: &WireText) -> Result<Option<WireText>, Failure> {
-    let os_path = crate::pyfs::os_string(path).map_err(crate::pyfs::FsFailure::into_failure)?;
-    let Ok(mut file) = std::fs::File::open(&os_path) else {
+fn first_topology_line(path: &Path) -> Result<Option<String>, Failure> {
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(Failure::builtin(
+            ErrorKind::ValueError,
+            "embedded null byte",
+        ));
+    }
+    let Ok(mut file) = std::fs::File::open(path) else {
         return Ok(None);
     };
     let mut decoder = LineDecoder::default();
@@ -246,7 +221,7 @@ fn first_topology_line(path: &WireText) -> Result<Option<WireText>, Failure> {
         // `for line in handle` discards a line once it is examined: only the lines this read completed are held, so
         // memory follows the read block and the unfinished line, never the lines already passed.
         for line in std::mem::take(&mut decoder.lines) {
-            if starts_with_topology_key(&line) {
+            if line.starts_with("topology:") {
                 return Ok(topology_value(&line));
             }
         }
@@ -258,19 +233,17 @@ fn first_topology_line(path: &WireText) -> Result<Option<WireText>, Failure> {
 
 /// `_manifest_topology_line(path)` for a caller-supplied value. A string is a path; an integer would be a file
 /// descriptor to `open()` and is outside what this port models; any other type is the `TypeError` of `open()`.
-pub fn manifest_topology_line(path: &Record) -> Result<Option<WireText>, Failure> {
+pub fn manifest_topology_line(path: &Record) -> Result<Option<String>, Failure> {
     manifest_topology_field(CampaignField::Open(path))
 }
 
-pub(crate) fn manifest_topology_field(
-    path: CampaignField<'_>,
-) -> Result<Option<WireText>, Failure> {
+pub(crate) fn manifest_topology_field(path: CampaignField<'_>) -> Result<Option<String>, Failure> {
     match path.type_name() {
         "int" | "bool" => Err(Failure::builtin(
             ErrorKind::UnsupportedInput,
             "an integer is a file descriptor to open(); only a path string is modelled",
         )),
-        _ => first_topology_line(&ospath::fspath_field(path)?),
+        _ => first_topology_line(&path.path()?),
     }
 }
 
@@ -280,8 +253,8 @@ pub(crate) fn manifest_topology_field(
 #[derive(Clone, Debug)]
 pub struct RunOutput {
     pub code: Option<i64>,
-    pub stdout: WireText,
-    pub stderr: WireText,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 impl RunOutput {
@@ -289,15 +262,15 @@ impl RunOutput {
     pub fn to_value(&self) -> Record {
         Record::Array(vec![
             self.code.map_or(Record::Null, record_int),
-            record_points(self.stdout.clone()),
-            record_points(self.stderr.clone()),
+            record_text(&self.stdout),
+            record_text(&self.stderr),
         ])
     }
 
-    fn not_run(reason: WireText) -> RunOutput {
+    fn not_run(reason: String) -> RunOutput {
         RunOutput {
             code: None,
-            stdout: WireText::default(),
+            stdout: String::default(),
             stderr: reason,
         }
     }
@@ -483,9 +456,7 @@ fn run_limited(
     .map(decode)
     {
         Ok(decoded) => decoded,
-        Err(failure) if is_caught_by_run(&failure) => {
-            Ok(RunOutput::not_run(failure.message().into()))
-        }
+        Err(failure) if is_caught_by_run(&failure) => Ok(RunOutput::not_run(failure.message())),
         Err(failure) => Err(failure),
     }
 }
@@ -497,7 +468,7 @@ fn run_limited(
 pub struct Resolution {
     pub code: i32,
     pub topology: Record,
-    pub why: WireText,
+    pub why: String,
 }
 
 impl Resolution {
@@ -506,7 +477,7 @@ impl Resolution {
         Record::Array(vec![
             record_int(self.code),
             self.topology.clone(),
-            record_points(self.why.clone()),
+            record_text(&self.why),
         ])
     }
 }
@@ -514,11 +485,11 @@ impl Resolution {
 pub(crate) struct TopologyResolution {
     pub(crate) code: i32,
     pub(crate) topology: CampaignRecord,
-    pub(crate) why: WireText,
+    pub(crate) why: String,
 }
 
 impl TopologyResolution {
-    fn without_topology(code: i32, why: WireText) -> Self {
+    fn without_topology(code: i32, why: String) -> Self {
         Self {
             code,
             topology: CampaignRecord::NULL,
@@ -528,20 +499,23 @@ impl TopologyResolution {
 }
 
 /// The last `QUOTED_TAIL` characters of the stripped text (`text.strip()[-300:]`).
-fn quoted_tail(text: &WireText) -> WireText {
-    let points = text.strip();
-    let points = points.code_points().collect::<Vec<_>>();
-    let from = points.len().saturating_sub(QUOTED_TAIL);
-    WireText::from_code_points(points[from..].to_vec())
+fn quoted_tail(text: &str) -> &str {
+    let trimmed = text.trim();
+    let start = trimmed
+        .char_indices()
+        .rev()
+        .nth(QUOTED_TAIL - 1)
+        .map_or(0, |(index, _)| index);
+    &trimmed[start..]
 }
 
-/// `json.loads(out) if out.strip() else None`, where a text that is not JSON is `None` and a document nested beyond
+/// `json.loads(out) if out.trim() else None`, where a text that is not JSON is `None` and a document nested beyond
 /// the interpreter's recursion limit is the `RecursionError` it raises.
-fn owner_verdict(out: &WireText) -> Result<Option<CampaignRecord>, Failure> {
-    if out.strip().is_empty() {
+fn owner_verdict(out: &str) -> Result<Option<CampaignRecord>, Failure> {
+    if out.trim().is_empty() {
         return Ok(None);
     }
-    match CampaignRecord::parse_text(out) {
+    match CampaignRecord::parse(out) {
         Ok(value) => Ok(Some(value)),
         Err(error @ wire::Error::TooDeep { .. }) => {
             Err(crate::repeat_api_cli::wire_load_failure(&error))
@@ -550,11 +524,11 @@ fn owner_verdict(out: &WireText) -> Result<Option<CampaignRecord>, Failure> {
     }
 }
 
-fn unterraformed(why: WireText) -> TopologyResolution {
+fn unterraformed(why: String) -> TopologyResolution {
     TopologyResolution::without_topology(EXIT_UNTERRAFORMED, why)
 }
 
-fn unresolved(why: WireText) -> TopologyResolution {
+fn unresolved(why: String) -> TopologyResolution {
     TopologyResolution::without_topology(EXIT_UNRESOLVED, why)
 }
 /// `resolve(repo, python=None)`: the topology of the checkout `repo`, from the parity predicate's verdict.
@@ -586,55 +560,47 @@ pub(crate) fn resolve_fields(
     context: &ResolveContext,
 ) -> Result<TopologyResolution, Failure> {
     if python.truthy() {
-        return Err(retired_route(&crate::wire_text::wire_text(
-            &python.display_text(),
-        )));
+        return Err(retired_route(&repr_str(&python.display_text())));
     }
-    resolve_repository(context, || ospath::fspath_field(repo))
+    resolve_repository(context, || repo.path())
 }
 
-// Bind the repository argument after the retired route check, including for wire callers.
+// Bind the repository argument after checking for the retired route.
 pub(crate) fn resolve_repository(
     context: &ResolveContext,
-    repo: impl FnOnce() -> Result<WireText, Failure>,
+    repo: impl FnOnce() -> Result<PathBuf, Failure>,
 ) -> Result<TopologyResolution, Failure> {
     if let Some(named) = &context.retired_interpreter {
-        return Err(retired_route(named));
+        return Err(retired_route(&crate::cli::path_repr(Path::new(named))));
     }
     let repo = ospath::abspath(&repo()?)?;
     if manifests_of(&repo).is_empty() {
-        return Ok(unterraformed(wire_text(
+        return Ok(unterraformed(
             "output/*/manifest.yaml 이 한 장도 없다(토폴로지 사실 부재 · 존재는 policy:TERRAFORM_FLAG_GATE 의 몫). \
-             terraforming_node 로 manifest 를 채우거나 --topology 를 명시하라",
-        )));
+             terraforming_node 로 manifest 를 채우거나 --topology 를 명시하라".to_owned(),
+        ));
     }
     let Some(helper) = context.helper_path() else {
         return Err(Failure::ResolveTopologyConfiguration(format!(
                 "the native topology helper `{HELPER_NAME}` is not installed next to this program; build the package's normal binaries (it is the Rust owner of `topology_parity.sh`; nothing else is tried)"
             )));
     };
-    let argv = [
-        os_text(helper.as_os_str().as_bytes()),
-        wire_text("evaluate"),
-        wire_text("--repo"),
-        repo,
-        wire_text("--format"),
-        wire_text("json"),
+    let command = [
+        helper.into_os_string(),
+        "evaluate".into(),
+        "--repo".into(),
+        repo.into_os_string(),
+        "--format".into(),
+        "json".into(),
     ];
-    let command = argv
-        .iter()
-        .map(|word| crate::pyfs::os_string(word).map_err(crate::pyfs::FsFailure::into_failure))
-        .collect::<Result<Vec<_>, _>>()?;
     let owner = run_limited(
         &command,
         || {
-            format!(
-                "[{}]",
-                argv.iter()
-                    .map(WireText::repr)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            let words: Vec<_> = command
+                .iter()
+                .map(|word| crate::cli::path_repr(Path::new(word)))
+                .collect();
+            format!("[{}]", words.join(", "))
         },
         &if context.outer_ms == u64::from(RUN_TIMEOUT_SECONDS) * 1000 {
             RunLimit::seconds(RUN_TIMEOUT_SECONDS)
@@ -656,58 +622,45 @@ pub(crate) fn resolve_repository(
         } else {
             &owner.stderr
         };
-        let shown_code = code.map_or(wire_text("None"), |code| wire_text(&code.to_string()));
-        return Ok(unresolved(cat!(
-            "4자일치 판정자가 판정하지 못했다(rc=",
-            &shown_code,
-            "): ",
-            &quoted_tail(evidence),
+        let shown_code = code.map_or_else(|| "None".to_owned(), |code| code.to_string());
+        return Ok(unresolved(format!(
+            "4자일치 판정자가 판정하지 못했다(rc={shown_code}): {}",
+            quoted_tail(evidence),
         )));
     };
     let passed = verdict.get_or_null("verdict")?.text_is("PASS");
     let topology = verdict.get_or_null("topology")?;
     if !passed || !topology.truthy() {
         let reasons = match verdict.get("reasons") {
-            Some(reasons) if reasons.truthy() => reasons.join_text(" / ")?,
-            _ => wire_text("사유 없음"),
+            Some(reasons) if reasons.truthy() => reasons.join_text(" / ")?.to_string(),
+            _ => "사유 없음".to_owned(),
         };
-        return Ok(unresolved(
-            cat!(
-                "4자일치 RED — ",
-                &reasons,
-                " (자동 교정하지 않는다 · 체크아웃 전환인지 선언 수정인지는 사람이 정한다 · 급하면 --topology 명시)",
-            ),
-        ));
+        return Ok(unresolved(format!(
+            "4자일치 RED — {reasons} (자동 교정하지 않는다 · 체크아웃 전환인지 선언 수정인지는 사람이 정한다 · 급하면 --topology 명시)",
+        )));
     }
     let legs = verdict.get_or_null("legs")?;
     let leg = legs.optional_member("manifest")?;
     let status = leg.optional_member("status")?;
     if !status.text_is("ok") {
-        return Ok(unterraformed(
-            cat!(
-                "체크아웃 통로 output/",
-                &topology.display_text(),
-                " 의 manifest 다리가 ",
-                &wire_text(&status.repr()),
-                " 다 — 브랜치 필터만으로는 토폴로지를 고르지 않는다(사실 권위 부재). terraforming_node 로 채우거나 --topology 를 명시하라",
-            ),
-        ));
+        return Ok(unterraformed(format!(
+            "체크아웃 통로 output/{} 의 manifest 다리가 {} 다 — 브랜치 필터만으로는 토폴로지를 고르지 않는다(사실 권위 부재). terraforming_node 로 채우거나 --topology 를 명시하라",
+            topology.display_text(),
+            status.repr(),
+        )));
     }
     let judged = verdict.get_or_null("legs_judged")?;
     let judged = if judged.truthy() {
-        judged.join_text(",")?
+        judged.join_text(",")?.to_string()
     } else {
-        WireText::default()
+        String::new()
     };
     Ok(TopologyResolution {
         code: EXIT_OK,
         topology: topology.to_record(),
-        why: cat!(
-            "topology_parity(4자일치 PASS · 판정 다리 ",
-            &judged,
-            " · manifest=",
-            &leg.get_or_null("path")?.display_text(),
-            ")",
+        why: format!(
+            "topology_parity(4자일치 PASS · 판정 다리 {judged} · manifest={})",
+            leg.get_or_null("path")?.display_text()
         ),
     })
 }
