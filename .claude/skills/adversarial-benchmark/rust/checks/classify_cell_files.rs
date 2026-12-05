@@ -609,7 +609,7 @@ fn other_key(fields: &mut Vec<(EntryKey, Q)>, key: Q, value: Q) {
 }
 
 fn raising(kind: ErrorKind, message: &str) -> Result<Q, RoleFailure> {
-    Err(RoleFailure::Builtin(kind, wire_text(message)))
+    Err(RoleFailure::Builtin(kind, message.to_owned()))
 }
 
 /// `{'nodes': [{'role': r}, ...]}`
@@ -955,7 +955,7 @@ fn metadata_the_classifier_never_reads_cannot_change_a_valid_plan() {
         failure.class(),
         "RoleContractBridgeError",
         "{}",
-        failure.line().to_utf8().expect("text")
+        failure.line()
     );
 
     // The production YAML reader accepts ordinary metadata without using it to plan the scan.

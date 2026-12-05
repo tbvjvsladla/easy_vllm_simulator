@@ -1,13 +1,17 @@
 use std::io::{stderr, stdin, stdout};
 use std::process::ExitCode;
-use sweep_stop::bench_reporting_api::run_os;
+use sweep_stop::argv::text_cli_args;
+use sweep_stop::bench_reporting_api::run;
 use sweep_stop::cli::Streams;
 use sweep_stop::stdout::StdoutProfile;
 
 fn main() -> ExitCode {
-    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    let args = match text_cli_args() {
+        Ok(args) => args,
+        Err(status) => return status,
+    };
     let (mut input, mut output, mut errors) = (stdin().lock(), stdout().lock(), stderr().lock());
-    let status = run_os(
+    let status = run(
         &args,
         &mut Streams::new(
             &mut input,

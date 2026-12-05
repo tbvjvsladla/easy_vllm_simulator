@@ -29,7 +29,7 @@ use crate::conformance_native::{
 use crate::dataset_prep::Recorder;
 use crate::guidellm::Failure;
 use crate::repeat_api_cli::owner_signature;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::json::wire::{Record, Text};
 
 use crate::repeat_api_cli::{
@@ -40,13 +40,13 @@ use crate::repeat_api_cli::{
 const NATIVE_HELP: &str = "conformance_full_superset_lite_api Rust-only commands:\n  conformance_full_superset_lite_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  conformance_full_superset_lite_api constants        LITE_METRIC_KEYS and CERT_LITE_FIELDS as one JSON object\n  conformance_full_superset_lite_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
     run_with(args, Context::from_environment().as_ref(), io)
 }
 
 /// [`run`] with an explicit context (`None` = no scripts directory is known).
-pub fn run_with(args: &[WireText], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
+pub fn run_with(args: &[String], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().map(String::as_str) {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io, context),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())

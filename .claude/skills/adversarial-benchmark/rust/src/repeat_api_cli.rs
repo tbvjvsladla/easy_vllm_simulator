@@ -28,7 +28,7 @@ use crate::repeat_axis::{
 use crate::repeat_cli::Runtime;
 use crate::repeat_fs::{aggregate_level, record_run, AggregateRequest, RunBoundary};
 use crate::repeat_owner::{load_campaign_budgets, resolve_repeats, RepoRoot, ResolveRequest};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::{wire_text, WireTextExt as _};
 use crate::FULL_REPEATS_MIN;
 use agent_runtime_support::json::wire::{
     self, Document, Fields, Kind, Number, Record, Text, Value as WireValue,
@@ -39,8 +39,8 @@ const NATIVE_HELP: &str = "repeat_axis_api Rust-only commands:\n  repeat_axis_ap
 pub(crate) const JSON_VALUES_ENCODING: &str = "json-values-v1";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[WireText], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
+pub fn run(args: &[String], runtime: &Runtime, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().map(String::as_str) {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(runtime, io),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())

@@ -12,15 +12,15 @@ use crate::conformance::{Context, Raised};
 use crate::conformance_checks::main;
 use crate::dataset_prep_cli::StreamsConsole;
 use crate::wire_text::{wire_text, WireText};
-use agent_runtime_support::json::wire::Text;
+use std::ffi::OsString;
 
 /// Runs the program and returns its exit status. `args` excludes the program name and is not read.
-pub fn run(args: &[Text<'_>], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_with(args, Context::resolve().as_ref(), io)
 }
 
 /// [`run`] with an explicit context (`None` = no scripts directory is known).
-pub fn run_with(_args: &[Text<'_>], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
+pub fn run_with(_args: &[OsString], context: Option<&Context>, io: &mut Streams<'_>) -> i32 {
     let Some(context) = context else {
         write_stderr(
             io,

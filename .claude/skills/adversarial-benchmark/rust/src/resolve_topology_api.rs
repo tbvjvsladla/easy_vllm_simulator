@@ -27,19 +27,19 @@ use crate::resolve_topology::{
     DEFAULT_PYTHON, EXIT_OK, EXIT_UNRESOLVED, EXIT_UNTERRAFORMED, EXIT_USAGE, PARITY_REL,
     PYTHON_ENV, TAG,
 };
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use crate::wire_text::wire_text;
 use agent_runtime_support::json::wire::{Record, Text};
 
 const NATIVE_HELP: &str = "resolve_topology_api Rust-only commands:\n  resolve_topology_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  resolve_topology_api constants        the module constants as one JSON object\n  resolve_topology_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
     run_with(args, &ResolveContext::from_environment(), io)
 }
 
 /// [`run`] with an explicit context (the interpreter of the owner when a call names none).
-pub fn run_with(args: &[WireText], context: &ResolveContext, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
+pub fn run_with(args: &[String], context: &ResolveContext, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().map(String::as_str) {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io, context),
         Some("constants") if args.len() == 1 => {
             crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())

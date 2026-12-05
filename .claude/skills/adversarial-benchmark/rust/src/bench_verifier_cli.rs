@@ -13,26 +13,27 @@
 //! Status 2 is this port's: the repository the deployed files are copied from is not known (neither
 //! `BENCH_VERIFY_REPO_ROOT` nor an installation around the running binary), so nothing was checked.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::conformance::{Raised, SystemExitOutcome};
 use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
 use crate::verify_fixture::resolve_repo_root;
+use crate::wire_text::wire_text;
 use crate::{
     selftest_judge_bench, selftest_lite_gate, selftest_lite_report, selftest_sweep_meta,
     selftest_sweep_repeats,
 };
+use std::ffi::OsString;
 use std::path::Path;
 
 /// `selftest_judge_bench`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_judge_bench(_args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run_judge_bench(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(io, selftest_judge_bench::main)
 }
 
 /// `selftest_lite_report`: returns the exit status. `-v` among `args` asks for the verbose lines.
-pub fn run_lite_report(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run_lite_report(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let verbose = has_verbose_flag(args);
     run_verifier(io, move |root, console| {
         selftest_lite_report::main(root, verbose, console)
@@ -40,12 +41,12 @@ pub fn run_lite_report(args: &[WireText], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `selftest_lite_gate`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_lite_gate(_args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run_lite_gate(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(io, selftest_lite_gate::main)
 }
 
 /// `selftest_sweep_meta`: returns the exit status. `-v` among `args` asks for the verbose lines.
-pub fn run_sweep_meta(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run_sweep_meta(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let verbose = has_verbose_flag(args);
     run_verifier(io, move |root, console| {
         selftest_sweep_meta::main(root, verbose, console)
@@ -53,15 +54,15 @@ pub fn run_sweep_meta(args: &[WireText], io: &mut Streams<'_>) -> i32 {
 }
 
 /// `selftest_sweep_repeats`: returns the exit status. `-v` among `args` asks for the verbose lines.
-pub fn run_sweep_repeats(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run_sweep_repeats(args: &[OsString], io: &mut Streams<'_>) -> i32 {
     let verbose = has_verbose_flag(args);
     run_verifier(io, move |root, console| {
         selftest_sweep_repeats::main(root, verbose, console)
     })
 }
 
-fn has_verbose_flag(args: &[WireText]) -> bool {
-    args.iter().any(|argument| argument.matches_text("-v"))
+fn has_verbose_flag(args: &[OsString]) -> bool {
+    args.iter().any(|argument| argument == "-v")
 }
 
 fn run_verifier(

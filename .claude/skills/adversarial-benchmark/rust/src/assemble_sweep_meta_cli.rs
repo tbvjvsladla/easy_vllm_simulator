@@ -9,14 +9,14 @@
 //! its own and checks what came out. The scenario suite of the metadata contract is not repeated here; it is the
 //! existing `selftest_sweep_meta` verifier, which drives the deployed producer.
 
-use crate::wire_text::{WireText, WireTextExt as _, wire_text};
 use crate::assemble_sweep_meta::{
     assemble, current_utc_text, Ending, EnvSource, MapEnv, ProcessEnv,
 };
+use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::cli::{write_stderr, Streams, TRACEBACK_HEADER};
 use crate::guidellm::Failure;
-use crate::campaign_record::{CampaignField, CampaignRecord};
 use crate::repeat_text::cat;
+use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use std::path::Path;
 
 const PROGRAM: &str = crate::assemble_sweep_meta::PROGRAM;
@@ -42,18 +42,14 @@ fn traceback_line(failure: &Failure) -> WireText {
 }
 
 /// Runs the program and returns its exit status.
-pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
     match args {
         [] => produce(&ProcessEnv, io),
-        [flag] if flag.matches_text("--self-test") => self_test(io),
+        [flag] if flag == "--self-test" => self_test(io),
         _ => {
-            let shown: Vec<String> = args
-                .iter()
-                .map(|argument| argument.to_utf8().unwrap_or_default())
-                .collect();
             let text = format!(
                 "{USAGE}{PROGRAM}: error: unrecognized arguments: {}\n",
-                shown.join(" ")
+                args.join(" ")
             );
             write_stderr(io, &wire_text(&text));
             2

@@ -18,7 +18,8 @@ use crate::conformance_cli::traceback_line;
 use crate::dataset_prep::Console;
 use crate::dataset_prep_cli::StreamsConsole;
 use crate::verify_fixture::resolve_repo_root;
-use crate::wire_text::{wire_text, WireText};
+use crate::wire_text::wire_text;
+use std::ffi::OsString;
 use std::path::Path;
 
 /// The deployed files `selftest_broad_search_cell_args` copies into its checkout, as repository-relative paths.
@@ -30,12 +31,12 @@ pub const PRECHECK_DEPLOYED_FILES: [&str; 28] = precheck::COPIES;
 type Verifier = fn(Option<&Path>, &mut dyn Console) -> Result<i32, Raised>;
 
 /// `selftest_broad_search_cell_args`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_cell_args(_args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run_cell_args(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(cell_args::main, io)
 }
 
 /// `selftest_broad_search_precheck`: returns the exit status. `args` excludes the program name and is not read.
-pub fn run_precheck(_args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run_precheck(_args: &[OsString], io: &mut Streams<'_>) -> i32 {
     run_verifier(precheck::main, io)
 }
 

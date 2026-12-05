@@ -48,23 +48,13 @@ use crate::wire_text::{wire_text, WireText, WireTextExt as _};
 use agent_runtime_support::encoding::decode_file_utf8;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::repr_text::exact;
-use std::ffi::OsString;
 
 const NATIVE_HELP: &str = "bench_reporting_api Rust-only commands:\n  bench_reporting_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  bench_reporting_api constants        the module constants as one JSON object\n  bench_reporting_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
+pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
     let command = match args {
-        [command] => command.to_utf8(),
-        _ => None,
-    };
-    run_command(command.as_deref(), io)
-}
-
-/// Process entry point. Only one exact ASCII subcommand is accepted.
-pub fn run_os(args: &[OsString], io: &mut Streams<'_>) -> i32 {
-    let command = match args {
-        [command] => command.to_str(),
+        [command] => Some(command.as_str()),
         _ => None,
     };
     run_command(command, io)

@@ -54,8 +54,8 @@ use agent_runtime_support::json::wire::{self, Record};
 const NATIVE_HELP: &str = "classify_cell_api Rust-only commands:\n  classify_cell_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments} (API differential transport)\n  classify_cell_api constants        the module constants as one JSON object\n  classify_cell_api self-test        the original's own checks, run against the installed owners (CLASSIFY_CELL_SCRIPTS_DIR)\n  classify_cell_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[WireText], owners: &Owners, io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
+pub fn run(args: &[String], owners: &Owners, io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().map(String::as_str) {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(owners, io),
         Some("constants") if args.len() == 1 => {
             print_text(io, &ascii_record(&constants()).unwrap_or_default())

@@ -19,6 +19,21 @@ use agent_runtime_support::decimal::is_decimal;
 use agent_runtime_support::decimal::{float_from_code_points, int_from_code_points};
 use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
+use std::process::ExitCode;
+
+/// Read the arguments of a command that accepts only text operands.
+pub fn text_cli_args() -> Result<Vec<String>, ExitCode> {
+    std::env::args_os()
+        .skip(1)
+        .enumerate()
+        .map(|(index, arg)| {
+            arg.into_string().map_err(|_| {
+                eprintln!("argument {} is not valid UTF-8", index + 1);
+                ExitCode::from(2)
+            })
+        })
+        .collect()
+}
 
 /// The program name argparse derives from `sys.argv[0]` of the original `sweep_stop.py`.
 pub const PROG: &str = "sweep_stop.sh";

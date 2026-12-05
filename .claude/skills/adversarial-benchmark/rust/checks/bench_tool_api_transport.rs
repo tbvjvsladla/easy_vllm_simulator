@@ -6,7 +6,19 @@ mod common;
 
 use common::*;
 use std::io::Write;
+use std::os::unix::ffi::OsStringExt;
 use std::process::{Command, Stdio};
+
+#[test]
+fn non_utf8_command_is_a_usage_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool_api"))
+        .arg(std::ffi::OsString::from_vec(b"constants\xff".to_vec()))
+        .output()
+        .expect("run benchmark API");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, b"argument 1 is not valid UTF-8\n");
+}
 
 fn evaluate(rows: &[String]) -> Vec<Record> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_resolve_bench_tool_api"))

@@ -44,8 +44,8 @@ use std::io::{Cursor, Read};
 const NATIVE_HELP: &str = "resolve_guidellm_api Rust-only commands:\n  resolve_guidellm_api evaluate-jsonl   JSON lines on stdin: {id, operation, arguments[, fetch_fixture]} (API differential transport)\n  resolve_guidellm_api constants        the module constants as one JSON object\n  resolve_guidellm_api native-help      this text\n";
 
 /// Runs the program and returns its exit status. `args` excludes the program name.
-pub fn run(args: &[WireText], io: &mut Streams<'_>) -> i32 {
-    let status = match args.first().and_then(WireText::to_utf8).as_deref() {
+pub fn run(args: &[String], io: &mut Streams<'_>) -> i32 {
+    let status = match args.first().map(String::as_str) {
         Some("evaluate-jsonl") if args.len() == 1 => run_jsonl(io),
         Some("constants") if args.len() == 1 => {
             crate::repeat_api_cli::print_text(io, &ascii_record(&constants()).unwrap_or_default())
