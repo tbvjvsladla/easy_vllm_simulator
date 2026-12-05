@@ -21,6 +21,7 @@
 
 use crate::os_text;
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::host::Sink;
 use crate::runtime_patch_args::{parse_arguments, Arguments, Exit};
@@ -138,15 +139,17 @@ fn failure_of(failure: PathFailure, call: ResolveCall) -> Failure {
 
 /// The classes `except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError)` catches, among the exceptions a stream write raises.
 fn is_handled(thrown: &Thrown) -> bool {
-    thrown.is_a("OSError")
-        || thrown.is_a("ValueError")
+    thrown.is_a(ErrorKind::Io)
+        || thrown.is_a(ErrorKind::Value)
         || matches!(
-            thrown.raised.class.as_str(),
-            "UnicodeEncodeError"
-                | "UnicodeDecodeError"
-                | "JSONDecodeError"
-                | "KeyError"
-                | "TypeError"
+            thrown.raised.kind(),
+            Some(
+                ErrorKind::TextEncode
+                    | ErrorKind::TextDecode
+                    | ErrorKind::JsonDecode
+                    | ErrorKind::MissingKey
+                    | ErrorKind::Type
+            )
         )
 }
 
@@ -186,18 +189,12 @@ fn ascii_encode_error(text: &WireText) -> Option<Box<Thrown>> {
             end,
             reason: reason.to_string(),
         })],
-        bases: Some(
-            [
-                "UnicodeEncodeError",
-                "UnicodeError",
-                "ValueError",
-                "Exception",
-                "BaseException",
-            ]
-            .iter()
-            .map(|name| name.to_string())
-            .collect(),
-        ),
+        bases: Some(vec![
+            ErrorKind::TextEncode,
+            ErrorKind::Unicode,
+            ErrorKind::Value,
+            ErrorKind::Exception,
+        ]),
     }))
 }
 
@@ -272,11 +269,16 @@ impl Binding {
         });
         // Historical sidecars compare schema_version using numeric equality.
         record.object_len() == Some(6)
-            && text_matches("canonical_resolution_sha256", &self.canonical_resolution_sha256)
+            && text_matches(
+                "canonical_resolution_sha256",
+                &self.canonical_resolution_sha256,
+            )
             && inputs_match
             && text_matches("model_stem", &self.model_stem)
             && text_matches("patch_sha256", &self.patch_sha256)
-            && record.get("schema_version").is_some_and(|v| v.equals_count(SCHEMA_VERSION as usize))
+            && record
+                .get("schema_version")
+                .is_some_and(|v| v.equals_count(SCHEMA_VERSION as usize))
             && text_matches("topology", &self.topology)
     }
 }

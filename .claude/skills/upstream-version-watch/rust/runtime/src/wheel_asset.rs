@@ -17,16 +17,17 @@
 //! read. Each failure of the original's Python code is returned as the exception it raises, with the place it was raised from.
 
 use agent_runtime_support::decimal;
+use recipe_runtime::error::ErrorKind;
 
 use crate::wire_text;
 
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
 use crate::resolver_json::Report;
-use agent_runtime_support::decimal::int_from_points;
+use crate::tagged::{Argument, ArgumentMap};
 use crate::WireText;
+use agent_runtime_support::decimal::int_from_points;
 use agent_runtime_support::json::wire::Record;
-use crate::tagged::{ArgumentMap, Argument};
 use num_bigint::BigInt;
 use num_traits::Signed;
 
@@ -76,7 +77,10 @@ impl Candidate {
     pub fn to_value(&self) -> Argument {
         let mut fields = ArgumentMap::new();
         fields.set("name", Argument::Str(self.name.clone()));
-        fields.set("cuda", self.cuda.clone().map_or(Argument::None, Argument::Str));
+        fields.set(
+            "cuda",
+            self.cuda.clone().map_or(Argument::None, Argument::Str),
+        );
         fields.set("manylinux", Argument::Str(self.manylinux.clone()));
         if let Some(label) = self.variant {
             fields.set("variant", Argument::str(label));
@@ -119,7 +123,7 @@ pub enum Selection {
 
 fn plain(class: &'static str, message: &str) -> PyException {
     PyException {
-        class,
+        kind: ErrorKind::from_class(class).unwrap_or(ErrorKind::External(class)),
         module: "builtins",
         message: wire_text(message),
         args: vec![ErrorValue::text(message)],
@@ -508,7 +512,10 @@ mod tests {
     }
 
     fn release(names: &[&str]) -> Record {
-        let assets: Vec<_> = names.iter().map(|name| agent_runtime_support::serde_json::json!({"name": name})).collect();
+        let assets: Vec<_> = names
+            .iter()
+            .map(|name| agent_runtime_support::serde_json::json!({"name": name}))
+            .collect();
         fixture(&agent_runtime_support::serde_json::json!({"assets": assets}).to_string())
     }
 
@@ -735,7 +742,7 @@ mod tests {
         };
         assert_eq!(
             (
-                raised.error.class,
+                raised.error.class(),
                 raised
                     .error
                     .message

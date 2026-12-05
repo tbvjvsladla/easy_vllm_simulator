@@ -10,9 +10,9 @@
 //! Where an exception can escape the command uncaught, the failing function stamps the frames the interpreter's traceback would show (see
 //! [`crate::layout_traceback`]); stamping changes nothing else and an exception that is caught never leaves a stamp.
 
-use recipe_runtime::operation_record::{object, string};
 use crate::tagged::Argument;
 use crate::wire_text;
+use recipe_runtime::operation_record::{object, string};
 
 use crate::host::Sink;
 use crate::layout_rules::{
@@ -20,6 +20,7 @@ use crate::layout_rules::{
 };
 use crate::layout_sites::SiteId;
 use crate::shell_json::{code_points, LoadError, ShellJson};
+use crate::tagged::fspath;
 use crate::textfile::{StreamFailure, TextStream};
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
 use crate::WireText;
@@ -29,7 +30,6 @@ use agent_runtime_support::serde_json::Value;
 use recipe_runtime::error::{Error as OperationError, ErrorKind};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::model_files::{is_dir, is_file, join, os_failure};
-use crate::tagged::fspath;
 use std::io::Read;
 
 /// What a call runs on: the console and trace sink, `sys.argv` (the program name first) and the terminal width argparse formats for.
@@ -94,12 +94,7 @@ enum Observation<'a> {
 
 impl Observation<'_> {
     fn wire_fields(self) -> (&'static str, Vec<(&'static str, Record)>) {
-        let call = |keywords| {
-            vec![
-                ("args", Record::Array(Vec::new())),
-                ("kwargs", keywords),
-            ]
-        };
+        let call = |keywords| vec![("args", Record::Array(Vec::new())), ("kwargs", keywords)];
         let failure = |class: &str, message: &WireText| {
             vec![
                 ("type", string(class)),
@@ -198,7 +193,7 @@ fn open_for_text(world: &mut LayoutWorld<'_>, name: &WireText) -> Result<Opened,
         let raised = &failure.thrown.raised;
         world.observe(
             name,
-            Observation::OpenError(&raised.class, &raised.message.clone()),
+            Observation::OpenError(raised.class(), &raised.message.clone()),
         );
     }
     opened.map(|file| Opened {
@@ -277,7 +272,7 @@ fn json_thrown(error: LoadError, document: &WireText) -> Box<Thrown> {
 }
 
 fn is_json_decode_error(thrown: &Thrown) -> bool {
-    thrown.raised.class == "JSONDecodeError" && thrown.raised.module == "json.decoder"
+    thrown.raised.kind() == Some(ErrorKind::JsonDecode) && thrown.raised.module == "json.decoder"
 }
 
 /// `repr(JSONDecodeError)`: the class and the repr of the message (the exception's arguments are its formatted message).
@@ -371,12 +366,19 @@ fn take_json_member(mut document: ShellJson, key: &str) -> Result<ShellJson, Ope
             fields.get_mut(key).map_or(Value::Null, std::mem::take),
         )),
         ShellJson::Wire(Record::Object(fields)) => Ok(ShellJson::Wire(
-            fields.iter_mut().find(|(name, _)| name.as_str() == Some(key))
-                .map_or(Record::Null, |(_, value)| std::mem::replace(value, Record::Null)),
+            fields
+                .iter_mut()
+                .find(|(name, _)| name.as_str() == Some(key))
+                .map_or(Record::Null, |(_, value)| {
+                    std::mem::replace(value, Record::Null)
+                }),
         )),
         _ => Err(OperationError::new(
             ErrorKind::Attribute,
-            format!("'{}' object has no attribute 'get'", document.root().type_name()),
+            format!(
+                "'{}' object has no attribute 'get'",
+                document.root().type_name()
+            ),
         )),
     }
 }
@@ -466,14 +468,14 @@ pub fn read_method_from_config(
 pub(crate) fn read_method(world: &mut LayoutWorld<'_>, path: &WireText) -> Done<Method> {
     let mut file = match open_for_text(world, path) {
         Ok(file) => file,
-        Err(failure) if failure.thrown.is_a("OSError") => return Ok(Method::Absent),
+        Err(failure) if failure.thrown.is_a(ErrorKind::Io) => return Ok(Method::Absent),
         Err(failure) => return Err(failure.thrown),
     };
     let outcome = first_method(world, &mut file);
     world.observe(&file.name, Observation::Close);
     match outcome {
         Ok(method) => Ok(method),
-        Err((thrown, _)) if thrown.is_a("OSError") => Ok(Method::Absent),
+        Err((thrown, _)) if thrown.is_a(ErrorKind::Io) => Ok(Method::Absent),
         Err((thrown, fault)) => {
             match fault {
                 Fault::Iteration => {
@@ -498,7 +500,7 @@ fn read_index(world: &mut LayoutWorld<'_>, path: &WireText) -> Index {
         Ok(file) => file,
         Err(failure) => {
             return match failure.os_repr {
-                Some(repr) if failure.thrown.is_a("OSError") => Index::Caught(repr),
+                Some(repr) if failure.thrown.is_a(ErrorKind::Io) => Index::Caught(repr),
                 _ => Index::Raised(failure.thrown, None),
             }
         }
@@ -509,7 +511,7 @@ fn read_index(world: &mut LayoutWorld<'_>, path: &WireText) -> Index {
             Err(error) => Index::Raised(error, Some(Step::Keys)),
         },
         Err(failure) => match failure.os_repr {
-            Some(repr) if failure.thrown.is_a("OSError") => Index::Caught(repr),
+            Some(repr) if failure.thrown.is_a(ErrorKind::Io) => Index::Caught(repr),
             _ if is_json_decode_error(&failure.thrown) => {
                 Index::Caught(json_error_repr(&failure.thrown))
             }
@@ -533,7 +535,10 @@ fn weight_keys(weight_map: ShellJson) -> Done<Vec<WireText>> {
             .collect()),
         other => Err(Thrown::builtin(
             "AttributeError",
-            &format!("'{}' object has no attribute 'keys'", other.root().type_name()),
+            &format!(
+                "'{}' object has no attribute 'keys'",
+                other.root().type_name()
+            ),
         )),
     }
 }
@@ -612,12 +617,14 @@ pub(crate) fn read_nextn(
     let path = WireText::from(join(&directory.clone(), &"config.json".into()));
     let mut file = match open_for_text(world, &path) {
         Ok(file) => file,
-        Err(failure) if failure.thrown.is_a("OSError") => return Ok(Nextn::Absent),
+        Err(failure) if failure.thrown.is_a(ErrorKind::Io) => return Ok(Nextn::Absent),
         Err(failure) => return Err(failure.thrown),
     };
     match json_member(world, &mut file, "num_nextn_predict_layers") {
         Ok(value) => Ok(Nextn::from_record(value)),
-        Err(failure) if failure.thrown.is_a("OSError") || is_json_decode_error(&failure.thrown) => {
+        Err(failure)
+            if failure.thrown.is_a(ErrorKind::Io) || is_json_decode_error(&failure.thrown) =>
+        {
             Ok(Nextn::Absent)
         }
         Err(failure) => {

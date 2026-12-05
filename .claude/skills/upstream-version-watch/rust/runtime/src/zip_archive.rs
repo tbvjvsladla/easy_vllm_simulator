@@ -15,9 +15,10 @@
 
 use crate::http_direct::PyException;
 use crate::py_errors::{builtin, with_message};
-use agent_runtime_support::repr_text::exact::repr_str;
 use crate::pytext::bytes_repr;
+use agent_runtime_support::repr_text::exact::repr_str;
 use miniz_oxide::inflate::{decompress_to_vec, TINFLStatus};
+use recipe_runtime::error::ErrorKind;
 
 const END_SIGNATURE: &[u8; 4] = b"PK\x05\x06";
 const END64_LOCATOR_SIGNATURE: &[u8; 4] = b"PK\x06\x07";
@@ -64,7 +65,7 @@ impl From<PyException> for ZipError {
 }
 
 fn bad_zip_file(message: &str) -> ZipError {
-    with_message("BadZipFile", "zipfile", message).into()
+    with_message(ErrorKind::BadZip, "zipfile", message).into()
 }
 
 fn out_of_scope(boundary: &'static str, detail: &str) -> ZipError {
@@ -114,15 +115,16 @@ fn decode_name(raw: &[u8], flags: u16) -> Result<String, ZipError> {
             Err(error) => Err(crate::http_direct::failure::utf8_decode_error(raw, &error).into()),
         };
     }
-    Ok(raw.iter()
-            .map(|&byte| {
-                if byte < 0x80 {
-                    char::from(byte)
-                } else {
-                    CP437_HIGH[usize::from(byte) - 0x80]
-                }
-            })
-            .collect())
+    Ok(raw
+        .iter()
+        .map(|&byte| {
+            if byte < 0x80 {
+                char::from(byte)
+            } else {
+                CP437_HIGH[usize::from(byte) - 0x80]
+            }
+        })
+        .collect())
 }
 
 /// `_EndRecData`: the offset of the end-of-central-directory record, or `None`.
@@ -226,7 +228,9 @@ impl<'a> ZipArchive<'a> {
                 .unwrap_or(&[]);
             let flags = le16(header, 8);
             let original_name = decode_name(raw_name, flags)?;
-            let name = original_name.split_once('\0').map_or(original_name.as_str(), |(name, _)| name);
+            let name = original_name
+                .split_once('\0')
+                .map_or(original_name.as_str(), |(name, _)| name);
             let name = name.to_owned();
             let entry = ZipEntry {
                 name,
@@ -242,7 +246,7 @@ impl<'a> ZipArchive<'a> {
             };
             if entry.extract_version > MAX_EXTRACT_VERSION {
                 return Err(builtin(
-                    "NotImplementedError",
+                    ErrorKind::NotImplemented,
                     &format!(
                         "zip file version {:.1}",
                         f64::from(entry.extract_version) / 10.0
@@ -274,7 +278,10 @@ impl<'a> ZipArchive<'a> {
 
     /// `namelist()`: the names in central-directory order, duplicates included.
     pub fn namelist(&self) -> Vec<&str> {
-        self.entries.iter().map(|entry| entry.name.as_str()).collect()
+        self.entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect()
     }
 
     /// `read(name)` for the entry at `index` of [`ZipArchive::namelist`].
@@ -294,13 +301,15 @@ impl<'a> ZipArchive<'a> {
         let data_at = name_at + name_length + extra_length;
         if entry.flag_bits & FLAG_COMPRESSED_PATCH != 0 {
             return Err(builtin(
-                "NotImplementedError",
+                ErrorKind::NotImplemented,
                 "compressed patched data (flag bit 5)",
             )
             .into());
         }
         if entry.flag_bits & FLAG_STRONG_ENCRYPTION != 0 {
-            return Err(builtin("NotImplementedError", "strong encryption (flag bit 6)").into());
+            return Err(
+                builtin(ErrorKind::NotImplemented, "strong encryption (flag bit 6)").into(),
+            );
         }
         let local_name = decode_name(raw_name, le16(header, 6))?;
         if local_name != entry.original_name {
@@ -318,7 +327,7 @@ impl<'a> ZipArchive<'a> {
         }
         if entry.flag_bits & FLAG_ENCRYPTED != 0 {
             return Err(builtin(
-                "RuntimeError",
+                ErrorKind::Runtime,
                 &format!(
                     "File {} is encrypted, password required for extraction",
                     repr_str(&entry.name)
@@ -337,7 +346,7 @@ impl<'a> ZipArchive<'a> {
                     region.to_vec()
                 } else {
                     // the file ends inside the stored region before enough bytes were found: `_read2` raises EOFError
-                    return Err(builtin("EOFError", "").into());
+                    return Err(builtin(ErrorKind::EndOfFile, "").into());
                 }
             }
             DEFLATED => {
@@ -545,20 +554,9 @@ mod tests {
 
     #[test]
     fn names_decode_as_cp437_unless_flagged_utf8_and_stop_at_a_nul() {
-        assert_eq!(
-            decode_name(&[0x82, b'a'], 0).unwrap(),
-            "éa"
-        );
-        assert_eq!(
-            decode_name(&[0xe1, 0xfd, 0xff], 0)
-                .unwrap(),
-            "ß²\u{a0}"
-        );
-        assert_eq!(
-            decode_name("é".as_bytes(), FLAG_UTF8_NAME)
-                .unwrap(),
-            "é"
-        );
+        assert_eq!(decode_name(&[0x82, b'a'], 0).unwrap(), "éa");
+        assert_eq!(decode_name(&[0xe1, 0xfd, 0xff], 0).unwrap(), "ß²\u{a0}");
+        assert_eq!(decode_name("é".as_bytes(), FLAG_UTF8_NAME).unwrap(), "é");
         assert!(matches!(
             decode_name(&[0xff], FLAG_UTF8_NAME),
             Err(ZipError::Raised(_))

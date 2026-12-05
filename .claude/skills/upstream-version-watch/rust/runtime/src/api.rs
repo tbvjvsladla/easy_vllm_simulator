@@ -6,12 +6,12 @@
 //!   exception_chain, stdout, stderr, args_after, kwargs_after}`. The value is a typed DTO. `globals` is a member of its own: `argv`, and the
 //!   two source constants only when they equal the source's.
 
+use crate::wire_text;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use recipe_runtime::operation_record::{object, string};
-use recipe_runtime::error::{Error as OperationError, ErrorKind};
 use agent_runtime_support::repr_text::exact::repr_code_points;
-use crate::wire_text;
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
+use recipe_runtime::operation_record::{object, string};
 
 use crate::business::{
     manifest_sm_keys, map_torch_cuda_arch, norm_release, propose_track, require, resolve,
@@ -22,9 +22,9 @@ use crate::dto_decode::bind_required;
 use crate::host::{Host, Sink, YamlProfile};
 use crate::main_cmd::{main, self_test, PROGRAM};
 use crate::manifest::{load_manifest, load_yaml_flat, World};
+use crate::tagged::{Argument, ArgumentMap};
 use crate::thrown::{from_failure, Done, Thrown};
 use crate::WireText;
-use crate::tagged::{ArgumentMap, Argument};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::observe::same_record;
 
@@ -98,10 +98,13 @@ impl Function {
 
 /// The constants, keyed by owner.
 pub fn constants() -> Result<Record, String> {
-    Ok(object([(MODULE, object([
-        ("SOURCE_BUILD_MIN", encode_record(&source_build_min())?),
-        ("_MANIFEST_SM_KEYS", encode_record(&manifest_sm_keys())?),
-    ]))]))
+    Ok(object([(
+        MODULE,
+        object([
+            ("SOURCE_BUILD_MIN", encode_record(&source_build_min())?),
+            ("_MANIFEST_SM_KEYS", encode_record(&manifest_sm_keys())?),
+        ]),
+    )]))
 }
 
 /// The module values a call can read: `sys.argv`.
@@ -254,15 +257,21 @@ pub fn call(
     kwargs: &ArgumentMap,
 ) -> Done<Argument> {
     let signature = function.signature();
-    let one = || bind_required(&signature, args, kwargs)
-        .map(|[(value, _)]| value)
-        .map_err(from_failure);
-    let two = || bind_required(&signature, args, kwargs)
-        .map(|[(left, _), (right, _)]| (left, right))
-        .map_err(from_failure);
-    let unit = || bind_required(&signature, args, kwargs)
-        .map(|[]| ())
-        .map_err(from_failure);
+    let one = || {
+        bind_required(&signature, args, kwargs)
+            .map(|[(value, _)]| value)
+            .map_err(from_failure)
+    };
+    let two = || {
+        bind_required(&signature, args, kwargs)
+            .map(|[(left, _), (right, _)]| (left, right))
+            .map_err(from_failure)
+    };
+    let unit = || {
+        bind_required(&signature, args, kwargs)
+            .map(|[]| ())
+            .map_err(from_failure)
+    };
     match function {
         Function::NormRelease => norm_release(one()?),
         Function::ProposeTrack => propose_track(one()?),
@@ -311,7 +320,7 @@ pub fn record(
         }
         Err(thrown) => {
             row.set("kind", string("exception"));
-            row.set("type", string(&thrown.raised.class));
+            row.set("type", string(thrown.raised.class()));
             row.set("message", Record::String(thrown.raised.message.clone()));
             row.set("exception_chain", thrown.chain_record());
         }
@@ -362,7 +371,11 @@ pub fn answer_on(line: &[u8], defaults: &Defaults, host: &mut dyn Host) -> Recor
             return request_record(request.id, &problem);
         }
     }
-    let args: Vec<_> = request.args.into_iter().map(crate::tagged::from_json_argument).collect();
+    let args: Vec<_> = request
+        .args
+        .into_iter()
+        .map(crate::tagged::from_json_argument)
+        .collect();
     let kwargs = crate::tagged::json_keywords(request.kwargs);
     let outcome = match resolve_operation(&request.operation) {
         Err(raised) => Err(Thrown::plain(raised)),

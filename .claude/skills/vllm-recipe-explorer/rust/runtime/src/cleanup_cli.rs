@@ -8,7 +8,6 @@
 //! final flush is the interpreter's "Exception ignored" report and status 120. The default `REPO` comes from where the INSTALLED binary lives: the skill root is
 //! five directories up from the executable (lexically), `REPO` is three more up, as `os.path.abspath(<script dir>/../../../..)` is.
 
-use agent_runtime_support::json::wire::Text;
 use crate::anchor::process_skill_root;
 use crate::cleanup_docker::{
     encode_thrown, main, parser_write_failure, write_thrown, CleanupConsole, Done, Thrown, World,
@@ -19,7 +18,7 @@ use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::pyexpr::Res;
 use crate::stdio::{inherited_stdout, os_failure, TextStdout};
 use crate::transform_cli::{read_process_stdin, Console};
-use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use std::io::IsTerminal;
 
 /// The program name of `sys.argv[0]` in the normal command line (the usage says `cleanup_docker.py`).
@@ -190,11 +189,7 @@ pub enum End {
 
 /// The process status of a `SystemExit`: its integer code.
 pub fn exit_status(exit: &Thrown) -> i32 {
-    match exit.raised.code.as_deref() {
-        Some(Record::Integer(code)) => code.parse().unwrap_or(1),
-        Some(Record::Null) | None => 0,
-        Some(_) => 1,
-    }
+    exit.raised.exit_status().unwrap_or(1)
 }
 
 /// Runs `main(canonical_only=False)` over `argv` (the whole `sys.argv`).
@@ -205,20 +200,14 @@ pub fn run(
     columns: Option<&str>,
     tracing: bool,
 ) -> End {
-    let outcome: Done<()> = main(
-        &mut World { console, tracing },
-        repo,
-        argv,
-        false,
-        columns,
-    );
+    let outcome: Done<()> = main(&mut World { console, tracing }, repo, argv, false, columns);
     end(outcome)
 }
 
 pub(crate) fn end(outcome: Done<()>) -> End {
     match outcome {
         Ok(()) => End::Returned,
-        Err(thrown) if thrown.raised.class == "SystemExit" => End::Exited(thrown),
+        Err(thrown) if thrown.raised.exit_status().is_some() => End::Exited(thrown),
         Err(thrown) => End::Raised(thrown),
     }
 }

@@ -7,9 +7,8 @@
 //! (`model_add`, `host_add`) or replace `refuted` before the call. `@CASE@` in a text is the root. Nothing here is a classifier: every
 //! launcher call is the existing owner's.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
+use crate::error::{Error, ErrorKind};
 use crate::escalation::{Dependency, Loaded, Raised, Vocabulary};
 use crate::escalation_api::call_judge;
 use crate::escalation_bridge::Bridge;
@@ -17,11 +16,12 @@ use crate::escalation_cli::{execute, CliHost};
 use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
-use crate::pyexpr::Res;
-use agent_runtime_support::json::wire::Record;
-use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::model_files::wire_text;
 use crate::operation_record::text;
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
+use crate::pyexpr::Res;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 
 fn rebase(value: &Record, root: &Text<'static>) -> Record {
@@ -41,7 +41,9 @@ fn rebase(value: &Record, root: &Text<'static>) -> Record {
                     at += 1;
                 }
             }
-            Record::String(agent_runtime_support::json::wire::Text::from_code_points(out))
+            Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                out,
+            ))
         }
         Record::Array(items) => {
             Record::Array(items.iter().map(|item| rebase(item, root)).collect())
@@ -183,8 +185,10 @@ impl Controlled {
             let points = self.pending.code_points().collect::<Vec<_>>();
             let line = Text::from_code_points(points[..=at].to_vec());
             self.pending = Text::from_code_points(points[at + 1..].to_vec());
-            self.bridge
-                .note("stderr", vec![("text", Record::String(operation_record::text(&line)))]);
+            self.bridge.note(
+                "stderr",
+                vec![("text", Record::String(operation_record::text(&line)))],
+            );
         }
     }
 
@@ -333,7 +337,7 @@ pub fn run_api_case(case: &Case, root: &Text<'static>) -> Record {
         }
         Err(raised) => {
             row.set("kind", string("exception"));
-            row.set("type", string(&raised.class));
+            row.set("type", string(raised.class()));
             row.set("message", Record::String(text(&raised.message)));
             row.set("exception_chain", raised.chain_record());
         }
@@ -358,8 +362,7 @@ pub fn run_cli_case(
     let status = match outcome {
         Ok(done) => {
             let status = done.status;
-            let mut exit = Raised::new("SystemExit", "builtins", Text::from(status.to_string()));
-            exit.set_exit_status(status);
+            let mut exit = Raised::exit(status);
             if let Some(context) = done.context {
                 exit.cause = Some(Box::new(context));
                 exit.via_context = true;
@@ -372,7 +375,7 @@ pub fn run_cli_case(
             status
         }
         Err(raised) => {
-            let report = if raised.class == "SystemExit" {
+            let report = if raised.exit_status().is_some() {
                 let mut text = raised.message.clone();
                 text.push_str("\n");
                 text
@@ -382,13 +385,13 @@ pub fn run_cli_case(
             host.write_uncaught(&report);
             row.set(
                 "kind",
-                string(if raised.class == "SystemExit" {
+                string(if raised.exit_status().is_some() {
                     "exit"
                 } else {
                     "exception"
                 }),
             );
-            row.set("type", string(&raised.class));
+            row.set("type", string(raised.class()));
             row.set("message", Record::String(text(&raised.message)));
             row.set("exception_chain", raised.chain_record());
             row.set("status", integer(1));

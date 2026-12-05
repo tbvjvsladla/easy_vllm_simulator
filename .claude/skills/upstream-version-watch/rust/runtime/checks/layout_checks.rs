@@ -13,14 +13,14 @@ use upstream_runtime::os_text;
 use upstream_runtime::wire_text;
 
 use recipe_runtime::model_files::PrivateDirectory;
-use upstream_runtime::tagged::same_argument;
-use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
-use upstream_runtime::WireText;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use upstream_runtime::tagged::same_argument;
+use upstream_runtime::tagged::{read_points as loads_text, Argument, ArgumentMap};
+use upstream_runtime::WireText;
 
 // ── data ─────────────────────────────────────────────────────────────────────────────────────────
 
@@ -874,8 +874,11 @@ mod reference_cases {
                 work.area.dir.join("spec.json"),
                 work.area.dir.join("control.json"),
             );
-            std::fs::write(&spec_file, Argument::Dict(spec).dumps_ascii().expect("JSON"))
-                .expect("a spec");
+            std::fs::write(
+                &spec_file,
+                Argument::Dict(spec).dumps_ascii().expect("JSON"),
+            )
+            .expect("a spec");
             let mut run = command(
                 env!("CARGO_BIN_EXE_upstream_layout_fixture_cli"),
                 &work.area,
@@ -1571,7 +1574,10 @@ mod new_cases {
         text.push(0xff);
         assert!(text.len() > 3 * 4096 + 8192 - 1);
         let record = config_call(&work, &text);
-        assert!(same_argument(record_value(&record), &j("[\"str\", \"late\"]")));
+        assert!(same_argument(
+            record_value(&record),
+            &j("[\"str\", \"late\"]")
+        ));
         // no config line: the invalid byte is decoded in its chunk and the error names that chunk (the bytes the decoder was handed, the
         // position counted inside them: 9000 - 8192)
         let mut text = "#".repeat(8999).into_bytes();
@@ -2078,7 +2084,10 @@ mod stream_cases {
         });
         assert_eq!(output.status.code(), Some(0));
         let record = loads_text(&os_text(&output.stdout)).expect("a record");
-        assert!(same_argument(record_value(&record), &j("[\"str\", \"mtp\"]")));
+        assert!(same_argument(
+            record_value(&record),
+            &j("[\"str\", \"mtp\"]")
+        ));
     }
 
     #[test]
@@ -2218,7 +2227,11 @@ mod stage2_cases {
             self.asked.set(self.asked.get() + 1);
             self.traces
         }
-        fn trace(&mut self, name: &str, fields: Vec<(&str, agent_runtime_support::json::wire::Record)>) {
+        fn trace(
+            &mut self,
+            name: &str,
+            fields: Vec<(&str, agent_runtime_support::json::wire::Record)>,
+        ) {
             self.told.push((
                 name.to_string(),
                 fields
@@ -2292,7 +2305,7 @@ mod stage2_cases {
         put(&work.root, "model/config.json", b"[1]");
         let mut host = Counting::new(true);
         let error = run_nextn(&work, &mut host).expect_err("a list has no `get`");
-        assert_eq!(error.raised.class, "AttributeError");
+        assert_eq!(error.raised.class(), "AttributeError");
         assert_eq!(
             error.raised.message.as_str().unwrap(),
             "'list' object has no attribute 'get'"
@@ -2507,7 +2520,7 @@ mod stage2_cases {
             index_text(&work, &format!("{{\"weight_map\": {text}}}"));
             let mut host = Counting::new(true);
             let error = run_index(&work, &mut host).expect_err("no `keys`");
-            assert_eq!(error.raised.class, "AttributeError", "{text}");
+            assert_eq!(error.raised.class(), "AttributeError", "{text}");
             assert_eq!(
                 error.raised.message.as_str().unwrap(),
                 format!("'{shown}' object has no attribute 'keys'"),
@@ -2606,7 +2619,7 @@ mod stage2_cases {
             put(&work.root, "model/model.safetensors.index.json", bytes);
             let mut host = Counting::new(true);
             let error = run_index(&work, &mut host).expect_err("the file is not UTF-8");
-            assert_eq!(error.raised.class, "UnicodeDecodeError");
+            assert_eq!(error.raised.class(), "UnicodeDecodeError");
             assert_eq!(error.raised.message.as_str().unwrap(), message);
             match &error.ctors[0] {
                 Some(Ctor::Decode {
@@ -2669,9 +2682,9 @@ mod stage2_cases {
 
 mod owned_dto_cases {
     use super::*;
-    use upstream_runtime::tagged::{Key, TypedKey, SpecialValue, SpecialKind};
     use std::sync::Arc;
     use upstream_runtime::dto::{dict_of, encode, encode_owned};
+    use upstream_runtime::tagged::{Key, SpecialKind, SpecialValue, TypedKey};
 
     fn text(value: &str) -> Argument {
         Argument::str(value)
@@ -2764,7 +2777,11 @@ mod owned_dto_cases {
             (
                 "date and datetime",
                 Argument::List(vec![
-                    opaque("datetime.date", "d", SpecialKind::Date("2026-01-02".to_string())),
+                    opaque(
+                        "datetime.date",
+                        "d",
+                        SpecialKind::Date("2026-01-02".to_string()),
+                    ),
                     opaque(
                         "datetime.datetime",
                         "dt",

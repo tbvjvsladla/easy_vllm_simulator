@@ -372,7 +372,7 @@ mod request_line_tests {
         let error = refused("/\u{e9}", &SurrogateCarrier::none());
         use crate::http_direct::{ErrorScalar, ErrorValue};
         let object = ErrorScalar::Text(wire_text("GET /\u{e9} HTTP/1.1"));
-        assert_eq!(error.class, "UnicodeEncodeError");
+        assert_eq!(error.class(), "UnicodeEncodeError");
         assert_eq!(error.module, "builtins");
         let args: Vec<&ErrorScalar> = error
             .args

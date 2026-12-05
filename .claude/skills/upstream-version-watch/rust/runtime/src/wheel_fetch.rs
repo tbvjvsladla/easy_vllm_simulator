@@ -19,6 +19,7 @@
 //! was captured is the 20-second read timeout while the response head is awaited (`TimeoutError: timed out`).
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::exchange_with;
 use crate::fetch_https::FetchEnvironment;
@@ -27,10 +28,10 @@ use crate::http_direct::opener::{drive, PlainHttp};
 use crate::http_direct::request::{RequestHeaders, SurrogateCarrier};
 use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
-use crate::wheel_json::{loads_bytes, JsonFailure, JsonSite};
-use agent_runtime_support::json::wire::Record;
-use crate::WireText;
 use crate::tagged::Argument;
+use crate::wheel_json::{loads_bytes, JsonFailure, JsonSite};
+use crate::WireText;
+use agent_runtime_support::json::wire::Record;
 
 /// The headers of the `Request`, in the original's order.
 pub const API_HEADERS: [(&str, &str); 2] = [
@@ -99,7 +100,7 @@ impl From<JsonFailure> for FetchError {
 /// `OSError` raised with a message only (`errno`, `strerror`, `filename`, `filename2` are all `None`), here `TimeoutError("timed out")`.
 fn timeout_error() -> PyException {
     PyException {
-        class: "TimeoutError",
+        kind: ErrorKind::Timeout,
         module: "builtins",
         message: wire_text("timed out"),
         args: vec![ErrorValue::text("timed out")],
@@ -127,7 +128,7 @@ fn read_timeout_or_transport(transport: TransportFailure) -> FetchError {
 /// `URLError(reason)` for a reason that is text: no exception was being handled, so there is no context.
 fn url_error_of_text(reason: &str) -> PyException {
     PyException {
-        class: "URLError",
+        kind: ErrorKind::Url,
         module: "urllib.error",
         message: wire_text(&format!("<urlopen error {reason}>")),
         args: vec![ErrorValue::text(reason)],
@@ -171,16 +172,16 @@ fn unquote(text: &str) -> String {
 
 /// `OSError` of a file as the interpreter spells it: the subclass for the `errno`, `strerror`, and the `filename`.
 fn file_error(errno: i32, path: &str) -> Option<PyException> {
-    let (class, strerror) = match errno {
-        2 => ("FileNotFoundError", "No such file or directory"),
-        13 => ("PermissionError", "Permission denied"),
-        20 => ("NotADirectoryError", "Not a directory"),
-        21 => ("IsADirectoryError", "Is a directory"),
+    let (kind, strerror) = match errno {
+        2 => (ErrorKind::FileNotFound, "No such file or directory"),
+        13 => (ErrorKind::PermissionDenied, "Permission denied"),
+        20 => (ErrorKind::NotDirectory, "Not a directory"),
+        21 => (ErrorKind::IsDirectory, "Is a directory"),
         _ => return None,
     };
     let message = format!("[Errno {errno}] {strerror}: {}", wire_text(path).repr());
     Some(PyException {
-        class,
+        kind,
         module: "builtins",
         message: wire_text(&message),
         args: vec![ErrorValue::integer(errno), ErrorValue::text(strerror)],
@@ -326,7 +327,7 @@ mod tests {
         let Err(FetchError::Raised { error, .. }) = open_file(&request) else {
             panic!("raised")
         };
-        assert_eq!(error.class, "URLError");
+        assert_eq!(error.class(), "URLError");
         assert_eq!(
             error.message.as_str().map(str::to_owned).unwrap(),
             "<urlopen error [Errno 2] No such file or directory: '/definitely/absent/doc.json'>"
@@ -334,7 +335,7 @@ mod tests {
         let Some(crate::http_direct::Link::Context(reason)) = &error.link else {
             panic!("context")
         };
-        assert_eq!(reason.class, "FileNotFoundError");
+        assert_eq!(reason.class(), "FileNotFoundError");
         assert_eq!(reason.args.len(), 2);
     }
 
@@ -360,7 +361,7 @@ mod tests {
         };
         assert_eq!(
             (
-                error.class,
+                error.class(),
                 error.message.as_str().map(str::to_owned).unwrap().as_str()
             ),
             ("ValueError", "unknown url type: 'None'")

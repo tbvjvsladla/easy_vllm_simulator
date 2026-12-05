@@ -12,6 +12,7 @@ use crate::render_dockerfile::{
 use crate::shell_json::{LoadError, ShellJson};
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
+use recipe_runtime::error::ErrorKind;
 use role_contract::manifest_gate::{evaluate_manifest_value, manifest_or_empty, GateFailure};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -44,7 +45,10 @@ const INHERITED_SOURCE_BUILD_KEYS: &[InheritEntry] = &[];
 const INHERIT_ATTESTATION_SUFFIX: &str = "#upstream_delta";
 
 fn attr_error<T>(v: &V) -> Result<T, Raised> {
-    Err(Raised { class: "AttributeError", message: format!("'{}' object has no attribute 'get'", type_name(v)) })
+    Err(Raised {
+        kind: ErrorKind::Attribute,
+        message: format!("'{}' object has no attribute 'get'", type_name(v)),
+    })
 }
 
 /// `v.get(k1, {}).get(k2, {})....get(last)`: an absent intermediate is an empty dict, a present non-dict one raises.
@@ -84,7 +88,11 @@ fn opt_repr(v: Option<&V>) -> String {
 }
 
 fn echo_safe(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'").replace('\\', "/")
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('"', "'")
+        .replace('\\', "/")
 }
 
 fn norm_ref(v: Option<&V>) -> String {
@@ -94,7 +102,14 @@ fn norm_ref(v: Option<&V>) -> String {
 }
 
 fn py_list_repr(items: &[String]) -> String {
-    format!("[{}]", items.iter().map(|s| py_repr_str(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| py_repr_str(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn is_int_one(v: Option<&V>) -> bool {
@@ -109,7 +124,12 @@ fn is_int_one(v: Option<&V>) -> bool {
 type Checks = Vec<(&'static str, bool, String)>;
 
 /// `_inherit_eligibility`: (ok, checks, attestation)
-fn inherit_eligibility<'a>(ngc_tag: &str, vllm_version: &str, entry: &InheritEntry, resolved: &'a V) -> (bool, Checks, Option<&'a V>) {
+fn inherit_eligibility<'a>(
+    ngc_tag: &str,
+    vllm_version: &str,
+    entry: &InheritEntry,
+    resolved: &'a V,
+) -> (bool, Checks, Option<&'a V>) {
     let mut checks: Checks = Vec::new();
     let mut ck = |name: &'static str, ok: bool, detail: String| {
         checks.push((name, ok, detail));
@@ -125,7 +145,11 @@ fn inherit_eligibility<'a>(ngc_tag: &str, vllm_version: &str, entry: &InheritEnt
             missing.push(name.to_string());
         }
     }
-    ck("entry_shape", missing.is_empty(), format!("필수 필드 결손: {}", py_list_repr(&missing)));
+    ck(
+        "entry_shape",
+        missing.is_empty(),
+        format!("필수 필드 결손: {}", py_list_repr(&missing)),
+    );
     ck("base_shape", true, String::new());
     ck(
         "base_same_ngc",
@@ -135,15 +159,24 @@ fn inherit_eligibility<'a>(ngc_tag: &str, vllm_version: &str, entry: &InheritEnt
     ck(
         "base_validated",
         VALIDATED_SOURCE_BUILD_KEYS.contains(&entry.inherits),
-        format!("상속원 ('{}', '{}') 가 VALIDATED_SOURCE_BUILD_KEYS 에 없음 — 상속의 상속(체인) 금지", entry.inherits.0, entry.inherits.1),
+        format!(
+            "상속원 ('{}', '{}') 가 VALIDATED_SOURCE_BUILD_KEYS 에 없음 — 상속의 상속(체인) 금지",
+            entry.inherits.0, entry.inherits.1
+        ),
     );
     let ptr = entry.attestation;
     ck(
         "attestation_pointer",
-        ptr.ends_with(INHERIT_ATTESTATION_SUFFIX) && ptr.chars().count() > INHERIT_ATTESTATION_SUFFIX.chars().count(),
-        format!("attestation 포인터가 '<경로>{INHERIT_ATTESTATION_SUFFIX}' 형식이 아님: {}", py_repr_str(ptr)),
+        ptr.ends_with(INHERIT_ATTESTATION_SUFFIX)
+            && ptr.chars().count() > INHERIT_ATTESTATION_SUFFIX.chars().count(),
+        format!(
+            "attestation 포인터가 '<경로>{INHERIT_ATTESTATION_SUFFIX}' 형식이 아님: {}",
+            py_repr_str(ptr)
+        ),
     );
-    let att = resolved.get("upstream_delta").filter(|a| matches!(a, V::Dict(d) if !d.is_empty()));
+    let att = resolved
+        .get("upstream_delta")
+        .filter(|a| matches!(a, V::Dict(d) if !d.is_empty()));
     let Some(att) = att else {
         ck(
             "attestation_present",
@@ -156,13 +189,19 @@ fn inherit_eligibility<'a>(ngc_tag: &str, vllm_version: &str, entry: &InheritEnt
     ck(
         "attestation_schema",
         is_int_one(att.get("schema_version")),
-        format!("attestation schema_version={} 이 승인목록 [1] 밖", opt_repr(att.get("schema_version"))),
+        format!(
+            "attestation schema_version={} 이 승인목록 [1] 밖",
+            opt_repr(att.get("schema_version"))
+        ),
     );
     let prov = att.get("provenance");
     ck(
         "attestation_provenance",
         matches!(prov, Some(V::Str(s)) if s == "measured"),
-        format!("provenance={} (measured 만 상속 근거가 된다 — 모의·dry-run 금지)", opt_repr(prov)),
+        format!(
+            "provenance={} (measured 만 상속 근거가 된다 — 모의·dry-run 금지)",
+            opt_repr(prov)
+        ),
     );
     let to_ok = norm_ref(att.get("to_ref")) == vllm_version;
     let from_ok = norm_ref(att.get("from_ref")) == entry.inherits.1;
@@ -176,9 +215,17 @@ fn inherit_eligibility<'a>(ngc_tag: &str, vllm_version: &str, entry: &InheritEnt
             entry.inherits.1
         ),
     );
-    let verdict_of = |key: &str| -> Option<&V> { att.get(key).filter(|b| b.truthy()).and_then(|b| b.get("verdict")) };
+    let verdict_of = |key: &str| -> Option<&V> {
+        att.get(key)
+            .filter(|b| b.truthy())
+            .and_then(|b| b.get("verdict"))
+    };
     let ax_a = verdict_of("axis_A_build_input");
-    ck("axis_A_no_impact", matches!(ax_a, Some(V::Str(s)) if s == "NO_IMPACT"), format!("axis_A={} (NO_IMPACT 필요)", opt_repr(ax_a)));
+    ck(
+        "axis_A_no_impact",
+        matches!(ax_a, Some(V::Str(s)) if s == "NO_IMPACT"),
+        format!("axis_A={} (NO_IMPACT 필요)", opt_repr(ax_a)),
+    );
     let ax_b_block = att.get("axis_B_port_scope").filter(|b| b.truthy());
     let ax_b = ax_b_block.and_then(|b| b.get("verdict"));
     let srr = ax_b_block.and_then(|b| b.get("silent_revert_risk"));
@@ -198,12 +245,22 @@ fn inherit_eligibility<'a>(ngc_tag: &str, vllm_version: &str, entry: &InheritEnt
         format!("전역 verdict={} — UNDETERMINED/미지 는 상속 근거가 아니다(미판정이 무영향으로 세탁되는 것을 막는다)", opt_repr(gv)),
     );
     let unk = att.get("unknown");
-    ck("unknown_empty", matches!(unk, Some(V::List(l)) if l.is_empty()), format!("unknown={} (비어 있어야 한다)", opt_repr(unk)));
+    ck(
+        "unknown_empty",
+        matches!(unk, Some(V::List(l)) if l.is_empty()),
+        format!("unknown={} (비어 있어야 한다)", opt_repr(unk)),
+    );
     let _ = entry.key;
     (checks.iter().all(|(_, ok, _)| *ok), checks, Some(att))
 }
 
-fn patch_guard_with(ledger: &[InheritEntry], ngc_tag: &str, vllm: &str, resolved: &V, allow_unvalidated: bool) -> String {
+fn patch_guard_with(
+    ledger: &[InheritEntry],
+    ngc_tag: &str,
+    vllm: &str,
+    resolved: &V,
+    allow_unvalidated: bool,
+) -> String {
     let key = (ngc_tag, vllm);
     if VALIDATED_SOURCE_BUILD_KEYS.contains(&key) {
         return format!(
@@ -214,8 +271,14 @@ fn patch_guard_with(ledger: &[InheritEntry], ngc_tag: &str, vllm: &str, resolved
         let (ok, checks, att) = inherit_eligibility(ngc_tag, vllm, entry, resolved);
         let base_s = format!("('{}', '{}')", entry.inherits.0, entry.inherits.1);
         if let (true, Some(att)) = (ok, att) {
-            let ax_c = att.get("axis_C_model_path").filter(|b| b.truthy()).and_then(|b| b.get("verdict"));
-            let axa = att.get("axis_A_build_input").filter(|b| b.truthy()).and_then(|b| b.get("verdict"));
+            let ax_c = att
+                .get("axis_C_model_path")
+                .filter(|b| b.truthy())
+                .and_then(|b| b.get("verdict"));
+            let axa = att
+                .get("axis_A_build_input")
+                .filter(|b| b.truthy())
+                .and_then(|b| b.get("verdict"));
             let axb = att.get("axis_B_port_scope").filter(|b| b.truthy());
             let srr_len = match axb.and_then(|b| b.get("silent_revert_risk")) {
                 Some(V::List(l)) => l.len(),
@@ -228,7 +291,8 @@ fn patch_guard_with(ledger: &[InheritEntry], ngc_tag: &str, vllm: &str, resolved
             let basis = format!(
                 "axis_A={} axis_B={}(silent_revert_risk={srr_len}) unknown={unk_len}",
                 axa.map_or("None".to_string(), V::py_str),
-                axb.and_then(|b| b.get("verdict")).map_or("None".to_string(), V::py_str)
+                axb.and_then(|b| b.get("verdict"))
+                    .map_or("None".to_string(), V::py_str)
             );
             let es = |v: Option<&V>| echo_safe(&v.map_or("None".to_string(), V::py_str));
             return format!(
@@ -245,8 +309,16 @@ fn patch_guard_with(ledger: &[InheritEntry], ngc_tag: &str, vllm: &str, resolved
                 es(ax_c),
             );
         }
-        let reasons: Vec<String> = checks.iter().filter(|(_, ok, _)| !ok).map(|(n, _, d)| format!("{n}: {d}")).collect();
-        let reasons = if reasons.is_empty() { "unknown".to_string() } else { reasons.join("; ") };
+        let reasons: Vec<String> = checks
+            .iter()
+            .filter(|(_, ok, _)| !ok)
+            .map(|(n, _, d)| format!("{n}: {d}"))
+            .collect();
+        let reasons = if reasons.is_empty() {
+            "unknown".to_string()
+        } else {
+            reasons.join("; ")
+        };
         return format!(
             "RUN echo \"ERROR: source-build key ({ngc_tag} x vLLM {vllm}) declares an INHERITED_SOURCE_BUILD_KEYS entry, but the inheritance is NOT eligible.\" && \\\n    echo \"  -> refused: {}\" && \\\n    echo \"  -> 상속은 **증거로만** 성립한다 — 성립 조건 정본 = .claude/skills/upstream-version-watch/references/source-build.md §3.1. 선언은 증거가 아니다.\" && \\\n    echo \"  -> --allow-unvalidated 로 우회되지 않는다 — 이것은 미검증 키가 아니라 **원장 항목의 결함**이다(D3: 우회 말고 경로를 고친다).\" && \\\n    echo \"  -> fix: judge_version_delta.sh 를 재실행해 resolved.json#upstream_delta 를 갱신하거나, INHERITED 항목을 지우고 출구②(--allow-unvalidated)/③(source-build.md §3)로 간다.\" && exit 1",
             echo_safe(&reasons)
@@ -265,7 +337,13 @@ fn patch_guard_with(ledger: &[InheritEntry], ngc_tag: &str, vllm: &str, resolved
 /// `_patch_guard(ngc_tag, vllm_version)` of the original (`resolved=None`, the production `INHERITED_SOURCE_BUILD_KEYS`);
 /// the original's module global `ALLOW_UNVALIDATED` is the explicit `allow_unvalidated` argument here.
 pub fn patch_guard(ngc_tag: &str, vllm: &str, allow_unvalidated: bool) -> String {
-    patch_guard_with(INHERITED_SOURCE_BUILD_KEYS, ngc_tag, vllm, &V::None, allow_unvalidated)
+    patch_guard_with(
+        INHERITED_SOURCE_BUILD_KEYS,
+        ngc_tag,
+        vllm,
+        &V::None,
+        allow_unvalidated,
+    )
 }
 
 /// `f"{x}"` of a value (the `str()` form)
@@ -285,20 +363,44 @@ fn compact_cuda(cuda: &str) -> String {
 }
 
 /// `build_context`: the ordered placeholder map.
-pub fn build_context(manifest: &V, resolved: &V, allow_unvalidated: bool) -> Result<Vec<(&'static str, String)>, Raised> {
-    build_context_with(INHERITED_SOURCE_BUILD_KEYS, manifest, resolved, allow_unvalidated)
+pub fn build_context(
+    manifest: &V,
+    resolved: &V,
+    allow_unvalidated: bool,
+) -> Result<Vec<(&'static str, String)>, Raised> {
+    build_context_with(
+        INHERITED_SOURCE_BUILD_KEYS,
+        manifest,
+        resolved,
+        allow_unvalidated,
+    )
 }
 
-fn build_context_with(ledger: &[InheritEntry], manifest: &V, resolved: &V, allow_unvalidated: bool) -> Result<Vec<(&'static str, String)>, Raised> {
+fn build_context_with(
+    ledger: &[InheritEntry],
+    manifest: &V,
+    resolved: &V,
+    allow_unvalidated: bool,
+) -> Result<Vec<(&'static str, String)>, Raised> {
     if !matches!(resolved, V::Dict(_)) {
-        return Err(Raised { class: "TypeError", message: "resolved is not a mapping".into() });
+        return Err(Raised {
+            kind: ErrorKind::Type,
+            message: "resolved is not a mapping".into(),
+        });
     }
-    let Some(vllm) = resolved.get("vllm_version") else { return key_error("vllm_version".into()) };
+    let Some(vllm) = resolved.get("vllm_version") else {
+        return key_error("vllm_version".into());
+    };
     let vllm = vllm.py_str();
     if !matches!(manifest, V::Dict(_)) {
-        return Err(Raised { class: "TypeError", message: "manifest is not a mapping".into() });
+        return Err(Raised {
+            kind: ErrorKind::Type,
+            message: "manifest is not a mapping".into(),
+        });
     }
-    let Some(arch) = manifest.get("cpu_arch") else { return key_error("cpu_arch".into()) };
+    let Some(arch) = manifest.get("cpu_arch") else {
+        return key_error("cpu_arch".into());
+    };
     let arch = arch.py_str();
     let torch_pin = str_or(chain(resolved, &["torch", "pin"])?, "");
     let ngc_tag = str_or(chain(resolved, &["ngc_base", "tag"])?, "");
@@ -320,7 +422,7 @@ fn build_context_with(ledger: &[InheritEntry], manifest: &V, resolved: &V, allow
         };
         if bad {
             return Err(Raised {
-                class: "SystemExit",
+                kind: ErrorKind::Exit(1),
                 message: format!(
                     "[render] FAIL: source-build 인데 resolved.source_build.torch_cuda_arch 미해소({}) — resolve_build_track.sh 를 --sm-arch 또는 manifest compute_capability(terraforming_node 스캔)로 다시 돌려라. 다른 GPU 의 arch 를 기본값으로 쓰지 않는다.",
                     opt_repr(a)
@@ -345,7 +447,10 @@ fn build_context_with(ledger: &[InheritEntry], manifest: &V, resolved: &V, allow
         ("IMAGE_NAME", IMAGE_NAME.to_string()),
         ("IMAGE_TAG", image_tag),
         ("DOCKERFILE", dockerfile.to_string()),
-        ("SOURCE_BUILD_PATCH_GUARD", patch_guard_with(ledger, &ngc_tag, &vllm, resolved, allow_unvalidated)),
+        (
+            "SOURCE_BUILD_PATCH_GUARD",
+            patch_guard_with(ledger, &ngc_tag, &vllm, resolved, allow_unvalidated),
+        ),
         ("CUDA_VERSION", wheel_cuda),
         ("VLLM_MANYLINUX", wheel_manylinux),
     ])
@@ -354,7 +459,11 @@ fn build_context_with(ledger: &[InheritEntry], manifest: &V, resolved: &V, allow
 // ── placeholder scan ───────────────────────────────────────────────────────────────────────────────
 
 /// Match `{{\s*<inner>\s*}}` at `i`; returns the end index.
-fn match_placeholder(chars: &[char], i: usize, inner: &dyn Fn(&[char], usize) -> Option<usize>) -> Option<usize> {
+fn match_placeholder(
+    chars: &[char],
+    i: usize,
+    inner: &dyn Fn(&[char], usize) -> Option<usize>,
+) -> Option<usize> {
     if chars.get(i) != Some(&'{') || chars.get(i + 1) != Some(&'{') {
         return None;
     }
@@ -405,7 +514,11 @@ fn leftovers(text: &str) -> BTreeSet<String> {
             k += 1;
         }
         // `[A-Z0-9_]+` is greedy but the closing `\s*}}` cannot start with such a character: no backtracking needed
-        if k > j { Some(k) } else { None }
+        if k > j {
+            Some(k)
+        } else {
+            None
+        }
     };
     let mut found = BTreeSet::new();
     let mut i = 0;
@@ -428,7 +541,10 @@ fn substitute(text: &str, context: &[(&'static str, String)]) -> Result<String, 
     let left = leftovers(&text);
     if !left.is_empty() {
         let items: Vec<String> = left.into_iter().collect();
-        return value_error(format!("미치환 플레이스홀더 잔존(컨텍스트 누락): {}", py_list_repr(&items)));
+        return value_error(format!(
+            "미치환 플레이스홀더 잔존(컨텍스트 누락): {}",
+            py_list_repr(&items)
+        ));
     }
     Ok(text)
 }
@@ -458,7 +574,10 @@ fn ledger_build_args(text: &str) -> Vec<String> {
             while j < chars.len() && chars[j].is_whitespace() {
                 j += 1;
             }
-            if j > ws_start && j < chars.len() && (chars[j].is_ascii_alphabetic() || chars[j] == '_') {
+            if j > ws_start
+                && j < chars.len()
+                && (chars[j].is_ascii_alphabetic() || chars[j] == '_')
+            {
                 let mut k = j;
                 while k < chars.len() && (chars[k].is_ascii_alphanumeric() || chars[k] == '_') {
                     k += 1;
@@ -477,12 +596,23 @@ fn ledger_build_args(text: &str) -> Vec<String> {
 }
 
 fn json_list(items: &[String]) -> String {
-    format!("[{}]", items.iter().map(|s| json_string(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| json_string(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 fn ledger_dockerfile_name(template_path: &str) -> String {
-    let name = Path::new(template_path).file_name().map_or_else(|| template_path.to_string(), |n| n.to_string_lossy().into_owned());
-    name.strip_suffix(".template").map_or(name.clone(), str::to_string)
+    let name = Path::new(template_path).file_name().map_or_else(
+        || template_path.to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    name.strip_suffix(".template")
+        .map_or(name.clone(), str::to_string)
 }
 
 fn build_ledger_stanza(build_args: &[String], dockerfile: &str) -> String {
@@ -493,14 +623,20 @@ fn build_ledger_stanza(build_args: &[String], dockerfile: &str) -> String {
 }
 
 fn json_load_error(error: &LoadError) -> Raised {
-    Raised { class: error.class(), message: error.to_string() }
+    Raised {
+        kind: ErrorKind::from_class(error.class()).unwrap_or(ErrorKind::External(error.class())),
+        message: error.to_string(),
+    }
 }
 
 fn read_text(path: &str) -> Result<String, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
     agent_runtime_support::encoding::decode_file_utf8(&bytes)
         .map(std::borrow::Cow::into_owned)
-        .map_err(|error| Raised { class: "UnicodeDecodeError", message: error.to_string() })
+        .map_err(|error| Raised {
+            kind: ErrorKind::TextDecode,
+            message: error.to_string(),
+        })
 }
 
 fn load_json(path: &str) -> Result<V, Raised> {
@@ -512,13 +648,25 @@ fn load_json(path: &str) -> Result<V, Raised> {
     })
 }
 
-fn render(template_path: &str, manifest: &V, resolution: &V, allow_unvalidated: bool) -> Result<String, Raised> {
+fn render(
+    template_path: &str,
+    manifest: &V,
+    resolution: &V,
+    allow_unvalidated: bool,
+) -> Result<String, Raised> {
     let text = read_text(template_path)?;
     let mut ctx = build_context(manifest, resolution, allow_unvalidated)?;
-    let stanza = build_ledger_stanza(&ledger_build_args(&text), &ledger_dockerfile_name(template_path));
+    let stanza = build_ledger_stanza(
+        &ledger_build_args(&text),
+        &ledger_dockerfile_name(template_path),
+    );
     ctx.push(("BUILD_LEDGER_STANZA", stanza));
     let out = substitute(&text, &ctx)?;
-    if text.contains("vllm-${VLLM_VERSION}+cu${CUDA_VERSION}") && ctx.iter().any(|(k, v)| *k == "CUDA_VERSION" && v.is_empty()) {
+    if text.contains("vllm-${VLLM_VERSION}+cu${CUDA_VERSION}")
+        && ctx
+            .iter()
+            .any(|(k, v)| *k == "CUDA_VERSION" && v.is_empty())
+    {
         return value_error("wheel 트랙인데 resolved.wheel.cuda 부재 → wheel URL 불완전".into());
     }
     Ok(out)
@@ -545,9 +693,14 @@ fn kind_track(kind: &str) -> Option<&'static str> {
 }
 
 fn load_shared_resolution(skill_root: &Path, track: Option<&str>) -> Result<V, Raised> {
-    let path = skill_root.join("assets").join("current-production-resolution.json");
+    let path = skill_root
+        .join("assets")
+        .join("current-production-resolution.json");
     let path_s = path.to_string_lossy().into_owned();
-    let unreadable = |e: Raised| Raised { class: "ValueError", message: format!("shared production resolution unreadable: {}", e.message) };
+    let unreadable = |e: Raised| Raised {
+        kind: ErrorKind::Value,
+        message: format!("shared production resolution unreadable: {}", e.message),
+    };
     let mut value = load_json(&path_s).map_err(unreadable)?;
     if !matches!(value, V::Dict(_)) {
         return value_error("shared production resolution is not an object".into());
@@ -583,16 +736,34 @@ fn str_truthy_present(v: Option<&V>) -> bool {
     v.is_some_and(V::truthy)
 }
 
-fn render_shared(skill_root: &Path, kind: &str, topology: &str, manifest: &V, allow_unvalidated: bool) -> Result<String, Raised> {
+fn render_shared(
+    skill_root: &Path,
+    kind: &str,
+    topology: &str,
+    manifest: &V,
+    allow_unvalidated: bool,
+) -> Result<String, Raised> {
     let Some(name) = shared_template(topology, kind) else {
-        return value_error(format!("unknown topology/artifact kind: {}/{}", py_repr_str(topology), py_repr_str(kind)));
+        return value_error(format!(
+            "unknown topology/artifact kind: {}/{}",
+            py_repr_str(topology),
+            py_repr_str(kind)
+        ));
     };
     let path = skill_root.join("templates").join(name);
     if !path.is_file() {
-        return Err(Raised { class: "FileNotFoundError", message: format!("shared template missing: {}", path.display()) });
+        return Err(Raised {
+            kind: ErrorKind::FileNotFound,
+            message: format!("shared template missing: {}", path.display()),
+        });
     }
     let resolution = load_shared_resolution(skill_root, kind_track(kind))?;
-    render(&path.to_string_lossy(), manifest, &resolution, allow_unvalidated)
+    render(
+        &path.to_string_lossy(),
+        manifest,
+        &resolution,
+        allow_unvalidated,
+    )
 }
 
 // ── Flag gate · COPY context dirs ──────────────────────────────────────────────────────────────────
@@ -601,7 +772,10 @@ fn load_manifest(path: &str) -> Result<Value, Raised> {
     let bytes = std::fs::read(path).map_err(|e| os_error("open", &e, Path::new(path)))?;
     match yaml::from_slice(&bytes) {
         Ok(v) => Ok(v),
-        Err(error) => Err(Raised { class: "YAMLError", message: error.to_string() }),
+        Err(error) => Err(Raised {
+            kind: ErrorKind::Yaml,
+            message: error.to_string(),
+        }),
     }
 }
 
@@ -612,12 +786,24 @@ fn require_terraform_flag(manifest_path: &str) -> Result<Option<i32>, Raised> {
         return Ok(Some(4));
     }
     let fail_closed = |message: String| {
-        gate_cli::write_err(&format!("[render] FAIL: manifest readiness 판정 불가(fail-closed): {message}\n"));
+        gate_cli::write_err(&format!(
+            "[render] FAIL: manifest readiness 판정 불가(fail-closed): {message}\n"
+        ));
         Ok(Some(4))
     };
     let man = match load_manifest(manifest_path) {
         Ok(v) => manifest_or_empty(v),
-        Err(e) if matches!(e.class, "OSError" | "FileNotFoundError" | "PermissionError" | "ValueError") => return fail_closed(e.message),
+        Err(e)
+            if matches!(
+                e.kind,
+                ErrorKind::Io
+                    | ErrorKind::FileNotFound
+                    | ErrorKind::PermissionDenied
+                    | ErrorKind::Value
+            ) =>
+        {
+            return fail_closed(e.message)
+        }
         Err(e) => return Err(e),
     };
     let topology = match man.as_object() {
@@ -630,17 +816,22 @@ fn require_terraform_flag(manifest_path: &str) -> Result<Option<i32>, Raised> {
                 return Ok(None);
             }
             let reason = ev.reason_text();
-            gate_cli::write_err(&format!("[render] FAIL: manifest/Flag readiness 거부 — {reason}\n"));
+            gate_cli::write_err(&format!(
+                "[render] FAIL: manifest/Flag readiness 거부 — {reason}\n"
+            ));
             let code = ev.exit_code();
             Ok(Some(if code == 0 { 4 } else { code }))
         }
-        Err(GateFailure::Raised(r)) if r.class == "ValueError" || r.class == "OSError" => {
-            fail_closed(r.message)
+        Err(GateFailure::Raised(r)) => {
+            let kind = ErrorKind::from_class(r.class).unwrap_or(ErrorKind::External(r.class));
+            match kind {
+                ErrorKind::Value | ErrorKind::Io => fail_closed(r.message),
+                _ => Err(Raised {
+                    kind,
+                    message: r.message,
+                }),
+            }
         }
-        Err(GateFailure::Raised(r)) => Err(Raised {
-            class: r.class,
-            message: r.message,
-        }),
         Err(GateFailure::Unsupported { boundary, detail }) => {
             fail_closed(format!("{boundary}: {detail}"))
         }
@@ -744,7 +935,12 @@ fn non_empty(values: &Values, key: &str) -> Option<String> {
 }
 
 /// `--canonical-kind` / `--template`: `None` when neither is given (the caller falls through to the self-test message).
-pub fn run_render(values: &Values, scripts: &Path, manifest_path: &str, allow_unvalidated: bool) -> Result<Option<i32>, Raised> {
+pub fn run_render(
+    values: &Values,
+    scripts: &Path,
+    manifest_path: &str,
+    allow_unvalidated: bool,
+) -> Result<Option<i32>, Raised> {
     let kind = non_empty(values, "canonical_kind");
     let template = non_empty(values, "template");
     if kind.is_none() && template.is_none() {
@@ -753,7 +949,10 @@ pub fn run_render(values: &Values, scripts: &Path, manifest_path: &str, allow_un
     if let Some(status) = require_terraform_flag(manifest_path)? {
         return Ok(Some(status));
     }
-    let skill_root = scripts.parent().map(Path::to_path_buf).unwrap_or_else(|| scripts.to_path_buf());
+    let skill_root = scripts
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| scripts.to_path_buf());
     let load_render_manifest = || -> Result<V, Raised> {
         let value = load_manifest(manifest_path)?;
         Ok(V::from_json(manifest_or_empty(value)))
@@ -764,16 +963,32 @@ pub fn run_render(values: &Values, scripts: &Path, manifest_path: &str, allow_un
             gate_cli::write_err("[render] FAIL: --canonical-kind requires --topology and forbids --template/--resolved\n");
             return Ok(Some(2));
         }
-        render_shared(&skill_root, &kind, &topology.unwrap_or_default(), &load_render_manifest()?, allow_unvalidated)?
+        render_shared(
+            &skill_root,
+            &kind,
+            &topology.unwrap_or_default(),
+            &load_render_manifest()?,
+            allow_unvalidated,
+        )?
     } else {
         let manifest = load_render_manifest()?;
-        let resolved = load_json(&non_empty(values, "resolved").unwrap_or_else(|| "resolved.json".into()))?;
-        render(&template.unwrap_or_default(), &manifest, &resolved, allow_unvalidated)?
+        let resolved =
+            load_json(&non_empty(values, "resolved").unwrap_or_else(|| "resolved.json".into()))?;
+        render(
+            &template.unwrap_or_default(),
+            &manifest,
+            &resolved,
+            allow_unvalidated,
+        )?
     };
     match non_empty(values, "out") {
         Some(path) => {
-            std::fs::write(&path, out.as_bytes()).map_err(|e| os_error("open", &e, Path::new(&path)))?;
-            gate_cli::write_err(&format!("[render] deterministic render → {path} ({} bytes)\n", out.chars().count()));
+            std::fs::write(&path, out.as_bytes())
+                .map_err(|e| os_error("open", &e, Path::new(&path)))?;
+            gate_cli::write_err(&format!(
+                "[render] deterministic render → {path} ({} bytes)\n",
+                out.chars().count()
+            ));
             ensure_copy_context_dirs(&out, &path)?;
         }
         None => gate_cli::write_out(&out),

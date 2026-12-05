@@ -8,14 +8,13 @@
 //!   stderr, args_after, kwargs_after}`. `globals` is a member of its own (never a business keyword): `REPO` (any JSON value, the module
 //!   global as a path value) and `argv` (the whole `sys.argv`, strings). The file reads and the child processes are real.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cleanup_cli::PROGRAM;
 use crate::cleanup_docker::{
     dto, list_images, main_with_repo, preserve_set_wire, CleanupConsole, Done, Thrown, World,
     MODULE,
 };
 use crate::cleanup_process::run_text;
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::model_files::{record_path, wire_text};
 use crate::operation_record::{self, bind, code_text, object, string, Members, ObjectFields};
@@ -23,6 +22,7 @@ use crate::pyexpr::Res;
 use crate::transform_cli::Console;
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 
 fn sixty() -> Value {
@@ -105,7 +105,10 @@ impl Globals {
         };
         for (key, _) in members.iter() {
             if !matches!(key.as_str(), Some("REPO" | "argv")) {
-                return Err(format!("globals holds REPO and argv only: {}", wire_text(key).repr()));
+                return Err(format!(
+                    "globals holds REPO and argv only: {}",
+                    wire_text(key).repr()
+                ));
             }
         }
         if let Some(repo) = members.field("REPO") {
@@ -308,7 +311,7 @@ pub fn record(
         }
         Err(thrown) => {
             row.set("kind", string("exception"));
-            row.set("type", string(&thrown.raised.class));
+            row.set("type", string(thrown.raised.class()));
             row.set("message", code_text(&thrown.raised.message));
             row.set("exception_chain", thrown.chain());
         }

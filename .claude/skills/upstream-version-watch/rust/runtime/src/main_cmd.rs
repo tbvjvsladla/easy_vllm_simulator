@@ -1,15 +1,15 @@
 //! `main()` and `_self_test()` of `resolve_build_track.py`.
 
-use recipe_runtime::operation_record::{render, Layout};
 use crate::wire_text;
+use recipe_runtime::operation_record::{render, Layout};
 
 use crate::business::{
     map_torch_cuda_arch, native_manifest_arch, require, resolve, resolve_text, TrackProposal,
 };
 use crate::manifest::{is_file, load_manifest_value, World};
+use crate::tagged::Argument;
 use crate::thrown::{Done, Thrown};
 use crate::WireText;
-use crate::tagged::Argument;
 use agent_runtime_support::serde_json::json;
 use agent_runtime_support::{json, json::wire::Record};
 use recipe_runtime::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
@@ -110,8 +110,8 @@ fn print(world: &mut World<'_>, text: &WireText) -> Done<()> {
     world.host.out(&wire_text("\n"))
 }
 
-pub(crate) fn exit_with(code: i64) -> Box<Thrown> {
-    Thrown::plain(crate::thrown::exit_with_code(code))
+pub(crate) fn exit_with(code: i32) -> Box<Thrown> {
+    Thrown::plain(Raised::exit(code))
 }
 
 /// The `ArgumentError` behind a usage error whose message names an argument; the errors `parse_args` itself reports (`unrecognized arguments`)
@@ -171,7 +171,7 @@ fn parse_arguments(world: &mut World<'_>) -> Done<std::collections::BTreeMap<&'s
         }
         return Err(failure);
     }
-    let mut raised = crate::thrown::exit_with_code(i64::from(status));
+    let mut raised = Raised::exit(status);
     if let Some(context) = message.as_ref().and_then(argument_error) {
         raised.cause = Some(Box::new(context));
         raised.via_context = true;
@@ -215,8 +215,9 @@ pub fn self_test(world: &mut World<'_>) -> Done<Argument> {
             _ => String::new(),
         })
     };
-    let check =
-        |condition: bool, message: &str| require(&Argument::Bool(condition), &Argument::str(message));
+    let check = |condition: bool, message: &str| {
+        require(&Argument::Bool(condition), &Argument::str(message))
+    };
     check(
         decision("2.11.0", &none)? == "source-build",
         "2.11 source build",
@@ -381,6 +382,5 @@ fn format_proposal(
             ),
         ],
     );
-    render(&report, false, Layout::Pretty(2))
-        .map_err(crate::thrown::from_failure)
+    render(&report, false, Layout::Pretty(2)).map_err(crate::thrown::from_failure)
 }

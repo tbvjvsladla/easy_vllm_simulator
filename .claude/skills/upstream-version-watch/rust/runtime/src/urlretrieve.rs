@@ -9,6 +9,7 @@
 //! with a host, other proxy forms.
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::{exchange_with, FetchEnvironment};
 use crate::http_direct::failure::{ErrorValue, ScopeRefusal};
@@ -18,10 +19,10 @@ use crate::http_direct::response::HttpResponse;
 use crate::http_direct::url::RequestUrl;
 use crate::http_direct::{Dial, PyException};
 use crate::py_errors::{builtin, os_error_with_filename, os_error_without_filename};
-use crate::wheel_fetch::{open_url_text, FetchError, Origin};
-use agent_runtime_support::decimal::int_from_points;
-use crate::WireText;
 use crate::tagged::Argument;
+use crate::wheel_fetch::{open_url_text, FetchError, Origin};
+use crate::WireText;
+use agent_runtime_support::decimal::int_from_points;
 use num_bigint::BigInt;
 use std::io::Write;
 use std::path::Path;
@@ -48,11 +49,11 @@ fn url_text(url: &Argument) -> Result<&WireText, FetchError> {
     match url.peel() {
         Argument::Str(text) => Ok(text),
         Argument::Bytes(_) => Err(raised(builtin(
-            "TypeError",
+            ErrorKind::Type,
             "cannot use a string pattern on a bytes-like object",
         ))),
         other => Err(raised(builtin(
-            "TypeError",
+            ErrorKind::Type,
             &format!(
                 "expected string or bytes-like object, got '{}'",
                 other.type_name()
@@ -87,7 +88,7 @@ fn content_too_short(
 ) -> PyException {
     let reason = format!("retrieval incomplete: got only {read} out of {size} bytes");
     PyException {
-        class: "ContentTooShortError",
+        kind: ErrorKind::ContentTooShort,
         module: "urllib.error",
         message: wire_text(&format!("<urlopen error {reason}>")),
         args: vec![ErrorValue::text(&reason)],
@@ -177,7 +178,7 @@ fn copy_http_response(mut response: HttpResponse, destination: &Path) -> Result<
         .get("content-length")
         .map(|value| int_from_points(&value.chars().map(u32::from).collect::<Vec<_>>()))
         .transpose()
-        .map_err(|failure| raised(builtin("ValueError", &failure.message)))?;
+        .map_err(|failure| raised(builtin(ErrorKind::Value, &failure.message)))?;
     let mut read = 0usize;
     loop {
         let block = response.read_amount(BLOCK_BYTES)?;
@@ -294,7 +295,7 @@ mod tests {
         else {
             panic!("an exception")
         };
-        assert_eq!(error.class, "ContentTooShortError");
+        assert_eq!(error.class(), "ContentTooShortError");
         assert_eq!(
             error.message.as_str().map(str::to_owned).unwrap(),
             "<urlopen error retrieval incomplete: got only 7 out of 20 bytes>"

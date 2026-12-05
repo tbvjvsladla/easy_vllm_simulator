@@ -185,9 +185,7 @@ fn plain_http_body_is_read_as_raw_bytes_in_every_codec() {
     }
 }
 
-fn exception_of(
-    outcome: Result<Record, FetchError>,
-) -> upstream_runtime::http_direct::PyException {
+fn exception_of(outcome: Result<Record, FetchError>) -> upstream_runtime::http_direct::PyException {
     match outcome {
         Err(FetchError::Raised { error, .. }) => *error,
         other => panic!("an exception was expected: {other:?}"),
@@ -205,7 +203,7 @@ fn plain_http_failures_are_the_typed_exceptions_of_the_original() {
     status.finish();
     assert_eq!(
         (
-            error.class,
+            error.class(),
             error.message.as_str().map(str::to_owned).unwrap().as_str()
         ),
         ("HTTPError", "HTTP Error 404: Not Found")
@@ -221,7 +219,7 @@ fn plain_http_failures_are_the_typed_exceptions_of_the_original() {
     short.finish();
     assert_eq!(
         (
-            error.class,
+            error.class(),
             error.message.as_str().map(str::to_owned).unwrap().as_str()
         ),
         (
@@ -274,7 +272,7 @@ fn a_file_url_reads_raw_bytes_and_a_missing_file_is_the_wrapped_file_not_found_e
     assert_eq!(encoded(&value), r#"["dict",[[["str","x"],["int","1"]]]]"#);
     let absent = directory.join("absent.json");
     let error = exception_of(fetch_plain(&format!("file://{}", absent.display())));
-    assert_eq!(error.class, "URLError");
+    assert_eq!(error.class(), "URLError");
     assert_eq!(
         error.message.as_str().map(str::to_owned).unwrap(),
         format!(

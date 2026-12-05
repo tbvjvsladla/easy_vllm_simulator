@@ -18,8 +18,8 @@ use crate::functional_smoke::Observe;
 use crate::model_files::wire_text;
 use crate::operation_record::{display, integer, string, text};
 use agent_runtime_support::decimal::float_from_int;
-use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::encoding::EncodeError;
+use agent_runtime_support::json::wire::{Record, Text};
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::fd::AsRawFd;
@@ -573,7 +573,7 @@ fn run_command_line(
         ),
         Err(failed) => {
             let mut fields = vec![
-                ("type", string(&failed.raised.class)),
+                ("type", string(failed.raised.class())),
                 ("module", string(&failed.raised.module)),
                 ("message", Record::String(text(&failed.raised.message))),
             ];
@@ -608,9 +608,9 @@ pub fn run(
         .as_deref()
         .map_or(CommandLine::External(cmd), CommandLine::Native);
     let timeout = match timeout {
-        Record::Integer(seconds) => {
-            seconds.parse().map_or(Timeout::External(timeout), Timeout::Seconds)
-        }
+        Record::Integer(seconds) => seconds
+            .parse()
+            .map_or(Timeout::External(timeout), Timeout::Seconds),
         _ => Timeout::External(timeout),
     };
     run_command_line(observer, cmd, timeout)

@@ -8,14 +8,14 @@
 //!   replaces any of `MODEL_PLANE_SYMPTOMS`, `HOST_PLANE_SIGNS`, `REFUTED_BY_KILL`. A request carries no other member.
 //! * `judge-session`: the same request, with the classifier loaded by the caller at the original's load point (see [`serve_session`]).
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::escalation::{judge, Dependency, Loaded, Raised, Vocabulary, MODULE};
+use crate::operation_record::text;
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
 use crate::operation_record::{bind, request_with, Request};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
-use crate::operation_record::text;
 use agent_runtime_support::json::wire::Record;
-use crate::operation_record::{self, integer, string, Members, ObjectFields};
+use agent_runtime_support::json::wire::Text;
 use std::io::{BufRead, Write};
 
 fn none_text() -> agent_runtime_support::serde_json::Value {
@@ -83,7 +83,7 @@ fn record(
         }
         Err(raised) => {
             row.set("kind", string("exception"));
-            row.set("type", string(&raised.class));
+            row.set("type", string(raised.class()));
             row.set("message", Record::String(text(&raised.message)));
             row.set("exception_chain", raised.chain_record());
         }
@@ -186,11 +186,14 @@ impl Dependency for SessionLoader<'_> {
         else {
             return Err(malformed());
         };
-        if !matches!(ack.field("ack"), Some(Record::Integer(number)) if number.parse::<u64>() == Ok(sequence)) {
+        if !matches!(ack.field("ack"), Some(Record::Integer(number)) if number.parse::<u64>() == Ok(sequence))
+        {
             return Err(malformed());
         }
         match (ack.field("action"), ack.len()) {
-            (Some(Record::String(action)), 2) if action.as_str() == Some("abort") => Err(aborted("abort")),
+            (Some(Record::String(action)), 2) if action.as_str() == Some("abort") => {
+                Err(aborted("abort"))
+            }
             (Some(Record::String(action)), 3) if action.as_str() == Some("loaded") => {
                 match ack.field("kill_event_kinds") {
                     Some(Record::Array(kinds)) => Ok(Loaded {
@@ -265,7 +268,7 @@ pub fn serve_session(input: &mut dyn BufRead, output: &mut dyn Write) -> std::io
         .and_then(|()| call_judge(&mut loader, &vocabulary, &request.args, &request.kwargs));
     let sequence = loader.sequence;
     let row = match outcome {
-        Err(raised) if raised.class == ABORTED => {
+        Err(raised) if raised.kind() == Some(ErrorKind::SessionAborted) => {
             let mut row = Members::new();
             row.set("id", request.id);
             row.set("kind", string("aborted"));

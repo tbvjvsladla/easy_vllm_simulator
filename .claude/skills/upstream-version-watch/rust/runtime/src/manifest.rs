@@ -1,22 +1,23 @@
 //! `load_manifest(path)` and `_load_yaml_flat(path)`: the manifest as the common YAML reader reads it, or, where the original's `import yaml` raises
 //! `ImportError`, as the flat mini parser reads it. The import is asked of the host at the very point the original makes it.
 
-use recipe_runtime::operation_record::{object, string};
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
+use recipe_runtime::operation_record::{object, string};
 
 use crate::business::text_comment_index;
 use crate::host::Host;
+use crate::tagged::fspath;
+use crate::tagged::Argument;
 use crate::textfile::TextStream;
 use crate::thrown::{encode_thrown, Ctor, Done, Thrown};
 use crate::WireText;
-use crate::tagged::Argument;
 use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::serde_json::{json, Map, Value};
 use agent_runtime_support::yaml::{self, YamlError};
 use recipe_runtime::escalation::Raised;
 use recipe_runtime::memory::open_text_file;
 use recipe_runtime::model_files::os_failure;
-use crate::tagged::fspath;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 
@@ -64,10 +65,7 @@ fn open_file(world: &mut World<'_>, name: &WireText) -> Done<(WireText, Vec<u8>)
     world.event(
         "file_open",
         name,
-        vec![
-            ("args", Record::Array(Vec::new())),
-            ("kwargs", keywords),
-        ],
+        vec![("args", Record::Array(Vec::new())), ("kwargs", keywords)],
     );
     let opened = match name.to_os_bytes() {
         Err(failure) => Err(encode_thrown(name, &failure)),
@@ -87,7 +85,7 @@ fn open_file(world: &mut World<'_>, name: &WireText) -> Done<(WireText, Vec<u8>)
                 "file_open_error",
                 &name,
                 vec![
-                    ("type", string(&thrown.raised.class)),
+                    ("type", string(thrown.raised.class())),
                     ("message", Record::String(thrown.raised.message.clone())),
                 ],
             );
@@ -143,13 +141,13 @@ fn load_manifest_with<'a>(
 ) -> Done<Value> {
     match world.host.import_yaml() {
         Ok(()) => match path().and_then(|path| yaml_branch(world, path)) {
-            Err(thrown) if thrown.is_a("FileNotFoundError") => Ok(json!({})),
+            Err(thrown) if thrown.is_a(ErrorKind::FileNotFound) => Ok(json!({})),
             other => other,
         },
-        Err(imported) if imported.is_a("ImportError") => {
-            path().and_then(|path| load_flat_value(world, path)).map_err(|thrown| thrown.with_context(&imported))
-        }
-        Err(imported) if imported.is_a("FileNotFoundError") => Ok(json!({})),
+        Err(imported) if imported.is_a(ErrorKind::Import) => path()
+            .and_then(|path| load_flat_value(world, path))
+            .map_err(|thrown| thrown.with_context(&imported)),
+        Err(imported) if imported.is_a(ErrorKind::FileNotFound) => Ok(json!({})),
         Err(imported) => Err(imported),
     }
 }
@@ -162,7 +160,7 @@ pub fn load_yaml_flat(world: &mut World<'_>, path: &Argument) -> Done<Argument> 
 fn load_flat_value(world: &mut World<'_>, path: &WireText) -> Done<Value> {
     let (name, bytes) = match open_file(world, path) {
         Ok(opened) => opened,
-        Err(thrown) if thrown.is_a("FileNotFoundError") => return Ok(json!({})),
+        Err(thrown) if thrown.is_a(ErrorKind::FileNotFound) => return Ok(json!({})),
         Err(thrown) => return Err(thrown),
     };
     let outcome = flat_lines(world, &name, bytes);
@@ -210,7 +208,6 @@ fn flat_lines(world: &mut World<'_>, name: &WireText, bytes: Vec<u8>) -> Done<Va
 
 /// One iteration of the flat parser's loop body.
 fn flat_line(out: &mut Map<String, Value>, line: &str) {
-
     let line = line.trim_end_matches('\n');
     let leading = line.trim_start();
     if leading.is_empty() || leading.starts_with('#') || line.starts_with([' ', '\t', '-']) {

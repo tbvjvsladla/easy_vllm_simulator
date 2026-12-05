@@ -6,18 +6,19 @@
 //! command line) and reads the companion Rust trial sources of the deployed skill (see [`crate::anchor`]). `feedback_log
 //! --record` still needs every estimated field on the command line: the parser requires them, as the original's does.
 
-use agent_runtime_support::json::wire::Text;
 use crate::anchor::{default_log_path, trial_source_paths};
 use crate::cli::Run;
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
+use crate::error::ErrorKind;
 use crate::feedback::{self, Clock, ESTIMATED_FIELDS};
 use crate::model_cli::{uncaught, Streams};
 use crate::model_dyn::{json_float, json_int, Message};
 use crate::model_files::{read_model_json, read_text};
+use crate::operation_record::{self, integer, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::recipe_set::{self, is_os_failure, Environment, Image, ServingModel};
 use agent_runtime_support::json::wire::Record;
-use crate::operation_record::{self, integer, Members, ObjectFields};
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use std::collections::BTreeMap;
 
@@ -272,7 +273,7 @@ pub fn generator_main(
             }
             streams.finish(0)
         }
-        Err(failure) if failure.class() == "FileExistsError" => {
+        Err(failure) if failure.kind() == ErrorKind::FileExists => {
             streams.eprint(
                 &Message::new()
                     .lit("[gen_recipe_set] 중단: ")
@@ -375,9 +376,8 @@ pub fn feedback_main(
     let path = text_value(&values, "path")
         .unwrap_or_else(|| crate::model_files::path_text(&default_log_path(skill_root)));
     let appended = match text_value(&values, "record") {
-        Some(given) => {
-            operation_record::parse(&given).and_then(|record| feedback::append_input(record, &path, clock))
-        }
+        Some(given) => operation_record::parse(&given)
+            .and_then(|record| feedback::append_input(record, &path, clock)),
         None => append_feedback_arguments(&values, &path, clock),
     };
     if let Err(failure) = appended {

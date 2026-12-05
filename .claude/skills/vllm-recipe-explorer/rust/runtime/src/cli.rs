@@ -2,18 +2,18 @@
 //! status and stream text. Program names in usage and help are the original `.py` names. An exception nothing handles
 //! ends the run with `ClassName: message` on standard error and status 1 (no traceback frames are invented).
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cliparse::{parse, Kind, Opt, Outcome, Spec, Value};
+use crate::error::{Error, ErrorKind};
 use crate::estimate_vram::{
     estimate_candidate, self_test, Candidate, EstimateBudget, EstimateLimits, EstimateModel,
 };
 use crate::model_files::{read_model_json, ModelValue};
-use agent_runtime_support::json::wire::Record;
+use crate::operation_record::{display, integer, render, string, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::quant_table::{dtype_bpw_parts, vllm_quant_bpw};
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
-use crate::operation_record::{display, integer, render, string, Layout, Members, ObjectFields};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::collections::BTreeMap;
 
@@ -72,9 +72,9 @@ impl Run {
     }
 
     fn from_failure(failure: &Error) -> Run {
-        let class = match failure.class() {
-            "JSONDecodeError" => "json.decoder.JSONDecodeError",
-            other => other,
+        let class = match failure.kind() {
+            ErrorKind::JsonDecode => "json.decoder.JSONDecodeError",
+            kind => kind.class(),
         };
         let mut line = Text::from(class.to_string());
         if !failure.message().is_empty() {
@@ -380,7 +380,9 @@ fn estimate_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run>
         candidate,
         EstimateBudget::Configured(&estimate_limits(&values)),
     )?;
-    Ok(Run::done(println_text(dumps(&Record::Object(result.to_record()))?)))
+    Ok(Run::done(println_text(dumps(&Record::Object(
+        result.to_record(),
+    ))?)))
 }
 
 /// `python estimate_vram.py ...`.
@@ -482,7 +484,9 @@ fn rank_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Res<Run> {
         rank_candidates(model, inputs, budget)?
     };
     if matches!(values.get("json"), Some(Value::Flag)) {
-        return Ok(Run::done(println_text(dumps(&Record::Object(result.to_record()))?)));
+        return Ok(Run::done(println_text(dumps(&Record::Object(
+            result.to_record(),
+        ))?)));
     }
     Ok(Run::done(println_text(render_ranking(
         &result, model, &limits,

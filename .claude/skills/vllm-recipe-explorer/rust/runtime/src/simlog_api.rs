@@ -97,7 +97,7 @@ pub fn chain_of(thrown: &Thrown) -> Record {
 pub(crate) fn exception_fields(thrown: &Thrown) -> [(&'static str, Record); 4] {
     [
         ("kind", string("exception")),
-        ("type", string(&thrown.raised.class)),
+        ("type", string(thrown.raised.class())),
         ("message", Record::String(text(&thrown.raised.message))),
         ("exception_chain", chain_of(thrown)),
     ]
@@ -105,7 +105,12 @@ pub(crate) fn exception_fields(thrown: &Thrown) -> [(&'static str, Record); 4] {
 
 fn record(id: Record, outcome: Done<Record>, args: Vec<Record>, kwargs: Members) -> Record {
     match outcome {
-        Ok(value) => reply(id, [("kind", string("value")), ("value", value)], args, kwargs),
+        Ok(value) => reply(
+            id,
+            [("kind", string("value")), ("value", value)],
+            args,
+            kwargs,
+        ),
         Err(thrown) => reply(id, exception_fields(&thrown), args, kwargs),
     }
 }
@@ -122,10 +127,15 @@ fn yaml_of(globals: Option<Record>) -> Result<bool, String> {
         match (name.as_str(), value) {
             (Some("yaml_enabled"), Record::Bool(flag)) => enabled = flag,
             (Some("yaml_enabled"), _) => return Err("yaml_enabled must be a bool".into()),
-            _ => return Err(format!(
-                "globals member {} is not usable",
-                agent_runtime_support::repr_text::exact::repr_code_points(name.code_points(), 0)
-            )),
+            _ => {
+                return Err(format!(
+                    "globals member {} is not usable",
+                    agent_runtime_support::repr_text::exact::repr_code_points(
+                        name.code_points(),
+                        0
+                    )
+                ))
+            }
         }
     }
     Ok(enabled)
@@ -139,16 +149,18 @@ pub fn answer(line: &[u8], host: &mut dyn Host) -> Record {
     };
     let yaml_enabled = match yaml_of(request.globals) {
         Ok(flag) => flag,
-        Err(message) => return record(
-            request.id,
-            Err(Thrown::plain(Raised::plain("RequestError", &message))),
-            Vec::new(),
-            Vec::new(),
-        ),
+        Err(message) => {
+            return record(
+                request.id,
+                Err(Thrown::plain(Raised::plain("RequestError", &message))),
+                Vec::new(),
+                Vec::new(),
+            )
+        }
     };
-    let outcome = resolve(&request.operation).map_err(Thrown::plain).and_then(|function| {
-        call(function, host, yaml_enabled, &request.args, &request.kwargs)
-    });
+    let outcome = resolve(&request.operation)
+        .map_err(Thrown::plain)
+        .and_then(|function| call(function, host, yaml_enabled, &request.args, &request.kwargs));
     record(request.id, outcome, request.args, request.kwargs)
 }
 

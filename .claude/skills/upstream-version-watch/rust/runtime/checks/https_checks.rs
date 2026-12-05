@@ -11,14 +11,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use upstream_runtime::fetch_https::jsonl::{answer_with, OPERATION};
-use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
-use upstream_runtime::WireText;
 use upstream_runtime::fetch_https::{
     fetch_https_text_of, fetch_https_text_with, FetchEnvironment, SCOPE,
 };
 use upstream_runtime::http_direct::{
     Dial, ErrorValue, FetchFailure, Link, ProxyEnvironment, TransportFailure, UreqDialer, Wire,
 };
+use upstream_runtime::tagged::{read as loads, Argument, ArgumentMap};
+use upstream_runtime::WireText;
 
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_CONNECT_REPLY: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
@@ -263,7 +263,10 @@ fn tls_plan(data: &TestData, response: &[u8]) -> Plan {
 // ---------------------------------------------------------------------------------------------------------------------------
 
 fn request_line(id: &str, operation: &str, url: &str) -> String {
-    let args = vec![Argument::List(vec![Argument::str("str"), Argument::str(url)])];
+    let args = vec![Argument::List(vec![
+        Argument::str("str"),
+        Argument::str(url),
+    ])];
     let mut row = ArgumentMap::new();
     row.set("id", Argument::str(id));
     row.set("operation", Argument::str(operation));
@@ -398,7 +401,7 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
     else {
         panic!("a certificate the trust does not cover raises")
     };
-    assert_eq!((error.class, error.module), ("URLError", "urllib.error"));
+    assert_eq!((error.class(), error.module), ("URLError", "urllib.error"));
     assert!(error
         .message
         .as_str()
@@ -408,7 +411,7 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
         panic!("the certificate error is the URL error's context");
     };
     assert_eq!(
-        (certificate.class, certificate.module),
+        (certificate.class(), certificate.module),
         ("SSLCertVerificationError", "ssl")
     );
     assert!(matches!(
@@ -528,7 +531,7 @@ fn a_redirect_over_tls_is_followed_over_a_new_connection_not_refused() {
     let Err(FetchFailure::Raised(error)) = outcome else {
         panic!("a redirect loop is an HTTPError: {outcome:?}")
     };
-    assert_eq!(error.class, "HTTPError");
+    assert_eq!(error.class(), "HTTPError");
     assert!(error
         .message
         .as_str()
@@ -549,7 +552,7 @@ fn a_redirect_over_tls_is_followed_over_a_new_connection_not_refused() {
     let Err(FetchFailure::Raised(error)) = outcome else {
         panic!("a redirect without Location is an HTTPError")
     };
-    assert_eq!(error.class, "HTTPError");
+    assert_eq!(error.class(), "HTTPError");
     bare.finish();
 }
 
@@ -836,7 +839,9 @@ fn a_python_text_with_a_lone_surrogate_is_carried_explicitly_and_keeps_both_kind
         error.message.as_str().map(str::to_owned).unwrap(),
         "'ascii' codec can't encode characters in position 5-6: ordinal not in range(128)"
     );
-    let ErrorValue::Scalar(upstream_runtime::http_direct::ErrorScalar::Text(object)) = &error.args[1] else {
+    let ErrorValue::Scalar(upstream_runtime::http_direct::ErrorScalar::Text(object)) =
+        &error.args[1]
+    else {
         panic!("the second argument is the encoded text")
     };
     let mut expected: Vec<u32> = "GET /".chars().map(u32::from).collect();

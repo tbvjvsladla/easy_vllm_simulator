@@ -14,6 +14,7 @@
 //! decoding failure in a file larger than one text chunk (8 KiB), where the exception's `object` would be a chunk the product does not reproduce.
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::http_direct::failure::{utf8_decode_error, ErrorValue};
 use crate::http_direct::{Link, PyException};
@@ -223,7 +224,7 @@ fn read_text(path: &Path, provenance: &mut Provenance) -> Result<Option<String>,
 /// `PackageNotFoundError("vllm")`, raised inside the `except StopIteration` of `Distribution.from_name`.
 fn package_not_found(name: &str) -> PyException {
     PyException {
-        class: "PackageNotFoundError",
+        kind: ErrorKind::PackageNotFound,
         module: "importlib.metadata",
         message: wire_text(&format!("No package metadata was found for {name}")),
         args: vec![ErrorValue::text(name)],
@@ -234,7 +235,7 @@ fn package_not_found(name: &str) -> PyException {
         ],
         http_headers: None,
         link: Some(Link::Context(Box::new(PyException {
-            class: "StopIteration",
+            kind: ErrorKind::StopIteration,
             module: "builtins",
             message: WireText::default(),
             args: Vec::new(),
@@ -394,7 +395,7 @@ mod tests {
         match run(&root).0 {
             Err(InstalledError::Raised(error)) => {
                 assert_eq!(
-                    (error.class, error.module),
+                    (error.class(), error.module),
                     ("PackageNotFoundError", "importlib.metadata")
                 );
                 assert_eq!(
@@ -404,7 +405,7 @@ mod tests {
                 let Some(Link::Context(context)) = &error.link else {
                     panic!("context")
                 };
-                assert_eq!(context.class, "StopIteration");
+                assert_eq!(context.class(), "StopIteration");
             }
             other => panic!("PackageNotFoundError expected: {other:?}"),
         }
@@ -485,7 +486,7 @@ mod tests {
         )
         .unwrap();
         match run(&root).0 {
-            Err(InstalledError::Raised(error)) => assert_eq!(error.class, "PackageNotFoundError"),
+            Err(InstalledError::Raised(error)) => assert_eq!(error.class(), "PackageNotFoundError"),
             other => panic!("PackageNotFoundError expected without a distribution: {other:?}"),
         }
         let dist = root.join("vllm-1.dist-info");

@@ -6,10 +6,6 @@
 //! the working directory the caller chose (the root). `profile` (`pyyaml-6.0.3` or `flat`) chooses the dependency the original's `import yaml`
 //! meets; the record carries it in `globals_*` as the collector's does.
 
-use agent_runtime_support::json::wire::{Record, Text};
-use recipe_runtime::error::{Error as OperationError, ErrorKind};
-use crate::protocol_record::read_points;
-use recipe_runtime::operation_record::{integer, object, string};
 use crate::api::{call, event, resolve_operation, Capture, Function};
 use crate::business::{manifest_sm_keys, source_build_min};
 use crate::cli::{conclude, exit_status, run, End};
@@ -17,10 +13,14 @@ use crate::dto::encode_record;
 use crate::host::{Host, Sink, YamlProfile};
 use crate::live::LiveConsole;
 use crate::manifest::World;
+use crate::protocol_record::read_points;
+use crate::tagged::{from_json_argument, json_keywords, Argument, ArgumentMap};
 use crate::thrown::{Done, Thrown};
 use crate::WireText;
-use crate::tagged::{from_json_argument, json_keywords, Argument, ArgumentMap};
+use agent_runtime_support::json::wire::{Record, Text};
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 use recipe_runtime::escalation::Raised;
+use recipe_runtime::operation_record::{integer, object, string};
 
 pub const OWNER: &str = "resolve_build_track";
 
@@ -45,7 +45,12 @@ pub(crate) fn rebase(value: &Record, root: &WireText) -> Record {
         Record::Array(items) => {
             Record::Array(items.iter().map(|item| rebase(item, root)).collect())
         }
-        Record::Object(fields) => Record::Object(fields.iter().map(|(key, value)| (key.clone(), rebase(value, root))).collect()),
+        Record::Object(fields) => Record::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), rebase(value, root)))
+                .collect(),
+        ),
         other => other.clone(),
     }
 }
@@ -72,7 +77,8 @@ impl Case {
         else {
             return Err(spec_error("the spec is not an object"));
         };
-        if !matches!(members.get("owner"), Some(Record::String(owner)) if owner.as_str() == Some(OWNER)) {
+        if !matches!(members.get("owner"), Some(Record::String(owner)) if owner.as_str() == Some(OWNER))
+        {
             return Err(spec_error("the owner is resolve_build_track"));
         }
         let profile = match members.get("profile") {
@@ -178,12 +184,12 @@ pub(crate) fn put_outcome(row: &mut Record, cli: bool, outcome: &Done<Argument>)
             row.set("value", value);
         }
         Err(thrown) => {
-            let exit = thrown.raised.class == "SystemExit";
+            let exit = thrown.raised.exit_status().is_some();
             row.set(
                 "kind",
                 string(if exit && cli { "exit" } else { "exception" }),
             );
-            row.set("type", string(&thrown.raised.class));
+            row.set("type", string(thrown.raised.class()));
             row.set("module", string(&thrown.raised.module));
             row.set("message", Record::String(thrown.raised.message.clone()));
             row.set("exception_chain", thrown.chain_record());
@@ -207,7 +213,11 @@ pub fn run_api_case(case: &Case, root: &WireText, columns: Option<&str>) -> Reco
             return row;
         }
     };
-    let args: Vec<_> = case.args.iter().map(|value| from_json_argument(rebase(value, root))).collect();
+    let args: Vec<_> = case
+        .args
+        .iter()
+        .map(|value| from_json_argument(rebase(value, root)))
+        .collect();
     let Record::Object(fields) = rebase(&case.kwargs, root) else {
         unreachable!("object case keywords")
     };

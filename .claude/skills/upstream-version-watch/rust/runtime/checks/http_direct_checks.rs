@@ -327,7 +327,7 @@ fn the_typed_api_returns_text_and_the_exception_chain() {
     else {
         panic!("expected HTTPError");
     };
-    assert_eq!((error.class, error.module), ("HTTPError", "urllib.error"));
+    assert_eq!((error.class(), error.module), ("HTTPError", "urllib.error"));
     assert_eq!(
         error.message.as_str().map(str::to_owned).unwrap(),
         "HTTP Error 404: Caf\u{e9}"

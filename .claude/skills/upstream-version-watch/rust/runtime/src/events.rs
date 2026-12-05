@@ -8,12 +8,13 @@
 use crate::api::{answer_on, Defaults};
 use crate::dto::decode_hex;
 use crate::host::{parser_write_failure, Host, Sink};
-use crate::thrown::{Ctor, Done, Thrown};
 use crate::protocol_record::ascii;
-use agent_runtime_support::json::wire::{self, Record, Text};
-use recipe_runtime::operation_record::Layout;
+use crate::thrown::{Ctor, Done, Thrown};
 use crate::WireText;
+use agent_runtime_support::json::wire::{self, Record, Text};
+use recipe_runtime::error::ErrorKind;
 use recipe_runtime::escalation::Raised;
+use recipe_runtime::operation_record::Layout;
 use std::io::{BufRead, Write};
 
 enum Stream {
@@ -206,9 +207,7 @@ fn constructor_of(value: &Record) -> Result<Ctor, String> {
                 &["kind", "encoding", "object_hex", "start", "end", "reason"],
             ) =>
         {
-            let object = utf8("object_hex")
-                .and_then(decode_hex)
-                .ok_or_else(bad)?;
+            let object = utf8("object_hex").and_then(decode_hex).ok_or_else(bad)?;
             Ok(Ctor::Decode {
                 encoding: encoding.to_owned(),
                 object,
@@ -224,7 +223,7 @@ fn constructor_of(value: &Record) -> Result<Ctor, String> {
 /// The `builtin_bases` descriptor of an exception acknowledgement: the canonical builtin classes of the real MRO, in order. A non-empty list of
 /// distinct non-empty names ending `BaseException` (optionally followed by `object`). The immediate class and module are descriptive strings,
 /// never proof of identity: the constraints on the hierarchy are read from the canonical names PRESENT in the list.
-fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
+fn bases_of(value: Option<&Record>) -> Result<Vec<ErrorKind>, String> {
     let bad = |why: &str| format!("invalid acknowledgement: builtin_bases {why}");
     let Some(Record::Array(rows)) = value else {
         return Err(bad("is not a list"));
@@ -232,7 +231,10 @@ fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
     let mut bases: Vec<String> = Vec::new();
     for row in rows {
         let Some(name) = (match row {
-            Record::String(text) => text.as_str().filter(|name| !name.is_empty()).map(str::to_owned),
+            Record::String(text) => text
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             _ => None,
         }) else {
             return Err(bad("holds a name that is not non-empty text"));
@@ -259,7 +261,8 @@ fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
     if !has("OSError")
         && bases
             .iter()
-            .any(|name| crate::thrown::is_os_error_name(name))
+            .filter_map(|name| ErrorKind::from_class(name))
+            .any(crate::thrown::is_os_error)
     {
         return Err(bad("names an OSError-family class without OSError"));
     }
@@ -271,7 +274,10 @@ fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
     if has("ModuleNotFoundError") && !has("ImportError") {
         return Err(bad("names ModuleNotFoundError without ImportError"));
     }
-    Ok(bases)
+    Ok(bases
+        .iter()
+        .filter_map(|name| ErrorKind::from_class(name))
+        .collect())
 }
 
 fn parse_write_ack(ack: &Record) -> Result<Acknowledgement, String> {
@@ -315,8 +321,8 @@ fn parse_write_ack(ack: &Record) -> Result<Acknowledgement, String> {
         return Err(invalid("type, module and message are text"));
     };
     let bases = bases_of(ack.get("builtin_bases"))?;
-    let has = |name: &str| bases.iter().any(|base| base == name);
-    let (is_encode, is_decode) = (has("UnicodeEncodeError"), has("UnicodeDecodeError"));
+    let is_encode = bases.contains(&ErrorKind::TextEncode);
+    let is_decode = bases.contains(&ErrorKind::TextDecode);
     if (is_encode || is_decode) != with_constructor {
         return Err(invalid(
             "a constructor belongs to exactly the two Unicode classes",
@@ -371,8 +377,13 @@ fn parse_import_ack(ack: &Record) -> Result<Acknowledgement, String> {
     if let Record::Object(fields) = first {
         fields.retain(|(key, _)| key.as_str() != Some("builtin_bases"));
     }
-    if rows.iter().any(|row| row.get("constructor").is_some() || row.get("builtin_bases").is_some()) {
-        return Err(invalid("a constructor or a later descriptor in an import chain"));
+    if rows
+        .iter()
+        .any(|row| row.get("constructor").is_some() || row.get("builtin_bases").is_some())
+    {
+        return Err(invalid(
+            "a constructor or a later descriptor in an import chain",
+        ));
     }
     let Some(raised) = Raised::from_chain_record(&Record::Array(rows)) else {
         return Err(invalid("exception_chain is not a valid chain"));

@@ -11,6 +11,7 @@ use crate::gate_cli::{self, Values};
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use recipe_runtime::cliparse::{Kind, Opt, Spec};
+use recipe_runtime::error::ErrorKind;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,7 +22,10 @@ pub const RUNNER_SCRIPTS: [&str; 3] = ["serve_runner.sh", "debug-init.sh", "arm_
 type Env = BTreeMap<String, String>;
 
 fn env_of(pairs: &[(&str, &str)]) -> Env {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
 }
 
 fn nccl_presets() -> Vec<(&'static str, Env)> {
@@ -44,13 +48,22 @@ fn nccl_presets() -> Vec<(&'static str, Env)> {
 }
 
 fn nccl_invariants() -> Env {
-    env_of(&[("NCCL_DEBUG", "INFO"), ("NCCL_DEBUG_SUBSYS", "INIT,NET,GRAPH,ENV")])
+    env_of(&[
+        ("NCCL_DEBUG", "INFO"),
+        ("NCCL_DEBUG_SUBSYS", "INIT,NET,GRAPH,ENV"),
+    ])
 }
 
 fn nccl_transports() -> Vec<(&'static str, Env)> {
     vec![
-        ("socket", env_of(&[("NCCL_IB_DISABLE", "1"), ("NCCL_NET", "Socket")])),
-        ("rdma", env_of(&[("NCCL_IB_DISABLE", "0"), ("NCCL_NET", "IB")])),
+        (
+            "socket",
+            env_of(&[("NCCL_IB_DISABLE", "1"), ("NCCL_NET", "Socket")]),
+        ),
+        (
+            "rdma",
+            env_of(&[("NCCL_IB_DISABLE", "0"), ("NCCL_NET", "IB")]),
+        ),
     ]
 }
 
@@ -125,9 +138,17 @@ impl V {
             Record::Float(number) => V::Float(number),
             Record::String(text) => V::Str(text.to_string()),
             Record::Array(items) => V::List(items.into_iter().map(V::from_wire).collect()),
-            Record::Object(fields) => V::Dict(fields.into_iter().map(|(key, value)| {
-                (key.as_str().unwrap_or_default().to_owned(), V::from_wire(value))
-            }).collect()),
+            Record::Object(fields) => V::Dict(
+                fields
+                    .into_iter()
+                    .map(|(key, value)| {
+                        (
+                            key.as_str().unwrap_or_default().to_owned(),
+                            V::from_wire(value),
+                        )
+                    })
+                    .collect(),
+            ),
         }
     }
 
@@ -152,8 +173,17 @@ impl V {
             V::Int(n) => n.clone(),
             V::Float(f) => format!("{f:?}"),
             V::Str(s) => s.clone(),
-            V::List(l) => format!("[{}]", l.iter().map(V::py_repr).collect::<Vec<_>>().join(", ")),
-            V::Dict(d) => format!("{{{}}}", d.iter().map(|(k, v)| format!("{}: {}", py_repr_str(k), v.py_repr())).collect::<Vec<_>>().join(", ")),
+            V::List(l) => format!(
+                "[{}]",
+                l.iter().map(V::py_repr).collect::<Vec<_>>().join(", ")
+            ),
+            V::Dict(d) => format!(
+                "{{{}}}",
+                d.iter()
+                    .map(|(k, v)| format!("{}: {}", py_repr_str(k), v.py_repr()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 
@@ -173,7 +203,11 @@ impl V {
 }
 
 pub(crate) fn py_repr_str(s: &str) -> String {
-    let quote = if s.contains('\'') && !s.contains('"') { '"' } else { '\'' };
+    let quote = if s.contains('\'') && !s.contains('"') {
+        '"'
+    } else {
+        '\''
+    };
     let mut out = String::new();
     out.push(quote);
     for c in s.chars() {
@@ -194,27 +228,42 @@ pub(crate) fn py_repr_str(s: &str) -> String {
 }
 
 fn py_repr_list(items: &[&str]) -> String {
-    format!("[{}]", items.iter().map(|s| py_repr_str(s)).collect::<Vec<_>>().join(", "))
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|s| py_repr_str(s))
+            .collect::<Vec<_>>()
+            .join(", ")
+    )
 }
 
 /// An uncaught Python exception of the original: class and message.
 pub struct Raised {
-    pub class: &'static str,
+    pub kind: ErrorKind,
     pub message: String,
 }
 
 pub(crate) fn value_error<T>(message: String) -> Result<T, Raised> {
-    Err(Raised { class: "ValueError", message })
+    Err(Raised {
+        kind: ErrorKind::Value,
+        message,
+    })
 }
 
 pub(crate) fn key_error<T>(message: String) -> Result<T, Raised> {
     // `str(KeyError(msg))` is `repr(msg)`
-    Err(Raised { class: "KeyError", message: py_repr_str(&message) })
+    Err(Raised {
+        kind: ErrorKind::MissingKey,
+        message: py_repr_str(&message),
+    })
 }
 
 /// `manifest.get(key, default)` then `str(...)`.
 fn get_str(manifest: &V, key: &str, default: &str) -> String {
-    manifest.get(key).map_or_else(|| default.to_string(), V::py_str)
+    manifest
+        .get(key)
+        .map_or_else(|| default.to_string(), V::py_str)
 }
 
 fn py_strip(s: &str) -> &str {
@@ -223,7 +272,11 @@ fn py_strip(s: &str) -> &str {
 
 fn load_manifest(path: &str) -> Result<V, Raised> {
     let bytes = std::fs::read(path).map_err(|e| Raised {
-        class: if e.kind() == std::io::ErrorKind::NotFound { "FileNotFoundError" } else { "OSError" },
+        kind: if e.kind() == std::io::ErrorKind::NotFound {
+            ErrorKind::FileNotFound
+        } else {
+            ErrorKind::Io
+        },
         message: if e.kind() == std::io::ErrorKind::NotFound {
             format!("[Errno 2] No such file or directory: {}", py_repr_str(path))
         } else {
@@ -235,7 +288,7 @@ fn load_manifest(path: &str) -> Result<V, Raised> {
             role_contract::manifest_gate::manifest_or_empty(value),
         )),
         Err(error) => Err(Raised {
-            class: "YAMLError",
+            kind: ErrorKind::Yaml,
             message: error.to_string(),
         }),
     }
@@ -256,12 +309,20 @@ fn sorted_names(table: &[(&'static str, Env)]) -> Vec<&'static str> {
 pub fn build_nccl_env(manifest: &V) -> Result<Env, Raised> {
     let ic = match manifest.get("interconnect") {
         Some(v) if v.truthy() => v,
-        _ => return value_error("manifest.interconnect 부재 — NCCL 렌더 불가(fail-loud, 무증거 진행 금지)".into()),
+        _ => {
+            return value_error(
+                "manifest.interconnect 부재 — NCCL 렌더 불가(fail-loud, 무증거 진행 금지)".into(),
+            )
+        }
     };
     let hca = ic.get("hca_devices");
     let gid = ic.get("gid_index");
     let iface = ic.get("socket_iface");
-    for (name, v) in [("hca_devices", hca), ("gid_index", gid), ("socket_iface", iface)] {
+    for (name, v) in [
+        ("hca_devices", hca),
+        ("gid_index", gid),
+        ("socket_iface", iface),
+    ] {
         let missing = match v {
             None | Some(V::None) => true,
             Some(V::Str(s)) => s.is_empty(),
@@ -273,10 +334,17 @@ pub fn build_nccl_env(manifest: &V) -> Result<Env, Raised> {
         }
     }
     let hca_list: Vec<String> = match hca {
-        Some(V::Str(s)) => s.split(',').map(|h| py_strip(h).to_string()).filter(|h| !h.is_empty()).collect(),
+        Some(V::Str(s)) => s
+            .split(',')
+            .map(|h| py_strip(h).to_string())
+            .filter(|h| !h.is_empty())
+            .collect(),
         Some(V::List(l)) => l.iter().map(V::py_str).collect(),
         Some(other) => {
-            return Err(Raised { class: "AttributeError", message: format!("'{}' object has no attribute 'split'", type_name(other)) })
+            return Err(Raised {
+                kind: ErrorKind::Attribute,
+                message: format!("'{}' object has no attribute 'split'", type_name(other)),
+            })
         }
         None => Vec::new(),
     };
@@ -336,7 +404,10 @@ pub(crate) fn type_name(v: &V) -> &'static str {
 }
 
 fn body_lines(env: &Env) -> String {
-    env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n")
+    env.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn assemble(header: Vec<String>, env: &Env) -> String {
@@ -353,7 +424,10 @@ fn assemble(header: Vec<String>, env: &Env) -> String {
 
 pub fn render_nccl_envfile(manifest: &V) -> Result<String, Raised> {
     let env = build_nccl_env(manifest)?;
-    let preset_key = manifest.get("interconnect").and_then(|ic| ic.get("platform_preset")).map_or("None".to_string(), V::py_str);
+    let preset_key = manifest
+        .get("interconnect")
+        .and_then(|ic| ic.get("platform_preset"))
+        .map_or("None".to_string(), V::py_str);
     let header = vec![
         "# .env.interconnect — manifest-driven NCCL/RDMA env (render_dockerfile.sh 생성·비추적).".to_string(),
         format!("# 원천: manifest.interconnect(①환경값) + NCCL_PRESETS[{preset_key}](②프리셋) + NCCL_INVARIANTS(③불변)."),
@@ -366,7 +440,12 @@ pub fn render_nccl_envfile(manifest: &V) -> Result<String, Raised> {
 pub fn build_cluster_env(manifest: &V) -> Result<Env, Raised> {
     let nodes = match manifest.get("nodes") {
         Some(V::List(l)) if !l.is_empty() => l,
-        _ => return value_error("manifest.nodes[] 부재 — .env.cluster 렌더 불가(fail-loud, 무증거 진행 금지)".into()),
+        _ => {
+            return value_error(
+                "manifest.nodes[] 부재 — .env.cluster 렌더 불가(fail-loud, 무증거 진행 금지)"
+                    .into(),
+            )
+        }
     };
     let mut by_role: BTreeMap<String, &V> = BTreeMap::new();
     for n in nodes {
@@ -379,11 +458,17 @@ pub fn build_cluster_env(manifest: &V) -> Result<Env, Raised> {
     let (main, sub) = (by_role.get("main").copied(), by_role.get("sub").copied());
     let (Some(main), Some(sub)) = (main.filter(|n| n.truthy()), sub.filter(|n| n.truthy())) else {
         let roles: Vec<&str> = by_role.keys().map(String::as_str).collect();
-        return value_error(format!("manifest.nodes[] 에 role=main·sub 둘 다 필요(멀티 분산) — got roles={}", py_repr_list(&roles)));
+        return value_error(format!(
+            "manifest.nodes[] 에 role=main·sub 둘 다 필요(멀티 분산) — got roles={}",
+            py_repr_list(&roles)
+        ));
     };
     let master_ip = py_strip(&get_str(main, "host", "")).to_string();
     let slave_ip = py_strip(&get_str(sub, "host", "")).to_string();
-    let main_user = main.get("ssh_user").cloned().unwrap_or(V::Str(String::new()));
+    let main_user = main
+        .get("ssh_user")
+        .cloned()
+        .unwrap_or(V::Str(String::new()));
     let ssh_user = if main_user.truthy() {
         main_user.py_str()
     } else {
@@ -403,7 +488,10 @@ pub fn build_cluster_env(manifest: &V) -> Result<Env, Raised> {
     env.insert("SLAVE_HOST_IP".into(), slave_ip);
     env.insert("SSH_USER".into(), ssh_user);
     let presets = cluster_presets();
-    let platform = manifest.get("interconnect").filter(|v| v.truthy()).and_then(|ic| ic.get("platform_preset"));
+    let platform = manifest
+        .get("interconnect")
+        .filter(|v| v.truthy())
+        .and_then(|ic| ic.get("platform_preset"));
     let preset = match platform {
         Some(V::None) | None => None,
         Some(v) => lookup(&presets, &v.py_str()),
@@ -422,7 +510,11 @@ pub fn build_cluster_env(manifest: &V) -> Result<Env, Raised> {
 
 pub fn render_cluster_envfile(manifest: &V) -> Result<String, Raised> {
     let env = build_cluster_env(manifest)?;
-    let preset_key = manifest.get("interconnect").filter(|v| v.truthy()).and_then(|ic| ic.get("platform_preset")).map_or("None".to_string(), V::py_str);
+    let preset_key = manifest
+        .get("interconnect")
+        .filter(|v| v.truthy())
+        .and_then(|ic| ic.get("platform_preset"))
+        .map_or("None".to_string(), V::py_str);
     let header = vec![
         "# .env.cluster — manifest-driven Ray 클러스터-배포 env (render_dockerfile.sh --cluster-envfile 생성·비추적).".to_string(),
         format!("# 원천: manifest.nodes[](①환경값) + CLUSTER_PRESETS[{preset_key}](②프리셋) + CLUSTER_INVARIANTS(③불변)."),
@@ -455,10 +547,17 @@ fn dict(items: Vec<(&str, V)>) -> V {
 fn probe_env() -> Result<Env, Raised> {
     let nccl = nccl_presets();
     let cluster = cluster_presets();
-    let mut common: Vec<&str> = nccl.iter().map(|(k, _)| *k).filter(|k| lookup(&cluster, k).is_some()).collect();
+    let mut common: Vec<&str> = nccl
+        .iter()
+        .map(|(k, _)| *k)
+        .filter(|k| lookup(&cluster, k).is_some())
+        .collect();
     common.sort_unstable();
     let Some(first) = common.first() else {
-        return key_error("NCCL_PRESETS 와 CLUSTER_PRESETS 에 공통 프리셋이 없다 — env_tier 탐침 불가(fail-loud)".into());
+        return key_error(
+            "NCCL_PRESETS 와 CLUSTER_PRESETS 에 공통 프리셋이 없다 — env_tier 탐침 불가(fail-loud)"
+                .into(),
+        );
     };
     let probe = dict(vec![
         (
@@ -473,8 +572,16 @@ fn probe_env() -> Result<Env, Raised> {
         (
             "nodes",
             V::List(vec![
-                dict(vec![("role", s("main")), ("host", s("__probe_main_host__")), ("ssh_user", s("__probe_main_ssh__"))]),
-                dict(vec![("role", s("sub")), ("host", s("__probe_sub_host__")), ("ssh_user", s("__probe_sub_ssh__"))]),
+                dict(vec![
+                    ("role", s("main")),
+                    ("host", s("__probe_main_host__")),
+                    ("ssh_user", s("__probe_main_ssh__")),
+                ]),
+                dict(vec![
+                    ("role", s("sub")),
+                    ("host", s("__probe_sub_host__")),
+                    ("ssh_user", s("__probe_sub_ssh__")),
+                ]),
             ]),
         ),
     ]);
@@ -488,7 +595,10 @@ pub fn env_tier(key: &str) -> Result<(&'static str, Option<String>), Raised> {
     if nccl_invariants().contains_key(key) || cluster_invariants().contains_key(key) {
         return Ok(("invariant", None));
     }
-    if nccl_transports().iter().any(|(_, keys)| keys.contains_key(key)) {
+    if nccl_transports()
+        .iter()
+        .any(|(_, keys)| keys.contains_key(key))
+    {
         return Ok(("env", Some("interconnect.nccl_transport".into())));
     }
     let mut names = BTreeSet::new();
@@ -500,7 +610,10 @@ pub fn env_tier(key: &str) -> Result<(&'static str, Option<String>), Raised> {
         }
     }
     if !names.is_empty() {
-        return Ok(("preset", Some(names.into_iter().collect::<Vec<_>>().join(","))));
+        return Ok((
+            "preset",
+            Some(names.into_iter().collect::<Vec<_>>().join(",")),
+        ));
     }
     if let Some(value) = probe_env()?.get(key) {
         for (sentinel, field) in ENV_TIER_PROBES {
@@ -537,17 +650,32 @@ pub(crate) fn json_string(text: &str) -> String {
 // ── materializers ──────────────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn os_error(prefix: &str, error: &std::io::Error, path: &Path) -> Raised {
-    let (class, errno) = match error.kind() {
-        std::io::ErrorKind::NotFound => ("FileNotFoundError", 2),
-        std::io::ErrorKind::PermissionDenied => ("PermissionError", 13),
-        std::io::ErrorKind::AlreadyExists => ("FileExistsError", 17),
-        _ => ("OSError", error.raw_os_error().unwrap_or(5)),
+    let (kind, errno) = match error.kind() {
+        std::io::ErrorKind::NotFound => (ErrorKind::FileNotFound, 2),
+        std::io::ErrorKind::PermissionDenied => (ErrorKind::PermissionDenied, 13),
+        std::io::ErrorKind::AlreadyExists => (ErrorKind::FileExists, 17),
+        _ => (ErrorKind::Io, error.raw_os_error().unwrap_or(5)),
     };
     let _ = prefix;
-    Raised { class, message: format!("[Errno {errno}] {}: {}", error.to_string().split(" (os error").next().unwrap_or_default(), py_repr_str(&path.to_string_lossy())) }
+    Raised {
+        kind,
+        message: format!(
+            "[Errno {errno}] {}: {}",
+            error
+                .to_string()
+                .split(" (os error")
+                .next()
+                .unwrap_or_default(),
+            py_repr_str(&path.to_string_lossy())
+        ),
+    }
 }
 
-pub(crate) fn materialize_configs(skill_root: &Path, repo: &Path, topology: &str) -> Result<Vec<PathBuf>, Raised> {
+pub(crate) fn materialize_configs(
+    skill_root: &Path,
+    repo: &Path,
+    topology: &str,
+) -> Result<Vec<PathBuf>, Raised> {
     let src_dir = skill_root.join("assets").join("configs");
     let dst_dir = repo.join("output").join(topology).join("configs");
     std::fs::create_dir_all(&dst_dir).map_err(|e| os_error("makedirs", &e, &dst_dir))?;
@@ -555,11 +683,15 @@ pub(crate) fn materialize_configs(skill_root: &Path, repo: &Path, topology: &str
     for name in RUNNER_SCRIPTS {
         let src = src_dir.join(name);
         if !src.is_file() {
-            return Err(Raised { class: "FileNotFoundError", message: format!("shared runner source missing: {}", src.display()) });
+            return Err(Raised {
+                kind: ErrorKind::FileNotFound,
+                message: format!("shared runner source missing: {}", src.display()),
+            });
         }
         let dst = dst_dir.join(name);
         std::fs::copy(&src, &dst).map_err(|e| os_error("copy", &e, &dst))?;
-        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755)).map_err(|e| os_error("chmod", &e, &dst))?;
+        std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| os_error("chmod", &e, &dst))?;
         copied.push(dst);
     }
     Ok(copied)
@@ -588,7 +720,11 @@ fn materialize_env(repo: &str, topology: &str, manifest: &V) -> Result<PathBuf, 
     };
     let tiktoken = {
         let t = or_str("tiktoken_host_path");
-        if t.is_empty() { join_path(repo, "tiktoken_cache") } else { t }
+        if t.is_empty() {
+            join_path(repo, "tiktoken_cache")
+        } else {
+            t
+        }
     };
     let declared = or_str("quant_model_path");
     let (quant, quant_source) = if declared.is_empty() {
@@ -626,7 +762,14 @@ TIKTOKEN_HOST_PATH={tiktoken}\n"
 // ── command line ───────────────────────────────────────────────────────────────────────────────────
 
 fn opt(flags: &'static [&'static str], dest: &'static str, kind: Kind) -> Opt {
-    Opt { flags, dest, kind, help: None, required: false, group: None }
+    Opt {
+        flags,
+        dest,
+        kind,
+        help: None,
+        required: false,
+        group: None,
+    }
 }
 
 pub fn spec() -> Spec {
@@ -638,12 +781,24 @@ pub fn spec() -> Spec {
             opt(&["--self-test"], "self_test", Kind::Flag),
             opt(&["--nccl-envfile"], "nccl_envfile", Kind::Flag),
             opt(&["--cluster-envfile"], "cluster_envfile", Kind::Flag),
-            opt(&["--materialize-configs"], "materialize_configs", Kind::Flag),
+            opt(
+                &["--materialize-configs"],
+                "materialize_configs",
+                Kind::Flag,
+            ),
             opt(&["--materialize-env"], "materialize_env", Kind::Flag),
-            opt(&["--topology"], "topology", Kind::Choice(&["single", "multi"])),
+            opt(
+                &["--topology"],
+                "topology",
+                Kind::Choice(&["single", "multi"]),
+            ),
             opt(&["--repo"], "repo", Kind::Text),
             opt(&["--template"], "template", Kind::Text),
-            opt(&["--canonical-kind"], "canonical_kind", Kind::Choice(&["dockerfile", "source-build", "compose"])),
+            opt(
+                &["--canonical-kind"],
+                "canonical_kind",
+                Kind::Choice(&["dockerfile", "source-build", "compose"]),
+            ),
             opt(&["--manifest"], "manifest", Kind::Text),
             opt(&["--resolved"], "resolved", Kind::Text),
             opt(&["-o", "--out"], "out", Kind::Text),
@@ -657,12 +812,12 @@ pub fn spec() -> Spec {
 }
 
 pub(crate) fn report(raised: Raised) -> i32 {
-    if raised.class == "SystemExit" {
+    if let ErrorKind::Exit(status) = raised.kind {
         // `raise SystemExit("text")`: the text alone on stderr, status 1
         gate_cli::write_err(&format!("{}\n", raised.message));
-        return 1;
+        return status;
     }
-    gate_cli::write_err(&format!("{}: {}\n", raised.class, raised.message));
+    gate_cli::write_err(&format!("{}: {}\n", raised.kind.class(), raised.message));
     1
 }
 
@@ -693,14 +848,18 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
     if gate_cli::flag(&values, "allow_unvalidated") {
         gate_cli::write_err("[render] --allow-unvalidated: source-build 가드 WARN 강등(HITL 시도-빌드 — testlog 기록 의무)\n");
     }
-    let manifest_path = gate_cli::text(&values, "manifest").unwrap_or_else(|| "manifest.yaml".into());
+    let manifest_path =
+        gate_cli::text(&values, "manifest").unwrap_or_else(|| "manifest.yaml".into());
     let topology = gate_cli::text(&values, "topology");
     let scripts = gate_cli::scripts_dir(script, "render_dockerfile");
     let result: Result<i32, Raised> = (|| {
         if let Some(key) = gate_cli::text(&values, "env_tier") {
             let (tier, detail) = env_tier(&key)?;
             let detail = detail.map_or("null".to_string(), |d| json_string(&d));
-            gate_cli::write_out(&format!("{{\"tier\": {}, \"detail\": {detail}}}\n", json_string(tier)));
+            gate_cli::write_out(&format!(
+                "{{\"tier\": {}, \"detail\": {detail}}}\n",
+                json_string(tier)
+            ));
             return Ok(0);
         }
         if gate_cli::flag(&values, "self_test") {
@@ -716,16 +875,25 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
         }
         let repo = || -> String {
             gate_cli::text(&values, "repo").unwrap_or_else(|| {
-                let root = scripts.ancestors().nth(4).map(Path::to_path_buf).unwrap_or_else(|| scripts.clone());
+                let root = scripts
+                    .ancestors()
+                    .nth(4)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| scripts.clone());
                 root.to_string_lossy().into_owned()
             })
         };
         if gate_cli::flag(&values, "materialize_configs") {
             let Some(topology) = topology.as_deref() else {
-                gate_cli::write_err("[render] FAIL: --materialize-configs 에는 --topology {single|multi} 필요\n");
+                gate_cli::write_err(
+                    "[render] FAIL: --materialize-configs 에는 --topology {single|multi} 필요\n",
+                );
                 return Ok(2);
             };
-            let skill_root = scripts.parent().map(Path::to_path_buf).unwrap_or_else(|| scripts.clone());
+            let skill_root = scripts
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| scripts.clone());
             for c in materialize_configs(&skill_root, Path::new(&repo()), topology)? {
                 gate_cli::write_err(&format!("[render] materialize → {}\n", c.display()));
             }
@@ -733,15 +901,25 @@ pub fn run(script: Option<&std::ffi::OsStr>, args: &[std::ffi::OsString]) -> i32
         }
         if gate_cli::flag(&values, "materialize_env") {
             let Some(topology) = topology.as_deref() else {
-                gate_cli::write_err("[render] FAIL: --materialize-env 에는 --topology {single|multi} 필요\n");
+                gate_cli::write_err(
+                    "[render] FAIL: --materialize-env 에는 --topology {single|multi} 필요\n",
+                );
                 return Ok(2);
             };
             let manifest = load_manifest(&manifest_path)?;
             let env_path = materialize_env(&repo(), topology, &manifest)?;
-            gate_cli::write_err(&format!("[render] materialize env → {}\n", env_path.display()));
+            gate_cli::write_err(&format!(
+                "[render] materialize env → {}\n",
+                env_path.display()
+            ));
             return Ok(0);
         }
-        if let Some(status) = crate::render_template::run_render(&values, &scripts, &manifest_path, gate_cli::flag(&values, "allow_unvalidated"))? {
+        if let Some(status) = crate::render_template::run_render(
+            &values,
+            &scripts,
+            &manifest_path,
+            gate_cli::flag(&values, "allow_unvalidated"),
+        )? {
             return Ok(status);
         }
         Ok(crate::render_template::selftest::self_test(&scripts))

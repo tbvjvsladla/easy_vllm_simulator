@@ -19,17 +19,15 @@
 //! Observation: every file-system step is the real one; a [`Host`] may be told about them (the checks' control record), and production
 //! passes one that is not interested. Nothing here selects a provider or looks anything up.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::model_files::{exists, is_dir, join, os_failure, wire_text, ModelValue};
-use crate::operation_record::{
-    self, bind, int_of, string, text, Layout, Members, ObjectFields,
-};
+use crate::operation_record::{self, bind, int_of, string, text, Layout, Members, ObjectFields};
 use crate::recipe_set::split_path;
+use agent_runtime_support::encoding::EncodeError;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::encoding::EncodeError;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use agent_runtime_support::yaml;
 use std::io::Write;
@@ -185,7 +183,7 @@ fn makedirs_text(name: &Text<'static>) -> Done<()> {
     if !head.is_empty() && !tail.is_empty() && !exists(&head) {
         match makedirs_text(&head) {
             Ok(()) => {}
-            Err(failure) if failure.raised.class == "FileExistsError" => {}
+            Err(failure) if failure.raised.kind() == Some(ErrorKind::FileExists) => {}
             Err(failure) => return Err(failure),
         }
         if tail.as_str().eq(&Some(".")) {
@@ -221,7 +219,7 @@ fn makedirs(host: &mut dyn Host, path: &Record) -> Done<()> {
             host.record(
                 "makedirs_error",
                 vec![
-                    ("type", string(&failure.raised.class)),
+                    ("type", string(failure.raised.class())),
                     ("message", Record::String(text(&failure.raised.message))),
                 ],
             );
@@ -457,7 +455,7 @@ impl TextFile {
                 "file_write_error",
                 vec![
                     ("path", Record::String(text(&self.path))),
-                    ("type", string(&failure.raised.class)),
+                    ("type", string(failure.raised.class())),
                     ("message", Record::String(text(&failure.raised.message))),
                 ],
             );
@@ -537,7 +535,7 @@ impl TextFile {
                     "file_close_error",
                     vec![
                         ("path", Record::String(text(&self.path))),
-                        ("type", string(&failure.raised.class)),
+                        ("type", string(failure.raised.class())),
                         ("message", Record::String(text(&failure.raised.message))),
                     ],
                 ),
@@ -586,7 +584,7 @@ fn open_text(host: &mut dyn Host, path: &Text<'static>, append: bool) -> Done<Te
                     "file_open_error",
                     vec![
                         ("path", Record::String(text(path))),
-                        ("type", string(&failure.raised.class)),
+                        ("type", string(failure.raised.class())),
                         ("message", Record::String(text(&failure.raised.message))),
                     ],
                 );
@@ -664,7 +662,8 @@ fn dump_json(host: &mut dyn Host, file: &mut TextFile, value: &Record) -> Done<(
 fn join_run(repo_root: &Record, run_id: &Record) -> Done<Text<'static>> {
     let Record::String(root) = repo_root else {
         return Err(type_error(format!(
-            "expected str, bytes or os.PathLike object, not {}", repo_root.type_name()
+            "expected str, bytes or os.PathLike object, not {}",
+            repo_root.type_name()
         )));
     };
     let id = match run_id {
@@ -726,8 +725,19 @@ pub struct TrialArguments<'a> {
 }
 
 /// Writes the candidate as YAML when enabled, and JSON otherwise.
-pub fn write_trial(host: &mut dyn Host, yaml_enabled: bool, arguments: TrialArguments<'_>) -> Done<Record> {
-    let TrialArguments { run_dir, trial_number, log_text, profile, candidate, smoke } = arguments;
+pub fn write_trial(
+    host: &mut dyn Host,
+    yaml_enabled: bool,
+    arguments: TrialArguments<'_>,
+) -> Done<Record> {
+    let TrialArguments {
+        run_dir,
+        trial_number,
+        log_text,
+        profile,
+        candidate,
+        smoke,
+    } = arguments;
     makedirs(host, run_dir)?;
     let prefix = trial_prefix(trial_number)?;
     write_trial_files(
@@ -804,13 +814,10 @@ fn write_trial_files(
     with_text(host, &smoke_path, false, write_smoke)
 }
 
-pub fn append_correction(
-    host: &mut dyn Host,
-    run_dir: &Record,
-    record: &Record,
-) -> Done<Record> {
+pub fn append_correction(host: &mut dyn Host, run_dir: &Record, record: &Record) -> Done<Record> {
     makedirs(host, run_dir)?;
-    append_correction_at(host, &directory_text(run_dir), record).map(|value| Record::String(text(&value)))
+    append_correction_at(host, &directory_text(run_dir), record)
+        .map(|value| Record::String(text(&value)))
 }
 
 fn append_correction_at(
@@ -829,7 +836,8 @@ fn append_correction_at(
 
 pub fn write_summary(host: &mut dyn Host, run_dir: &Record, summary: &Record) -> Done<Record> {
     makedirs(host, run_dir)?;
-    write_summary_at(host, &directory_text(run_dir), summary).map(|value| Record::String(text(&value)))
+    write_summary_at(host, &directory_text(run_dir), summary)
+        .map(|value| Record::String(text(&value)))
 }
 
 fn write_summary_at(
@@ -868,7 +876,13 @@ impl RunLog {
     }
 
     pub(crate) fn write_trial(&self, trial: TrialLog<'_>) -> Done<()> {
-        let TrialLog { number: trial_number, engine_log: log_text, profile, candidate, smoke } = trial;
+        let TrialLog {
+            number: trial_number,
+            engine_log: log_text,
+            profile,
+            candidate,
+            smoke,
+        } = trial;
         makedirs_text(&self.directory)?;
         let prefix = Text::from(format!("trial{trial_number:02}"));
         write_trial_files(
@@ -995,7 +1009,9 @@ pub fn call(
     let bound = bind(&signature, args, kwargs).map_err(from_failure)?;
     match function {
         Function::NewRunDir => new_run_dir(host, &bound[0], &bound[1]),
-        Function::TrialPrefix => trial_prefix(&bound[0]).map(|prefix| Record::String(text(&prefix))),
+        Function::TrialPrefix => {
+            trial_prefix(&bound[0]).map(|prefix| Record::String(text(&prefix)))
+        }
         Function::WriteTrial => write_trial(
             host,
             yaml_enabled,

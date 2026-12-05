@@ -10,13 +10,14 @@
 
 use crate::cleanup_api::{answer_on, Defaults};
 use crate::cleanup_docker::{parser_write_failure, CleanupConsole, Ctor, Done, Thrown};
+use crate::error::ErrorKind;
 use crate::escalation::Raised;
 use crate::model_dyn::is_os_error;
+use crate::model_files::wire_text;
+use crate::operation_record::{object, render_line, string, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::transform_cli::Console;
 use agent_runtime_support::json::wire::{self, Record, Text};
-use crate::model_files::wire_text;
-use crate::operation_record::{object, render_line, string, Members, ObjectFields};
 use agent_runtime_support::serde_json::{self, Value};
 use std::io::{BufRead, Write};
 
@@ -279,7 +280,10 @@ fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
     let mut bases: Vec<String> = Vec::new();
     for row in rows {
         let Some(name) = (match row {
-            Record::String(text) => text.as_str().filter(|name| !name.is_empty()).map(str::to_owned),
+            Record::String(text) => text
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             _ => None,
         }) else {
             return Err(bad("holds a name that is not non-empty text"));
@@ -303,10 +307,10 @@ fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
         return Err(bad("does not end with BaseException"));
     }
     let has = |name: &str| bases.iter().any(|base| base == name);
-    if bases
-        .iter()
-        .any(|base| is_os_error(base) || base == "ConnectionError")
-        && !has("OSError")
+    if bases.iter().any(|base| {
+        ErrorKind::from_class(base)
+            .is_some_and(|kind| is_os_error(kind) || kind == ErrorKind::Connection)
+    }) && !has("OSError")
     {
         return Err(bad("names an OSError-family class without OSError"));
     }

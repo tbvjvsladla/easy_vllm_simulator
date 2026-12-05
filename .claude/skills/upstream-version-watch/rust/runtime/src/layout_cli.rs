@@ -28,7 +28,7 @@ pub fn run(host: &mut dyn Sink, argv: crate::gate_cli::Argv<'_>, columns: Option
     let script = world.script_file();
     let end = match main(&mut world) {
         Ok(_) => End::Returned,
-        Err(thrown) if thrown.raised.class == "SystemExit" => End::Exited(thrown),
+        Err(thrown) if thrown.raised.exit_status().is_some() => End::Exited(thrown),
         Err(thrown) => End::Raised(thrown),
     };
     let mut frames = std::mem::take(&mut world.frames);

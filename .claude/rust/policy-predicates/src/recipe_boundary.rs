@@ -24,7 +24,7 @@ impl From<Error> for Fail {
 fn thrown(t: &Thrown) -> Fail {
     Fail::new(
         "OwnerException",
-        format!("{}: {}", t.raised.class, t.raised.message),
+        format!("{}: {}", t.raised.class(), t.raised.message),
     )
 }
 

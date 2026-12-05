@@ -12,11 +12,12 @@
 
 use crate::os_text;
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::classify_source::{evidence_lines, load_registry, SourceFailure};
-use crate::http_direct::ErrorValue;
 use crate::classify_traceback::{block_report, report, Site};
 use crate::host::Sink;
+use crate::http_direct::ErrorValue;
 use crate::main_cmd::{argument_error, intern, split_usage};
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::runtime_patch::StdioProfile;
@@ -24,8 +25,8 @@ use crate::shell_json::strip;
 use crate::thrown::Done;
 use crate::torch_main::Refusal;
 use crate::wheel_main::ascii_encode_error;
-use agent_runtime_support::json;
 use crate::WireText;
+use agent_runtime_support::json;
 use agent_runtime_support::serde_json::{Map, Value as JsonValue};
 use fancy_regex::Regex;
 use recipe_runtime::cliparse::parse;
@@ -126,7 +127,6 @@ struct Arguments {
     log: Option<WireText>,
     patterns: WireText,
 }
-
 
 fn parse_arguments(world: &mut ClassifyWorld<'_>, default_patterns: &WireText) -> Flow<Arguments> {
     let program = world.argv.first().map_or_else(
@@ -253,9 +253,9 @@ fn refused_by_source(failure: SourceFailure, site: Site, script_path: &WireText)
     match failure {
         SourceFailure::Raised(error) => {
             // only OSError sites of the registry open and the escape decode have captured or derived frames
-            let known = matches!(error.class, "FileNotFoundError" | "IsADirectoryError" | "PermissionError" | "NotADirectoryError" | "OSError")
+            let known = matches!(error.kind, ErrorKind::FileNotFound | ErrorKind::IsDirectory | ErrorKind::PermissionDenied | ErrorKind::NotDirectory | ErrorKind::Io)
                 && site == Site::OpenPatterns
-                || error.class == "UnicodeDecodeError" && site == Site::EscapeDecode && error.attributes.iter().any(|(n, v)| {
+                || error.kind == ErrorKind::TextDecode && site == Site::EscapeDecode && error.attributes.iter().any(|(n, v)| {
                     *n == "encoding" && matches!(v, crate::http_direct::ErrorValue::Scalar(crate::http_direct::failure::ErrorScalar::Text(s)) if s.as_str() == Some("unicodeescape"))
                 });
             if known {
@@ -265,7 +265,7 @@ fn refused_by_source(failure: SourceFailure, site: Site, script_path: &WireText)
                     "registry_error_traceback_site",
                     format!(
                         "{}: {} raised while reading the registry; its traceback site was not captured",
-                        error.class,
+                        error.class(),
                         error.message.as_str().map(str::to_owned).unwrap_or_default()
                     ),
                 )
@@ -326,7 +326,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
     };
     let loaded = load_registry(&arguments.patterns).map_err(|failure| {
         let site = match &failure {
-            SourceFailure::Raised(error) if error.class == "UnicodeDecodeError" => {
+            SourceFailure::Raised(error) if error.kind == ErrorKind::TextDecode => {
                 Site::EscapeDecode
             }
             _ => Site::OpenPatterns,
@@ -360,7 +360,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
             .map_err(|error| refusal("search_failure", format!("{pattern:?}: {error}")))?;
         let Some(found) = first else { continue };
         let Some(class) = record.class.as_deref() else {
-            let mut error = builtin("KeyError", "'class'");
+            let mut error = builtin(ErrorKind::MissingKey, "'class'");
             error.args = vec![ErrorValue::text("class")];
             return Err(Stop::Rendered(report(&error, Site::ClassKey, &script_path)));
         };
@@ -371,7 +371,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
                 "matched_lines_failure",
                 format!(
                     "{}: {}",
-                    error.class,
+                    error.class(),
                     error
                         .message
                         .as_str()
@@ -392,7 +392,7 @@ pub fn main(world: &mut ClassifyWorld<'_>) -> Flow<()> {
             ("evidence", &evidence),
         ]);
         print_report(world, &out, Site::PrintMatched, &script_path)?;
-        return Err(Stop::Exit(if class == "requirements-fixable" {
+        return Err(Stop::Exit(if matches!(class, "requirements-fixable") {
             0
         } else {
             1

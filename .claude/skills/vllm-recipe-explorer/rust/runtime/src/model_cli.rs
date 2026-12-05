@@ -2,22 +2,23 @@
 //! stream text. Program names in usage and help are the original `.py` names. An exception nothing handles ends the run with the
 //! whole `Class: message` block of Python's report on standard error (the interpreter's frames are not reproduced), status 1.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::Error;
 use crate::cli::Run;
 use crate::cliparse::{
     exit_with, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Positional, Spec,
     Value,
 };
+use crate::error::Error;
+use crate::error::ErrorKind;
 use crate::model_card::{
     self, with_commas, ExternalCheck, ExternalReport, Fetch, Origin, Verdict, HF_API_BASE,
 };
 use crate::model_config::{self, DEFAULT_NAS_HOST_ROOT};
-use crate::operation_record::{self, display, text, Layout, Members, ObjectFields};
-use agent_runtime_support::json::wire::Record;
-use crate::model_dyn::{is_os_error, is_value_error, Message};
+use crate::model_dyn::{is_value_error, Message};
 use crate::model_selftest;
+use crate::operation_record::{self, display, text, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use std::collections::BTreeMap;
 
 fn dumps(value: &Record) -> Res<Text<'static>> {
@@ -147,8 +148,6 @@ fn flag(values: &BTreeMap<&'static str, Value>, dest: &str) -> bool {
     matches!(values.get(dest), Some(Value::Flag))
 }
 
-
-
 // ── parse_model_config ──────────────────────────────────────────────────────────────────────────
 
 fn parse_spec() -> Spec {
@@ -204,7 +203,7 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
     let result = model_config::parse_at(&path, &nas_root, &Text::from("/app/models"));
     let result = match result {
         Ok(result) => result,
-        Err(failure) if failure.class() == "FileNotFoundError" => {
+        Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단: ")
@@ -213,7 +212,7 @@ pub fn parse_main(args: &[std::ffi::OsString], columns: Option<&str>) -> Run {
             );
             return streams.finish(2);
         }
-        Err(failure) if is_value_error(failure.class()) => {
+        Err(failure) if is_value_error(failure.kind()) => {
             streams.eprint(
                 &Message::new()
                     .lit("[parse_model_config] 중단(해소 실패): ")
@@ -373,7 +372,7 @@ fn crosscheck_with_count<C>(
         }
     }) {
         Ok(report) => report,
-        Err(failure) if failure.class() == "FileNotFoundError" => {
+        Err(failure) if failure.kind() == ErrorKind::FileNotFound => {
             streams.eprint(
                 &Message::new()
                     .lit("[crosscheck] STOP: ")
@@ -483,11 +482,6 @@ fn crosscheck_with_hf(
         model_card::compare_hf_total(fetch(repo)?, local.and_then(Option::as_ref))
     };
     crosscheck_with_count(args, columns, local_count, compare)
-}
-
-/// An operating-system or value failure the model scripts catch by class.
-pub fn is_caught_class(class: &str) -> bool {
-    is_os_error(class) || is_value_error(class)
 }
 
 #[cfg(test)]

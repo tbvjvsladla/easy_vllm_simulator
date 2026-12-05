@@ -12,6 +12,7 @@
 //! example a failed tunnel) is reported by its `Class: message` block alone, and the `AttributeError` suggestion line is not reproduced.
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::http_direct::PyException;
 use crate::wheel_fetch::Origin;
@@ -439,8 +440,8 @@ fn json_frames(site: JsonSite) -> Vec<Frame> {
 
 /// The frames from `urlopen` down to where the exception was raised, innermost first; `None` for a failure with no site here.
 fn urlopen_frames(error: &PyException) -> Option<Vec<Frame>> {
-    match error.class {
-        "HTTPError" => Some(vec![
+    match error.kind {
+        ErrorKind::HttpStatus => Some(vec![
             HTTP_ERROR_DEFAULT,
             CALL_CHAIN,
             PARENT_ERROR,
@@ -448,7 +449,7 @@ fn urlopen_frames(error: &PyException) -> Option<Vec<Frame>> {
             OPENER_OPEN_RESPONSE,
             URLOPEN,
         ]),
-        "URLError" => Some(vec![
+        ErrorKind::Url => Some(vec![
             DO_OPEN_RAISE,
             HTTPS_OPEN,
             CALL_CHAIN,
@@ -456,7 +457,7 @@ fn urlopen_frames(error: &PyException) -> Option<Vec<Frame>> {
             OPENER_OPEN,
             URLOPEN,
         ]),
-        "UnicodeEncodeError" => Some(vec![
+        ErrorKind::TextEncode => Some(vec![
             ENCODE_REQUEST,
             PUTREQUEST,
             CLIENT_SEND_REQUEST_PUT,
@@ -595,9 +596,9 @@ fn frame_lines(frame: &Frame, script: &WireText, out: &mut WireText) {
 /// `Class: message` of `traceback.format_exception_only` (the module is shown for every class outside `builtins`), with its line end.
 pub fn exception_block(error: &PyException) -> WireText {
     let mut block = wire_text(&if error.module == "builtins" {
-        error.class.to_string()
+        error.class().to_string()
     } else {
-        format!("{}.{}", error.module, error.class)
+        format!("{}.{}", error.module, error.class())
     });
     if !error.message.is_empty() {
         block.push_str(": ");
@@ -624,10 +625,10 @@ pub fn fetch_report(error: &PyException, origin: Origin, script: &WireText) -> W
         report.push_text(&exception_block(error));
         return report;
     }
-    if let (Origin::UrlOpen, "URLError", Some(crate::http_direct::Link::Context(reason))) =
-        (origin, error.class, &error.link)
+    if let (Origin::UrlOpen, ErrorKind::Url, Some(crate::http_direct::Link::Context(reason))) =
+        (origin, error.kind, &error.link)
     {
-        if reason.class == "SSLCertVerificationError" {
+        if reason.kind == ErrorKind::Certificate {
             traceback(
                 &handshake_frames(),
                 script,

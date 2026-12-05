@@ -12,17 +12,19 @@
 //! The four module constants are values given to each call ([`Constants`]), never read from the environment. Observation: the HTTP
 //! steps are told to an [`Observe`] (the checks' control record); production tells nothing.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::functional_http::{open, parse_url, OpenError};
 use crate::model_dyn::{json_text, json_truthy};
+use crate::model_files::decode_utf8;
 use crate::model_files::{wire_text, ModelJson, ModelValue};
-use crate::operation_record::{self, bind, integer, object, string, text as record_text, truthy, Layout, Members};
+use crate::operation_record::ObjectFields;
+use crate::operation_record::{
+    self, bind, integer, object, string, text as record_text, truthy, Layout, Members,
+};
 use agent_runtime_support::json::call::{optional, required, Param, Signature};
 use agent_runtime_support::json::wire::Record;
-use crate::model_files::decode_utf8;
-use crate::operation_record::ObjectFields;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{self, Value};
 
 pub const MODULE: &str = "functional_smoke";
@@ -85,15 +87,19 @@ impl Constants {
                 Some("_REASONING_PROMPT") => self.reasoning_prompt = value.clone(),
                 Some("_TOOL_PROMPT") => self.tool_prompt = value.clone(),
                 Some("_WEATHER_TOOL") => self.weather_tool = value.clone(),
-                _ => return Err(format!(
-                    "globals member {} is not usable",
-                    agent_runtime_support::repr_text::exact::repr_code_points(name.code_points(), 0)
-                )),
+                _ => {
+                    return Err(format!(
+                        "globals member {} is not usable",
+                        agent_runtime_support::repr_text::exact::repr_code_points(
+                            name.code_points(),
+                            0
+                        )
+                    ))
+                }
             }
         }
         Ok(())
     }
-
 }
 
 const WEATHER_TOOL: &str = r#"{"type": "function", "function": {"name": "get_weather", "description": "Get the current weather for a given city.", "parameters": {"type": "object", "properties": {"city": {"type": "string", "description": "City name."}}, "required": ["city"]}}}"#;
@@ -154,7 +160,7 @@ fn hex(bytes: &[u8]) -> String {
 fn shown(raised: &Raised) -> String {
     format!(
         "{}: {}",
-        raised.class,
+        raised.class(),
         raised
             .message
             .as_str()
@@ -182,7 +188,7 @@ fn read_events(observer: &mut dyn Observe, label: &str, outcome: &Result<Vec<u8>
         Err(raised) => observer.record_wire(
             &format!("{label}_read_error"),
             vec![
-                ("type", string(&raised.class)),
+                ("type", string(raised.class())),
                 ("message", Record::String(record_text(&raised.message))),
             ],
         ),
@@ -247,7 +253,7 @@ fn exchange<V: SmokeValue, R: SmokeValue>(
                 observer,
                 "request_new_error",
                 vec![
-                    ("type", string(&raised.class)),
+                    ("type", string(raised.class())),
                     ("message", Record::String(record_text(&raised.message))),
                 ],
             );
@@ -328,7 +334,7 @@ fn exchange<V: SmokeValue, R: SmokeValue>(
                 observer,
                 "urlopen_error",
                 vec![
-                    ("type", string(&raised.class)),
+                    ("type", string(raised.class())),
                     ("module", string(&raised.module)),
                     ("message", Record::String(record_text(&raised.message))),
                 ],
@@ -365,27 +371,57 @@ trait SmokeValue: Clone {
 
 impl SmokeValue for Record {
     fn object(pairs: Vec<(&str, Self)>) -> Self {
-        Self::Object(pairs.into_iter().map(|(key, value)| (key.to_owned().into(), value)).collect())
+        Self::Object(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (key.to_owned().into(), value))
+                .collect(),
+        )
     }
-    fn array(items: Vec<Self>) -> Self { Self::Array(items) }
-    fn null() -> Self { Self::Null }
-    fn boolean(flag: bool) -> Self { Self::Bool(flag) }
-    fn integer(n: i64) -> Self { integer(n) }
-    fn zero_float() -> Self { Self::Float(0.0) }
-    fn text(value: &str) -> Self { string(value) }
+    fn array(items: Vec<Self>) -> Self {
+        Self::Array(items)
+    }
+    fn null() -> Self {
+        Self::Null
+    }
+    fn boolean(flag: bool) -> Self {
+        Self::Bool(flag)
+    }
+    fn integer(n: i64) -> Self {
+        integer(n)
+    }
+    fn zero_float() -> Self {
+        Self::Float(0.0)
+    }
+    fn text(value: &str) -> Self {
+        string(value)
+    }
     fn report_text(value: Text<'static>) -> Result<Self, Raised> {
         Ok(Self::String(record_text(&value)))
     }
-    fn is_null(&self) -> bool { matches!(self, Self::Null) }
-    fn truthy(&self) -> bool { truthy(self) }
-    fn is_object(&self) -> bool { matches!(self, Self::Object(_)) }
-    fn items(&self) -> Option<&[Self]> { Record::items(self) }
-    fn lookup(&self, key: &str) -> Option<&Self> { self.get(key) }
+    fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+    fn truthy(&self) -> bool {
+        truthy(self)
+    }
+    fn is_object(&self) -> bool {
+        matches!(self, Self::Object(_))
+    }
+    fn items(&self) -> Option<&[Self]> {
+        Record::items(self)
+    }
+    fn lookup(&self, key: &str) -> Option<&Self> {
+        self.get(key)
+    }
     fn member(&self, key: &str) -> Result<Option<&Self>, Raised> {
         if self.is_object() {
             Ok(self.get(key))
         } else {
-            Err(Raised::plain("AttributeError", &format!("'{}' object has no attribute 'get'", self.type_name())))
+            Err(Raised::plain(
+                "AttributeError",
+                &format!("'{}' object has no attribute 'get'", self.type_name()),
+            ))
         }
     }
     fn non_blank(&self) -> bool {
@@ -394,7 +430,9 @@ impl SmokeValue for Record {
     fn is_text(&self, literal: &str) -> bool {
         matches!(self, Self::String(value) if value.as_str() == Some(literal))
     }
-    fn wire_payload(&self) -> Record { self.clone() }
+    fn wire_payload(&self) -> Record {
+        self.clone()
+    }
     fn decode_reply(value: &str) -> Result<Self, Raised> {
         operation_record::parse_str(value).map_err(failure)
     }
@@ -660,18 +698,30 @@ pub(crate) fn smoke_model(
     observer: &mut dyn Observe,
     inputs: SmokeInputs<'_>,
 ) -> Result<ModelJson, Raised> {
-    let SmokeInputs { base_url: base, model, candidate, mocks, timeout } = inputs;
+    let SmokeInputs {
+        base_url: base,
+        model,
+        candidate,
+        mocks,
+        timeout,
+    } = inputs;
     let timeout = Record::Float(timeout);
     match (model, candidate, mocks) {
         (ModelValue::Native(model), ModelValue::Native(candidate), ModelValue::Native(mocks)) => {
             if mocks.is_null() {
-                run_smoke(&Constants::native(), model, candidate, &Record::Null, |payload| {
-                    exchange(observer, base, payload, &timeout)
-                }).map(ModelJson::Wire)
+                run_smoke(
+                    &Constants::native(),
+                    model,
+                    candidate,
+                    &Record::Null,
+                    |payload| exchange(observer, base, payload, &timeout),
+                )
+                .map(ModelJson::Wire)
             } else {
                 run_smoke(&Constants::native(), model, candidate, mocks, |payload| {
                     exchange(observer, base, payload, &timeout)
-                }).map(ModelJson::Native)
+                })
+                .map(ModelJson::Native)
             }
         }
         _ => run_smoke(
@@ -680,7 +730,8 @@ pub(crate) fn smoke_model(
             &candidate.to_record(),
             &mocks.to_record(),
             |payload| exchange(observer, base, payload, &timeout),
-        ).map(ModelJson::Wire),
+        )
+        .map(ModelJson::Wire),
     }
 }
 

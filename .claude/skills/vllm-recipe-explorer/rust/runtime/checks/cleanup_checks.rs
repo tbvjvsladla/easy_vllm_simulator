@@ -11,7 +11,9 @@
 use agent_runtime_support::json::wire::{Record, Text};
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
-use recipe_runtime::operation_record::{integer, parse, render_line, string, Members, ObjectFields};
+use recipe_runtime::operation_record::{
+    integer, parse, render_line, string, Members, ObjectFields,
+};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -422,9 +424,15 @@ fn install(area: &Area, exchanges: &[Exchange], repeat: bool) -> Standin {
     // Keep the writable descriptor in the writer child. Concurrent fixture children can
     // otherwise inherit it during fork and make the executable fail with ETXTBSY.
     let mut writer = command("/bin/bash", area, "");
-    writer.args(["-c", "exec /bin/cat > \"$1\"", "write-stand-in"]).arg(&path);
+    writer
+        .args(["-c", "exec /bin/cat > \"$1\"", "write-stand-in"])
+        .arg(&path);
     let written = finish(writer, Some(format!("{}\n", script.join("\n")).as_bytes()));
-    assert!(written.status.success(), "{}", String::from_utf8_lossy(&written.stderr));
+    assert!(
+        written.status.success(),
+        "{}",
+        String::from_utf8_lossy(&written.stderr)
+    );
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
     Standin {
         peer,
@@ -730,7 +738,9 @@ fn positioned(case: &Record, want: Record, root: &str) -> Record {
                 let encode = matches!(map.field("kind"), Some(Record::String(kind)) if kind.as_str() == Some("unicode_encode"));
                 let mut copy = Members::new();
                 for (key, each) in map.iter() {
-                    let moved = if encode && (key.as_str() == Some("start") || key.as_str() == Some("end")) {
+                    let moved = if encode
+                        && (key.as_str() == Some("start") || key.as_str() == Some("end"))
+                    {
                         if key.as_str() == Some("start") {
                             *from = Some(int_of(each));
                         }
@@ -2177,7 +2187,11 @@ mod new_cases {
     fn public_cleanup_launcher_keeps_parser_streams_and_dry_run_effects() {
         let work = lab("cleanup-launcher", &table_exchanges(), false);
         let launcher = "node/.claude/skills/vllm-recipe-explorer/scripts/cleanup_docker.sh";
-        put(&work.area.root, launcher, include_bytes!("../../../scripts/cleanup_docker.sh"));
+        put(
+            &work.area.root,
+            launcher,
+            include_bytes!("../../../scripts/cleanup_docker.sh"),
+        );
         let executable = PathBuf::from(layout_name(&work.area.root, "cleanup_docker"));
         std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_cleanup_docker"), executable).unwrap();
@@ -2209,11 +2223,14 @@ mod new_cases {
         let report = String::from_utf8(dry.stdout).unwrap();
         assert!(report.contains("KEEP  easy-vllm:keepme"));
         assert!(report.contains("DRY-RUN"));
-        assert_eq!(work.standin.calls(), [
-            vec!["ps", "-a", "--format", "{{.Image}}"],
-            vec!["image", "ls", "-a", "--format", "{{json .}}"],
-            vec!["system", "df"],
-        ]);
+        assert_eq!(
+            work.standin.calls(),
+            [
+                vec!["ps", "-a", "--format", "{{.Image}}"],
+                vec!["image", "ls", "-a", "--format", "{{json .}}"],
+                vec!["system", "df"],
+            ]
+        );
         assert!(!work.standin.state().mismatch);
     }
 
@@ -2924,7 +2941,9 @@ mod events_cases {
             "UnicodeError" => bases.push("ValueError"),
             _ => {}
         }
-        if class != "Exception" {
+        if recipe_runtime::error::ErrorKind::from_class(class)
+            != Some(recipe_runtime::error::ErrorKind::Exception)
+        {
             bases.push("Exception");
         }
         bases.extend(["BaseException", "object"]);

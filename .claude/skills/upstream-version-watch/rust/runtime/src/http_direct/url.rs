@@ -292,10 +292,7 @@ fn full_url_of(without_fragment: &str, fragment: Option<&str>) -> String {
 }
 
 fn unknown_url_type(full_url: &str) -> PyException {
-    value_error(&format!(
-        "unknown url type: {}",
-        repr_str(full_url)
-    ))
+    value_error(&format!("unknown url type: {}", repr_str(full_url)))
 }
 
 /// `urllib.request.unwrap`.
@@ -450,7 +447,7 @@ mod tests {
         else {
             panic!("expected the ValueError");
         };
-        assert_eq!(error.class, "ValueError");
+        assert_eq!(error.class(), "ValueError");
         assert_eq!(
             error.message.as_str().map(str::to_owned).unwrap(),
             "unknown url type: 'x/y'"

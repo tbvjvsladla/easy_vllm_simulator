@@ -7,14 +7,16 @@
 //! process's own. The control record records, in order, every file open and read, every standard-input read and every complete line
 //! written to standard error. Nothing here is a transformation: every call is the existing owners'.
 
-use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
-use crate::model_files::wire_text;
-use crate::operation_record::{self, exception_fields, integer, string, text as record_text, Members, ObjectFields};
 use crate::model_cli::Streams;
+use crate::model_files::wire_text;
+use crate::operation_record::{
+    self, exception_fields, integer, string, text as record_text, Members, ObjectFields,
+};
 use crate::pyexpr::Res;
 use crate::rope_translate::{Profile, MODULE as ROPE_MODULE};
 use crate::transform_api::{call, constants, Function};
@@ -189,8 +191,10 @@ impl Controlled {
             let points = self.pending.code_points().collect::<Vec<_>>();
             let line = Text::from_code_points(points[..=at].to_vec());
             self.pending = Text::from_code_points(points[at + 1..].to_vec());
-            self.trace
-                .push(event("stderr", vec![("text", Record::String(record_text(&line)))]));
+            self.trace.push(event(
+                "stderr",
+                vec![("text", Record::String(record_text(&line)))],
+            ));
         }
     }
 
@@ -356,8 +360,7 @@ pub fn run_cli_case(
     };
     let (status, kind, raised) = match outcome {
         Ok(Exit { status, context }) => {
-            let mut exit = Raised::new("SystemExit", "builtins", Text::from(status.to_string()));
-            exit.set_exit_status(status);
+            let mut exit = Raised::exit(status);
             if let Some(context) = context {
                 exit.cause = Some(Box::new(context));
                 exit.via_context = true;
@@ -367,7 +370,7 @@ pub fn run_cli_case(
         Err(raised) => (1, "exception", raised),
     };
     row.set("kind", string(kind));
-    row.set("type", string(&raised.class));
+    row.set("type", string(raised.class()));
     row.set("message", Record::String(record_text(&raised.message)));
     row.set("exception_chain", raised.chain_record());
     row.set("status", integer(status));

@@ -8,10 +8,10 @@
 //! import routing and does not exist here (the record has no `python_routing`). The file reads and the child processes are real: the
 //! caller runs the fixture with its own stand-in `docker` as `PATH`.
 
-use crate::error::{Error, ErrorKind};
 use crate::cleanup_api::{call, resolve, trace_event, trace_stderr, Capture, Globals};
 use crate::cleanup_cli::{conclude, end, exit_status, End, LiveConsole};
 use crate::cleanup_docker::{dto, CleanupConsole, Done, Thrown, World, MODULE};
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::memory_cli::write_real_stderr;
 use crate::memory_system::{startup_stdio, StdioAtStart};
@@ -76,7 +76,8 @@ impl Case {
         else {
             return Err(spec_error("the spec is not an object"));
         };
-        if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE)) {
+        if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE))
+        {
             return Err(spec_error("the owner is cleanup_docker"));
         }
         let (mut repo, mut argv) = (None, Vec::new());
@@ -160,7 +161,7 @@ impl Case {
 }
 
 fn thrown_fields(row: &mut Members, thrown: &Thrown) {
-    row.set("type", string(&thrown.raised.class));
+    row.set("type", string(thrown.raised.class()));
     row.set("message", code_text(&thrown.raised.message));
     row.set("exception_chain", thrown.chain());
 }

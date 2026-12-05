@@ -11,8 +11,8 @@
 //!   first `InvalidVersion` ends it and gives `versions[0]` of the original container, anything else propagates), sorts them stably in PEP 440 order and
 //!   returns the RAW original element at the end (`newest` true) or the start of that order.
 
-use recipe_runtime::error::Error as OperationError;
 use crate::wire_text;
+use recipe_runtime::error::Error as OperationError;
 
 use crate::dto_decode::bind_required;
 use crate::pep440::{Refusal, Version};
@@ -153,7 +153,7 @@ fn version_text(text: &WireText) -> Result<Option<Version>, Raised> {
         Ok(version) => Ok(Some(version)),
         Err(Refusal::Invalid) => Ok(None),
         Err(Refusal::Thrown(thrown)) => Err(Raised::builtin(
-            &thrown.raised.class,
+            thrown.raised.class(),
             &thrown
                 .raised
                 .message

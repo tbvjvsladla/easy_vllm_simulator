@@ -1,24 +1,13 @@
 //! An exception of a call with the constructor fields of each row of its chain, and the ancestry the caller reported for it.
 
-use crate::WireText;
-use crate::tagged::Argument;
 use crate::dto::encode_hex;
+use crate::tagged::Argument;
+use crate::WireText;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::error::ErrorKind;
 use recipe_runtime::escalation::Raised;
-use recipe_runtime::operation_record::{integer, object, string};
-
-pub(crate) fn exit_with_code(code: i64) -> Raised {
-    let row = object([
-        ("type", string("SystemExit")),
-        ("module", string("builtins")),
-        ("message", string(&code.to_string())),
-        ("suppress_context", Record::Bool(false)),
-        ("relation", Record::Null),
-        ("code", integer(code)),
-    ]);
-    Raised::from_chain_record(&Record::Array(vec![row])).expect("valid SystemExit record")
-}
+use recipe_runtime::operation_record::{integer, string};
 
 /// The fields the classes whose constructor needs more than the message are rebuilt from (the ACTUAL ones: nothing is guessed from a message).
 #[derive(Clone, Debug)]
@@ -62,7 +51,7 @@ pub struct Thrown {
     pub ctors: Vec<Option<Ctor>>,
     /// The canonical builtin classes in the MRO of an exception the CALLER reported, in MRO order; `None` for one raised here. It classifies
     /// `except` clauses (argparse's, the loader's) and is not part of the result chain.
-    pub bases: Option<Vec<String>>,
+    pub bases: Option<Vec<ErrorKind>>,
 }
 
 pub type Done<T> = Result<T, Box<Thrown>>;
@@ -73,7 +62,7 @@ pub(crate) fn from_failure(failure: OperationError) -> Box<Thrown> {
 
 impl Thrown {
     pub(crate) fn code(&self) -> Option<Record> {
-        self.raised.chain_record().items()?.first()?.get("code").cloned()
+        self.raised.code()
     }
 
     pub fn plain(raised: Raised) -> Box<Thrown> {
@@ -167,39 +156,23 @@ impl Thrown {
     }
 
     /// Whether a canonical builtin class is among the ancestors: by the reported descriptor, else (raised here) by the builtin class name.
-    pub fn is_a(&self, builtin: &str) -> bool {
+    pub fn is_a(&self, builtin: ErrorKind) -> bool {
         match &self.bases {
-            Some(bases) => bases.iter().any(|base| base == builtin),
+            Some(bases) => bases.contains(&builtin),
             None => {
                 self.raised.module == "builtins"
-                    && (self.raised.class == builtin
-                        || (builtin == "ImportError" && self.raised.class == "ModuleNotFoundError")
-                        || (builtin == "OSError" && is_os_error_name(&self.raised.class)))
+                    && self.raised.kind().is_some_and(|kind| {
+                        kind == builtin
+                            || (builtin == ErrorKind::Import && kind == ErrorKind::ModuleNotFound)
+                            || (builtin == ErrorKind::Io && is_os_error(kind))
+                    })
             }
         }
     }
 }
 
-pub(crate) fn is_os_error_name(class: &str) -> bool {
-    matches!(
-        class,
-        "OSError"
-            | "FileNotFoundError"
-            | "PermissionError"
-            | "IsADirectoryError"
-            | "NotADirectoryError"
-            | "FileExistsError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "ProcessLookupError"
-            | "BrokenPipeError"
-            | "BlockingIOError"
-            | "ConnectionError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "ConnectionRefusedError"
-            | "TimeoutError"
-    )
+pub(crate) fn is_os_error(kind: ErrorKind) -> bool {
+    recipe_runtime::model_dyn::is_os_error(kind) || kind == ErrorKind::Connection
 }
 
 /// The `UnicodeEncodeError` of encoding `object` as UTF-8 (`surrogateescape`): the class and message of the common encoder's failure and

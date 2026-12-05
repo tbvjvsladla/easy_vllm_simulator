@@ -10,9 +10,9 @@
 //! The record and request handling is shared with the HTTPS fetch service (`crate::fetch_https::jsonl`): a [`Service`] names the operation,
 //! the function of the argument-count message and the scope, and the caller supplies the fetch.
 
+use crate::wire_text;
 use agent_runtime_support::json::wire::Record;
 use recipe_runtime::operation_record::string;
-use crate::wire_text;
 
 use super::failure::ErrorValue;
 use super::wire::Dial;
@@ -22,11 +22,11 @@ use super::{
 };
 use crate::dto::encode_record;
 use crate::dto_decode::bind_required;
-use agent_runtime_support::json::call::{required, Param, Signature};
+use crate::tagged::Argument;
 use crate::torch_pin::Raised;
 use crate::version_api::{parse_request, record as refusal_record, Request};
+use agent_runtime_support::json::call::{required, Param, Signature};
 use recipe_runtime::error::Error as OperationError;
-use crate::tagged::Argument;
 
 /// The one operation of this service.
 pub const OPERATION: &str = "resolve_torch_pin.fetch_http_direct";
@@ -89,7 +89,7 @@ fn error_value(value: &ErrorValue) -> Record {
 /// One exception of a chain as the saved originals write it (`next` carries the cause or context).
 fn exception_value(error: &PyException) -> Record {
     let mut row = Record::Object(Vec::new());
-    row.set("type", string(error.class));
+    row.set("type", string(error.class()));
     row.set("module", string(error.module));
     row.set("message", Record::String(error.message.clone()));
     row.set(
@@ -123,9 +123,7 @@ fn exception_value(error: &PyException) -> Record {
             Record::Array(
                 headers
                     .iter()
-                    .map(|(name, value)| {
-                        Record::Array(vec![string(name), string(value)])
-                    })
+                    .map(|(name, value)| Record::Array(vec![string(name), string(value)]))
                     .collect(),
             ),
         );
@@ -183,7 +181,10 @@ struct FetchRequest {
 
 impl FetchRequest {
     /// These services have their own request error wording for one positional or keyword.
-    fn bind(request: &Request, function: &'static str) -> Result<Result<Self, FetchFailure>, String> {
+    fn bind(
+        request: &Request,
+        function: &'static str,
+    ) -> Result<Result<Self, FetchFailure>, String> {
         const URL: &[Param] = &[required("url")];
         let signature = Signature {
             name: function,

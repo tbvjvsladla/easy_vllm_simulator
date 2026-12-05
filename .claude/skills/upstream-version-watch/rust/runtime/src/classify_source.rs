@@ -15,15 +15,16 @@
 //! string operations, so the public API can name the caller object a returned string *is*, without comparing values.
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
-use crate::http_direct::PyException;
 use crate::http_direct::ErrorValue;
+use crate::http_direct::PyException;
 use crate::py_errors::{builtin, os_error_with_filename};
 use crate::shell_json::strip;
+use crate::tagged::Argument;
 use crate::textfile::{StreamFailure, TextStream};
 use crate::unicode_escape::{decode, EscapeFailure, InvalidEscape};
 use crate::WireText;
-use crate::tagged::Argument;
 use fancy_regex::Regex;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
@@ -63,7 +64,7 @@ pub fn type_name(value: &Argument) -> &'static str {
 }
 
 fn type_error(message: &str) -> SourceFailure {
-    raised(builtin("TypeError", message))
+    raised(builtin(ErrorKind::Type, message))
 }
 
 pub fn unicode_decode_exception(
@@ -80,7 +81,7 @@ pub fn unicode_decode_exception(
     };
     let message = format!("'{encoding}' codec can't decode {subject}: {reason}");
     PyException {
-        class: "UnicodeDecodeError",
+        kind: ErrorKind::TextDecode,
         module: "builtins",
         message: wire_text(&message),
         args: vec![
@@ -206,7 +207,7 @@ fn open_registry(name: &WireText) -> Result<std::fs::File, SourceFailure> {
         )
     })?;
     if bytes.contains(&0) {
-        return Err(raised(builtin("ValueError", "embedded null byte")));
+        return Err(raised(builtin(ErrorKind::Value, "embedded null byte")));
     }
     use std::os::unix::ffi::OsStringExt;
     let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes.into_owned()));
@@ -539,7 +540,13 @@ mod tests {
         Argument::str(text)
     }
     fn lines(text: &str, pattern: &str) -> MatchedLines {
-        matched_lines(&s(text), &s(pattern), &Argument::int(5), &Argument::int(1000)).unwrap()
+        matched_lines(
+            &s(text),
+            &s(pattern),
+            &Argument::int(5),
+            &Argument::int(1000),
+        )
+        .unwrap()
     }
     fn value(result: &MatchedLines) -> &str {
         &result.text
@@ -573,7 +580,8 @@ mod tests {
         );
         assert_eq!(lines("A FAIL\nB FAIL", "FAIL").origin, Origin::Fresh);
         assert_eq!(lines("a\nb", "a.b").origin, Origin::Singleton);
-        let cut = matched_lines(&s("한글x"), &s("x"), &Argument::int(5), &Argument::int(-1)).unwrap();
+        let cut =
+            matched_lines(&s("한글x"), &s("x"), &Argument::int(5), &Argument::int(-1)).unwrap();
         assert_eq!(value(&cut), "한글");
         assert_eq!(cut.origin, Origin::Fresh);
     }
@@ -708,7 +716,10 @@ mod tests {
         let (dir2, path2) = registry(b"\xef\xbb\xbf- signature: \"A\"\nclass: arbitrary\n");
         assert_eq!(load_patterns(&path2).unwrap().patterns.len(), 0);
         let (dir3, path3) = registry(b"- signature: \"\\u0041\\nB\"\nclass: arbitrary\n");
-        assert_eq!(ordered_fields(&load_patterns(&path3).unwrap())[0][0].1, "A\nB");
+        assert_eq!(
+            ordered_fields(&load_patterns(&path3).unwrap())[0][0].1,
+            "A\nB"
+        );
         let (dir4, path4) = registry(b"- signature: \"\\x0\"\nclass: arbitrary\n");
         match load_patterns(&path4) {
             Err(SourceFailure::Raised(error)) => assert_eq!(
@@ -719,7 +730,7 @@ mod tests {
         }
         let (dir5, path5) = registry(b"- signature: \"A\"\nclass: arbitrary\n\xff");
         match load_patterns(&path5) {
-            Err(SourceFailure::Raised(error)) => assert_eq!(error.class, "UnicodeDecodeError"),
+            Err(SourceFailure::Raised(error)) => assert_eq!(error.class(), "UnicodeDecodeError"),
             other => panic!("{other:?}"),
         }
         for dir in [dir, dir2, dir3, dir4, dir5] {
@@ -730,11 +741,11 @@ mod tests {
     #[test]
     fn open_failures_carry_the_files_errno_and_the_type_error_of_a_bad_path() {
         match load_patterns(&s("/definitely/not/here.yaml")) {
-            Err(SourceFailure::Raised(error)) => assert_eq!(error.class, "FileNotFoundError"),
+            Err(SourceFailure::Raised(error)) => assert_eq!(error.class(), "FileNotFoundError"),
             other => panic!("{other:?}"),
         }
         match load_patterns(&Argument::str(&std::env::temp_dir().to_string_lossy())) {
-            Err(SourceFailure::Raised(error)) => assert_eq!(error.class, "IsADirectoryError"),
+            Err(SourceFailure::Raised(error)) => assert_eq!(error.class(), "IsADirectoryError"),
             other => panic!("{other:?}"),
         }
         match load_patterns(&Argument::None) {

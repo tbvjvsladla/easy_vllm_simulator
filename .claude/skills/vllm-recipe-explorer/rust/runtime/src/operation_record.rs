@@ -3,9 +3,9 @@
 use crate::error::{Error, ErrorKind};
 use crate::model_files::wire_text;
 use crate::pyexpr::{exception, Res};
+use agent_runtime_support::decimal::{float_from_int, int_from_float};
 use agent_runtime_support::json::call::{Signature, Source};
 use agent_runtime_support::json::wire::{self, Record, Text};
-use agent_runtime_support::decimal::{float_from_int, int_from_float};
 use agent_runtime_support::repr_text::exact::float_repr;
 use num_bigint::BigInt;
 use std::borrow::Cow;
@@ -39,7 +39,6 @@ pub fn text(value: &Text<'static>) -> Text<'static> {
 }
 
 pub(crate) fn trim_wire(value: &Text<'_>) -> Text<'static> {
-
     if let Some(text) = value.as_str() {
         return text.trim().to_owned().into();
     }
@@ -153,11 +152,10 @@ pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<Text<'stati
         for (index, value) in items.iter().enumerate() {
             if index > 0 {
                 out.push_str(if matches!(layout, Layout::Compact) {
-                        ", "
-                    } else {
-                        ","
-                    },
-                );
+                    ", "
+                } else {
+                    ","
+                });
             }
             if let Layout::Pretty(width) = layout {
                 newline(out, depth + 1, width);
@@ -222,11 +220,10 @@ pub fn render(value: &Record, ascii: bool, layout: Layout) -> Result<Text<'stati
                 |out, (name, value)| {
                     out.push_json_string(name, ascii);
                     out.push_str(if matches!(layout, Layout::Tight) {
-                            ":"
-                        } else {
-                            ": "
-                        },
-                    );
+                        ":"
+                    } else {
+                        ": "
+                    });
                     format(out, value, ascii, layout, depth + 1)
                 },
             )?,
@@ -248,7 +245,6 @@ pub struct Request {
     pub extras: Members,
 }
 
-
 pub fn request(line: &[u8]) -> Result<Request, Record> {
     request_with(line, &["globals"])
 }
@@ -269,9 +265,15 @@ pub fn request_with(line: &[u8], extras: &[&str]) -> Result<Request, Record> {
             .map(|(key, value)| (key.clone().into_owned(), Record::decode(value)))
             .collect(),
         globals: request.members.get("globals").map(Record::decode),
-        extras: extras.iter().filter_map(|key| {
-            request.members.get(key).map(|value| ((*key).to_owned().into(), Record::decode(value)))
-        }).collect(),
+        extras: extras
+            .iter()
+            .filter_map(|key| {
+                request
+                    .members
+                    .get(key)
+                    .map(|value| ((*key).to_owned().into(), Record::decode(value)))
+            })
+            .collect(),
     })
 }
 
@@ -312,12 +314,9 @@ pub fn reply(
 pub fn exception_fields(raised: &crate::escalation::Raised) -> [(&'static str, Record); 4] {
     [
         ("kind", string("exception")),
-        ("type", string(&raised.class)),
+        ("type", string(raised.class())),
         ("message", Record::String(text(&raised.message))),
-        (
-            "exception_chain",
-            raised.chain_record(),
-        ),
+        ("exception_chain", raised.chain_record()),
     ]
 }
 
@@ -474,7 +473,9 @@ pub(crate) fn int_of(value: &Record) -> Res<BigInt> {
         Record::Bool(flag) => Ok(BigInt::from(*flag)),
         Record::Integer(digits) => Ok(digits.parse().expect("validated integer")),
         Record::Float(number) => int_from_float(*number).map_err(exception),
-        Record::String(text) => int_from_points(&text.code_points().collect::<Vec<_>>()).map_err(exception),
+        Record::String(text) => {
+            int_from_points(&text.code_points().collect::<Vec<_>>()).map_err(exception)
+        }
         other => Err(Error::new(
             ErrorKind::Type,
             format!(
@@ -493,7 +494,9 @@ pub(crate) fn float_of(value: &Record) -> Res<f64> {
             float_from_int(&digits.parse().expect("validated integer")).map_err(exception)
         }
         Record::Float(number) => Ok(*number),
-        Record::String(text) => float_from_points(&text.code_points().collect::<Vec<_>>()).map_err(exception),
+        Record::String(text) => {
+            float_from_points(&text.code_points().collect::<Vec<_>>()).map_err(exception)
+        }
         other => Err(Error::new(
             ErrorKind::Type,
             format!(
@@ -521,7 +524,9 @@ pub(crate) fn get<'a>(value: &'a Record, key: &str) -> Res<&'a Record> {
 pub(crate) fn item<'a>(value: &'a Record, key: &str) -> Res<&'a Record> {
     let message = match value {
         Record::Object(fields) => {
-            return fields.field(key).ok_or_else(|| crate::pyexpr::missing_key(key))
+            return fields
+                .field(key)
+                .ok_or_else(|| crate::pyexpr::missing_key(key))
         }
         Record::Array(_) => "list indices must be integers or slices, not str".to_owned(),
         Record::String(_) => "string indices must be integers, not 'str'".to_owned(),
@@ -534,7 +539,10 @@ pub(crate) fn items(value: &Record) -> Res<Cow<'_, [Record]>> {
     match value {
         Record::Array(items) => Ok(Cow::Borrowed(items)),
         Record::Object(fields) => Ok(Cow::Owned(
-            fields.iter().map(|(key, _)| Record::String(key.clone())).collect(),
+            fields
+                .iter()
+                .map(|(key, _)| Record::String(key.clone()))
+                .collect(),
         )),
         Record::String(text) => Ok(Cow::Owned(
             text.code_points()
@@ -570,7 +578,9 @@ pub(crate) fn optional_field<'a>(
     key: &str,
     default: Record,
 ) -> Res<Cow<'a, Record>> {
-    Ok(mapping(value)?.field(key).map_or(Cow::Owned(default), Cow::Borrowed))
+    Ok(mapping(value)?
+        .field(key)
+        .map_or(Cow::Owned(default), Cow::Borrowed))
 }
 
 pub(crate) fn is_null(value: &Record) -> bool {
@@ -622,7 +632,9 @@ fn repeat_sequence(value: &Record, count: &BigInt) -> Option<Res<Record>> {
             )
         })?;
         let count = usize::try_from(count.max(0)).expect("nonnegative index");
-        let total = length.checked_mul(count).filter(|&n| i64::try_from(n).is_ok());
+        let total = length
+            .checked_mul(count)
+            .filter(|&n| i64::try_from(n).is_ok());
         let memory_error = |_| Error::new(ErrorKind::Memory, "");
         match value {
             Record::Array(values) => {
@@ -775,9 +787,12 @@ pub(crate) fn equal(left: &Record, right: &Record) -> bool {
             a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b))
         }
         (Record::Object(a), Record::Object(b)) => {
-            a.len() == b.len() && a.iter().all(|(name, left)| {
-                b.iter().find(|(key, _)| key == name).is_some_and(|(_, right)| equal(left, right))
-            })
+            a.len() == b.len()
+                && a.iter().all(|(name, left)| {
+                    b.iter()
+                        .find(|(key, _)| key == name)
+                        .is_some_and(|(_, right)| equal(left, right))
+                })
         }
         _ => left == right,
     }

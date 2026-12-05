@@ -113,7 +113,6 @@ fn print_error(world: &mut TorchWorld<'_>, text: &WireText) -> Done<()> {
     world.host.err(&wire_text("\n"))
 }
 
-
 /// The usage and the help of this parser name the required positional `vllm_version`; the recipe package's `cliparse` can only model an optional one
 /// (`[vllm_version]`). The brackets are removed from every text it formats; the required-argument error is written here (see [`parse_arguments`]).
 fn requiring_positional(text: &WireText) -> WireText {
@@ -523,8 +522,7 @@ fn thrown_from_pin(raised: PinRaised) -> Stop {
         .into_iter()
         .next()
         .expect("a raised exception has a row");
-    let mut error = Raised::new(&row.class, &row.module, row.message);
-    error.code = None;
+    let error = Raised::new(&row.class, &row.module, row.message);
     // an exception raised inside `packaging.version` passes through frames this port has no metadata for: it is reported by its text alone
     Stop::Uncaught(Thrown::plain(error))
 }

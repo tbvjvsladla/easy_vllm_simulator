@@ -79,7 +79,7 @@ mod tests {
         assert!(outcome(b"HTTP/1.1 200 Connection Established\r\n\r\n").is_ok());
         assert!(outcome(b"HTTP/1.0 200 OK\r\nVia: x\r\n\r\n").is_ok());
         let refusal = raised(b"HTTP/1.1 403 Forbidden\r\n\r\n");
-        assert_eq!(refusal.class, "OSError");
+        assert_eq!(refusal.class(), "OSError");
         assert_eq!(
             refusal.message.as_str().map(str::to_owned).unwrap(),
             "Tunnel connection failed: 403 Forbidden"
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn a_damaged_reply_raises_the_http_client_exception() {
-        assert_eq!(raised(b"not HTTP\r\n\r\n").class, "BadStatusLine");
-        assert_eq!(raised(b"").class, "RemoteDisconnected");
+        assert_eq!(raised(b"not HTTP\r\n\r\n").class(), "BadStatusLine");
+        assert_eq!(raised(b"").class(), "RemoteDisconnected");
     }
 }

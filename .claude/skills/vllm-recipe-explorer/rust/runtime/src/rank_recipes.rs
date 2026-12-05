@@ -9,13 +9,14 @@ use crate::estimate_vram::{
 };
 use crate::model_files::ModelValue;
 use crate::operation_record::{
-    display, float_of, get, integer, is_null, items, multiply, optional_field, string, truthy, Members,
+    display, float_of, get, integer, is_null, items, multiply, optional_field, string, truthy,
+    Members,
 };
 use crate::pyexpr::{big, exception, Res};
-use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::decimal::int_from_float;
-use agent_runtime_support::sort_schedule::sort_indices;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::repr_text::format_fixed_decimal;
+use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive};
 
@@ -185,7 +186,7 @@ pub fn fmt_num(value: &Record, ndigits: &Record) -> Res<Text<'static>> {
     }
     let number = match float_of(value) {
         Ok(number) => number,
-        Err(failure) if failure.class() == "TypeError" || failure.class() == "ValueError" => {
+        Err(failure) if failure.kind() == ErrorKind::Type || failure.kind() == ErrorKind::Value => {
             return Ok(display(value));
         }
         Err(failure) => return Err(failure),
@@ -241,7 +242,9 @@ pub(crate) fn percent_d(value: &Record) -> Res<String> {
     match value {
         Record::Integer(number) => Ok(number.to_string()),
         Record::Bool(flag) => Ok(u8::from(*flag).to_string()),
-        Record::Float(number) => int_from_float(*number).map(|n| n.to_string()).map_err(exception),
+        Record::Float(number) => int_from_float(*number)
+            .map(|n| n.to_string())
+            .map_err(exception),
         other => Err(Error::new(
             ErrorKind::Type,
             format!(
@@ -253,7 +256,10 @@ pub(crate) fn percent_d(value: &Record) -> Res<String> {
 }
 
 fn fields<const N: usize>(entries: [(&str, Record); N]) -> Members {
-    entries.into_iter().map(|(key, value)| (key.to_owned().into(), value)).collect()
+    entries
+        .into_iter()
+        .map(|(key, value)| (key.to_owned().into(), value))
+        .collect()
 }
 
 /// `len(value)`.
@@ -273,9 +279,10 @@ fn length_of(value: &Record) -> Res<usize> {
 fn first_item(value: &Record) -> Res<Record> {
     match value {
         Record::Array(items) => Ok(items[0].clone()),
-        Record::String(text) => Ok(Record::String(Text::from_code_points(vec![
-            text.code_points().next().expect("nonempty string"),
-        ]))),
+        Record::String(text) => Ok(Record::String(Text::from_code_points(vec![text
+            .code_points()
+            .next()
+            .expect("nonempty string")]))),
         Record::Object(_) => Err(Error::new(ErrorKind::MissingKey, "0")),
         other => Err(Error::new(
             ErrorKind::Type,

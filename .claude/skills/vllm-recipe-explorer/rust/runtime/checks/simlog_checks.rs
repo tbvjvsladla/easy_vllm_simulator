@@ -1,15 +1,16 @@
-use agent_runtime_support::json::wire::Text;
+use crate::error::ErrorKind;
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 
 use recipe_runtime::operation_record::parse as loads_text;
-use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::string as wire_string;
+use recipe_runtime::operation_record::Members;
 use recipe_runtime::operation_record::ObjectFields;
 #[path = "record_checks.rs"]
 pub mod record_checks;
-use record_checks::InspectRecord;
 use recipe_runtime::model_files::PrivateDirectory;
 use recipe_runtime::observe::same_record;
+use record_checks::InspectRecord;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -93,7 +94,9 @@ fn rebase(value: &Record, root: &str) -> Record {
                     at += 1;
                 }
             }
-            Record::String(agent_runtime_support::json::wire::Text::from_code_points(out))
+            Record::String(agent_runtime_support::json::wire::Text::from_code_points(
+                out,
+            ))
         }
         Record::Array(entries) => {
             Record::Array(entries.iter().map(|each| rebase(each, root)).collect())
@@ -733,9 +736,18 @@ mod new_cases {
             (r#"{"a": [], "b": {}}"#, "a: []\nb: {}\n"),
             (r#"{"a": [1, 2]}"#, "a:\n- 1\n- 2\n"),
             (r#"{"a": {"b": {"c": 1}}}"#, "a:\n  b:\n    c: 1\n"),
-            (r#"["yes", "1", "", "a: b", " x", "null", "1.5", "-", "a b"]"#, "- 'yes'\n- '1'\n- ''\n- 'a: b'\n- ' x'\n- 'null'\n- '1.5'\n- '-'\n- a b\n"),
-            (r#"["a\nb", "tab\there"]"#, "- \"a\\nb\"\n- \"tab\\there\"\n"),
-            ("[1.5, true, false, null]", "- 1.5\n- true\n- false\n- null\n"),
+            (
+                r#"["yes", "1", "", "a: b", " x", "null", "1.5", "-", "a b"]"#,
+                "- 'yes'\n- '1'\n- ''\n- 'a: b'\n- ' x'\n- 'null'\n- '1.5'\n- '-'\n- a b\n",
+            ),
+            (
+                r#"["a\nb", "tab\there"]"#,
+                "- \"a\\nb\"\n- \"tab\\there\"\n",
+            ),
+            (
+                "[1.5, true, false, null]",
+                "- 1.5\n- true\n- false\n- null\n",
+            ),
             (r#"["한글", "😀"]"#, "- 한글\n- 😀\n"),
         ];
         for (value, want) in cases {
@@ -871,12 +883,15 @@ mod new_cases {
 
 mod helper_cases {
     use super::*;
-    use recipe_runtime::operation_record::write_json_chunks;
     use agent_runtime_support::serde_json::Value;
     use agent_runtime_support::yaml;
+    use recipe_runtime::operation_record::write_json_chunks;
 
     #[derive(Debug)]
-    enum ChunkError { Sink, Encode }
+    enum ChunkError {
+        Sink,
+        Encode,
+    }
 
     fn value(text: &str) -> Record {
         loads_text(&Text::from(text.to_string())).expect("JSON")
@@ -940,14 +955,19 @@ mod helper_cases {
     #[test]
     fn a_failing_sink_ends_the_stream_at_that_chunk_and_the_chunks_before_it_were_handed_over() {
         let mut taken = 0;
-        let result = write_json_chunks(&value(r#"["a", "b", "c"]"#), 2, |_| {
-            taken += 1;
-            if taken == 3 {
-                Err(ChunkError::Sink)
-            } else {
-                Ok(())
-            }
-        }, |_| ChunkError::Encode);
+        let result = write_json_chunks(
+            &value(r#"["a", "b", "c"]"#),
+            2,
+            |_| {
+                taken += 1;
+                if taken == 3 {
+                    Err(ChunkError::Sink)
+                } else {
+                    Ok(())
+                }
+            },
+            |_| ChunkError::Encode,
+        );
         assert!(matches!(result, Err(ChunkError::Sink)));
         assert_eq!(taken, 3);
         // Nesting past the encoder's depth is refused, after the chunks before it.
@@ -956,10 +976,15 @@ mod helper_cases {
             deep = Record::Array(vec![deep]);
         }
         let mut count = 0;
-        let result = write_json_chunks(&deep, 2, |_| {
-            count += 1;
-            Ok(())
-        }, |_| ChunkError::Encode);
+        let result = write_json_chunks(
+            &deep,
+            2,
+            |_| {
+                count += 1;
+                Ok(())
+            },
+            |_| ChunkError::Encode,
+        );
         assert!(matches!(result, Err(ChunkError::Encode)));
         assert!(count > 900);
     }
@@ -995,11 +1020,11 @@ mod helper_cases {
 
 mod buffering_cases {
     use super::*;
+    use recipe_runtime::operation_record::{integer, parse, render_line, string};
     use recipe_runtime::simlog::{
         run_in_block, write_summary, write_trial, Done, FsRaw, Host, Plain, Raw, TextFile,
     };
     use recipe_runtime::simlog_api::chain_of as chain_record;
-    use recipe_runtime::operation_record::{integer, parse, render_line, string};
 
     fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
         let line = render_line(&chain_record(failure)).expect("JSON chain");
@@ -1236,8 +1261,10 @@ mod buffering_cases {
                         Err(failure) => {
                             steps.push(Record::Array(vec![
                                 int(index),
-                                wire_string(&failure.raised.class),
-                                Record::String(recipe_runtime::operation_record::text(&failure.raised.message)),
+                                wire_string(failure.raised.class()),
+                                Record::String(recipe_runtime::operation_record::text(
+                                    &failure.raised.message,
+                                )),
                                 calls_value(&log.borrow().calls),
                                 int(log.borrow().attempts),
                             ]));
@@ -1352,7 +1379,13 @@ mod buffering_cases {
             let shown = fields
                 .iter()
                 .filter(|(key, _)| ["type", "message"].contains(key))
-                .map(|(_, value)| value.text().and_then(|text| text.as_str()).expect("event text").to_string())
+                .map(|(_, value)| {
+                    value
+                        .text()
+                        .and_then(|text| text.as_str())
+                        .expect("event text")
+                        .to_string()
+                })
                 .collect();
             self.events.push((name.to_string(), shown));
         }
@@ -1412,7 +1445,7 @@ mod buffering_cases {
         );
         let (area, host, outcome) = summary_run(&summary, plan(&[0], false, false));
         let failure = outcome.expect_err("the write fails");
-        assert_eq!(failure.raised.class, "OSError");
+        assert_eq!(failure.raised.class(), "OSError");
         assert_eq!(
             failure
                 .raised
@@ -1538,7 +1571,7 @@ mod buffering_cases {
             },
         );
         let failure = outcome.expect_err("the buffered write fails");
-        assert_eq!(failure.raised.class, "OSError");
+        assert_eq!(failure.raised.class(), "OSError");
         assert!(failure.raised.cause.is_none());
         // The YAML text is one buffered write; its raw write happens at the close, so the failure is a close error, not a write event.
         assert!(!host
@@ -1557,9 +1590,9 @@ mod buffering_cases {
 
 mod close_cases {
     use super::*;
+    use recipe_runtime::operation_record::{parse, render_line, string};
     use recipe_runtime::simlog::{write_summary, FsRaw, Host, Raw};
     use recipe_runtime::simlog_api::chain_of as chain_record;
-    use recipe_runtime::operation_record::{parse, render_line, string};
 
     fn chain_of(failure: &recipe_runtime::simlog::Thrown) -> Record {
         let line = render_line(&chain_record(failure)).expect("JSON chain");
@@ -1727,7 +1760,7 @@ mod close_cases {
         // A good body: the bytes were written, the close error is the exception, observed as `file_close_error`, never as `file_close`.
         let (area, host, outcome) = run(5, false, r#"{"a": 1}"#);
         let failure = outcome.expect_err("the close fails");
-        assert_eq!(failure.raised.class, "OSError");
+        assert_eq!(failure.raised.class(), "OSError");
         assert_eq!(
             failure
                 .raised
@@ -1760,10 +1793,10 @@ mod close_cases {
                 .expect("text"),
             "[Errno 9] Bad file descriptor"
         );
-        assert_eq!(failure.raised.class, "OSError");
+        assert_eq!(failure.raised.class(), "OSError");
         let (_, host_eintr, outcome) = run(4, false, "{}");
         let failure = outcome.expect_err("the close fails");
-        assert_eq!(failure.raised.class, "InterruptedError");
+        assert_eq!(failure.raised.class(), "InterruptedError");
         assert_eq!(
             failure
                 .raised

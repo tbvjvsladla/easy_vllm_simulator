@@ -4,6 +4,7 @@
 use crate::thrown::{Done, Thrown};
 use crate::WireText;
 use agent_runtime_support::json::wire::Record;
+use recipe_runtime::error::ErrorKind;
 use recipe_runtime::escalation::Raised;
 
 /// The installation the original's `import yaml` meets: the bundled PyYAML 6.0.3, or none.
@@ -46,17 +47,11 @@ impl YamlProfile {
             YamlProfile::Absent => Err(Box::new(Thrown {
                 raised: Raised::plain("ModuleNotFoundError", "No module named 'yaml'"),
                 ctors: Vec::new(),
-                bases: Some(
-                    [
-                        "ModuleNotFoundError",
-                        "ImportError",
-                        "Exception",
-                        "BaseException",
-                    ]
-                    .iter()
-                    .map(|name| name.to_string())
-                    .collect(),
-                ),
+                bases: Some(vec![
+                    ErrorKind::ModuleNotFound,
+                    ErrorKind::Import,
+                    ErrorKind::Exception,
+                ]),
             })),
         }
     }
@@ -91,7 +86,7 @@ pub trait Host: Sink {
 
 /// `except (AttributeError, OSError): pass` of `ArgumentParser._print_message`: whether the exception is one of those or a subclass.
 pub fn argparse_swallows(thrown: &Thrown) -> bool {
-    thrown.is_a("OSError") || thrown.is_a("AttributeError")
+    thrown.is_a(ErrorKind::Io) || thrown.is_a(ErrorKind::Attribute)
 }
 
 /// The outcome of one argparse output write: `Some` only for an exception argparse does not swallow.

@@ -5,25 +5,27 @@
 
 use agent_runtime_support::decimal;
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{
-    compare_text, contains, ends_with, int_over_float,
-    is_os_value_or_struct_error, is_type_or_value_error, lstrip_slashes, round_to_int,
-    rstrip_slashes, s, starts_with, tail_from, KeyMap, Message, ModelKey, Warnings,
+    compare_text, contains, ends_with, int_over_float, is_os_value_or_struct_error,
+    is_type_or_value_error, lstrip_slashes, round_to_int, rstrip_slashes, s, starts_with,
+    tail_from, KeyMap, Message, ModelKey, Warnings,
 };
 use crate::model_files::{
     basename, entries_ending_with, exists, file_size, handle_size, is_dir, is_file, join,
-    model_path, loads_header_unique, lower, model_json_from_utf8, open_binary, read_model_json,
+    loads_header_unique, lower, model_json_from_utf8, model_path, open_binary, read_model_json,
     read_unbounded_header, read_unique_model_json, read_up_to, ModelJson, ModelObject, ModelText,
     ModelValue,
 };
-use crate::operation_record::{display, ensure_hashable, integer, object, string, text, Members, ObjectFields};
+use crate::operation_record::{
+    display, ensure_hashable, integer, object, string, text, Members, ObjectFields,
+};
 use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::json::wire::Record;
-use agent_runtime_support::sort_schedule::sort_indices;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{Map, Value};
+use agent_runtime_support::sort_schedule::sort_indices;
 use num_bigint::BigInt;
 use num_traits::{ToPrimitive, Zero};
 
@@ -215,18 +217,31 @@ pub struct KvLayers {
 
 impl KvLayers {
     pub fn into_record(self) -> Record {
-        object([("__tuple__", Record::Array(vec![
-            self.num_full.map_or(Record::Null, integer),
-            Record::Bool(self.is_hybrid),
-            layer_counts_record(self.counts),
-            Record::Array(self.warnings.into_iter().map(|warning| Record::String(text(&warning))).collect()),
-        ]))])
+        object([(
+            "__tuple__",
+            Record::Array(vec![
+                self.num_full.map_or(Record::Null, integer),
+                Record::Bool(self.is_hybrid),
+                layer_counts_record(self.counts),
+                Record::Array(
+                    self.warnings
+                        .into_iter()
+                        .map(|warning| Record::String(text(&warning)))
+                        .collect(),
+                ),
+            ]),
+        )])
     }
 }
 
 fn layer_counts_record(counts: Option<Vec<(Text<'static>, usize)>>) -> Record {
     counts.map_or(Record::Null, |counts| {
-        Record::Object(counts.into_iter().map(|(name, count)| (text(&name), integer(count))).collect())
+        Record::Object(
+            counts
+                .into_iter()
+                .map(|(name, count)| (text(&name), integer(count)))
+                .collect(),
+        )
     })
 }
 
@@ -346,8 +361,8 @@ fn resolve_kv_layers_for(
         let expected = match expected {
             Ok(value) => value,
             Err(failure)
-                if is_type_or_value_error(failure.class())
-                    || failure.class() == "ZeroDivisionError" =>
+                if is_type_or_value_error(failure.kind())
+                    || failure.kind() == ErrorKind::DivisionByZero =>
             {
                 None
             }
@@ -399,7 +414,10 @@ pub fn resolve_host_path(
     let prefix = rstrip_slashes(&text_of(nas_container_root, "rstrip")?);
     let path = text_of(model, "startswith")?;
     match relative_model_path(&path, &prefix) {
-        Some(relative) => Ok(join(&model_path(ModelValue::Wire(nas_host_root), true)?, &relative)),
+        Some(relative) => Ok(join(
+            &model_path(ModelValue::Wire(nas_host_root), true)?,
+            &relative,
+        )),
         None => Ok(path),
     }
 }
@@ -444,12 +462,13 @@ fn model_id_of(path: &Text<'static>) -> Text<'static> {
 /// (short file, length beyond the cap or the file, undecodable or invalid JSON). A header that is not an object is
 /// returned as it is.
 pub fn read_safetensors_header(st_path: &Record) -> Res<Option<Record>> {
-    read_header_value(&model_path(ModelValue::Wire(st_path), false)?).map(|header| header.map(ModelJson::into_record))
+    read_header_value(&model_path(ModelValue::Wire(st_path), false)?)
+        .map(|header| header.map(ModelJson::into_record))
 }
 
 fn read_header_value(path: &Text<'static>) -> Res<Option<ModelJson>> {
     let soft = |failure: Error| {
-        if is_os_value_or_struct_error(failure.class()) {
+        if is_os_value_or_struct_error(failure.kind()) {
             Ok(None)
         } else {
             Err(failure)
@@ -493,7 +512,7 @@ fn numel_of<'a>(shape: impl Iterator<Item = ModelValue<'a>>) -> Res<BigInt> {
     for dimension in shape {
         match dimension.int() {
             Ok(value) => numel *= value,
-            Err(failure) if is_type_or_value_error(failure.class()) => return Ok(BigInt::zero()),
+            Err(failure) if is_type_or_value_error(failure.kind()) => return Ok(BigInt::zero()),
             Err(failure) => return Err(failure),
         }
     }
@@ -600,10 +619,25 @@ fn model_key_less(left: ModelValue<'_>, right: ModelValue<'_>) -> Res<bool> {
     if let (Some(left), Some(right)) = (left.text(), right.text()) {
         return Ok(compare_text(&left.to_wire_text(), &right.to_wire_text()).is_lt());
     }
-    match (left.integer(), left.floating(), right.integer(), right.floating()) {
+    match (
+        left.integer(),
+        left.floating(),
+        right.integer(),
+        right.floating(),
+    ) {
         (Some(a), _, Some(b), _) => Ok(a < b),
-        (Some(a), _, _, Some(b)) => Ok(crate::operation_record::compare_integer(&Record::Float(b), &a, ">")?.is_some_and(|order| order.is_gt())),
-        (_, Some(a), Some(b), _) => Ok(crate::operation_record::compare_integer(&Record::Float(a), &b, "<")?.is_some_and(|order| order.is_lt())),
+        (Some(a), _, _, Some(b)) => {
+            Ok(
+                crate::operation_record::compare_integer(&Record::Float(b), &a, ">")?
+                    .is_some_and(|order| order.is_gt()),
+            )
+        }
+        (_, Some(a), Some(b), _) => {
+            Ok(
+                crate::operation_record::compare_integer(&Record::Float(a), &b, "<")?
+                    .is_some_and(|order| order.is_lt()),
+            )
+        }
         (_, Some(a), _, Some(b)) => Ok(a < b),
         _ => Err(Error::new(
             ErrorKind::Type,
@@ -646,17 +680,16 @@ pub(crate) fn indexed_shard_paths(
 
 fn caught_by_reader(failure: &Error) -> bool {
     // `except (OSError, ValueError, json.JSONDecodeError)`
-    crate::model_dyn::is_os_error(failure.class())
-        || crate::model_dyn::is_value_error(failure.class())
+    crate::model_dyn::is_os_error(failure.kind())
+        || crate::model_dyn::is_value_error(failure.kind())
 }
 
 /// `_native_weight_bytes(host_path, warnings)`: the bytes of the files the loader will really read, in this order of
 /// authority: the shards the index names, all `*.safetensors`, all `*.bin`; `None` with a warning when there are none.
-pub fn native_weight_bytes(
-    host_path: &Record,
-    warnings: &mut Warnings<'_>,
-) -> Res<Option<BigInt>> {
-    native_weight_bytes_at(&model_path(ModelValue::Wire(host_path), true)?, |warning| warnings.push(warning))
+pub fn native_weight_bytes(host_path: &Record, warnings: &mut Warnings<'_>) -> Res<Option<BigInt>> {
+    native_weight_bytes_at(&model_path(ModelValue::Wire(host_path), true)?, |warning| {
+        warnings.push(warning)
+    })
 }
 
 pub(crate) fn native_weight_bytes_at(
@@ -755,7 +788,7 @@ pub(crate) fn native_weight_bytes_at(
     if !safetensors.is_empty() {
         match sum_sizes(&safetensors) {
             Ok(total) => return Ok(Some(total)),
-            Err(failure) if crate::model_dyn::is_os_error(failure.class()) => {
+            Err(failure) if crate::model_dyn::is_os_error(failure.kind()) => {
                 warn(
                     Message::new()
                         .lit("*.safetensors 크기 합 실패: ")
@@ -770,7 +803,7 @@ pub(crate) fn native_weight_bytes_at(
     if !bins.is_empty() {
         match sum_sizes(&bins) {
             Ok(total) => return Ok(Some(total)),
-            Err(failure) if crate::model_dyn::is_os_error(failure.class()) => {
+            Err(failure) if crate::model_dyn::is_os_error(failure.kind()) => {
                 warn(
                     Message::new()
                         .lit("*.bin 크기 합 실패: ")
@@ -872,8 +905,8 @@ pub fn offloadable_weight_bytes(
     let index = match read_shard_index(&index_path) {
         Ok(index) => index,
         Err(failure)
-            if crate::model_dyn::is_os_error(failure.class())
-                || crate::model_dyn::is_value_error(failure.class()) =>
+            if crate::model_dyn::is_os_error(failure.kind())
+                || crate::model_dyn::is_value_error(failure.kind()) =>
         {
             warnings.push(
                 Message::new()
@@ -894,7 +927,10 @@ pub fn offloadable_weight_bytes(
         let name = name.to_wire_text();
         if matches_offload_pattern(known, &name) {
             let key = ModelKey::from_open_json(shard)?;
-            by_shard.entry_model(&key, || (shard, Vec::new())).1.push(name);
+            by_shard
+                .entry_model(&key, || (shard, Vec::new()))
+                .1
+                .push(name);
         }
     }
     if by_shard.is_empty() {
@@ -906,7 +942,7 @@ pub fn offloadable_weight_bytes(
         let header = read_unbounded_header(&path);
         let header = match header {
             Ok(header) => header,
-            Err(failure) if is_os_value_or_struct_error(failure.class()) => {
+            Err(failure) if is_os_value_or_struct_error(failure.kind()) => {
                 warnings.push(
                     Message::new()
                         .lit("샤드 헤더 읽기 실패(")
@@ -973,7 +1009,7 @@ fn largest_safetensors_at(host: &Text<'static>) -> Res<Option<Text<'static>>> {
                     best = Some((size, file));
                 }
             }
-            Err(failure) if crate::model_dyn::is_os_error(failure.class()) => return Ok(None),
+            Err(failure) if crate::model_dyn::is_os_error(failure.kind()) => return Ok(None),
             Err(failure) => return Err(failure),
         }
     }
@@ -1087,10 +1123,7 @@ impl Mxfp4Count {
         let mut out = Members::new();
         out.set("format", string("mxfp4-blocks16-u8-scales-u8"));
         out.set("num_shards", integer(BigInt::from(self.num_shards)));
-        out.set(
-            "tensor_count",
-            integer(BigInt::from(self.tensor_count)),
-        );
+        out.set("tensor_count", integer(BigInt::from(self.tensor_count)));
         out.set("logical_params", integer(self.logical_params));
         out.set("unpacked_params", integer(self.unpacked));
         out.set("packed_storage_numel", integer(self.packed));
@@ -1098,10 +1131,7 @@ impl Mxfp4Count {
         out.set("storage_numel", integer(self.storage_numel));
         out.set("payload_bytes", integer(self.payload_bytes));
         out.set("file_bytes", integer(self.file_bytes));
-        out.set(
-            "packed_tensor_count",
-            integer(BigInt::from(self.pairs)),
-        );
+        out.set("packed_tensor_count", integer(BigInt::from(self.pairs)));
         out.set(
             "packed_expert_tensor_count",
             integer(BigInt::from(self.expert_pairs)),
@@ -1130,9 +1160,9 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
         index = match loaded {
             Ok(map) => map,
             Err(failure)
-                if crate::model_dyn::is_os_error(failure.class())
-                    || crate::model_dyn::is_value_error(failure.class())
-                    || failure.class() == "AttributeError" =>
+                if crate::model_dyn::is_os_error(failure.kind())
+                    || crate::model_dyn::is_value_error(failure.kind())
+                    || failure.kind() == ErrorKind::Attribute =>
             {
                 return Err(mxfp4_rewrap(&s("index 읽기 실패: "), &failure));
             }
@@ -1201,7 +1231,7 @@ pub(crate) fn count_mxfp4_at(host: &Text<'static>) -> Res<Mxfp4Count> {
         })();
         let (size, n, header) = match read {
             Ok(parts) => parts,
-            Err(failure) if is_os_value_or_struct_error(failure.class()) => {
+            Err(failure) if is_os_value_or_struct_error(failure.kind()) => {
                 return Err(mxfp4_rewrap(&prefix, &failure));
             }
             Err(failure) => return Err(failure),
@@ -1487,23 +1517,35 @@ impl ParsedModel {
         );
         out.set("is_hybrid", Record::Bool(self.kv.is_hybrid));
         out.set("layer_type_counts", layer_counts_record(self.kv.counts));
-        out.set("full_attention_interval", self.full_attention_interval.into_record());
-        out.set("num_attention_heads", self.num_attention_heads.into_record());
-        out.set("num_key_value_heads", self.num_key_value_heads.into_record());
+        out.set(
+            "full_attention_interval",
+            self.full_attention_interval.into_record(),
+        );
+        out.set(
+            "num_attention_heads",
+            self.num_attention_heads.into_record(),
+        );
+        out.set(
+            "num_key_value_heads",
+            self.num_key_value_heads.into_record(),
+        );
         out.set("head_dim", self.head_dim.into_record());
         out.set("hidden_size", self.hidden_size.into_record());
         out.set("vocab_size", self.vocab_size.into_record());
-        out.set("max_position_embeddings", self.max_position_embeddings.into_record());
+        out.set(
+            "max_position_embeddings",
+            self.max_position_embeddings.into_record(),
+        );
         out.set("num_experts", self.num_experts.into_record());
-        out.set("num_experts_per_tok", self.num_experts_per_tok.into_record());
+        out.set(
+            "num_experts_per_tok",
+            self.num_experts_per_tok.into_record(),
+        );
         out.set(
             "native_weight_bytes",
             self.native_weight_bytes.map_or(Record::Null, integer),
         );
-        out.set(
-            "num_params",
-            self.num_params.map_or(Record::Null, integer),
-        );
+        out.set("num_params", self.num_params.map_or(Record::Null, integer));
         out.set(
             "weight_basis",
             self.weight_basis.map_or(Record::Null, string),
@@ -1513,7 +1555,12 @@ impl ParsedModel {
         }
         out.set(
             "warnings",
-            Record::Array(self.warnings.into_iter().map(|warning| Record::String(text(&warning))).collect()),
+            Record::Array(
+                self.warnings
+                    .into_iter()
+                    .map(|warning| Record::String(text(&warning)))
+                    .collect(),
+            ),
         );
         out
     }
@@ -1598,7 +1645,11 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
     }
     let config_value = read_model_json(&config_path)?;
     let config = config_value.value().mapping("get")?;
-    let ResolvedConfig { nested: text_config, key, remapped_from } = resolve_text_config(
+    let ResolvedConfig {
+        nested: text_config,
+        key,
+        remapped_from,
+    } = resolve_text_config(
         |key| config.get(key).is_some(),
         |key| config.get(key).and_then(ModelValue::object),
     )?;
@@ -1845,11 +1896,7 @@ fn parse_config_at(model_path: &Text<'static>, host_path: Text<'static>) -> Res<
         let (count, basis) = if prequantized {
             let quant_method = quant_method.to_record();
             let (bpw, qwarn) =
-
-                quant_table::quant_bpw_or_warn(
-                    &quant_method,
-                    &Record::Float(serve_bpw),
-                )?;
+                quant_table::quant_bpw_or_warn(&quant_method, &Record::Float(serve_bpw))?;
             let unknown_bpw = matches!(bpw, Record::Null);
             if unknown_bpw && quant_table::is_mixed_precision_quant(&quant_method)? {
                 // plan_26111708 B L9: a registered vLLM method with per-layer precision — a named reason, not "unknown".
@@ -1956,7 +2003,9 @@ mod text_config_tests {
     }
 
     fn hidden(resolved: &TextConfig<'_, Members>) -> Option<Record> {
-        resolved.nested.and_then(|map| map.field("hidden_size").cloned())
+        resolved
+            .nested
+            .and_then(|map| map.field("hidden_size").cloned())
     }
 
     #[test]
@@ -1996,11 +2045,7 @@ mod text_config_tests {
         let r = text_config_of(&nemotron).expect("one");
         assert_eq!(
             (r.key, r.remapped_from, hidden(&r)),
-            (
-                Some("text_config"),
-                Some("llm_config"),
-                Some(integer(4096))
-            )
+            (Some("text_config"), Some("llm_config"), Some(integer(4096)))
         );
         // text_config present → the remap does not apply (vLLM: `if not hasattr(config, new_attr)`)
         let both = dict(r#"{"text_config": {"hidden_size": 8}, "llm_config": {"hidden_size": 9}}"#);
@@ -2159,9 +2204,11 @@ mod text_config_tests {
             string("mixed_precision_requires_prequantized_checkpoint")
         );
         assert_eq!(run("no-such-method"), string("unknown_quant_method"));
-        let failure =
-            crate::estimate_vram::weights_bytes_for(&parsed, &crate::operation_record::string("MODELOPT_MIXED"))
-                .expect_err("named");
+        let failure = crate::estimate_vram::weights_bytes_for(
+            &parsed,
+            &crate::operation_record::string("MODELOPT_MIXED"),
+        )
+        .expect_err("named");
         assert!(failure
             .message()
             .contains("mixed_precision_requires_prequantized_checkpoint"));

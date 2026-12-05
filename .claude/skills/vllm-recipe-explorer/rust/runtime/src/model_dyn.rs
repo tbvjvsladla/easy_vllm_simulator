@@ -2,12 +2,12 @@
 //! already provides: floor division across `bool`/`int`/`float`, the value of an `or` chain, `dict` keys of any hashable type
 //! with Python's equality, a warnings list that may not be a list, and `round()`/true division of integers.
 
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::model_files::ModelValue;
 use crate::pyexpr::{exception, Res};
-use agent_runtime_support::json::wire::Record;
 use agent_runtime_support::decimal::{float_from_int, int_from_float};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
@@ -145,7 +145,8 @@ impl Message {
 
     /// `%s` of a float.
     pub fn float(mut self, number: f64) -> Self {
-        self.0.push_str(&agent_runtime_support::repr_text::exact::float_repr(number));
+        self.0
+            .push_str(&agent_runtime_support::repr_text::exact::float_repr(number));
         self
     }
 
@@ -192,41 +193,41 @@ impl<'a> Warnings<'a> {
 
 /// Whether the exception is an `OSError` (any subclass) or a `ValueError` (any subclass: `UnicodeDecodeError`,
 /// `JSONDecodeError`) or a `struct.error`: what the model scripts' handlers name.
-pub fn is_os_value_or_struct_error(class: &str) -> bool {
-    is_os_error(class) || is_value_error(class) || class == "error"
+pub fn is_os_value_or_struct_error(kind: ErrorKind) -> bool {
+    is_os_error(kind) || is_value_error(kind) || kind == ErrorKind::BinaryLayout
 }
 
-pub fn is_os_error(class: &str) -> bool {
+pub fn is_os_error(kind: ErrorKind) -> bool {
     matches!(
-        class,
-        "OSError"
-            | "FileNotFoundError"
-            | "PermissionError"
-            | "IsADirectoryError"
-            | "NotADirectoryError"
-            | "FileExistsError"
-            | "InterruptedError"
-            | "ChildProcessError"
-            | "ProcessLookupError"
-            | "BrokenPipeError"
-            | "BlockingIOError"
-            | "ConnectionAbortedError"
-            | "ConnectionResetError"
-            | "ConnectionRefusedError"
-            | "TimeoutError"
+        kind,
+        ErrorKind::Io
+            | ErrorKind::FileNotFound
+            | ErrorKind::PermissionDenied
+            | ErrorKind::IsDirectory
+            | ErrorKind::NotDirectory
+            | ErrorKind::FileExists
+            | ErrorKind::Interrupted
+            | ErrorKind::ChildProcess
+            | ErrorKind::ProcessLookup
+            | ErrorKind::BrokenPipe
+            | ErrorKind::WouldBlock
+            | ErrorKind::ConnectionAborted
+            | ErrorKind::ConnectionReset
+            | ErrorKind::ConnectionRefused
+            | ErrorKind::Timeout
     )
 }
 
-pub fn is_value_error(class: &str) -> bool {
+pub fn is_value_error(kind: ErrorKind) -> bool {
     matches!(
-        class,
-        "ValueError" | "UnicodeDecodeError" | "UnicodeEncodeError" | "JSONDecodeError"
+        kind,
+        ErrorKind::Value | ErrorKind::TextDecode | ErrorKind::TextEncode | ErrorKind::JsonDecode
     )
 }
 
 /// `except (TypeError, ValueError)`.
-pub fn is_type_or_value_error(class: &str) -> bool {
-    class == "TypeError" || is_value_error(class)
+pub fn is_type_or_value_error(kind: ErrorKind) -> bool {
+    kind == ErrorKind::Type || is_value_error(kind)
 }
 
 /// CPython's `float_floor_div` of two doubles.
@@ -269,10 +270,12 @@ pub(crate) fn floor_div_fields(
         && (right.floating().is_some() || right.integer().is_some())
     {
         let number = float_floor_div(left.float()?, right.float()?)?;
-        return Ok(match agent_runtime_support::serde_json::Number::from_f64(number) {
-            Some(number) => ModelJson::Native(Value::Number(number)),
-            None => ModelJson::Wire(Record::Float(number)),
-        });
+        return Ok(
+            match agent_runtime_support::serde_json::Number::from_f64(number) {
+                Some(number) => ModelJson::Native(Value::Number(number)),
+                None => ModelJson::Wire(Record::Float(number)),
+            },
+        );
     }
     Err(Error::new(
         ErrorKind::Type,
@@ -347,9 +350,7 @@ impl<V, K> KeyMap<V, K> {
     where
         K: Clone,
     {
-        let at = self.entries
-            .iter()
-            .position(|(held, _)| same(held, key));
+        let at = self.entries.iter().position(|(held, _)| same(held, key));
         let at = match at {
             Some(at) => at,
             None => {
@@ -477,9 +478,10 @@ impl ModelKey {
             "-inf" => "-Infinity",
             "nan" => "NaN",
             other => other,
-        }.to_owned().into()
+        }
+        .to_owned()
+        .into()
     }
-
 }
 
 /// `str` sort order of two texts (code point order, as Python compares strings).

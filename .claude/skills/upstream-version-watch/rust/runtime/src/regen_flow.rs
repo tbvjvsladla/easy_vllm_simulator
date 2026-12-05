@@ -9,6 +9,7 @@
 //! Each failure carries the [`Stage`] it came from, which decides the frames of an uncaught report.
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::FetchEnvironment;
 use crate::http_direct::failure::{utf8_decode_error, TransportFailure};
@@ -197,7 +198,7 @@ fn read_wheel_via(
             .collect();
         let [member] = members[..] else {
             return Err(raised(
-                builtin("RuntimeError", NO_UNIQUE_METADATA),
+                builtin(ErrorKind::Runtime, NO_UNIQUE_METADATA),
                 Stage::ZipMember,
             ));
         };
@@ -408,7 +409,7 @@ mod tests {
         };
         assert_eq!(
             (
-                error.class,
+                error.class(),
                 error.message.as_str().map(str::to_owned).unwrap().as_str(),
                 stage
             ),
@@ -418,7 +419,7 @@ mod tests {
         let Err(FlowError::Raised { error, stage }) = outcome else {
             panic!("URLError")
         };
-        assert_eq!((error.class, stage), ("URLError", Stage::Urlretrieve));
+        assert_eq!((error.class(), stage), ("URLError", Stage::Urlretrieve));
         assert!(provenance.temp_producers[0].cleanup_complete);
         let invalid =
             write_stored_archive(&[("v.dist-info/METADATA", b"Name: vllm\nRequires-Dist: \xff\n")]);
@@ -427,7 +428,7 @@ mod tests {
             panic!("UnicodeDecodeError")
         };
         assert_eq!(
-            (error.class, stage),
+            (error.class(), stage),
             ("UnicodeDecodeError", Stage::ZipMember)
         );
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);

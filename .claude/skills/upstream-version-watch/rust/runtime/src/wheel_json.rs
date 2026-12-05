@@ -11,6 +11,7 @@
 //! decoders' rules and have no saved original (see `ABI.md`, scope limits).
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::http_direct::failure::ErrorValue;
 use crate::http_direct::PyException;
@@ -114,7 +115,7 @@ pub fn unicode_decode_error(
     };
     let message = format!("'{encoding}' codec can't decode {subject}: {reason}");
     PyException {
-        class: "UnicodeDecodeError",
+        kind: ErrorKind::TextDecode,
         module: "builtins",
         message: wire_text(&message),
         args: vec![
@@ -319,7 +320,7 @@ pub fn json_decode_error(
 ) -> PyException {
     let message = format!("{msg}: line {line} column {column} (char {position})");
     PyException {
-        class: "JSONDecodeError",
+        kind: ErrorKind::JsonDecode,
         module: "json.decoder",
         message: wire_text(&message),
         args: vec![ErrorValue::text(&message)],
@@ -335,9 +336,9 @@ pub fn json_decode_error(
     }
 }
 
-fn plain_error(class: &'static str, message: &str) -> PyException {
+fn plain_error(kind: ErrorKind, message: &str) -> PyException {
     PyException {
-        class,
+        kind,
         module: "builtins",
         message: wire_text(message),
         args: vec![ErrorValue::text(message)],
@@ -358,11 +359,10 @@ fn scan_failure(error: Error, document: &WireText) -> JsonFailure {
             };
             JsonFailure { error: Box::new(json_decode_error(message, document, position, line, column)), site, from_none: message == "Expecting value" }
         }
-        Error::IntegerTooLong { .. } => JsonFailure { error: Box::new(plain_error("ValueError", &error.to_string())), site: JsonSite::Scanner, from_none: false },
-        Error::Encoding(_) | Error::DuplicateKey(_) => JsonFailure { error: Box::new(plain_error("ValueError", &error.to_string())), site: JsonSite::Scanner, from_none: false },
+        Error::IntegerTooLong { .. } => JsonFailure { error: Box::new(plain_error(ErrorKind::Value, &error.to_string())), site: JsonSite::Scanner, from_none: false },
+        Error::Encoding(_) | Error::DuplicateKey(_) => JsonFailure { error: Box::new(plain_error(ErrorKind::Value, &error.to_string())), site: JsonSite::Scanner, from_none: false },
         Error::TooDeep { container } => JsonFailure {
-            error: Box::new(plain_error(
-                "RecursionError",
+            error: Box::new(plain_error(ErrorKind::RecursionLimit,
                 &format!("maximum recursion depth exceeded while decoding a JSON {container} from a unicode string"),
             )),
             site: JsonSite::Recursion,
@@ -408,7 +408,7 @@ mod tests {
             Ok(value) => value.repr(),
             Err(failure) => format!(
                 "{}: {}",
-                failure.error.class,
+                failure.error.class(),
                 failure.error.message.as_str().map(str::to_owned).unwrap()
             ),
         }
@@ -475,7 +475,9 @@ mod tests {
             panic!("an object")
         };
         assert_eq!(
-            kept.get("x").and_then(Record::text).map(|text| text.code_points().collect::<Vec<_>>()),
+            kept.get("x")
+                .and_then(Record::text)
+                .map(|text| text.code_points().collect::<Vec<_>>()),
             Some(vec![0xD800])
         );
         let failure = loads_bytes(b"\xff").unwrap_err();

@@ -134,14 +134,13 @@ fn parse_arguments(world: &mut LayoutWorld<'_>) -> Done<BTreeMap<&'static str, V
         }
         return Err(failure);
     }
-    let mut raised = crate::thrown::exit_with_code(i64::from(status));
+    let mut raised = recipe_runtime::escalation::Raised::exit(status);
     if let Some(context) = message.as_ref().and_then(argument_error) {
         raised.cause = Some(Box::new(context));
         raised.via_context = true;
     }
     Err(Thrown::plain(raised))
 }
-
 
 fn text_option(values: &BTreeMap<&'static str, Value>, key: &str) -> Option<WireText> {
     match values.get(key) {
@@ -314,7 +313,7 @@ enum LayoutExit {
 
 /// `main()`: every path ends in `sys.exit`, so the outcome is always the `SystemExit` (or the exception that stopped the command).
 pub fn main(world: &mut LayoutWorld<'_>) -> Done<Argument> {
-    Err(exit_with(check_layout(world)? as i64))
+    Err(exit_with(check_layout(world)? as i32))
 }
 
 fn check_layout(world: &mut LayoutWorld<'_>) -> Done<LayoutExit> {

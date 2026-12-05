@@ -12,14 +12,14 @@
 //! the earlier files complete, its own file empty and the later ones untouched. There is no atomic write, no rollback, no
 //! path check, no lock. Links are followed as `open` and `os.path.exists` follow them.
 
-use crate::operation_record::trim_wire;
 use crate::error::{Error, ErrorKind};
 use crate::model_dyn::{contains, is_os_error, Message};
 use crate::model_files::{exists, is_dir, join, os_failure, ModelValue};
-use crate::pyexpr::{lower, Res};
+use crate::operation_record::trim_wire;
 use crate::operation_record::{display, get, integer, truthy, Members, ObjectFields};
-use agent_runtime_support::json::wire::{Record, Text};
+use crate::pyexpr::{lower, Res};
 use agent_runtime_support::encoding::EncodeError;
+use agent_runtime_support::json::wire::{Record, Text};
 use agent_runtime_support::serde_json::{Map, Value};
 use num_bigint::BigInt;
 use std::io::Write;
@@ -70,7 +70,8 @@ fn serving_port_items(text: &str) -> Vec<(usize, String)> {
         .filter_map(|(index, line)| {
             let item = compose_line(line).strip_prefix('-')?.trim();
             let item = item.trim_matches(|c| c == '"' || c == '\'');
-            item.starts_with("${SERVING_PORT").then(|| (index + 1, item.to_string()))
+            item.starts_with("${SERVING_PORT")
+                .then(|| (index + 1, item.to_string()))
         })
         .collect()
 }
@@ -87,16 +88,22 @@ pub fn single_serving_container_port(text: &str) -> Result<i64, String> {
         ));
     };
     let container = item.rsplit(':').next().unwrap_or("");
-    container
-        .parse::<i64>()
-        .map_err(|_| format!("{line}행 '{item}' 의 컨테이너 쪽 '{container}' 가 포트 번호가 아니다"))
+    container.parse::<i64>().map_err(|_| {
+        format!("{line}행 '{item}' 의 컨테이너 쪽 '{container}' 가 포트 번호가 아니다")
+    })
 }
 
 /// Whether a multi compose text serves on the host network with no published `SERVING_PORT` mapping (what makes the yaml
 /// `port:` equal to the host port); an error names the missing or contradicting line.
 pub fn multi_serving_host_network(text: &str) -> Result<(), String> {
-    if !text.lines().any(|line| compose_line(line) == "network_mode: host") {
-        return Err("`network_mode: host` 가 없다 — multi yaml port 를 호스트 포트로 둘 근거가 사라졌다".to_string());
+    if !text
+        .lines()
+        .any(|line| compose_line(line) == "network_mode: host")
+    {
+        return Err(
+            "`network_mode: host` 가 없다 — multi yaml port 를 호스트 포트로 둘 근거가 사라졌다"
+                .to_string(),
+        );
     }
     match serving_port_items(text).first() {
         Some((line, item)) => Err(format!(
@@ -127,7 +134,9 @@ pub fn compose_port_parity(repo_root: &std::path::Path) -> Result<Vec<String>, V
         let text = match std::fs::read_to_string(repo_root.join(relative)) {
             Ok(text) => text,
             Err(error) if required => {
-                problems.push(format!("{relative}: 읽지 못했다({error}) — 포트 소유자(템플릿)가 없다"));
+                problems.push(format!(
+                    "{relative}: 읽지 못했다({error}) — 포트 소유자(템플릿)가 없다"
+                ));
                 continue;
             }
             Err(_) => {
@@ -146,7 +155,8 @@ pub fn compose_port_parity(repo_root: &std::path::Path) -> Result<Vec<String>, V
                 }
             })
         } else {
-            multi_serving_host_network(&text).map(|()| format!("{relative}: network_mode host · 포트매핑 없음"))
+            multi_serving_host_network(&text)
+                .map(|()| format!("{relative}: network_mode host · 포트매핑 없음"))
         };
         match verdict {
             Ok(line) => seen.push(line),
@@ -257,12 +267,20 @@ fn vram_breakdown_block(breakdown: ModelValue<'_>) -> Res<Vec<Text<'static>>> {
     if !breakdown.is_truthy() {
         return Ok(Vec::new());
     }
-    let values = VRAM_BREAKDOWN_KEYS.into_iter().map(|key| breakdown.get(key)).collect::<Res<Vec<_>>>()?;
+    let values = VRAM_BREAKDOWN_KEYS
+        .into_iter()
+        .map(|key| breakdown.get(key))
+        .collect::<Res<Vec<_>>>()?;
     Ok(vram_breakdown_lines(values))
 }
 
 pub(crate) const VRAM_BREAKDOWN_KEYS: [&str; 6] = [
-    "weights_gib", "kv_gib", "overhead_gib", "total_gib", "budget_gib", "headroom_gib",
+    "weights_gib",
+    "kv_gib",
+    "overhead_gib",
+    "total_gib",
+    "budget_gib",
+    "headroom_gib",
 ];
 
 fn vram_breakdown_lines<'a>(
@@ -353,7 +371,10 @@ pub(crate) struct Recipe<'a> {
 
 impl<'a> Recipe<'a> {
     pub(crate) fn new(knobs: ModelValue<'a>) -> Self {
-        Self { knobs, breakdown: None }
+        Self {
+            knobs,
+            breakdown: None,
+        }
     }
 }
 
@@ -499,12 +520,7 @@ fn render_yaml(
         value => Some(value.int()?),
     };
     if let Some(tp) = integer_tp.filter(|tp| *tp > BigInt::from(1)) {
-        lines.push(
-            Message::new()
-                .lit("tensor-parallel-size: ")
-                .int(&tp)
-                .done(),
-        );
+        lines.push(Message::new().lit("tensor-parallel-size: ").int(&tp).done());
         let backend = recipe.get("distributed_executor_backend")?;
         if backend.is_truthy() {
             lines.push(
@@ -562,7 +578,12 @@ pub(crate) fn project_candidate(candidate: &Map<String, Value>) -> Map<String, V
     SERVE_KNOB_KEYS
         .into_iter()
         .chain(["id"])
-        .map(|key| (key.to_owned(), candidate.get(key).cloned().unwrap_or(Value::Null)))
+        .map(|key| {
+            (
+                key.to_owned(),
+                candidate.get(key).cloned().unwrap_or(Value::Null),
+            )
+        })
         .collect()
 }
 
@@ -588,7 +609,8 @@ pub(crate) fn serve_env_field_pairs(value: ModelValue<'_>) -> Vec<(Text<'static>
         return Vec::new();
     }
     if let Some(map) = value.object() {
-        let mut pairs: Vec<_> = map.iter()
+        let mut pairs: Vec<_> = map
+            .iter()
             .map(|(key, value)| (key.to_wire_text(), value.display_text()))
             .collect();
         pairs.sort_by(|a, b| crate::model_dyn::compare_text(&a.0, &b.0));
@@ -838,9 +860,9 @@ pub fn stock_build_coordinates(image: &str) -> Option<BuildCoordinates> {
     };
     let version_ok = version.starts_with(|c: char| c.is_ascii_digit())
         && version.chars().all(|c| c.is_ascii_digit() || c == '.');
-    let cuda_ok = cuda
-        .strip_prefix("cu")
-        .map_or(false, |digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
+    let cuda_ok = cuda.strip_prefix("cu").map_or(false, |digits| {
+        !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    });
     let arch_ok = !arch.is_empty() && arch.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !(version_ok && cuda_ok && arch_ok) {
         return None;
@@ -1028,7 +1050,9 @@ fn render_env(settings: &Environment<'_>, stderr: &mut Text<'static>) -> Text<'s
         lines.push(line(
             "# ─────────────── 4) 분산(멀티노드) 전용 ──────────────────────────────",
         ));
-        let derived = image.and_then(|image| image.tag.as_deref()).and_then(stock_build_coordinates);
+        let derived = image
+            .and_then(|image| image.tag.as_deref())
+            .and_then(stock_build_coordinates);
         let version_given = vllm_version.is_some() || vllm_ref.is_some();
         let mut derived_keys: Vec<&str> = Vec::new();
         if let Some(coords) = &derived {
@@ -1060,14 +1084,22 @@ fn render_env(settings: &Environment<'_>, stderr: &mut Text<'static>) -> Text<'s
                 .push_str("[gen_recipe_set] WARN: topology=multi 인데 build_dockerfile 미지정.\n");
         }
         if let Some(vllm_version) = vllm_version {
-            lines.push(Message::new().lit("VLLM_VERSION=").text(vllm_version).done());
+            lines.push(
+                Message::new()
+                    .lit("VLLM_VERSION=")
+                    .text(vllm_version)
+                    .done(),
+            );
         }
         if let Some(vllm_ref) = vllm_ref {
             lines.push(Message::new().lit("VLLM_REF=").text(vllm_ref).done());
         }
         if !version_given {
             if let Some(coords) = &derived {
-                lines.push(line(&format!("{}={}", coords.version_key, coords.version_value)));
+                lines.push(line(&format!(
+                    "{}={}",
+                    coords.version_key, coords.version_value
+                )));
             } else {
                 lines.push(line("# VLLM_VERSION=<미지정 — 반드시 채울 것>"));
                 lines.push(line("# VLLM_REF=<미지정 — source 트랙이면 VLLM_VERSION 대신 이것이 이미지 정체성이다(compose multi 빌드 args)>"));
@@ -1115,7 +1147,7 @@ pub fn makedirs(name: &Text<'static>) -> Res<()> {
     if !head.is_empty() && !tail.is_empty() && !exists(&head) {
         match makedirs(&head) {
             Ok(()) => {}
-            Err(failure) if failure.class() == "FileExistsError" => {}
+            Err(failure) if failure.kind() == ErrorKind::FileExists => {}
             Err(failure) => return Err(failure),
         }
         if tail.as_str().eq(&Some(".")) {
@@ -1240,7 +1272,11 @@ pub(crate) fn generate_triplet(
     write_triplet(root, env.name, force, || {
         // Single compose maps the host port to a fixed container port. Multi uses host networking.
         let single_port = Text::from(SINGLE_COMPOSE_CONTAINER_PORT.to_string());
-        let listen_port = if env.multi { env.host_port } else { &single_port };
+        let listen_port = if env.multi {
+            env.host_port
+        } else {
+            &single_port
+        };
         let knobs = recipe.knobs;
         Ok([
             render_yaml(model, recipe, listen_port)?,
@@ -1302,20 +1338,30 @@ pub fn load_json(path: &Record) -> Res<Record> {
 
 /// Whether the failure is an `OSError` of any class (what an `except OSError` catches).
 pub fn is_os_failure(failure: &Error) -> bool {
-    is_os_error(failure.class())
+    is_os_error(failure.kind())
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::operation_record::string;
     use super::*;
+    use crate::operation_record::string;
 
     fn repo_root() -> std::path::PathBuf {
         // `.claude/skills/vllm-recipe-explorer/rust/runtime` → the repository root.
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(5).expect("repo root").to_path_buf()
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .ancestors()
+            .nth(5)
+            .expect("repo root")
+            .to_path_buf()
     }
 
-    fn env_text(topology: &str, image: Record, version: Record, dockerfile: Record, vllm_ref: Record) -> (String, String) {
+    fn env_text(
+        topology: &str,
+        image: Record,
+        version: Record,
+        dockerfile: Record,
+        vllm_ref: Record,
+    ) -> (String, String) {
         let mut stderr = Text::default();
         let text = build_env(
             &EnvSettings {
@@ -1341,8 +1387,14 @@ mod tests {
     #[test]
     fn the_yaml_port_is_the_listen_port_of_the_topology() {
         let host = integer(18080);
-        assert_eq!(listen_port(&string("single"), &host), integer(SINGLE_COMPOSE_CONTAINER_PORT));
-        assert_eq!(listen_port(&string("other"), &host), integer(SINGLE_COMPOSE_CONTAINER_PORT));
+        assert_eq!(
+            listen_port(&string("single"), &host),
+            integer(SINGLE_COMPOSE_CONTAINER_PORT)
+        );
+        assert_eq!(
+            listen_port(&string("other"), &host),
+            integer(SINGLE_COMPOSE_CONTAINER_PORT)
+        );
         assert_eq!(listen_port(&string("multi"), &host), host);
     }
 
@@ -1350,7 +1402,11 @@ mod tests {
     #[test]
     fn the_container_port_constant_matches_the_compose_mapping() {
         match compose_port_parity(&repo_root()) {
-            Ok(seen) => assert!(seen.iter().any(|line| line.contains("docker-compose.single.template.yaml")), "{seen:?}"),
+            Ok(seen) => assert!(
+                seen.iter()
+                    .any(|line| line.contains("docker-compose.single.template.yaml")),
+                "{seen:?}"
+            ),
             Err(problems) => panic!("compose 포트 파리티 위반: {problems:?}"),
         }
     }
@@ -1359,22 +1415,43 @@ mod tests {
     fn a_compose_that_disagrees_with_the_constant_is_named() {
         let mapped = "    ports:\n      - \"${SERVING_PORT:-8080}:9000\"\n";
         assert_eq!(single_serving_container_port(mapped), Ok(9000));
-        assert!(single_serving_container_port("    ports:\n      - \"8081:8000\" # debug\n").is_err());
+        assert!(
+            single_serving_container_port("    ports:\n      - \"8081:8000\" # debug\n").is_err()
+        );
         let two = format!("{mapped}{mapped}");
         assert!(single_serving_container_port(&two).is_err());
         assert!(single_serving_container_port("      - \"${SERVING_PORT:-8080}:abc\"\n").is_err());
         assert_eq!(multi_serving_host_network("  network_mode: host\n    environment:\n      SERVING_PORT: ${SERVING_PORT:-8080}\n"), Ok(()));
         assert!(multi_serving_host_network("  ipc: host\n").is_err());
-        assert!(multi_serving_host_network("  network_mode: host\n    ports:\n      - \"${SERVING_PORT:-8080}:8000\"\n").is_err());
+        assert!(multi_serving_host_network(
+            "  network_mode: host\n    ports:\n      - \"${SERVING_PORT:-8080}:8000\"\n"
+        )
+        .is_err());
     }
 
     /// plan_26111708 B L10: only a stock tag implies build coordinates (the multi smoke's gate pair).
     #[test]
     fn stock_tags_imply_the_gate_pair_and_variants_do_not() {
-        let source = stock_build_coordinates("easy-vllm:0.32.0-cu133-aarch64-source").expect("stock source");
-        assert_eq!((source.dockerfile, source.version_key, source.version_value.as_str()), ("Dockerfile.source-build", "VLLM_REF", "v0.32.0"));
-        let wheel = stock_build_coordinates("easy-vllm:0.18.0-cu132-x86_64-wheel").expect("stock wheel");
-        assert_eq!((wheel.dockerfile, wheel.version_key, wheel.version_value.as_str()), ("Dockerfile", "VLLM_VERSION", "0.18.0"));
+        let source =
+            stock_build_coordinates("easy-vllm:0.32.0-cu133-aarch64-source").expect("stock source");
+        assert_eq!(
+            (
+                source.dockerfile,
+                source.version_key,
+                source.version_value.as_str()
+            ),
+            ("Dockerfile.source-build", "VLLM_REF", "v0.32.0")
+        );
+        let wheel =
+            stock_build_coordinates("easy-vllm:0.18.0-cu132-x86_64-wheel").expect("stock wheel");
+        assert_eq!(
+            (
+                wheel.dockerfile,
+                wheel.version_key,
+                wheel.version_value.as_str()
+            ),
+            ("Dockerfile", "VLLM_VERSION", "0.18.0")
+        );
         for tag in [
             "easy-vllm:0.32.0-cu133-aarch64-source-deps2",
             "easy-vllm:0.23.0-cu132-aarch64-source-sm12x",
@@ -1389,15 +1466,30 @@ mod tests {
 
     #[test]
     fn the_env_drops_the_unconditional_tiktoken_flag_and_keeps_the_host_port() {
-        let (single, _) = env_text("single", string("img:tag"), Record::Null, Record::Null, Record::Null);
+        let (single, _) = env_text(
+            "single",
+            string("img:tag"),
+            Record::Null,
+            Record::Null,
+            Record::Null,
+        );
         assert!(!single.contains("TIKTOKEN_ENABLED"), "{single}");
-        assert!(single.contains("\nSERVING_PORT=18080\n") && single.contains("\nCONTAINER_NAME=cell-serving-container\n"));
+        assert!(
+            single.contains("\nSERVING_PORT=18080\n")
+                && single.contains("\nCONTAINER_NAME=cell-serving-container\n")
+        );
         assert!(!single.contains("MASTER_CONTAINER_NAME"));
     }
 
     #[test]
     fn a_multi_env_carries_the_master_slave_names_and_the_build_coordinates() {
-        let (derived, warnings) = env_text("multi", string("easy-vllm:0.32.0-cu133-aarch64-source"), Record::Null, Record::Null, Record::Null);
+        let (derived, warnings) = env_text(
+            "multi",
+            string("easy-vllm:0.32.0-cu133-aarch64-source"),
+            Record::Null,
+            Record::Null,
+            Record::Null,
+        );
         for line in [
             "MASTER_CONTAINER_NAME=cell-master-container",
             "SLAVE_CONTAINER_NAME=cell-slave-container",
@@ -1407,8 +1499,15 @@ mod tests {
         ] {
             assert!(derived.lines().any(|l| l == line), "{line}\n{derived}");
         }
-        assert!(derived.contains("빌드 좌표 출처(IMAGE_TAG 파생") && derived.contains("): BUILD_DOCKERFILE, VLLM_REF\n"), "{derived}");
-        assert!(!derived.contains("VLLM_VERSION=") && warnings.is_empty(), "{warnings}");
+        assert!(
+            derived.contains("빌드 좌표 출처(IMAGE_TAG 파생")
+                && derived.contains("): BUILD_DOCKERFILE, VLLM_REF\n"),
+            "{derived}"
+        );
+        assert!(
+            !derived.contains("VLLM_VERSION=") && warnings.is_empty(),
+            "{warnings}"
+        );
         // explicit values win and are not marked as derived
         let (explicit, _) = env_text(
             "multi",
@@ -1417,11 +1516,29 @@ mod tests {
             string("Dockerfile.source-build-deps2"),
             string("5df63a7203cdb9328d824a27b682e77c7b9928be"),
         );
-        assert!(explicit.contains("\nBUILD_DOCKERFILE=Dockerfile.source-build-deps2\n") && explicit.contains("\nVLLM_REF=5df63a7203cdb9328d824a27b682e77c7b9928be\n"));
+        assert!(
+            explicit.contains("\nBUILD_DOCKERFILE=Dockerfile.source-build-deps2\n")
+                && explicit.contains("\nVLLM_REF=5df63a7203cdb9328d824a27b682e77c7b9928be\n")
+        );
         assert!(!explicit.contains("빌드 좌표 출처"), "{explicit}");
         // a variant tag implies nothing: explicit placeholders and the warnings, never a guessed stock coordinate
-        let (variant, warnings) = env_text("multi", string("easy-vllm:0.32.0-cu133-aarch64-source-deps2"), Record::Null, Record::Null, Record::Null);
-        assert!(variant.contains("# BUILD_DOCKERFILE=<미지정") && variant.contains("# VLLM_REF=<미지정") && !variant.contains("\nVLLM_REF="), "{variant}");
-        assert!(warnings.contains("build_dockerfile 미지정") && warnings.contains("vllm_version 미지정"), "{warnings}");
+        let (variant, warnings) = env_text(
+            "multi",
+            string("easy-vllm:0.32.0-cu133-aarch64-source-deps2"),
+            Record::Null,
+            Record::Null,
+            Record::Null,
+        );
+        assert!(
+            variant.contains("# BUILD_DOCKERFILE=<미지정")
+                && variant.contains("# VLLM_REF=<미지정")
+                && !variant.contains("\nVLLM_REF="),
+            "{variant}"
+        );
+        assert!(
+            warnings.contains("build_dockerfile 미지정")
+                && warnings.contains("vllm_version 미지정"),
+            "{warnings}"
+        );
     }
 }

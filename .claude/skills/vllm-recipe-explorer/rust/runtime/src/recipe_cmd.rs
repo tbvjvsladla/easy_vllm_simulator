@@ -1,21 +1,23 @@
 //! The recipe command owner for estimate, generation, and simulation.
 //! The terraforming flag is checked before config is read. The manifest supplies serving topology and hardware,
 //! and the branch selects the output channel.
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cli::Run;
 use crate::cliparse::{parse as parse_arguments, Kind, Opt, Outcome, Spec, Value};
+use crate::error::{Error, ErrorKind};
 use crate::estimate_vram::{Candidate, EstimateBudget, EstimateLimits, EstimateModel};
 use crate::feedback::{self, Clock};
-use crate::recipe_set::{self, Environment, Image, ServingModel};
 use crate::model_cli::Streams;
 use crate::model_config;
 use crate::model_dyn::{json_mapping, json_text, json_truthy, Message};
-use crate::model_files::{is_dir, is_file, join, path_text, read_bytes, read_model_json, ModelValue};
+use crate::model_files::{
+    is_dir, is_file, join, path_text, read_bytes, read_model_json, ModelValue,
+};
+use crate::operation_record::{self, integer, text as record_text, Layout, Members, ObjectFields};
 use crate::pyexpr::Res;
 use crate::rank_recipes::{auto_candidates_for, rank_candidates, render_ranking};
+use crate::recipe_set::{self, Environment, Image, ServingModel};
 use agent_runtime_support::json::wire::Record;
-use crate::operation_record::{self, integer, text as record_text, Layout, Members, ObjectFields};
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value as JsonValue;
 use agent_runtime_support::yaml;
 use num_bigint::BigInt;
@@ -47,7 +49,10 @@ fn die_py(code: i32, text: Text<'static>) -> Die {
 }
 
 fn raised(failure: Error) -> Die {
-    Die { code: -1, text: failure.line() }
+    Die {
+        code: -1,
+        text: failure.line(),
+    }
 }
 
 pub type Step<T> = Result<T, Die>;
@@ -138,8 +143,14 @@ fn apply_multi_knobs(
         tp,
     )?;
     recipe.insert("tensor_parallel_size".into(), JsonValue::from(tp));
-    if !recipe.get("distributed_executor_backend").is_some_and(json_truthy) {
-        recipe.insert("distributed_executor_backend".into(), JsonValue::from("ray"));
+    if !recipe
+        .get("distributed_executor_backend")
+        .is_some_and(json_truthy)
+    {
+        recipe.insert(
+            "distributed_executor_backend".into(),
+            JsonValue::from("ray"),
+        );
     }
     Ok(note.into_iter().collect())
 }
@@ -212,7 +223,10 @@ fn read_manifest(root: &Path) -> Step<(JsonValue, Text<'static>)> {
 
 fn manifest_gpus(man: &JsonValue, path: &Text<'static>) -> Step<i64> {
     let raw = &man["gpus_per_node"];
-    let gpus = ModelValue::Native(raw).int().ok().and_then(|n| i64::try_from(n).ok());
+    let gpus = ModelValue::Native(raw)
+        .int()
+        .ok()
+        .and_then(|n| i64::try_from(n).ok());
     match gpus {
         Some(n) if n >= 1 => Ok(n),
         _ => Err(die_py(
@@ -229,7 +243,9 @@ fn manifest_gpus(man: &JsonValue, path: &Text<'static>) -> Step<i64> {
 }
 
 fn node_count(man: &JsonValue) -> i64 {
-    man["nodes"].as_array().map_or(0, |nodes| nodes.len() as i64)
+    man["nodes"]
+        .as_array()
+        .map_or(0, |nodes| nodes.len() as i64)
 }
 
 /// `_require_terraform_flag(repo_root)`.
@@ -246,7 +262,8 @@ fn require_terraform_flag(root: &Path) -> Step<()> {
         ));
     }
     let terra = &man["terraforming"];
-    if terra["complete"].as_bool() != Some(true) || terra["branch_verified"].as_bool() != Some(true) {
+    if terra["complete"].as_bool() != Some(true) || terra["branch_verified"].as_bool() != Some(true)
+    {
         return Err(die(
             4,
             "테라포밍 완수 Flag 미발급(terraforming.complete/branch_verified != true) — info-only.",
@@ -279,7 +296,10 @@ fn require_terraform_flag(root: &Path) -> Step<()> {
     if !missing.is_empty() {
         return Err(die(
             5,
-            &format!("필수 HW필드 누락({}) — terraforming_node 스캔 완수 먼저(info-only).", missing.join(", ")),
+            &format!(
+                "필수 HW필드 누락({}) — terraforming_node 스캔 완수 먼저(info-only).",
+                missing.join(", ")
+            ),
         ));
     }
     manifest_gpus(&man, &path)?;
@@ -301,14 +321,21 @@ fn require_terraform_flag(root: &Path) -> Step<()> {
 fn resolve_tp(cfg: &JsonValue, root: &Path) -> Step<i64> {
     let explicit = &cfg["tensor_parallel_size"];
     if !explicit.is_null() {
-        return ModelValue::Native(explicit).int()
+        return ModelValue::Native(explicit)
+            .int()
             .map_err(raised)
-            .and_then(|n| i64::try_from(n).map_err(|_| die(1, "config.tensor_parallel_size 범위 초과")));
+            .and_then(|n| {
+                i64::try_from(n).map_err(|_| die(1, "config.tensor_parallel_size 범위 초과"))
+            });
     }
     let (man, path) = read_manifest(root)?;
     let gpus = manifest_gpus(&man, &path)?;
     let topo = &man["topology"];
-    let mtopo = if json_truthy(topo) { topo.as_str().unwrap_or_default() } else { topology_of(root) };
+    let mtopo = if json_truthy(topo) {
+        topo.as_str().unwrap_or_default()
+    } else {
+        topology_of(root)
+    };
     if mtopo.starts_with("single") {
         return Ok(gpus);
     }
@@ -321,7 +348,11 @@ fn guard_tp(tp: i64, root: &Path) -> Step<()> {
     let (man, path) = read_manifest(root)?;
     let gpus = manifest_gpus(&man, &path)?;
     let nodes = node_count(&man);
-    let total = if man["topology"].as_str().is_some_and(|text| text.starts_with("single")) || nodes == 0 {
+    let total = if man["topology"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("single"))
+        || nodes == 0
+    {
         gpus
     } else {
         nodes * gpus
@@ -346,14 +377,21 @@ fn guard_kv_heads(kvh: ModelValue<'_>, tp: i64) -> Step<()> {
     if kvh_i == zero || tp_i == zero {
         return Ok(());
     }
-    let divisible = if kvh_i >= tp_i { &kvh_i % &tp_i == zero } else { &tp_i % &kvh_i == zero };
+    let divisible = if kvh_i >= tp_i {
+        &kvh_i % &tp_i == zero
+    } else {
+        &tp_i % &kvh_i == zero
+    };
     if !divisible {
         return Err(die_py(
             6,
             Message::new()
                 .lit("num_key_value_heads=")
                 .field(kvh)
-                .lit(&format!(" 가 tp={} 와 상호 분배 불가(양방향 나눗셈 모두 비정수) — tp 조정 필요.", tp))
+                .lit(&format!(
+                    " 가 tp={} 와 상호 분배 불가(양방향 나눗셈 모두 비정수) — tp 조정 필요.",
+                    tp
+                ))
                 .done(),
         ));
     }
@@ -363,19 +401,33 @@ fn guard_kv_heads(kvh: ModelValue<'_>, tp: i64) -> Step<()> {
 /// `load_config(config_path)`.
 fn load_config(path: &Text<'static>) -> Step<JsonValue> {
     if !is_file(path) {
-        return Err(die_py(1, Message::new().lit("config 파일 없음: ").text(path).done()));
+        return Err(die_py(
+            1,
+            Message::new().lit("config 파일 없음: ").text(path).done(),
+        ));
     }
     let loaded = read_bytes(path).and_then(|bytes| load_yaml(&bytes));
     match loaded {
         Ok(JsonValue::Null) => Ok(empty_object()),
         Ok(value @ JsonValue::Object(_)) => Ok(value),
-        Ok(_) => Err(die_py(1, Message::new().lit("config 형식 오류(매핑 아님): ").text(path).done())),
+        Ok(_) => Err(die_py(
+            1,
+            Message::new()
+                .lit("config 형식 오류(매핑 아님): ")
+                .text(path)
+                .done(),
+        )),
         Err(failure) => Err(raised(failure)),
     }
 }
 
 fn estimate_spec() -> Spec {
-    let opt = |flags: &'static [&'static str], dest: &'static str, kind: Kind, help: Option<&'static str>, required: bool, group: Option<usize>| Opt {
+    let opt = |flags: &'static [&'static str],
+               dest: &'static str,
+               kind: Kind,
+               help: Option<&'static str>,
+               required: bool,
+               group: Option<usize>| Opt {
         flags,
         dest,
         kind,
@@ -396,7 +448,14 @@ fn estimate_spec() -> Spec {
                 true,
                 None,
             ),
-            opt(&["--auto"], "auto", Kind::Flag, Some("결정론 기본 그리드 후보 사용"), false, Some(0)),
+            opt(
+                &["--auto"],
+                "auto",
+                Kind::Flag,
+                Some("결정론 기본 그리드 후보 사용"),
+                false,
+                Some(0),
+            ),
             opt(
                 &["--candidates"],
                 "candidates",
@@ -463,11 +522,16 @@ fn parse_serving_model(
 }
 
 fn config_number(cfg: &JsonValue, key: &str, default: f64) -> Step<f64> {
-    cfg.get(key).map_or(Ok(default), |value| ModelValue::Native(value).float().map_err(raised))
+    cfg.get(key).map_or(Ok(default), |value| {
+        ModelValue::Native(value).float().map_err(raised)
+    })
 }
 
 fn config_integer(cfg: &JsonValue, key: &str, default: i64) -> Res<BigInt> {
-    cfg.get(key).map_or_else(|| Ok(BigInt::from(default)), |value| ModelValue::Native(value).int())
+    cfg.get(key).map_or_else(
+        || Ok(BigInt::from(default)),
+        |value| ModelValue::Native(value).int(),
+    )
 }
 
 fn validate_serving(serving: &JsonValue) -> Step<(Text<'static>, BigInt, Text<'static>)> {
@@ -593,7 +657,10 @@ fn cmd_estimate(
 
     let mut snapshot = Members::new();
     snapshot.set("model_id", Record::String(record_text(&parsed.model_id)));
-    snapshot.set("model_path_container", Record::String(record_text(&container_path)));
+    snapshot.set(
+        "model_path_container",
+        Record::String(record_text(&container_path)),
+    );
     snapshot.set("tp", integer(limits.tp));
     snapshot.set("vram_budget_gb", Record::Float(limits.budget_gib));
     snapshot.set("safety_margin", Record::Float(limits.margin));
@@ -629,7 +696,11 @@ fn compose_name_ok(name: &str) -> bool {
 }
 
 fn generate_spec() -> Spec {
-    let opt = |flags: &'static [&'static str], dest: &'static str, kind: Kind, help: Option<&'static str>, required: bool| Opt {
+    let opt = |flags: &'static [&'static str],
+               dest: &'static str,
+               kind: Kind,
+               help: Option<&'static str>,
+               required: bool| Opt {
         flags,
         dest,
         kind,
@@ -667,7 +738,12 @@ const HOST_BUDGET_MATCH_TOLERANCE: f64 = 0.05;
 
 /// `str(man.get(key) or "").strip().strip('"')`.
 fn stripped_field(man: &JsonValue, key: &str) -> String {
-    man[key].as_str().unwrap_or_default().trim().trim_matches('"').to_owned()
+    man[key]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .trim_matches('"')
+        .to_owned()
 }
 
 /// `SystemExit(message)`: the message on stderr, status 1 (a `-1` Die prints its text bare).
@@ -693,9 +769,14 @@ pub fn lookup_gpu_spec(gpu_model: &str, root: &Path) -> (Option<f64>, Option<boo
     let lines: Vec<&str> = text.split('\n').collect();
     let is_header = |l: &str| {
         let rest = l.strip_prefix("###");
-        rest.map_or(false, |r| r.chars().next().map_or(false, char::is_whitespace))
+        rest.map_or(false, |r| {
+            r.chars().next().map_or(false, char::is_whitespace)
+        })
     };
-    let Some(at) = lines.iter().position(|l| is_header(l) && l.to_lowercase().contains(&key)) else {
+    let Some(at) = lines
+        .iter()
+        .position(|l| is_header(l) && l.to_lowercase().contains(&key))
+    else {
         return (None, None);
     };
     let is_unified = lines[at].contains("통합메모리");
@@ -703,7 +784,10 @@ pub fn lookup_gpu_spec(gpu_model: &str, root: &Path) -> (Option<f64>, Option<boo
         let hashes = l.chars().take_while(|c| *c == '#').count();
         (1..=3).contains(&hashes) && l.chars().nth(hashes).map_or(false, char::is_whitespace)
     };
-    let end = lines[at + 1..].iter().position(|l| is_heading(l)).map_or(lines.len(), |p| at + 1 + p);
+    let end = lines[at + 1..]
+        .iter()
+        .position(|l| is_heading(l))
+        .map_or(lines.len(), |p| at + 1 + p);
     let section = lines[at + 1..end].join("\n");
     let mut per_card = None;
     let mut from = 0;
@@ -713,7 +797,10 @@ pub fn lookup_gpu_spec(gpu_model: &str, root: &Path) -> (Option<f64>, Option<boo
             rest = r.trim_start();
             if let Some(r) = rest.strip_prefix(':') {
                 let r = r.trim_start();
-                let digits: String = r.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+                let digits: String = r
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '.')
+                    .collect();
                 if !digits.is_empty() {
                     per_card = digits.parse::<f64>().ok();
                     break;
@@ -741,7 +828,10 @@ fn memory_model(man: &JsonValue, root: &Path) -> (Option<&'static str>, String) 
             Some(if u { "unified" } else { "discrete" }),
             format!("references.md §4 헤더(gpu_model={})", gpu_model),
         ),
-        None => (None, "미상(manifest gpu_memory_model 부재 · references.md 미등재)".to_string()),
+        None => (
+            None,
+            "미상(manifest gpu_memory_model 부재 · references.md 미등재)".to_string(),
+        ),
     }
 }
 
@@ -797,7 +887,11 @@ fn target_gpu_budget(
     } else {
         per_card.float().map_err(raised)?
     };
-    Ok((per_card_gib, clamp_target_gmu(streams, &name, gmu, unified), name))
+    Ok((
+        per_card_gib,
+        clamp_target_gmu(streams, &name, gmu, unified),
+        name,
+    ))
 }
 
 fn clamp_target_gmu(streams: &mut Streams, name: &str, gmu: f64, unified: Option<bool>) -> f64 {
@@ -823,7 +917,10 @@ fn target_tp(cfg: &JsonValue, root: &Path) -> Step<i64> {
     };
     let cards = i64::try_from(cards).map_err(|_| die(1, "cards_per_node 범위 초과"))?;
     let (man, _) = read_manifest(root)?;
-    if man["topology"].as_str().is_some_and(|text| text.starts_with("single")) {
+    if man["topology"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("single"))
+    {
         return Ok(cards);
     }
     Ok(cards * node_count(&man).max(1))
@@ -833,17 +930,26 @@ fn target_tp(cfg: &JsonValue, root: &Path) -> Step<i64> {
 fn resolve_device_total_gib(cfg: &JsonValue, root: &Path) -> Step<(f64, String)> {
     let declared = &cfg["test_device_total_gib"];
     if json_truthy(declared) {
-        return Ok((ModelValue::Native(declared).float().map_err(raised)?, "declared(config test_device_total_gib)".to_string()));
+        return Ok((
+            ModelValue::Native(declared).float().map_err(raised)?,
+            "declared(config test_device_total_gib)".to_string(),
+        ));
     }
     let (man, _) = read_manifest(root)?;
     let (mm, mm_src) = memory_model(&man, root);
     if mm == Some("discrete") {
         let vram = &man["gpu_vram_mib"];
         if json_truthy(vram) {
-            return Ok((ModelValue::Native(vram).float().map_err(raised)? / 1024.0, format!("measured(manifest gpu_vram_mib · discrete ← {})", mm_src)));
+            return Ok((
+                ModelValue::Native(vram).float().map_err(raised)? / 1024.0,
+                format!("measured(manifest gpu_vram_mib · discrete ← {})", mm_src),
+            ));
         }
         if let (Some(v), _) = lookup_gpu_spec(&stripped_field(&man, "gpu_model"), root) {
-            return Ok((v, format!("references.md §4 per-card VRAM(discrete ← {})", mm_src)));
+            return Ok((
+                v,
+                format!("references.md §4 per-card VRAM(discrete ← {})", mm_src),
+            ));
         }
         return Err(system_exit(&format!(
             "[recipe] FAIL: discrete GPU({})인데 manifest 에 gpu_vram_mib 가 없다 — 호스트 RAM 을 VRAM 으로 쓰지 않는다.\n  → terraforming_node 재스캔으로 채우거나 config 에 `test_device_total_gib` 를 선언하라.",
@@ -859,8 +965,15 @@ fn resolve_device_total_gib(cfg: &JsonValue, root: &Path) -> Step<(f64, String)>
     if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
         for line in meminfo.lines() {
             if line.starts_with("MemTotal:") {
-                if let Some(kib) = line.split_whitespace().nth(1).and_then(|v| v.parse::<i64>().ok()) {
-                    return Ok((kib as f64 / (1024.0 * 1024.0), format!("measured(/proc/meminfo MemTotal · 통합메모리 ← {})", mm_src)));
+                if let Some(kib) = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|v| v.parse::<i64>().ok())
+                {
+                    return Ok((
+                        kib as f64 / (1024.0 * 1024.0),
+                        format!("measured(/proc/meminfo MemTotal · 통합메모리 ← {})", mm_src),
+                    ));
                 }
                 break;
             }
@@ -900,11 +1013,23 @@ fn host_target_gpu(cfg: &JsonValue, root: &Path) -> Step<HostBlock> {
         let (v, src) = resolve_device_total_gib(cfg, root)?;
         (v, format!("통합메모리({}) → {}", mm_src, src))
     } else if json_truthy(declared_total) {
-        (ModelValue::Native(declared_total).float().map_err(raised)?, "declared(config test_device_total_gib)".to_string())
+        (
+            ModelValue::Native(declared_total).float().map_err(raised)?,
+            "declared(config test_device_total_gib)".to_string(),
+        )
     } else if mm == Some("discrete") && json_truthy(&man["gpu_vram_mib"]) {
-        (ModelValue::Native(&man["gpu_vram_mib"]).float().map_err(raised)? / 1024.0, "measured(manifest gpu_vram_mib)".to_string())
+        (
+            ModelValue::Native(&man["gpu_vram_mib"])
+                .float()
+                .map_err(raised)?
+                / 1024.0,
+            "measured(manifest gpu_vram_mib)".to_string(),
+        )
     } else if let Some(v) = looked_up {
-        (v, format!("references.md §4 역룩업(gpu_model={})", gpu_model))
+        (
+            v,
+            format!("references.md §4 역룩업(gpu_model={})", gpu_model),
+        )
     } else {
         return Err(die_py(
             5,
@@ -950,14 +1075,28 @@ struct Roles {
 fn gpu_roles(streams: &mut Streams, cfg: &JsonValue, tp: i64, root: &Path) -> Step<Roles> {
     let margin = &cfg["safety_margin"];
     let declared = !margin.is_null();
-    let gate_margin = if declared { ModelValue::Native(margin).float().map_err(raised)? } else { DEFAULT_SAFETY_MARGIN };
+    let gate_margin = if declared {
+        ModelValue::Native(margin).float().map_err(raised)?
+    } else {
+        DEFAULT_SAFETY_MARGIN
+    };
     let gate_margin_source = if declared {
         "config.safety_margin".to_string()
     } else {
         "DEFAULT_SAFETY_MARGIN(config.safety_margin 미선언 — Phase-1 과 같은 기본값)".to_string()
     };
     let target = &cfg["target_gpu"];
-    let (flow, tp_divisor, budget, deploy_gmu, gpu_model, declared_gmu, mut budget_source, mut deploy_src, gmu_source);
+    let (
+        flow,
+        tp_divisor,
+        budget,
+        deploy_gmu,
+        gpu_model,
+        declared_gmu,
+        mut budget_source,
+        mut deploy_src,
+        gmu_source,
+    );
     if json_truthy(target) {
         let ttp = target_tp(cfg, root)?;
         if ttp != tp {
@@ -1035,7 +1174,10 @@ fn gpu_roles(streams: &mut Streams, cfg: &JsonValue, tp: i64, root: &Path) -> St
         }
     }
     if (declared_gmu - deploy_gmu).abs() > 1e-9 {
-        deploy_src.push_str(&format!(" · 통합메모리 하드클램프 {:.2}→{:.2}", declared_gmu, deploy_gmu));
+        deploy_src.push_str(&format!(
+            " · 통합메모리 하드클램프 {:.2}→{:.2}",
+            declared_gmu, deploy_gmu
+        ));
     }
     Ok(Roles {
         flow,
@@ -1053,11 +1195,15 @@ fn gpu_roles(streams: &mut Streams, cfg: &JsonValue, tp: i64, root: &Path) -> St
 }
 
 mod simulate_body;
-pub use simulate_body::lockset_vocabulary;
 pub use simulate_body::gmu_units::unit_layer as gmu_unit_layer;
+pub use simulate_body::lockset_vocabulary;
 
 fn simulate_spec() -> Spec {
-    let opt = |flags: &'static [&'static str], dest: &'static str, kind: Kind, help: Option<&'static str>, required: bool| Opt {
+    let opt = |flags: &'static [&'static str],
+               dest: &'static str,
+               kind: Kind,
+               help: Option<&'static str>,
+               required: bool| Opt {
         flags,
         dest,
         kind,
@@ -1158,7 +1304,13 @@ fn cmd_generate(
     let Some((recipe, bucket)) = find_recipe(snapshot, recipe_id).map_err(raised)? else {
         return Err(die_py(
             1,
-            Message::new().lit("recipe-id 미발견: ").text(recipe_id).lit(" (in ").text(&last_ranking).lit(")").done(),
+            Message::new()
+                .lit("recipe-id 미발견: ")
+                .text(recipe_id)
+                .lit(" (in ")
+                .text(&last_ranking)
+                .lit(")")
+                .done(),
         ));
     };
     if bucket != "ranked" {
@@ -1185,7 +1337,9 @@ fn cmd_generate(
     let margin = config_number(&cfg, "safety_margin", DEFAULT_SAFETY_MARGIN)?;
     config_integer(&cfg, "kv_cache_dtype_bytes", DEFAULT_KV_BYTES).map_err(raised)?;
     let default_container_root = JsonValue::from("/app/models");
-    let container_root = cfg.get("nas_container_root").unwrap_or(&default_container_root);
+    let container_root = cfg
+        .get("nas_container_root")
+        .unwrap_or(&default_container_root);
 
     let snapshot = snapshot.mapping("get").map_err(raised)?;
     let resolved_tp;
@@ -1217,10 +1371,14 @@ fn cmd_generate(
     let multi = manifest_topology(root)? == "multi";
     let multi_recipe;
     let recipe = if multi {
-        let tp = tp.int().ok().and_then(|n| i64::try_from(n).ok()).unwrap_or(0);
-        let fields = recipe.object().ok_or_else(|| {
-            die(1, "recipe 후보가 매핑이 아니다 — multi 노브를 더할 수 없다")
-        })?;
+        let tp = tp
+            .int()
+            .ok()
+            .and_then(|n| i64::try_from(n).ok())
+            .unwrap_or(0);
+        let fields = recipe
+            .object()
+            .ok_or_else(|| die(1, "recipe 후보가 매핑이 아니다 — multi 노브를 더할 수 없다"))?;
         if let Some(note) = multi_tp_note(fields.field("tensor_parallel_size"), tp)? {
             streams.eprint(&note);
         }
@@ -1251,7 +1409,10 @@ fn cmd_generate(
     };
     let mut warnings = Text::default();
     let outcome = recipe_set::generate_triplet(
-        ServingModel::Parsed { container_path: &container_path, id: &parsed.model_id },
+        ServingModel::Parsed {
+            container_path: &container_path,
+            id: &parsed.model_id,
+        },
         recipe_set::Recipe::new(recipe),
         &env,
         &out_root,
@@ -1261,7 +1422,7 @@ fn cmd_generate(
     streams.stderr.push_text(&warnings);
     let paths = match outcome {
         Ok(paths) => paths,
-        Err(failure) if failure.class() == "FileExistsError" => {
+        Err(failure) if failure.kind() == ErrorKind::FileExists => {
             let mut text = failure.wire_message();
             text.push_str(" (덮어쓰려면 --force)");
             return Err(die_py(1, text));
@@ -1287,12 +1448,18 @@ fn cmd_generate(
             |number| Ok(JsonValue::Number(number)),
         )
     };
-    let now = || json_text(&Clock::Local.now_iso()).map(JsonValue::String).map_err(raised);
+    let now = || {
+        json_text(&Clock::Local.now_iso())
+            .map(JsonValue::String)
+            .map_err(raised)
+    };
     let parsed_id;
     let model_id = if parsed.model_id.is_empty() {
         snapshot.get("model_id").unwrap_or(ModelValue::NULL)
     } else {
-        parsed_id = json_text(&parsed.model_id).map(JsonValue::String).map_err(raised)?;
+        parsed_id = json_text(&parsed.model_id)
+            .map(JsonValue::String)
+            .map_err(raised)?;
         ModelValue::Native(&parsed_id)
     };
     let recipe_field = |key| recipe.get(key).map_err(raised);
@@ -1305,23 +1472,32 @@ fn cmd_generate(
         ("model_id", model_id),
         ("quantization", recipe_field("quantization")?),
         ("max_model_len", recipe_field("max_model_len")?),
-        ("gpu_memory_utilization", recipe_field("gpu_memory_utilization")?),
-        ("vram_budget_gb", match snapshot.get("vram_budget_gb") {
-            Some(value) => value,
-            None => {
-                budget_fallback = feedback_number(budget)?;
-                ModelValue::Native(&budget_fallback)
-            }
-        }),
+        (
+            "gpu_memory_utilization",
+            recipe_field("gpu_memory_utilization")?,
+        ),
+        (
+            "vram_budget_gb",
+            match snapshot.get("vram_budget_gb") {
+                Some(value) => value,
+                None => {
+                    budget_fallback = feedback_number(budget)?;
+                    ModelValue::Native(&budget_fallback)
+                }
+            },
+        ),
         ("estimated_vram_gb", recipe_field("estimated_total_gib")?),
         ("tensor_parallel_size", tp),
-        ("safety_margin_threshold", match snapshot.get("safety_margin") {
-            Some(value) => value,
-            None => {
-                margin_fallback = feedback_number(margin)?;
-                ModelValue::Native(&margin_fallback)
-            }
-        }),
+        (
+            "safety_margin_threshold",
+            match snapshot.get("safety_margin") {
+                Some(value) => value,
+                None => {
+                    margin_fallback = feedback_number(margin)?;
+                    ModelValue::Native(&margin_fallback)
+                }
+            },
+        ),
         ("selection_timestamp", {
             selection_timestamp = now()?;
             ModelValue::Native(&selection_timestamp)
@@ -1332,19 +1508,26 @@ fn cmd_generate(
         ("tokens_per_sec", ModelValue::NULL),
     ];
     let jsonl = join(feedback_dir, &s("recipe_feedback.jsonl"));
-    let native = fields.into_iter().map(|(key, value)| match value {
-        ModelValue::Native(value) => Ok((key.into(), value.clone())),
-        ModelValue::Wire(_) => Err(()),
-    }).collect();
+    let native = fields
+        .into_iter()
+        .map(|(key, value)| match value {
+            ModelValue::Native(value) => Ok((key.into(), value.clone())),
+            ModelValue::Wire(_) => Err(()),
+        })
+        .collect();
     match native {
         Ok(record) => feedback::append_record(record, &jsonl, &Clock::Local),
         Err(()) => {
             let record = agent_runtime_support::json::wire::Record::Object(
-                fields.into_iter().map(|(key, value)| (key.to_owned().into(), value.to_record())).collect(),
+                fields
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned().into(), value.to_record()))
+                    .collect(),
             );
             feedback::append_input(record, &jsonl, &Clock::Local)
         }
-    }.map_err(raised)?;
+    }
+    .map_err(raised)?;
     let mut note = Text::from("[recipe] 되먹임 로그 기록: ");
     note.push_text(&jsonl);
     streams.eprint(&note);
@@ -1381,18 +1564,32 @@ fn declared_axis_tp(cfg: &JsonValue) -> (Option<i64>, &'static str, String) {
         return (None, "absent", "config.declared_axes 블록 없음".to_string());
     }
     let Some(axes) = axes.as_object() else {
-        return (None, "malformed", "config.declared_axes 가 매핑이 아니다(비매핑)".to_string());
+        return (
+            None,
+            "malformed",
+            "config.declared_axes 가 매핑이 아니다(비매핑)".to_string(),
+        );
     };
     let Some(val) = axes.get("tp") else {
-        return (None, "absent", "config.declared_axes.tp 키 없음".to_string());
+        return (
+            None,
+            "absent",
+            "config.declared_axes.tp 키 없음".to_string(),
+        );
     };
     if val.is_null() {
-        return (None, "null", "config.declared_axes.tp=null(선언하지 않았다)".to_string());
+        return (
+            None,
+            "null",
+            "config.declared_axes.tp=null(선언하지 않았다)".to_string(),
+        );
     }
     match crate::model_dyn::json_integer(val) {
-        Some(n) if n >= BigInt::from(1) => {
-            (i64::try_from(n).ok(), "declared", "config.declared_axes.tp".to_string())
-        }
+        Some(n) if n >= BigInt::from(1) => (
+            i64::try_from(n).ok(),
+            "declared",
+            "config.declared_axes.tp".to_string(),
+        ),
         _ => (
             None,
             "malformed",
@@ -1446,12 +1643,20 @@ pub fn recipe_main(args: &[std::ffi::OsString], columns: Option<&str>, skill_roo
             return streams.finish(2);
         }
     }
-    estimate_or_generate(streams, command == Some("generate"), args, columns, skill_root)
+    estimate_or_generate(
+        streams,
+        command == Some("generate"),
+        args,
+        columns,
+        skill_root,
+    )
 }
 
 /// `simulate` without `--dry-run` and without `--mock-profile` starts a real trial, which needs `--image` (no default ·
 /// [`crate::run_trial::MISSING_IMAGE`] · status 2). plan_26111708 B L1.
-fn require_trial_image(values: &std::collections::BTreeMap<&'static str, Value>) -> Result<(), Die> {
+fn require_trial_image(
+    values: &std::collections::BTreeMap<&'static str, Value>,
+) -> Result<(), Die> {
     let real_trial = !matches!(values.get("dry_run"), Some(Value::Flag))
         && !matches!(values.get("mock_profile"), Some(Value::Text(_)));
     if real_trial {
@@ -1517,7 +1722,8 @@ fn simulate_values(
                 force: matches!(values.get("force"), Some(Value::Flag)),
                 lockset_out: text("lockset_out").filter(|t| !t.is_empty()),
             };
-            match simulate_body::cmd_simulate_engine(&mut streams, &args, root, skill_root, engine) {
+            match simulate_body::cmd_simulate_engine(&mut streams, &args, root, skill_root, engine)
+            {
                 Ok(status) => streams.finish(status),
                 Err(simulate_body::Stop::Raw(status, text)) => {
                     streams.stderr.push_str(&text);
@@ -1565,7 +1771,15 @@ fn estimate_or_generate(
         let force = matches!(values.get("force"), Some(Value::Flag));
         let image = text("image");
         let feedback_dir = path_text(&skill_root.join("feedback"));
-        return match cmd_generate(&mut streams, &config, &recipe_id, force, image.as_ref(), &root, &feedback_dir) {
+        return match cmd_generate(
+            &mut streams,
+            &config,
+            &recipe_id,
+            force,
+            image.as_ref(),
+            &root,
+            &feedback_dir,
+        ) {
             Ok(()) => streams.finish(0),
             Err(d) if d.code == -1 => {
                 streams.stderr.push_text(&d.text);
@@ -1578,7 +1792,14 @@ fn estimate_or_generate(
     let candidates = text("candidates");
     let auto = matches!(values.get("auto"), Some(Value::Flag));
     let feedback_dir = path_text(&skill_root.join("feedback"));
-    match cmd_estimate(&mut streams, &config, candidates.as_ref(), auto, &root, &feedback_dir) {
+    match cmd_estimate(
+        &mut streams,
+        &config,
+        candidates.as_ref(),
+        auto,
+        &root,
+        &feedback_dir,
+    ) {
         Ok(()) => streams.finish(0),
         Err(d) if d.code == -1 => {
             streams.stderr.push_text(&d.text);

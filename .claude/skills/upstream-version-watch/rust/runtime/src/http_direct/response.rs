@@ -16,6 +16,7 @@ use super::text::{latin1, split_whitespace_max, strip};
 use super::wire::BufferedReader;
 use num_bigint::BigInt;
 use num_traits::{Signed, Zero};
+use recipe_runtime::error::ErrorKind;
 
 /// `http.client._MAXLINE`.
 const MAX_LINE: usize = 65536;
@@ -122,7 +123,7 @@ impl HttpResponse {
             BodyFraming::ContentLength(length) => {
                 let length = length.clone();
                 let body = self.safe_read(&length);
-                if matches!(&body, Err(FetchFailure::Raised(error)) if error.is_class("IncompleteRead"))
+                if matches!(&body, Err(FetchFailure::Raised(error)) if error.kind == ErrorKind::IncompleteRead)
                 {
                     self.open = false;
                 }
@@ -169,7 +170,7 @@ impl HttpResponse {
         loop {
             let left = match self.get_chunk_left() {
                 Ok(left) => left,
-                Err(FetchFailure::Raised(error)) if error.is_class("IncompleteRead") => {
+                Err(FetchFailure::Raised(error)) if error.kind == ErrorKind::IncompleteRead => {
                     return Err(incomplete_read(value, None).caused_by(*error).into());
                 }
                 Err(other) => return Err(other),
@@ -184,7 +185,7 @@ impl HttpResponse {
             };
             match self.safe_read(&take) {
                 Ok(part) => value.extend(part),
-                Err(FetchFailure::Raised(error)) if error.is_class("IncompleteRead") => {
+                Err(FetchFailure::Raised(error)) if error.kind == ErrorKind::IncompleteRead => {
                     return Err(incomplete_read(value, None).caused_by(*error).into());
                 }
                 Err(other) => return Err(other),
@@ -242,7 +243,7 @@ impl HttpResponse {
                     value.extend(part);
                     self.framing = BodyFraming::Chunked(ChunkLeft::Remaining(BigInt::zero()));
                 }
-                Err(FetchFailure::Raised(error)) if error.is_class("IncompleteRead") => {
+                Err(FetchFailure::Raised(error)) if error.kind == ErrorKind::IncompleteRead => {
                     return Err(incomplete_read(value, None).caused_by(*error).into());
                 }
                 Err(other) => return Err(other),
@@ -264,7 +265,7 @@ impl HttpResponse {
         }
         let size = match self.read_next_chunk_size() {
             Ok(size) => size,
-            Err(FetchFailure::Raised(error)) if error.is_class("ValueError") => {
+            Err(FetchFailure::Raised(error)) if error.kind == ErrorKind::Value => {
                 return Err(incomplete_read(Vec::new(), None).during(*error).into());
             }
             Err(other) => return Err(other),
@@ -402,16 +403,16 @@ mod tests {
         let plus = response(&[b"HTTP/1.1 +200 Custom \r\n\r\n"]).unwrap();
         assert_eq!((plus.status, plus.reason.as_str()), (200, "Custom"));
         assert_eq!(
-            raised(response(&[b"HTTP/1.1 099 x\r\n\r\n"])).class,
+            raised(response(&[b"HTTP/1.1 099 x\r\n\r\n"])).class(),
             "BadStatusLine"
         );
         assert_eq!(
-            raised(response(&[b"HTTP/2.0 200 x\r\n\r\n"])).class,
+            raised(response(&[b"HTTP/2.0 200 x\r\n\r\n"])).class(),
             "UnknownProtocol"
         );
-        assert_eq!(raised(response(&[b""])).class, "RemoteDisconnected");
+        assert_eq!(raised(response(&[b""])).class(), "RemoteDisconnected");
         let letters = raised(response(&[b"HTTP/1.1 ABC nope\r\n\r\n"]));
-        assert_eq!(letters.class, "BadStatusLine");
+        assert_eq!(letters.class(), "BadStatusLine");
         assert!(letters.link.is_some());
         assert!(raised(response(&[b"hello\nworld"])).link.is_none());
     }
@@ -516,7 +517,7 @@ mod tests {
         let negative = raised(body(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n-5\r\nhello\r\n",
         ));
-        assert_eq!(negative.class, "ValueError");
+        assert_eq!(negative.class(), "ValueError");
     }
 
     #[test]
@@ -537,7 +538,7 @@ mod tests {
         let mut long = b"HTTP/1.1 200 OK\r\nX-Long: ".to_vec();
         long.extend(std::iter::repeat_n(b'a', 70000));
         long.extend(b"\r\n\r\n");
-        assert_eq!(raised(response(&[&long])).class, "LineTooLong");
+        assert_eq!(raised(response(&[&long])).class(), "LineTooLong");
     }
 
     #[test]
@@ -574,14 +575,14 @@ mod tests {
         let Some(super::super::failure::Link::Context(inner)) = middle.link else {
             panic!("expected the context");
         };
-        assert_eq!(inner.class, "ValueError");
+        assert_eq!(inner.class(), "ValueError");
         assert_eq!(inner.message.code_points().count(), 240);
         assert_eq!(inner.args.len(), 1);
         // N2, status: a 200-character field
         let status = "G".repeat(219);
         let raw = format!("HTTP/1.1 {status} reason\r\n\r\n");
         let bad = raised(response(&[raw.as_bytes()]));
-        assert_eq!(bad.class, "BadStatusLine");
+        assert_eq!(bad.class(), "BadStatusLine");
         // the status line itself is kept whole in `BadStatusLine`: "HTTP/1.1 " + 219 + " reason\r\n"
         assert_eq!(bad.message.code_points().count(), 237);
         let Some(super::super::failure::Link::Context(value)) = bad.link else {

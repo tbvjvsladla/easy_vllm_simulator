@@ -9,13 +9,14 @@
 //! The HTTPS fetch (`crate::fetch_https`) shares these types; the constructors at the end of the exceptions ([`url_error`], [`os_error`],
 //! [`ssl_cert_verification_error`]) are the ones it needs for the TLS and CONNECT failures it models.
 
+use crate::wire_text;
 use crate::WireText;
 use agent_runtime_support::encoding::DecodeError;
-use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::tagged::Argument;
-use num_bigint::BigInt;
 use agent_runtime_support::json::wire::Record;
+use num_bigint::BigInt;
 use recipe_runtime::operation_record::string;
 
 pub const HTTP_CLIENT_MODULE: &str = "http.client";
@@ -122,7 +123,7 @@ pub fn http_message_dto(raw_items: &[(String, String)]) -> Record {
 /// An exception of the original, with what the selected contract captures of it.
 #[derive(Clone, Debug)]
 pub struct PyException {
-    pub class: &'static str,
+    pub kind: ErrorKind,
     pub module: &'static str,
     pub message: WireText,
     pub args: Vec<ErrorValue>,
@@ -134,9 +135,9 @@ pub struct PyException {
 }
 
 impl PyException {
-    fn plain(class: &'static str, module: &'static str, message: &str) -> PyException {
+    fn plain(kind: ErrorKind, module: &'static str, message: &str) -> PyException {
         PyException {
-            class,
+            kind,
             module,
             message: wire_text(message),
             args: vec![ErrorValue::text(message)],
@@ -158,14 +159,17 @@ impl PyException {
         self
     }
 
-    pub fn is_class(&self, class: &str) -> bool {
-        self.class == class
+    pub fn class(&self) -> &'static str {
+        self.kind.class()
     }
 
     /// `isinstance(exception, OSError)` for the classes this component can raise: the ones `urllib`'s `do_open` wraps in `URLError`
     /// (`BadStatusLine` and the other `HTTPException`s are not `OSError`s and pass through unwrapped; `RemoteDisconnected` is both).
     pub fn is_os_error(&self) -> bool {
-        ["OSError", "RemoteDisconnected", "SSLCertVerificationError"].contains(&self.class)
+        matches!(
+            self.kind,
+            ErrorKind::Io | ErrorKind::RemoteDisconnected | ErrorKind::Certificate
+        )
     }
 
     fn with_attribute(mut self, name: &'static str, value: impl Into<ErrorValue>) -> PyException {
@@ -175,12 +179,12 @@ impl PyException {
 }
 
 pub fn http_exception(message: &str) -> PyException {
-    PyException::plain("HTTPException", HTTP_CLIENT_MODULE, message)
+    PyException::plain(ErrorKind::HttpProtocol, HTTP_CLIENT_MODULE, message)
 }
 
 /// `InvalidURL(message)` of `http.client`.
 pub fn invalid_url(message: &str) -> PyException {
-    PyException::plain("InvalidURL", HTTP_CLIENT_MODULE, message)
+    PyException::plain(ErrorKind::InvalidUrl, HTTP_CLIENT_MODULE, message)
 }
 
 /// `UnicodeEncodeError('ascii', object, start, end, 'ordinal not in range(128)')` as `request.encode('ascii')` raises it in
@@ -207,7 +211,7 @@ pub fn ascii_encode_error(object: &[u32], start: usize, end: usize) -> PyExcepti
     };
     let text = || ErrorScalar::Text(WireText::from_code_points(object.to_vec()));
     PyException {
-        class: "UnicodeEncodeError",
+        kind: ErrorKind::TextEncode,
         module: "builtins",
         message: wire_text(&message),
         args: vec![
@@ -232,7 +236,7 @@ pub fn ascii_encode_error(object: &[u32], start: usize, end: usize) -> PyExcepti
 /// `LineTooLong(line_type)`.
 pub fn line_too_long(line_type: &str, limit: usize) -> PyException {
     PyException::plain(
-        "LineTooLong",
+        ErrorKind::LineTooLong,
         HTTP_CLIENT_MODULE,
         &format!("got more than {limit} bytes when reading {line_type}"),
     )
@@ -240,20 +244,20 @@ pub fn line_too_long(line_type: &str, limit: usize) -> PyException {
 
 /// `UnknownProtocol(version)`.
 pub fn unknown_protocol(version: &str) -> PyException {
-    PyException::plain("UnknownProtocol", HTTP_CLIENT_MODULE, version)
+    PyException::plain(ErrorKind::UnknownProtocol, HTTP_CLIENT_MODULE, version)
 }
 
 /// `BadStatusLine(line)`; an empty line is shown as its repr, as `BadStatusLine.__init__` does.
 pub fn bad_status_line(line: &str) -> PyException {
     let shown = if line.is_empty() { "''" } else { line };
-    PyException::plain("BadStatusLine", HTTP_CLIENT_MODULE, shown)
+    PyException::plain(ErrorKind::BadStatusLine, HTTP_CLIENT_MODULE, shown)
         .with_attribute("line", ErrorValue::text(shown))
 }
 
 /// `RemoteDisconnected("Remote end closed connection without response")`: a `ConnectionResetError` that is also a `BadStatusLine`.
 pub fn remote_disconnected() -> PyException {
     let mut error = PyException::plain(
-        "RemoteDisconnected",
+        ErrorKind::RemoteDisconnected,
         HTTP_CLIENT_MODULE,
         "Remote end closed connection without response",
     );
@@ -278,7 +282,7 @@ pub fn incomplete_read(partial: Vec<u8>, expected: Option<BigInt>) -> PyExceptio
     };
     let message = format!("IncompleteRead({} bytes read{detail})", partial.len());
     PyException {
-        class: "IncompleteRead",
+        kind: ErrorKind::IncompleteRead,
         module: HTTP_CLIENT_MODULE,
         message: wire_text(&message),
         args: vec![ErrorScalar::Bytes(partial.clone()).into()],
@@ -286,7 +290,9 @@ pub fn incomplete_read(partial: Vec<u8>, expected: Option<BigInt>) -> PyExceptio
             ("partial", ErrorScalar::Bytes(partial).into()),
             (
                 "expected",
-                expected.map_or(ErrorScalar::Null, ErrorScalar::Integer).into(),
+                expected
+                    .map_or(ErrorScalar::Null, ErrorScalar::Integer)
+                    .into(),
             ),
         ],
         http_headers: None,
@@ -295,7 +301,7 @@ pub fn incomplete_read(partial: Vec<u8>, expected: Option<BigInt>) -> PyExceptio
 }
 
 pub fn value_error(message: &str) -> PyException {
-    PyException::plain("ValueError", "builtins", message)
+    PyException::plain(ErrorKind::Value, "builtins", message)
 }
 
 /// The `UnicodeDecodeError` of `bytes.decode("utf-8")` for the failure `std::str::from_utf8` reported on `object`.
@@ -304,7 +310,7 @@ pub fn utf8_decode_error(object: &[u8], failure: &DecodeError) -> PyException {
     let end = failure.range.end;
     let reason = crate::textfile::decode_reason(failure.reason);
     PyException {
-        class: "UnicodeDecodeError",
+        kind: ErrorKind::TextDecode,
         module: "builtins",
         message: wire_text(&failure.to_string()),
         args: vec![
@@ -338,7 +344,7 @@ pub fn http_error(url: &str, code: u16, reason: &str, headers: &[(String, String
         ("reason", ErrorValue::text(reason)),
     ];
     PyException {
-        class: "HTTPError",
+        kind: ErrorKind::HttpStatus,
         module: "urllib.error",
         message: wire_text(&format!("HTTP Error {code}: {reason}")),
         args: Vec::new(),
@@ -358,7 +364,7 @@ pub fn ssl_cert_verification_error(verify_code: i64, verify_message: &str) -> Py
     const REASON: &str = "CERTIFICATE_VERIFY_FAILED";
     let text = format!("[SSL: {REASON}] certificate verify failed: {verify_message} {SSL_SITE}");
     PyException {
-        class: "SSLCertVerificationError",
+        kind: ErrorKind::Certificate,
         module: "ssl",
         message: wire_text(&text),
         args: vec![ErrorValue::integer(1), ErrorValue::text(&text)],
@@ -378,7 +384,7 @@ pub fn ssl_cert_verification_error(verify_code: i64, verify_message: &str) -> Py
 
 /// `OSError(message)`: the exception `http.client` raises for a failed CONNECT tunnel.
 pub fn os_error(message: &str) -> PyException {
-    without_os_error_detail(PyException::plain("OSError", "builtins", message))
+    without_os_error_detail(PyException::plain(ErrorKind::Io, "builtins", message))
 }
 
 /// `urllib.error.URLError(reason)` raised inside the `except OSError` of `do_open`: its only argument and its `reason` are the wrapped
@@ -391,7 +397,7 @@ pub fn url_error(reason: PyException) -> PyException {
         .expect("the messages this component builds are valid UTF-8");
     let message = format!("<urlopen error {shown}>");
     let mut error = PyException {
-        class: "URLError",
+        kind: ErrorKind::Url,
         module: "urllib.error",
         message: wire_text(&message),
         args: vec![ErrorValue::Exception(Box::new(reason.clone()))],

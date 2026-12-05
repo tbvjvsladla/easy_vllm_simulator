@@ -10,12 +10,14 @@
 //! fails before the dependency is touched; a bad kill hit only after it. Every value is handled as Python handles it (truthiness,
 //! `dict`/`list`/`str` membership, `%s` of any value, the exceptions of `.get` on a non-dict and of hashing a container).
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::Error;
-use crate::pyexpr::Res;
+use crate::error::{Error, ErrorKind};
 use crate::model_files::wire_text;
-use crate::operation_record::{display, ensure_hashable, equal, items, mapping, string, text, truthy, Members, ObjectFields};
+use crate::operation_record::{
+    display, ensure_hashable, equal, items, mapping, string, text, truthy, Members, ObjectFields,
+};
+use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 
 /// The module name of the original and of its classifier dependency, as exceptions and traces name them.
@@ -74,10 +76,7 @@ impl Vocabulary {
         Vocabulary {
             model: table(&MODEL_PLANE_SYMPTOMS),
             host: table(&HOST_PLANE_SIGNS),
-            refuted: REFUTED_BY_KILL
-                .iter()
-                .map(|name| string(name))
-                .collect(),
+            refuted: REFUTED_BY_KILL.iter().map(|name| string(name)).collect(),
         }
     }
 
@@ -101,7 +100,12 @@ impl Vocabulary {
                 (Some("MODEL_PLANE_SYMPTOMS"), Record::Object(map)) => self.model = map.clone(),
                 (Some("HOST_PLANE_SIGNS"), Record::Object(map)) => self.host = map.clone(),
                 (Some("REFUTED_BY_KILL"), Record::Array(items)) => self.refuted = items.clone(),
-                _ => return Err(format!("globals member {} is not usable", wire_text(name).repr())),
+                _ => {
+                    return Err(format!(
+                        "globals member {} is not usable",
+                        wire_text(name).repr()
+                    ))
+                }
             }
         }
         Ok(())
@@ -114,36 +118,70 @@ impl Vocabulary {
 /// `code` of a `SystemExit`.
 #[derive(Clone, Debug)]
 pub struct Raised {
-    pub class: String,
+    kind: RaisedKind,
     pub module: String,
     pub message: Text<'static>,
     pub cause: Option<Box<Raised>>,
     /// The link to `cause` is the implicit context (`__context__`), not an explicit `raise ... from`.
     pub via_context: bool,
     pub suppress_context: bool,
-    pub code: Option<Box<Record>>,
+}
+
+#[derive(Clone, Debug)]
+enum RaisedKind {
+    Error(ErrorKind),
+    External(String),
+    Exit(ExitCode),
+}
+
+#[derive(Clone, Debug)]
+enum ExitCode {
+    Status(i64),
+    Reported { value: Box<Record>, status: i32 },
+    Missing,
+}
+
+impl RaisedKind {
+    fn from_class(class: &str) -> Self {
+        match class {
+            "SystemExit" => Self::Exit(ExitCode::Missing),
+            name => ErrorKind::from_class(name)
+                .map_or_else(|| Self::External(name.to_owned()), Self::Error),
+        }
+    }
 }
 
 impl From<Error> for Raised {
     fn from(failure: Error) -> Raised {
-        let module = match failure.class() {
-            "JSONDecodeError" => "json.decoder",
+        let module = match failure.kind() {
+            ErrorKind::JsonDecode => "json.decoder",
             _ => "builtins",
         };
-        Raised::new(failure.class(), module, failure.wire_message())
+        Raised::with_kind(
+            RaisedKind::Error(failure.kind()),
+            module,
+            failure.wire_message(),
+        )
     }
 }
 
 impl Raised {
     pub fn new(class: &str, module: &str, message: Text<'static>) -> Raised {
+        Self::with_kind(RaisedKind::from_class(class), module, message)
+    }
+
+    pub fn plain_kind(kind: ErrorKind, module: &str, message: Text<'static>) -> Raised {
+        Self::with_kind(RaisedKind::Error(kind), module, message)
+    }
+
+    fn with_kind(kind: RaisedKind, module: &str, message: Text<'static>) -> Raised {
         Raised {
-            class: class.to_string(),
+            kind,
             module: module.to_string(),
             message,
             cause: None,
             via_context: false,
             suppress_context: false,
-            code: None,
         }
     }
 
@@ -153,18 +191,53 @@ impl Raised {
 
     /// `SystemExit(message)`: its code is the message.
     pub fn system_exit(message: Text<'static>) -> Raised {
-        let mut raised = Raised::new("SystemExit", "builtins", message.clone());
-        raised.code = Some(Box::new(Record::String(text(&message))));
-        raised
+        let value = Box::new(Record::String(text(&message)));
+        Self::with_kind(
+            RaisedKind::Exit(ExitCode::Reported { value, status: 1 }),
+            "builtins",
+            message,
+        )
     }
 
-    pub(crate) fn set_status(&mut self, status: impl ToString) {
-        self.code = Some(Box::new(Record::Integer(status.to_string())));
+    pub fn exit(status: impl Into<i64>) -> Raised {
+        let status = status.into();
+        Self::with_kind(
+            RaisedKind::Exit(ExitCode::Status(status)),
+            "builtins",
+            Text::from(status.to_string()),
+        )
     }
 
-    #[cfg(feature = "fixture")]
-    pub(crate) fn set_exit_status(&mut self, status: i32) {
-        self.set_status(status);
+    pub fn exit_status(&self) -> Option<i32> {
+        match &self.kind {
+            RaisedKind::Exit(ExitCode::Status(status)) => Some(i32::try_from(*status).unwrap_or(1)),
+            RaisedKind::Exit(ExitCode::Reported { status, .. }) => Some(*status),
+            RaisedKind::Exit(ExitCode::Missing) => Some(0),
+            _ => None,
+        }
+    }
+
+    pub fn code(&self) -> Option<Record> {
+        match &self.kind {
+            RaisedKind::Exit(ExitCode::Status(status)) => Some(Record::Integer(status.to_string())),
+            RaisedKind::Exit(ExitCode::Reported { value, .. }) => Some(value.as_ref().clone()),
+            _ => None,
+        }
+    }
+
+    pub fn kind(&self) -> Option<ErrorKind> {
+        match self.kind {
+            RaisedKind::Error(kind) => Some(kind),
+            _ => None,
+        }
+    }
+
+    pub fn class(&self) -> &str {
+        match &self.kind {
+            RaisedKind::Error(kind) => kind.class(),
+            RaisedKind::Exit(_) => "SystemExit",
+            RaisedKind::External(name) => name,
+        }
     }
 
     /// `raise self from cause`.
@@ -180,7 +253,7 @@ impl Raised {
         let mut current = Some(self);
         while let Some(link) = current {
             let mut row = Members::new();
-            row.set("type", string(&link.class));
+            row.set("type", string(link.class()));
             row.set("module", string(&link.module));
             row.set("message", Record::String(text(&link.message)));
             row.set("suppress_context", Record::Bool(link.suppress_context));
@@ -192,8 +265,8 @@ impl Raised {
                     Record::Null
                 },
             );
-            if let Some(code) = &link.code {
-                row.set("code", code.as_ref().clone());
+            if let Some(code) = link.code() {
+                row.set("code", code);
             }
             rows.push(Record::Object(row));
             current = link.cause.as_deref();
@@ -224,8 +297,8 @@ impl Raised {
                 Some(Record::String(text)) => Some(wire_text(text)),
                 _ => None,
             };
-            let class = text("type")?.as_str().map(str::to_owned)?;
-            let has_code = class == "SystemExit";
+            let mut kind = RaisedKind::from_class(text("type")?.as_str()?);
+            let has_code = matches!(kind, RaisedKind::Exit(_));
             if map.len() != 5 + usize::from(has_code) || has_code != map.field("code").is_some() {
                 return None;
             }
@@ -246,14 +319,24 @@ impl Raised {
                 }
                 _ => return None,
             };
-            let mut raised = Raised::new(
-                &class,
+            if let Some(code) = map.field("code") {
+                let status = match code {
+                    Record::Integer(value) => value.parse().unwrap_or(1),
+                    Record::Null => 0,
+                    _ => 1,
+                };
+                kind = RaisedKind::Exit(ExitCode::Reported {
+                    value: Box::new(code.clone()),
+                    status,
+                });
+            }
+            let mut raised = Raised::with_kind(
+                kind,
                 &text("module")?.as_str().map(str::to_owned)?,
                 text("message")?,
             );
             raised.suppress_context = suppress_context;
             raised.via_context = via_context;
-            raised.code = map.field("code").cloned().map(Box::new);
             raised.cause = chain.take().map(Box::new);
             chain = Some(raised);
         }
@@ -263,9 +346,9 @@ impl Raised {
     /// `Class: message` as an uncaught report names the class (a class of another module is qualified by it).
     fn final_line(&self) -> Text<'static> {
         let name = if self.module == "builtins" || self.module == "__main__" {
-            self.class.clone()
+            self.class().to_owned()
         } else {
-            format!("{}.{}", self.module, self.class)
+            format!("{}.{}", self.module, self.class())
         };
         let mut line = Text::from(name.to_string());
         if !self.message.is_empty() {
@@ -348,9 +431,7 @@ fn listed(value: &Record) -> Res<Vec<Record>> {
 fn in_names(names: &Members, key: &Record) -> Res<bool> {
     ensure_hashable(key)?;
     Ok(match key {
-        Record::String(text) => names
-            .iter()
-            .any(|(name, _)| name == text),
+        Record::String(text) => names.iter().any(|(name, _)| name == text),
         _ => false,
     })
 }
@@ -595,10 +676,7 @@ pub(crate) fn judge_record(
     let (model, host) = (&vocabulary.model, &vocabulary.host);
     let mut collisions: Vec<Text<'static>> = model
         .iter()
-        .filter(|(name, _)| {
-            host.iter()
-                .any(|(other, _)| other == name)
-        })
+        .filter(|(name, _)| host.iter().any(|(other, _)| other == name))
         .map(|(name, _)| wire_text(name))
         .collect();
     collisions.sort_by(|a, b| a.code_points().cmp(b.code_points()));

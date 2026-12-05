@@ -12,19 +12,20 @@
 //! Python is never run (only the fixed, approved launcher protocol is). The launcher's own environment choices
 //! (`CLASSIFY_CELL_API_BIN` and the others) are inherited from the process, as they are in the original.
 
-use agent_runtime_support::json::wire::Text;
+use crate::error::ErrorKind;
 use crate::escalation::{Dependency, Loaded, Raised, CLASSIFIER_MODULE};
 use crate::feedback::normpath;
 use crate::model_dyn::json_int;
-use crate::model_files::{
-    is_file, join, model_json_from_text, open_binary, os_failure, splitlines,
-    ModelJson, ModelObject,
-};
-use agent_runtime_support::json::python_default;
 use crate::model_files::decode_file_text;
-use agent_runtime_support::json::wire::Record;
-use crate::operation_record::{self, integer, string, Members, ObjectFields};
+use crate::model_files::{
+    is_file, join, model_json_from_text, open_binary, os_failure, splitlines, ModelJson,
+    ModelObject,
+};
 use crate::operation_record::text;
+use crate::operation_record::{self, integer, string, Members, ObjectFields};
+use agent_runtime_support::json::python_default;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::json;
 use num_bigint::BigInt;
 use std::io::Write;
@@ -38,29 +39,28 @@ const REQUEST_ID: &str = "python-consumer";
 const ENCODING: &str = "json-values-v1";
 
 /// Exception classes a classifier record may name besides `ClassifyError` (the builtin ones the original's `_raise` can build).
-const BUILTIN_ERRORS: [&str; 22] = [
-    "Exception",
-    "ArithmeticError",
-    "AssertionError",
-    "AttributeError",
-    "ImportError",
-    "IndexError",
-    "KeyError",
-    "LookupError",
-    "NotImplementedError",
-    "OSError",
-    "FileNotFoundError",
-    "PermissionError",
-    "IsADirectoryError",
-    "NotADirectoryError",
-    "OverflowError",
-    "RecursionError",
-    "RuntimeError",
-    "SystemExit",
-    "TypeError",
-    "UnicodeDecodeError",
-    "ValueError",
-    "ZeroDivisionError",
+const BUILTIN_ERRORS: [ErrorKind; 21] = [
+    ErrorKind::Exception,
+    ErrorKind::Arithmetic,
+    ErrorKind::Assertion,
+    ErrorKind::Attribute,
+    ErrorKind::Import,
+    ErrorKind::Index,
+    ErrorKind::MissingKey,
+    ErrorKind::Lookup,
+    ErrorKind::NotImplemented,
+    ErrorKind::Io,
+    ErrorKind::FileNotFound,
+    ErrorKind::PermissionDenied,
+    ErrorKind::IsDirectory,
+    ErrorKind::NotDirectory,
+    ErrorKind::Overflow,
+    ErrorKind::RecursionLimit,
+    ErrorKind::Runtime,
+    ErrorKind::Type,
+    ErrorKind::TextDecode,
+    ErrorKind::Value,
+    ErrorKind::DivisionByZero,
 ];
 
 /// Where the original's asset is, from the root of the skill this program belongs to (`<skills>/adversarial-benchmark/scripts/...`):
@@ -315,10 +315,7 @@ impl Bridge {
         self.runs += 1;
         self.note(
             "rpc",
-            vec![
-                ("index", integer(index)),
-                ("operation", string(operation)),
-            ],
+            vec![("index", integer(index)), ("operation", string(operation))],
         );
         let launcher_bytes = launcher
             .to_os_bytes()
@@ -382,10 +379,7 @@ impl Bridge {
             self.rpc.push(Record::Object(row));
             self.trace.push(event(
                 "rpc_return",
-                vec![
-                    ("index", integer(index)),
-                    ("exit_code", integer(code)),
-                ],
+                vec![("index", integer(index)), ("exit_code", integer(code))],
             ));
         }
         if code == 0 && stderr.is_empty() {
@@ -495,21 +489,17 @@ fn reported(record: ModelObject<'_>) -> Raised {
         text("type").as_str().map(str::to_owned).unwrap_or_default(),
         text("message"),
     );
-    if name == "ClassifyError" {
-        return Raised::new("ClassifyError", CLASSIFIER_MODULE, message);
+    let error = Raised::new(&name, "builtins", message);
+    if error.exit_status().is_some() {
+        return Raised::system_exit(error.message);
     }
-    match BUILTIN_ERRORS.iter().find(|known| **known == name) {
-        Some(known) => {
-            if *known == "SystemExit" {
-                Raised::system_exit(message)
-            } else {
-                Raised::new(known, "builtins", message)
-            }
-        }
-        None => {
+    match error.kind() {
+        Some(ErrorKind::Classify) => Raised::new(&name, CLASSIFIER_MODULE, error.message),
+        Some(kind) if BUILTIN_ERRORS.contains(&kind) => error,
+        _ => {
             let mut line = Text::from(format!("classifier native owner reported {name}: "));
-            line.push_text(&message);
-            Raised::new("RuntimeError", "builtins", line)
+            line.push_text(&error.message);
+            Raised::plain_kind(ErrorKind::Runtime, "builtins", line)
         }
     }
 }
@@ -532,7 +522,7 @@ impl Dependency for Bridge {
             Err(raised) => self.note(
                 "classifier_load_error",
                 vec![
-                    ("type", string(&raised.class)),
+                    ("type", string(raised.class())),
                     ("message", Record::String(text(&raised.message))),
                 ],
             ),
@@ -591,7 +581,10 @@ impl Bridge {
             Ok(stdout) => stdout,
             // `except (RuntimeError, ValueError, KeyError, TypeError)`: the import fails with the cause kept.
             Err(raised)
-                if matches!(raised.class.as_str(), "RuntimeError" | "UnicodeDecodeError") =>
+                if matches!(
+                    raised.kind(),
+                    Some(ErrorKind::Runtime | ErrorKind::TextDecode)
+                ) =>
             {
                 return Err(wrapped(raised))
             }

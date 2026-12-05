@@ -220,7 +220,7 @@ mod tests {
     fn failure_of(error: TlsError, host: &str, host_is_ip: bool) -> Option<(i64, String)> {
         match certificate_failure(&error, host, host_is_ip)? {
             FetchFailure::Raised(exception) => {
-                assert_eq!(exception.class, "SSLCertVerificationError");
+                assert_eq!(exception.class(), "SSLCertVerificationError");
                 let Some((_, ErrorValue::Scalar(ErrorScalar::Integer(code)))) = exception
                     .attributes
                     .iter()

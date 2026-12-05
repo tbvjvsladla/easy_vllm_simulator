@@ -15,6 +15,7 @@ use crate::wheel_traceback::{
     DO_OPEN_RAISE, HTTPS_OPEN, OPENER_OPEN, OPENER_OPEN_UNDERSCORE, REQUEST, URLOPEN,
 };
 use crate::WireText;
+use recipe_runtime::error::ErrorKind;
 
 const ZIPFILE: &str = "zipfile/__init__.py";
 
@@ -205,8 +206,8 @@ const PRINT_CEILINGS: Frame = script(
     Underline::None,
 );
 
-fn is(error: &PyException, class: &str, message: Option<&str>) -> bool {
-    error.class == class
+fn is(error: &PyException, kind: ErrorKind, message: Option<&str>) -> bool {
+    error.kind == kind
         && message
             .is_none_or(|text| error.message.as_str().map(str::to_owned).as_deref() == Some(text))
 }
@@ -232,7 +233,7 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
         Site::Installed { .. } => None,
         Site::Wheel { stage, scheme } => match stage {
             Stage::Urlretrieve => {
-                if is(error, "ValueError", None)
+                if is(error, ErrorKind::Value, None)
                     && error
                         .message
                         .as_str()
@@ -248,7 +249,7 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
                     ]));
                 }
                 match (scheme, &error.link) {
-                    (Scheme::File, Some(Link::Context(_))) if error.class == "URLError" => {
+                    (Scheme::File, Some(Link::Context(_))) if error.kind == ErrorKind::Url => {
                         Some(through_urlretrieve(vec![
                             OPEN_LOCAL_RAISE,
                             FILE_OPEN,
@@ -259,8 +260,8 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
                         ]))
                     }
                     (Scheme::Https, Some(Link::Context(reason)))
-                        if error.class == "URLError"
-                            && reason.class == "SSLCertVerificationError" =>
+                        if error.kind == ErrorKind::Url
+                            && reason.kind == ErrorKind::Certificate =>
                     {
                         Some(through_urlretrieve(vec![
                             DO_OPEN_RAISE,
@@ -274,7 +275,7 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
                     _ => None,
                 }
             }
-            Stage::ZipOpen if is(error, "BadZipFile", Some("File is not a zip file")) => {
+            Stage::ZipOpen if is(error, ErrorKind::BadZip, Some("File is not a zip file")) => {
                 Some(vec![
                     ZIP_REAL_CONTENTS,
                     ZIP_INIT,
@@ -286,13 +287,13 @@ fn frames_for(error: &PyException, site: &Site) -> Option<Vec<Frame>> {
             Stage::ZipMember
                 if is(
                     error,
-                    "RuntimeError",
+                    ErrorKind::Runtime,
                     Some(crate::regen_flow::NO_UNIQUE_METADATA),
                 ) =>
             {
                 Some(vec![WHEEL_UNIQUE, MAIN_WHEEL, MODULE_ENTRY])
             }
-            Stage::ZipMember if error.class == "UnicodeDecodeError" => {
+            Stage::ZipMember if error.kind == ErrorKind::TextDecode => {
                 Some(vec![WHEEL_DECODE, MAIN_WHEEL, MODULE_ENTRY])
             }
             Stage::WheelIdentity => {
@@ -315,9 +316,9 @@ fn chained_first(error: &PyException, site: &Site, script: &WireText, out: &mut 
     let Some(Link::Context(reason)) = &error.link else {
         return;
     };
-    let first = match (scheme, error.class) {
-        (Scheme::File, "URLError") => vec![OPEN_LOCAL_STAT],
-        (Scheme::Https, "URLError") if reason.class == "SSLCertVerificationError" => {
+    let first = match (scheme, error.kind) {
+        (Scheme::File, ErrorKind::Url) => vec![OPEN_LOCAL_STAT],
+        (Scheme::Https, ErrorKind::Url) if reason.kind == ErrorKind::Certificate => {
             handshake_frames()
         }
         _ => return,
@@ -365,7 +366,10 @@ mod tests {
 
     #[test]
     fn the_identity_failure_of_a_wheel_shows_the_three_script_frames_with_carets_on_the_call() {
-        let error = builtin("RuntimeError", crate::requirements_rules::IDENTITY_FAILURE);
+        let error = builtin(
+            ErrorKind::Runtime,
+            crate::requirements_rules::IDENTITY_FAILURE,
+        );
         let site = Site::Wheel {
             stage: Stage::WheelIdentity,
             scheme: Scheme::File,
@@ -377,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_non_zip_file_is_reported_through_zipfile_without_carets_on_whole_line_statements() {
-        let error = with_message("BadZipFile", "zipfile", "File is not a zip file");
+        let error = with_message(ErrorKind::BadZip, "zipfile", "File is not a zip file");
         let site = Site::Wheel {
             stage: Stage::ZipOpen,
             scheme: Scheme::File,
@@ -389,7 +393,7 @@ mod tests {
 
     #[test]
     fn an_unknown_url_type_shows_the_request_constructor_frames_with_forced_carets() {
-        let error = builtin("ValueError", "unknown url type: ''");
+        let error = builtin(ErrorKind::Value, "unknown url type: ''");
         let site = Site::Wheel {
             stage: Stage::Urlretrieve,
             scheme: Scheme::Other,
@@ -405,14 +409,14 @@ mod tests {
     #[test]
     fn a_missing_local_file_chains_the_file_not_found_traceback_before_the_url_error() {
         let reason = with_message(
-            "FileNotFoundError",
+            ErrorKind::FileNotFound,
             "builtins",
             "[Errno 2] No such file or directory: 'm.whl'",
         );
         let error = PyException {
             link: Some(Link::Context(Box::new(reason))),
             ..with_message(
-                "URLError",
+                ErrorKind::Url,
                 "urllib.error",
                 "<urlopen error [Errno 2] No such file or directory: 'm.whl'>",
             )
@@ -435,7 +439,7 @@ mod tests {
 
     #[test]
     fn sites_without_a_table_entry_print_the_block_alone() {
-        let error = builtin("OSError", "Tunnel connection failed: 403 Forbidden");
+        let error = builtin(ErrorKind::Io, "Tunnel connection failed: 403 Forbidden");
         let site = Site::Wheel {
             stage: Stage::Urlretrieve,
             scheme: Scheme::Https,
@@ -449,7 +453,7 @@ mod tests {
     #[test]
     fn output_and_print_failures_have_their_own_frames() {
         let error = with_message(
-            "IsADirectoryError",
+            ErrorKind::IsDirectory,
             "builtins",
             "[Errno 21] Is a directory: 'output-dir'",
         );

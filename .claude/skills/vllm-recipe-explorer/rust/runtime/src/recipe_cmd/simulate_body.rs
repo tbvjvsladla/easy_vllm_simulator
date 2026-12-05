@@ -2,22 +2,24 @@
 //! sim_classify → adjust → repeat, two-phase convergence), the converged path (three-file set, lockset stamp, summary, feedback)
 //! and the Model-C HITL report. Numerics live in `simulate_math`; the rest wires the package's other ports.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use super::*;
 use crate::classifier::{self, Adjustment, Classification, FailureClass};
+use crate::error::{Error, ErrorKind};
 use crate::estimate_vram::required_kv_bytes_for_model;
 use crate::memory::{self, Provider};
 use crate::memory_system::System;
 use crate::model_dyn::{json_float, json_int, json_text, json_to_float};
 use crate::model_files::{load_lockset_json, read_model_json, ModelJson, ModelObject, ModelText};
+use crate::operation_record::{
+    self, integer, object, string, text as record_text, Layout, Members, ObjectFields,
+};
 use crate::run_trial::{mock_trial_record, PROVENANCE_DRY_RUN, PROVENANCE_MOCK};
 use crate::run_trial_session::{run_session_with_candidate, SessionError, SessionOpts};
 use crate::simlog::{self, RunLog};
 use crate::simulate_math::{self as sm, Plan, Profile};
-use agent_runtime_support::serde_json::{self, json, Map, Number, Value};
 use agent_runtime_support::json::wire::Record;
-use crate::operation_record::{self, integer, object, string, text as record_text, Layout, Members, ObjectFields};
+use agent_runtime_support::json::wire::Text;
+use agent_runtime_support::serde_json::{self, json, Map, Number, Value};
 use std::collections::BTreeMap;
 
 pub mod gmu_units;
@@ -62,7 +64,9 @@ fn json_display(value: &Value) -> String {
 fn trial_integer(value: &Value) -> Option<i64> {
     match value {
         Value::Bool(flag) => Some(i64::from(*flag)),
-        Value::Number(number) if number.is_f64() => number.as_f64().map(|value| value.trunc() as i64),
+        Value::Number(number) if number.is_f64() => {
+            number.as_f64().map(|value| value.trunc() as i64)
+        }
         Value::Number(number) => number.as_i64(),
         _ => None,
     }
@@ -71,7 +75,9 @@ fn trial_integer(value: &Value) -> Option<i64> {
 fn lockset_integer(value: ModelValue<'_>) -> Option<i64> {
     match value {
         ModelValue::Native(value) => trial_integer(value),
-        ModelValue::Wire(_) => value.floating().map(|num| num.trunc() as i64)
+        ModelValue::Wire(_) => value
+            .floating()
+            .map(|num| num.trunc() as i64)
             .or_else(|| i64::try_from(value.integer()?).ok()),
     }
 }
@@ -106,23 +112,36 @@ fn lockset_vocab(root: &Path) -> Step<Vocab> {
     if !is_file(&path) {
         return Err(die(5, &format!("lockset 출처 어휘의 소유자가 없다: {} — explorer 는 provenance·*_source 를 각인하므로 어휘 없이 진행하지 않는다(사본을 두지 않는다 · 메인이면 저장소 손상, explorer 가 tool_plane 으로 열린 서브면 재배달).", VOCAB_REL)));
     }
-    let text = read_bytes(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(raised)?;
+    let text = read_bytes(&path)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(raised)?;
     let section = |marker: &str, close: &str| -> Option<String> {
         let at = text.find(marker)? + marker.len();
         let end = text[at..].find(close)?;
         Some(text[at..at + end].to_string())
     };
-    let missing = |name: &str| die(5, &format!("lockset 출처 어휘의 소유자({})에 {} 가 없다 — 옛 판 검증기다(explorer 와 캠페인 도구가 같은 배달로 수렴하지 않았다). explorer 는 어휘 없이 각인하지 않는다 — 메인이면 저장소를 확인하고, explorer 가 tool_plane 으로 열린 서브면 메인이 두 파일을 함께 재배달한다.", VOCAB_REL, name));
-    let prov = section("pub const LOCKSET_PROVENANCE: [&str; 2] = [", "]").ok_or_else(|| missing("LOCKSET_PROVENANCE"))?;
-    let knobs_text = section("pub const KNOB_SOURCES: [(&str, &[&str]); 3] = [", "\n];").ok_or_else(|| missing("KNOB_SOURCES"))?;
+    let missing = |name: &str| {
+        die(5, &format!("lockset 출처 어휘의 소유자({})에 {} 가 없다 — 옛 판 검증기다(explorer 와 캠페인 도구가 같은 배달로 수렴하지 않았다). explorer 는 어휘 없이 각인하지 않는다 — 메인이면 저장소를 확인하고, explorer 가 tool_plane 으로 열린 서브면 메인이 두 파일을 함께 재배달한다.", VOCAB_REL, name))
+    };
+    let prov = section("pub const LOCKSET_PROVENANCE: [&str; 2] = [", "]")
+        .ok_or_else(|| missing("LOCKSET_PROVENANCE"))?;
+    let knobs_text = section("pub const KNOB_SOURCES: [(&str, &[&str]); 3] = [", "\n];")
+        .ok_or_else(|| missing("KNOB_SOURCES"))?;
     let mut knobs = BTreeMap::new();
     for line in knobs_text.lines() {
         if let Some(at) = line.find("\", &[") {
-            let key = line[..at].trim().trim_start_matches('(').trim_start_matches('"').to_string();
+            let key = line[..at]
+                .trim()
+                .trim_start_matches('(')
+                .trim_start_matches('"')
+                .to_string();
             knobs.insert(key, quoted(&line[at + 4..]));
         }
     }
-    Ok(Vocab { provenance: quoted(&prov), knobs })
+    Ok(Vocab {
+        provenance: quoted(&prov),
+        knobs,
+    })
 }
 
 /// `(LOCKSET_PROVENANCE, LOCKSET_KNOB_SOURCES)` of the lockset vocabulary owner.
@@ -143,8 +162,14 @@ impl Vocab {
 
     /// `_stamp(key, value)`: the value cross-checked against the owner's vocabulary (`None` stays `None`).
     fn stamp(&self, key: &str, value: Option<&str>) -> Step<Value> {
-        let Some(v) = value else { return Ok(Value::Null) };
-        let allowed = if key == "provenance" { self.provenance.clone() } else { self.knob(key) };
+        let Some(v) = value else {
+            return Ok(Value::Null);
+        };
+        let allowed = if key == "provenance" {
+            self.provenance.clone()
+        } else {
+            self.knob(key)
+        };
         if !allowed.iter().any(|a| a == v) {
             return Err(die(5, &format!("lockset 각인 값이 어휘 밖이다: {}='{}' (허용 {:?} · 소유 {}) — explorer 내부 결함이다.", key, v, allowed, VOCAB_REL)));
         }
@@ -176,7 +201,13 @@ impl Vocab {
 
 fn load_candidate(path: &Text<'static>) -> Step<ModelJson> {
     if !is_file(path) {
-        return Err(die_py(1, Message::new().lit("--candidate 파일 없음: ").text(path).done()));
+        return Err(die_py(
+            1,
+            Message::new()
+                .lit("--candidate 파일 없음: ")
+                .text(path)
+                .done(),
+        ));
     }
     let mut candidate = load_lockset_json(path).map_err(|failure| {
         let name = path.as_str().map(str::to_owned).unwrap_or_default();
@@ -209,10 +240,20 @@ fn same_soft_value(left: &Value, right: &Value) -> bool {
     match (left, right) {
         // The first matching choice determines the next one. Object order
         // matters even when the object is nested inside another choice.
-        (Value::Object(left), Value::Object(right)) => left.len() == right.len()
-            && left.iter().zip(right.iter()).all(|((lk, lv), (rk, rv))| lk == rk && same_soft_value(lv, rv)),
-        (Value::Array(left), Value::Array(right)) => left.len() == right.len()
-            && left.iter().zip(right).all(|(left, right)| same_soft_value(left, right)),
+        (Value::Object(left), Value::Object(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right.iter())
+                    .all(|((lk, lv), (rk, rv))| lk == rk && same_soft_value(lv, rv))
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(left, right)| same_soft_value(left, right))
+        }
         _ => left == right,
     }
 }
@@ -227,10 +268,18 @@ fn declared_axis(cfg: &Value, key: &str) -> Step<(Option<i64>, &'static str, Str
         return Err(die(5, "config.declared_axes 는 매핑이어야 한다(비매핑)"));
     };
     let Some(val) = d.get(key) else {
-        return Ok((None, "absent", format!("config.declared_axes.{} 키 없음", key)));
+        return Ok((
+            None,
+            "absent",
+            format!("config.declared_axes.{} 키 없음", key),
+        ));
     };
     if val.is_null() {
-        return Ok((None, "null", format!("config.declared_axes.{}=null(선언하지 않았다)", key)));
+        return Ok((
+            None,
+            "null",
+            format!("config.declared_axes.{}=null(선언하지 않았다)", key),
+        ));
     }
     match crate::model_dyn::json_integer(val) {
         Some(n) if n >= BigInt::from(1) => {
@@ -261,7 +310,10 @@ pub struct BatchPlan {
 }
 
 fn batch_plan(candidate: &mut ModelJson, cfg: &Value, vocab: &Vocab) -> Step<BatchPlan> {
-    for (key, derived) in [("batch_source", &BATCH_DERIVED[..]), ("kv_source", &KV_DERIVED[..])] {
+    for (key, derived) in [
+        ("batch_source", &BATCH_DERIVED[..]),
+        ("kv_source", &KV_DERIVED[..]),
+    ] {
         let knob = vocab.knob(key);
         if !derived.iter().all(|d| knob.iter().any(|k| k == d)) {
             return Err(die(5, &format!("explorer 파생 분류 {}={:?} 가 소유자 어휘 {:?} 밖이다 — 검증기 어휘가 바뀌었는데 분류가 따라가지 않았다({}).", key, derived, knob, VOCAB_REL)));
@@ -271,8 +323,12 @@ fn batch_plan(candidate: &mut ModelJson, cfg: &Value, vocab: &Vocab) -> Step<Bat
     let lock_batch = fields.field("batch");
     if !lock_batch.is_null() {
         let valid = match lock_batch.type_name() {
-            "int" => lock_batch.strict_integer().is_some_and(|batch| batch >= BigInt::from(1)),
-            "float" => lock_batch.float().is_ok_and(|batch| batch >= 1.0 && batch.trunc() == batch),
+            "int" => lock_batch
+                .strict_integer()
+                .is_some_and(|batch| batch >= BigInt::from(1)),
+            "float" => lock_batch
+                .float()
+                .is_ok_and(|batch| batch >= 1.0 && batch.trunc() == batch),
             _ => false,
         };
         if !valid {
@@ -288,7 +344,17 @@ fn batch_plan(candidate: &mut ModelJson, cfg: &Value, vocab: &Vocab) -> Step<Bat
     if let (Some(t), false) = (typ, max_len.is_null()) {
         let m = lockset_integer(max_len).unwrap_or(0);
         if t > m {
-            return Err(die_py(5, Message::new().lit(&format!("config.declared_axes.typical_request_tokens={} > max_model_len=", t)).field(max_len).lit(" — 요청 한 건은 max_model_len 을 넘을 수 없다(선언 결함).").done()));
+            return Err(die_py(
+                5,
+                Message::new()
+                    .lit(&format!(
+                        "config.declared_axes.typical_request_tokens={} > max_model_len=",
+                        t
+                    ))
+                    .field(max_len)
+                    .lit(" — 요청 한 건은 max_model_len 을 넘을 수 없다(선언 결함).")
+                    .done(),
+            ));
         }
     }
     let mut plan = BatchPlan {
@@ -304,8 +370,12 @@ fn batch_plan(candidate: &mut ModelJson, cfg: &Value, vocab: &Vocab) -> Step<Bat
         prior_kv: None,
         anomalies: [src_anomaly, kv_anomaly].into_iter().flatten().collect(),
     };
-    let discard_batch = lock_src.as_deref().is_some_and(|source| BATCH_DERIVED.contains(&source));
-    let discard_kv = kv_src.as_deref().is_some_and(|source| KV_DERIVED.contains(&source));
+    let discard_batch = lock_src
+        .as_deref()
+        .is_some_and(|source| BATCH_DERIVED.contains(&source));
+    let discard_kv = kv_src
+        .as_deref()
+        .is_some_and(|source| KV_DERIVED.contains(&source));
     if !lock_batch.is_null() && !discard_batch {
         plan.derive = false;
         plan.hand_batch = lockset_integer(lock_batch);
@@ -328,7 +398,8 @@ fn kv_fit_length(plan: &BatchPlan, cand: &Map<String, Value>) -> Option<i64> {
     if !plan.derive || native_field(cand, "batch").is_null() {
         return None;
     }
-    plan.typical.or_else(|| trial_integer(native_field(cand, "max_model_len")))
+    plan.typical
+        .or_else(|| trial_integer(native_field(cand, "max_model_len")))
 }
 
 fn math_plan(plan: &BatchPlan) -> Plan {
@@ -339,7 +410,10 @@ fn math_plan(plan: &BatchPlan) -> Plan {
         requirement_source: plan.requirement_source.clone(),
         typical: plan.typical,
         typical_source: plan.typical_source.clone(),
-        prior_batch: plan.prior_batch.as_ref().and_then(|value| lockset_integer(ModelValue::Wire(value))),
+        prior_batch: plan
+            .prior_batch
+            .as_ref()
+            .and_then(|value| lockset_integer(ModelValue::Wire(value))),
     }
 }
 
@@ -386,7 +460,12 @@ fn profile_of(profile: Option<ModelObject<'_>>) -> Profile {
 }
 
 /// `_enrich_overhead` in place on the dict (the added keys keep the original's order).
-fn enrich_trial_profile(trial: &mut ModelJson, device_total: f64, gmu_fallback: Option<f64>, explicit: bool) {
+fn enrich_trial_profile(
+    trial: &mut ModelJson,
+    device_total: f64,
+    gmu_fallback: Option<f64>,
+    explicit: bool,
+) {
     let fields = trial.value().object().expect("trial record");
     let mut profile = profile_of(fields.field("vllm_profile").object());
     if profile.non_kv_overhead_gib.is_some() {
@@ -419,10 +498,11 @@ fn enrich_trial_profile(trial: &mut ModelJson, device_total: f64, gmu_fallback: 
             fields.insert("gmu_source".into(), Value::from(source));
         }
         ModelJson::Wire(agent_runtime_support::json::wire::Record::Object(trial)) => {
-            use agent_runtime_support::json::wire::Record;
             use crate::model_files::set_record_field;
+            use agent_runtime_support::json::wire::Record;
 
-            let Some((_, Record::Object(fields))) = trial.iter_mut()
+            let Some((_, Record::Object(fields))) = trial
+                .iter_mut()
                 .find(|(key, _)| key.as_str() == Some("vllm_profile"))
             else {
                 unreachable!("profile enrichment requires an object");
@@ -430,7 +510,11 @@ fn enrich_trial_profile(trial: &mut ModelJson, device_total: f64, gmu_fallback: 
             for (key, value) in numbers {
                 set_record_field(fields, key, Record::Float(value));
             }
-            set_record_field(fields, "gmu_source", Record::String(source.to_owned().into()));
+            set_record_field(
+                fields,
+                "gmu_source",
+                Record::String(source.to_owned().into()),
+            );
         }
         _ => unreachable!("trial record"),
     }
@@ -460,9 +544,18 @@ fn is_campaign_cell_lockset(root: &Path, path: &Text<'static>) -> bool {
     };
     let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let (rp, rr) = (real(&path), real(root));
-    let Ok(rel) = rp.strip_prefix(&rr) else { return false };
-    let parts: Vec<String> = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    parts.len() == 5 && parts[0] == "campaigns" && parts[1] != "_template" && parts[2] == "cells" && parts[4] == "lockset.json"
+    let Ok(rel) = rp.strip_prefix(&rr) else {
+        return false;
+    };
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.len() == 5
+        && parts[0] == "campaigns"
+        && parts[1] != "_template"
+        && parts[2] == "cells"
+        && parts[4] == "lockset.json"
 }
 
 fn lite_charges(
@@ -478,7 +571,11 @@ fn lite_charges(
     let rel = state.strip_prefix(root).unwrap_or(&state).to_string_lossy();
     let st_path = path_text(&state);
     if !is_file(&st_path) {
-        return Ok((0, None, Some(format!("{} 부재(셀 상태 미기록 — 차감 0)", rel))));
+        return Ok((
+            0,
+            None,
+            Some(format!("{} 부재(셀 상태 미기록 — 차감 0)", rel)),
+        ));
     }
     let status = read_model_json(&st_path).map_err(|f| {
         die_py(
@@ -510,7 +607,11 @@ fn lite_charges(
             ModelText::Native(text) => Some(text.to_owned()),
             ModelText::Wire(text) => text.as_str().map(str::to_owned),
         });
-    Ok((spent, reentry, Some(format!("{} reconciliation.charges", rel))))
+    Ok((
+        spent,
+        reentry,
+        Some(format!("{} reconciliation.charges", rel)),
+    ))
 }
 
 fn is_cell_lockset(root: &Path, p: &Text<'static>) -> bool {
@@ -574,7 +675,11 @@ fn run_trial(
     o: &TrialOpts,
 ) -> R<ModelJson> {
     let base = run_dir.as_str().map(str::to_owned).unwrap_or_default();
-    let log_path = if base.ends_with('/') { format!("{}trial{:02}_vllm.log", base, n) } else { format!("{}/trial{:02}_vllm.log", base, n) };
+    let log_path = if base.ends_with('/') {
+        format!("{}trial{:02}_vllm.log", base, n)
+    } else {
+        format!("{}/trial{:02}_vllm.log", base, n)
+    };
     if o.dry_run || o.mock_profile.is_some() {
         let mock = raise(o.mock_profile.as_ref().map(read_model_json).transpose())?
             .unwrap_or(ModelJson::Native(Value::Null));
@@ -620,7 +725,11 @@ fn run_trial(
 /// plan_26111708 B L2: a formula clamp never goes back under the clamp the engine's own one-request shortfall raised to
 /// (`floor`) — it is lifted to the floor, or is structural when the floor is over the computed ceiling. The computed ceiling is
 /// remembered for the next raise.
-fn keep_measured_floor(mut res: sm::Clamp, floor: Option<i64>, last_max_safe: &mut Option<i64>) -> sm::Clamp {
+fn keep_measured_floor(
+    mut res: sm::Clamp,
+    floor: Option<i64>,
+    last_max_safe: &mut Option<i64>,
+) -> sm::Clamp {
     if res.max_safe.is_some() {
         *last_max_safe = res.max_safe;
     }
@@ -698,7 +807,9 @@ fn gmu_roles_record(roles: &Roles, trial: Option<(ModelValue<'_>, &'static str)>
         ("gpu_model", Value::from(roles.gpu_model.as_str())),
         ("tp_divisor", Value::from(roles.tp_divisor)),
     ].into_iter().map(|(key, value)| (key.into(), value)).collect();
-    let Record::Object(mut record) = Record::from(Value::Object(record)) else { unreachable!() };
+    let Record::Object(mut record) = Record::from(Value::Object(record)) else {
+        unreachable!()
+    };
     if let Some((gmu, source)) = trial {
         record.set("trial_gmu", gmu.to_record());
         record.set("trial_gmu_source", string(source));
@@ -755,7 +866,9 @@ pub fn cmd_simulate_engine(
         return Err(die(1, "config.vram_budget_gb 누락").into());
     }
     let default_container_root = Value::from("/app/models");
-    let container_root = cfg.get("nas_container_root").unwrap_or(&default_container_root);
+    let container_root = cfg
+        .get("nas_container_root")
+        .unwrap_or(&default_container_root);
     let tp = resolve_tp(&cfg, root)?;
     guard_tp(tp, root)?;
     let vocab = lockset_vocab(root)?;
@@ -819,10 +932,22 @@ pub fn cmd_simulate_engine(
         .and_then(|text| text.to_wire_text().as_str().map(str::to_owned));
     let kv_dtype_bytes = sm::kv_dtype_bytes(quant.as_deref());
     let plan = batch_plan(&mut candidate, &cfg, &vocab)?;
-    let mut kv_origin: Option<&str> = if !candidate.value().get("kv_cache_memory_bytes").expect("candidate lockset").is_null() { Some("input") } else { None };
+    let mut kv_origin: Option<&str> = if !candidate
+        .value()
+        .get("kv_cache_memory_bytes")
+        .expect("candidate lockset")
+        .is_null()
+    {
+        Some("input")
+    } else {
+        None
+    };
     {
         let tail1 = if !plan.derive {
-            format!(" · 손레버 batch={} 유지(덮어쓰기 ✗ · KV-fit 은 대조 기재)", plan.hand_batch.unwrap_or(0))
+            format!(
+                " · 손레버 batch={} 유지(덮어쓰기 ✗ · KV-fit 은 대조 기재)",
+                plan.hand_batch.unwrap_or(0)
+            )
         } else if let Some(pb) = &plan.prior_batch {
             format!(
                 " · 직전 산출 batch={} 는 승계하지 않는다",
@@ -841,7 +966,13 @@ pub fn cmd_simulate_engine(
         let showi = |v: Option<i64>| v.map_or("None".to_string(), |x| x.to_string());
         streams.eprint(&Text::from(format!(
             "[recipe] max-num-seqs 계획: mode={} · 요구={}({}) · 대표 길이={}({}){}{}",
-            if plan.derive { "derive" } else { "hand-lever" }, showi(plan.requirement), plan.requirement_state, showi(plan.typical), plan.typical_state, tail1, tail2
+            if plan.derive { "derive" } else { "hand-lever" },
+            showi(plan.requirement),
+            plan.requirement_state,
+            showi(plan.typical),
+            plan.typical_state,
+            tail1,
+            tail2
         )));
     }
     for an in &plan.anomalies {
@@ -849,18 +980,43 @@ pub fn cmd_simulate_engine(
     }
 
     // trial inputs
-    for (key, text) in [("model_path_container", &container_path), ("model_id", &parsed.model_id)] {
-        if candidate.value().object().expect("candidate lockset").get(key).is_none() {
+    for (key, text) in [
+        ("model_path_container", &container_path),
+        ("model_id", &parsed.model_id),
+    ] {
+        if candidate
+            .value()
+            .object()
+            .expect("candidate lockset")
+            .get(key)
+            .is_none()
+        {
             candidate.set_field(key, Value::String(raise(json_text(text))?));
         }
     }
     let serving = &cfg["serving"];
     let served = &serving["served_model_name"];
-    if json_truthy(served) && candidate.value().object().expect("candidate lockset").get("served_model_name").is_none() {
+    if json_truthy(served)
+        && candidate
+            .value()
+            .object()
+            .expect("candidate lockset")
+            .get("served_model_name")
+            .is_none()
+    {
         candidate.set_field("served_model_name", served.clone());
     }
-    if candidate.value().object().expect("candidate lockset").get("gpu_memory_utilization").is_none() {
-        candidate.set_field("gpu_memory_utilization", candidate_value(&Record::Float(deploy_gmu))?);
+    if candidate
+        .value()
+        .object()
+        .expect("candidate lockset")
+        .get("gpu_memory_utilization")
+        .is_none()
+    {
+        candidate.set_field(
+            "gpu_memory_utilization",
+            candidate_value(&Record::Float(deploy_gmu))?,
+        );
     }
     let (device_total, device_total_src) = resolve_device_total_gib(&cfg, root)?;
     streams.eprint(&Text::from(format!(
@@ -884,14 +1040,25 @@ pub fn cmd_simulate_engine(
             Text::from((t.replace('/', "_")).to_string())
         });
         let iso = now_iso();
-        let stamp: String = format!("{}{}{}{}", &iso[0..4], &iso[5..7], &iso[8..10], &iso[11..13]);
+        let stamp: String = format!(
+            "{}{}{}{}",
+            &iso[0..4],
+            &iso[5..7],
+            &iso[8..10],
+            &iso[11..13]
+        );
         let mut r = Text::from(format!("{}_1_", stamp));
         r.push_text(&topic);
         r
     };
     let log = sl(RunLog::create(&path_text(root), &run_id))?;
     let run_dir = log.path();
-    streams.eprint(&Message::new().lit("[recipe] simlog run_dir: ").text(run_dir).done());
+    streams.eprint(
+        &Message::new()
+            .lit("[recipe] simlog run_dir: ")
+            .text(run_dir)
+            .done(),
+    );
 
     let overhead_cli = a.overhead_mib.filter(|v| *v != 0);
     let overhead_cfg = &cfg["budget_overhead_mib"];
@@ -923,9 +1090,16 @@ pub fn cmd_simulate_engine(
         max_jobs: Some(trial_integer(&cfg["max_jobs"]).unwrap_or(4)),
         manifest: mpath.clone(),
         tp,
-        checkpoint_bytes: parsed.native_weight_bytes.as_ref().and_then(|bytes| i64::try_from(bytes).ok()),
+        checkpoint_bytes: parsed
+            .native_weight_bytes
+            .as_ref()
+            .and_then(|bytes| i64::try_from(bytes).ok()),
         unified_memory: is_unified_memory(&man, root, device_total),
-        overhead_mib: overhead_cli.or_else(|| json_truthy(overhead_cfg).then(|| trial_integer(overhead_cfg)).flatten()),
+        overhead_mib: overhead_cli.or_else(|| {
+            json_truthy(overhead_cfg)
+                .then(|| trial_integer(overhead_cfg))
+                .flatten()
+        }),
     };
 
     let cap_declared = a.cap;
@@ -973,7 +1147,14 @@ pub fn cmd_simulate_engine(
     // (256) exceeded the 83 blocks of camp P2 q36-27b. The declared concurrency requirement is the one grounded number before a
     // measurement, so the first trial carries it; without one, the engine's own refusal gives the limit (below).
     let is_hybrid = parsed.is_hybrid();
-    if is_hybrid && plan.derive && candidate.value().get("batch").expect("candidate lockset").is_null() {
+    if is_hybrid
+        && plan.derive
+        && candidate
+            .value()
+            .get("batch")
+            .expect("candidate lockset")
+            .is_null()
+    {
         if let Some(r) = plan.requirement {
             candidate.set_field("batch", Value::from(r));
             streams.eprint(&Text::from(format!("[recipe] ⓘ 하이브리드(Mamba 계열) 모델 — 첫 트라이얼부터 선언 요구 batch={} 를 넘긴다(vLLM max_num_seqs ≤ Mamba 캐시 블록 · config/compilation.py:1503-1524 · plan_26111708 B L3). 측정 뒤 min(요구, KV-fit) 로 다시 산출한다.", r)));
@@ -990,19 +1171,35 @@ pub fn cmd_simulate_engine(
         }
     }
 
-    let clamp_of = |profile: &Profile, cand: &Map<String, Value>, block: Option<i64>| -> sm::Clamp {
-        let max_len = trial_integer(native_field(cand, "max_model_len")).unwrap_or(0);
-        // The clamp is sized by the requirement-derived batch; without a declared requirement it is one request even when a
-        // Mamba admission cap (L3) put a `max-num-seqs` on the candidate.
-        let batch = if plan.derive && plan.requirement.is_none() { None } else { trial_integer(native_field(cand, "batch")) };
-        let formula = |tokens: i64| -> i64 {
-            required_kv_bytes_for_model(&parsed, tokens, kv_dtype_bytes)
-                .ok().and_then(|b| i64::try_from(b).ok()).unwrap_or(i64::MAX)
+    let clamp_of =
+        |profile: &Profile, cand: &Map<String, Value>, block: Option<i64>| -> sm::Clamp {
+            let max_len = trial_integer(native_field(cand, "max_model_len")).unwrap_or(0);
+            // The clamp is sized by the requirement-derived batch; without a declared requirement it is one request even when a
+            // Mamba admission cap (L3) put a `max-num-seqs` on the candidate.
+            let batch = if plan.derive && plan.requirement.is_none() {
+                None
+            } else {
+                trial_integer(native_field(cand, "batch"))
+            };
+            let formula = |tokens: i64| -> i64 {
+                required_kv_bytes_for_model(&parsed, tokens, kv_dtype_bytes)
+                    .ok()
+                    .and_then(|b| i64::try_from(b).ok())
+                    .unwrap_or(i64::MAX)
+            };
+            let mut profile = profile.clone();
+            profile.block_tokens = block;
+            sm::resolve_clamp_kv(
+                &profile,
+                max_len,
+                batch,
+                budget,
+                deploy_gmu,
+                tp_divisor,
+                kv_fit_length(&plan, cand),
+                &formula,
+            )
         };
-        let mut profile = profile.clone();
-        profile.block_tokens = block;
-        sm::resolve_clamp_kv(&profile, max_len, batch, budget, deploy_gmu, tp_divisor, kv_fit_length(&plan, cand), &formula)
-    };
     let failure = |class, adjustment, note: &str| {
         Classification::new(class, adjustment, Text::from(note.to_string()))
     };
@@ -1015,11 +1212,28 @@ pub fn cmd_simulate_engine(
 
     for trial_number in 1..=cap {
         let fields = candidate.value().object().expect("candidate lockset");
-        streams.eprint(&Message::new().lit(&format!("[recipe] trial {}/{} — candidate id=", trial_number, cap)).field(fields.field("id")).lit(" max_len=").field(fields.field("max_model_len")).lit(" batch=").field(fields.field("batch")).lit(" kv_bytes=").field(fields.field("kv_cache_memory_bytes")).done());
+        streams.eprint(
+            &Message::new()
+                .lit(&format!(
+                    "[recipe] trial {}/{} — candidate id=",
+                    trial_number, cap
+                ))
+                .field(fields.field("id"))
+                .lit(" max_len=")
+                .field(fields.field("max_model_len"))
+                .lit(" batch=")
+                .field(fields.field("batch"))
+                .lit(" kv_bytes=")
+                .field(fields.field("kv_cache_memory_bytes"))
+                .done(),
+        );
 
         if !a.dry_run && a.mock_profile.is_none() && engine.is_none() {
             let gate = {
-                let mut host = GateHost { system: System::new(), streams };
+                let mut host = GateHost {
+                    system: System::new(),
+                    streams,
+                };
                 raise(memory::gate_integers(
                     &mut host,
                     parsed.native_weight_bytes.as_ref(),
@@ -1067,7 +1281,12 @@ pub fn cmd_simulate_engine(
         let clamped = !fields.field("kv_cache_memory_bytes").is_null();
         let fallback_gmu = || fields.field("gpu_memory_utilization").float().ok();
         let fallback = trial_fields.field("effective_gmu").float().ok();
-        enrich_trial_profile(&mut trial, device_total, fallback.or_else(fallback_gmu), clamped);
+        enrich_trial_profile(
+            &mut trial,
+            device_total,
+            fallback.or_else(fallback_gmu),
+            clamped,
+        );
         let trial_fields = trial.value().object().expect("trial record");
         let log_text = trial_fields
             .field("log_path")
@@ -1097,8 +1316,14 @@ pub fn cmd_simulate_engine(
             ("clamped", Record::Bool(clamped)),
             ("batch", Record::from(native_field(cand, "batch").clone())),
             ("max_concurrency", max_concurrency.to_record()),
-            ("conservative_floor", lockset_integer(max_concurrency).map_or(Record::Null, integer)),
-            ("kv_cache_tokens", profile_field("kv_cache_tokens").to_record()),
+            (
+                "conservative_floor",
+                lockset_integer(max_concurrency).map_or(Record::Null, integer),
+            ),
+            (
+                "kv_cache_tokens",
+                profile_field("kv_cache_tokens").to_record(),
+            ),
         ]));
         let profile = profile_of(profile);
 
@@ -1106,15 +1331,30 @@ pub fn cmd_simulate_engine(
             block_tokens = Some(block);
         }
 
-        let typical_arg = if batch_decided { Value::from(kv_fit_length(&plan, cand)) } else { Value::Null };
-        let verdict = raise(classifier::classify_model_decision(&trial, budget, gate_margin, &typical_arg))?;
+        let typical_arg = if batch_decided {
+            Value::from(kv_fit_length(&plan, cand))
+        } else {
+            Value::Null
+        };
+        let verdict = raise(classifier::classify_model_decision(
+            &trial,
+            budget,
+            gate_margin,
+            &typical_arg,
+        ))?;
         final_trial = Some(trial);
         let verdict = final_class.insert(verdict);
         let class = verdict.class;
         let fclass = class.as_str();
         let adjust = verdict.adjustment;
-        streams.eprint(&Message::new().lit(&format!("[recipe] classify → {} (adjust=", fclass))
-            .lit(adjust.map_or("None", Adjustment::as_str)).lit(") :: ").text(&verdict.note).done());
+        streams.eprint(
+            &Message::new()
+                .lit(&format!("[recipe] classify → {} (adjust=", fclass))
+                .lit(adjust.map_or("None", Adjustment::as_str))
+                .lit(") :: ")
+                .text(&verdict.note)
+                .done(),
+        );
 
         // plan_26111708 B L3: the engine's refusal `max_num_seqs (N) exceeds available Mamba cache blocks (M)` is a measured
         // batch limit (config/compilation.py:1503-1524), not an unknown failure: a derived batch is capped at M and re-verified;
@@ -1131,11 +1371,16 @@ pub fn cmd_simulate_engine(
                 rec.insert("before".into(), Value::Object(before));
                 if blocks < 1 || !plan.derive {
                     let why = if blocks < 1 {
-                        "Mamba 캐시 블록 0 — 요청 1건도 받을 수 없다(HITL · KV 클램프·예산 재검토).".to_string()
+                        "Mamba 캐시 블록 0 — 요청 1건도 받을 수 없다(HITL · KV 클램프·예산 재검토)."
+                            .to_string()
                     } else {
                         format!("손레버 batch={} > 엔진 실측 Mamba 캐시 블록 {} — 손레버는 덮어쓰지 않는다: lockset batch 를 {} 이하로 고쳐 다시 돈다(HITL · plan_26111708 B L3).", json_display(native_field(cand, "batch")), blocks, blocks)
                     };
-                    let class = if blocks < 1 { FailureClass::VramInfeasible } else { FailureClass::Functional };
+                    let class = if blocks < 1 {
+                        FailureClass::VramInfeasible
+                    } else {
+                        FailureClass::Functional
+                    };
                     rec.insert("after_note".into(), Value::from(why.as_str()));
                     final_class = Some(failure(class, Some(Adjustment::Batch), &why));
                     append_record(rec, &mut history)?;
@@ -1143,7 +1388,8 @@ pub fn cmd_simulate_engine(
                 }
                 let limit = mamba_cap.map_or(blocks, |c| c.min(blocks));
                 mamba_cap = Some(limit);
-                let new_batch = trial_integer(native_field(cand, "batch")).map_or(limit, |b| b.min(limit));
+                let new_batch =
+                    trial_integer(native_field(cand, "batch")).map_or(limit, |b| b.min(limit));
                 cand.insert("batch".into(), Value::from(new_batch));
                 let mut after = Map::new();
                 after.insert("batch".into(), Value::from(new_batch));
@@ -1164,15 +1410,35 @@ pub fn cmd_simulate_engine(
         }
 
         if class == FailureClass::Passed {
-            let clamp_arg = if clamp_provisional { None } else { trial_integer(native_field(cand, "kv_cache_memory_bytes")) };
-            let (fit_tokens, fit_src) = sm::kv_fit_tokens(&profile, budget, deploy_gmu, tp_divisor, clamp_arg);
+            let clamp_arg = if clamp_provisional {
+                None
+            } else {
+                trial_integer(native_field(cand, "kv_cache_memory_bytes"))
+            };
+            let (fit_tokens, fit_src) =
+                sm::kv_fit_tokens(&profile, budget, deploy_gmu, tp_divisor, clamp_arg);
             let batch_before = native_field(cand, "batch").clone();
             if !batch_decided {
-                let d = sm::derive_batch(&mplan, trial_integer(native_field(cand, "max_model_len")), fit_tokens, &fit_src);
+                let d = sm::derive_batch(
+                    &mplan,
+                    trial_integer(native_field(cand, "max_model_len")),
+                    fit_tokens,
+                    &fit_src,
+                );
                 derivation = Some(derivation_record(&plan, &d));
                 batch_decided = true;
                 cand.insert("batch".into(), serde_json::json!(d.batch));
-                streams.eprint(&Message::new().lit("[recipe] max-num-seqs 산출 → batch=").field(ModelValue::Native(native_field(cand, "batch"))).lit(&format!(" ({}) :: {}", d.batch_source.unwrap_or("None"), d.reason)).done());
+                streams.eprint(
+                    &Message::new()
+                        .lit("[recipe] max-num-seqs 산출 → batch=")
+                        .field(ModelValue::Native(native_field(cand, "batch")))
+                        .lit(&format!(
+                            " ({}) :: {}",
+                            d.batch_source.unwrap_or("None"),
+                            d.reason
+                        ))
+                        .done(),
+                );
                 // plan_26111708 B L3: a measured Mamba cache block limit caps the derived batch (and gives a batch where the
                 // formula gives none — a hybrid serve without `max-num-seqs` is refused at the engine default).
                 if let Some(limit) = mamba_cap {
@@ -1193,7 +1459,11 @@ pub fn cmd_simulate_engine(
                 }
                 if clamp_provisional {
                     let clamp_before = native_field(cand, "kv_cache_memory_bytes").clone();
-                    let res = keep_measured_floor(clamp_of(&profile, cand, block_tokens), measured_floor, &mut last_max_safe);
+                    let res = keep_measured_floor(
+                        clamp_of(&profile, cand, block_tokens),
+                        measured_floor,
+                        &mut last_max_safe,
+                    );
                     let mut rec = Map::new();
                     rec.insert("trial_number".into(), Value::from(trial_number));
                     rec.insert("failure_class".into(), Value::from("measure"));
@@ -1208,7 +1478,10 @@ pub fn cmd_simulate_engine(
                             Some((_, note)) => failure(FailureClass::VramInfeasible, None, note),
                             None => failure(FailureClass::Unknown, None, "잠정 클램프 트라이얼 통과했으나 weights/overhead 실측 부재 → 클램프 재산정 불가(HITL)."),
                         };
-                        rec.insert("after_note".into(), Value::String(raise(json_text(&fc.note))?));
+                        rec.insert(
+                            "after_note".into(),
+                            Value::String(raise(json_text(&fc.note))?),
+                        );
                         final_class = Some(fc);
                         append_record(rec, &mut history)?;
                         break;
@@ -1216,7 +1489,9 @@ pub fn cmd_simulate_engine(
                     clamp_provisional = false;
                     kv_origin = Some("trial-loop");
                     let kv = res.kv.unwrap();
-                    if Some(kv) == trial_integer(&clamp_before) && native_field(cand, "batch") == &batch_before {
+                    if Some(kv) == trial_integer(&clamp_before)
+                        && native_field(cand, "batch") == &batch_before
+                    {
                         converged = true;
                         break;
                     }
@@ -1235,7 +1510,12 @@ pub fn cmd_simulate_engine(
                         rec.insert("trial_number".into(), Value::from(trial_number));
                         rec.insert("failure_class".into(), Value::from("measure"));
                         rec.insert("adjust_target".into(), Value::from("batch"));
-                        rec.insert("note".into(), Value::from("통과 트라이얼에서 max-num-seqs 산출 → batch 고정 재검증 트라이얼."));
+                        rec.insert(
+                            "note".into(),
+                            Value::from(
+                                "통과 트라이얼에서 max-num-seqs 산출 → batch 고정 재검증 트라이얼.",
+                            ),
+                        );
                         let mut b = Map::new();
                         b.insert("batch".into(), batch_before.clone());
                         rec.insert("before".into(), Value::Object(b));
@@ -1250,33 +1530,61 @@ pub fn cmd_simulate_engine(
                     break;
                 }
             } else if derivation.is_none() && !plan.derive {
-                let d = sm::derive_batch(&mplan, trial_integer(native_field(cand, "max_model_len")), fit_tokens, &fit_src);
+                let d = sm::derive_batch(
+                    &mplan,
+                    trial_integer(native_field(cand, "max_model_len")),
+                    fit_tokens,
+                    &fit_src,
+                );
                 let mut dd = derivation_record(&plan, &d);
                 let hand_batch = native_field(cand, "batch");
                 dd.insert("derived_batch_would_be".into(), Value::from(d.batch));
-                dd.insert("derived_batch_source_would_be".into(), Value::from(d.batch_source));
+                dd.insert(
+                    "derived_batch_source_would_be".into(),
+                    Value::from(d.batch_source),
+                );
                 dd.insert("batch".into(), hand_batch.clone());
                 dd.insert("batch_source".into(), Value::from("hand-lever"));
                 dd.insert("applied".into(), Value::Bool(false));
-                dd.insert("reason".into(), Value::from(format!("손레버 batch={} 유지(측정 산물 아님) · 산식 대조: {}", json_display(hand_batch), d.reason)));
+                dd.insert(
+                    "reason".into(),
+                    Value::from(format!(
+                        "손레버 batch={} 유지(측정 산물 아님) · 산식 대조: {}",
+                        json_display(hand_batch),
+                        d.reason
+                    )),
+                );
                 derivation = Some(dd);
             }
             // plan_26111708 B L3: without a declared requirement the batch is only the measured Mamba admission cap (not a
             // concurrency claim) — the KV-fit re-check does not lower it. Without a cap such a batch is None (unchanged).
-            if let Some(kvf) = verdict.lowered_batch().filter(|_| plan.derive && plan.requirement.is_some()) {
+            if let Some(kvf) = verdict
+                .lowered_batch()
+                .filter(|_| plan.derive && plan.requirement.is_some())
+            {
                 let new_batch = mamba_cap.map_or(kvf.max(1), |limit| kvf.max(1).min(limit));
                 let mut rec = Map::new();
                 rec.insert("trial_number".into(), Value::from(trial_number));
                 rec.insert("failure_class".into(), Value::from(fclass));
                 rec.insert("adjust_target".into(), Value::from("batch"));
-                rec.insert("note".into(), Value::String(raise(json_text(&verdict.note))?));
+                rec.insert(
+                    "note".into(),
+                    Value::String(raise(json_text(&verdict.note))?),
+                );
                 let mut b = Map::new();
                 b.insert("batch".into(), batch_before.clone());
                 rec.insert("before".into(), Value::Object(b));
                 let mut af = Map::new();
                 af.insert("batch".into(), Value::from(new_batch));
                 rec.insert("after".into(), Value::Object(af));
-                rec.insert("after_note".into(), Value::from(format!("KV-fit 재검증 → batch {}→{} 하향 후 재검증 트라이얼.", json_display(&batch_before), new_batch)));
+                rec.insert(
+                    "after_note".into(),
+                    Value::from(format!(
+                        "KV-fit 재검증 → batch {}→{} 하향 후 재검증 트라이얼.",
+                        json_display(&batch_before),
+                        new_batch
+                    )),
+                );
                 cand.insert("batch".into(), Value::from(new_batch));
                 let der = derivation.get_or_insert_with(Map::new);
                 der.entry("phase2_adjustments").or_insert(Value::Null);
@@ -1284,7 +1592,13 @@ pub fn cmd_simulate_engine(
                     ("trial_number", integer(trial_number)),
                     ("batch_before", Record::from(batch_before.clone())),
                     ("batch_after", integer(new_batch)),
-                    ("kv_fit_check", verdict.kv_fit_check.as_ref().map_or(Record::Null, |check| check.report())),
+                    (
+                        "kv_fit_check",
+                        verdict
+                            .kv_fit_check
+                            .as_ref()
+                            .map_or(Record::Null, |check| check.report()),
+                    ),
                 ]));
                 der.insert("batch".into(), Value::from(new_batch));
                 der.insert("batch_source".into(), Value::from("kv-fit-measured"));
@@ -1305,7 +1619,11 @@ pub fn cmd_simulate_engine(
                 continue;
             }
             if native_field(cand, "kv_cache_memory_bytes").is_null() {
-                let res = keep_measured_floor(clamp_of(&profile, cand, block_tokens), measured_floor, &mut last_max_safe);
+                let res = keep_measured_floor(
+                    clamp_of(&profile, cand, block_tokens),
+                    measured_floor,
+                    &mut last_max_safe,
+                );
                 let mut rec = Map::new();
                 rec.insert("trial_number".into(), Value::from(trial_number));
                 rec.insert("failure_class".into(), Value::from("measure"));
@@ -1349,10 +1667,21 @@ pub fn cmd_simulate_engine(
         let mut rec = Map::new();
         rec.insert("trial_number".into(), Value::from(trial_number));
         rec.insert("failure_class".into(), Value::from(fclass));
-        rec.insert("adjust_target".into(), Value::from(adjust.map(Adjustment::as_str)));
-        rec.insert("note".into(), Value::String(raise(json_text(&verdict.note))?));
+        rec.insert(
+            "adjust_target".into(),
+            Value::from(adjust.map(Adjustment::as_str)),
+        );
+        rec.insert(
+            "note".into(),
+            Value::String(raise(json_text(&verdict.note))?),
+        );
         let mut before = Map::new();
-        for k in ["kv_cache_memory_bytes", "attention_backend", "tool_call_parser", "reasoning_parser"] {
+        for k in [
+            "kv_cache_memory_bytes",
+            "attention_backend",
+            "tool_call_parser",
+            "reasoning_parser",
+        ] {
             before.insert(k.into(), native_field(cand, k).clone());
         }
         rec.insert("before".into(), Value::Object(before));
@@ -1365,13 +1694,23 @@ pub fn cmd_simulate_engine(
                 let res = match (current, crate::vllm_log::one_request_shortfall(&log_text)) {
                     (Some(cur), Some(sf)) => {
                         rec.insert("note".into(), Value::from(format!("엔진 거부: max_model_len({}) 1건에 KV {} GiB 필요 > 가용 {} GiB(클램프 − 널 블록 · vLLM v1/core/kv_cache_utils.py:1003-1040) → 클램프를 엔진 실측 부족분만큼 올린다(축소 ✗).", sf.max_model_len, sf.needed_gib, sf.available_gib)));
-                        let raised = sm::raise_to_one_request(cur, sf.needed_gib, sf.available_gib, last_max_safe, sf.estimated_max_model_len);
+                        let raised = sm::raise_to_one_request(
+                            cur,
+                            sf.needed_gib,
+                            sf.available_gib,
+                            last_max_safe,
+                            sf.estimated_max_model_len,
+                        );
                         if let Some(kv) = raised.kv {
                             measured_floor = Some(measured_floor.map_or(kv, |f| f.max(kv)));
                         }
                         raised
                     }
-                    _ => keep_measured_floor(clamp_of(&profile, cand, block_tokens), measured_floor, &mut last_max_safe),
+                    _ => keep_measured_floor(
+                        clamp_of(&profile, cand, block_tokens),
+                        measured_floor,
+                        &mut last_max_safe,
+                    ),
                 };
                 if let Some((_, n)) = &res.fail {
                     rec.insert("after_note".into(), Value::from(n.as_str()));
@@ -1384,14 +1723,18 @@ pub fn cmd_simulate_engine(
                     None => {
                         let cur = native_field(cand, "kv_cache_memory_bytes");
                         if cur.is_null() {
-                            let note = "OOM 인데 vllm_profile 실측 부재 + 기존 KV 미설정 → Model-C(HITL).";
+                            let note =
+                                "OOM 인데 vllm_profile 실측 부재 + 기존 KV 미설정 → Model-C(HITL).";
                             rec.insert("after_note".into(), Value::from(note));
                             final_class = Some(failure(FailureClass::Unknown, None, note));
                             append_record(rec, &mut history)?;
                             break;
                         }
                         new_kv = trial_integer(cur).unwrap_or(0).div_euclid(2);
-                        rec.insert("after_note".into(), Value::from("실측 부재 → 직전 KV 절반 축소(보수적)."));
+                        rec.insert(
+                            "after_note".into(),
+                            Value::from("실측 부재 → 직전 KV 절반 축소(보수적)."),
+                        );
                     }
                     Some(kv) => {
                         new_kv = kv;
@@ -1409,7 +1752,11 @@ pub fn cmd_simulate_engine(
                     rec.insert("after_note".into(), Value::from(format!("{} (잠정 클램프 — batch 산출 전이다. 통과 트라이얼에서 산출 batch 로 재산정한다)", prev)));
                 }
             }
-            Some(target @ (Adjustment::AttentionBackend | Adjustment::ToolCallParser | Adjustment::ReasoningParser)) => {
+            Some(
+                target @ (Adjustment::AttentionBackend
+                | Adjustment::ToolCallParser
+                | Adjustment::ReasoningParser),
+            ) => {
                 let t = target.as_str();
                 let Some(nxt) = next_soft_value(cand, t).cloned() else {
                     let note = format!("{} 폴백 후보 소진 → Model-C(HITL).", t);
@@ -1436,7 +1783,9 @@ pub fn cmd_simulate_engine(
 
     let derivation = if let Some(mut der) = derivation {
         der.insert("engine_max_concurrency".into(), Value::Null);
-        let check = final_class.as_ref().and_then(|verdict| verdict.kv_fit_check.as_ref());
+        let check = final_class
+            .as_ref()
+            .and_then(|verdict| verdict.kv_fit_check.as_ref());
         der.insert("verification".into(), Value::Null);
         if plan.derive && plan.requirement.is_some() && !native_field(&der, "batch").is_null() {
             let verified = check.is_some_and(|check| check.checked && !check.exceeds);
@@ -1454,7 +1803,9 @@ pub fn cmd_simulate_engine(
         if !plan.anomalies.is_empty() {
             der.insert("input_source_anomalies".into(), Value::from(plan.anomalies));
         }
-        let Record::Object(mut report) = Record::from(Value::Object(der)) else { unreachable!() };
+        let Record::Object(mut report) = Record::from(Value::Object(der)) else {
+            unreachable!()
+        };
         if report.field("phase2_adjustments").is_some() {
             report.set("phase2_adjustments", Record::Array(phase2_adjustments));
         }
@@ -1462,7 +1813,10 @@ pub fn cmd_simulate_engine(
             ("note", string("엔진 보고 max_concurrency 는 max_model_len 최악 길이 기준이다 — 보수 하한으로 기재(산식 입력 ✗)")),
             ("trials", Record::Array(engine_obs)),
         ]));
-        report.set("verification", check.map_or(Record::Null, |check| check.report()));
+        report.set(
+            "verification",
+            check.map_or(Record::Null, |check| check.report()),
+        );
         if let Some(prior_batch) = plan.prior_batch {
             if report.field("prior_batch").is_some() {
                 report.set("prior_batch", prior_batch);
@@ -1480,13 +1834,54 @@ pub fn cmd_simulate_engine(
     let ModelJson::Native(Value::Object(cand)) = candidate else {
         unreachable!("a completed trial has a native lockset");
     };
-    let ctx = Ctx { raw: raw_lockset, derivation, kv_origin, declared_axes_check, out: lockset_out, hand: !plan.derive };
-    let trial = final_trial.as_ref().and_then(|trial| trial.value().object());
+    let ctx = Ctx {
+        raw: raw_lockset,
+        derivation,
+        kv_origin,
+        declared_axes_check,
+        out: lockset_out,
+        hand: !plan.derive,
+    };
+    let trial = final_trial
+        .as_ref()
+        .and_then(|trial| trial.value().object());
     if converged {
-        converged_path(streams, a, &cfg, ServingModel::Parsed { container_path: &container_path, id: &parsed.model_id }, &parsed.model_id, &cand, trial.expect("convergence requires a trial"), tp, &roles, &log, &run_id, &history, &ctx, &vocab, root, skill_root, engine)?;
+        converged_path(
+            streams,
+            a,
+            &cfg,
+            ServingModel::Parsed {
+                container_path: &container_path,
+                id: &parsed.model_id,
+            },
+            &parsed.model_id,
+            &cand,
+            trial.expect("convergence requires a trial"),
+            tp,
+            &roles,
+            &log,
+            &run_id,
+            &history,
+            &ctx,
+            &vocab,
+            root,
+            skill_root,
+            engine,
+        )?;
         return Ok(0);
     }
-    hitl(streams, &log, &run_id, &cand, trial, final_class.as_ref(), &history, cap, &roles, &ctx);
+    hitl(
+        streams,
+        &log,
+        &run_id,
+        &cand,
+        trial,
+        final_class.as_ref(),
+        &history,
+        cap,
+        &roles,
+        &ctx,
+    );
     Ok(3)
 }
 
@@ -1499,9 +1894,23 @@ struct Ctx {
     hand: bool,
 }
 
-fn build_lockset(cand: &Map<String, Value>, ctx: &Ctx, trial: ModelObject<'_>, roles: &Roles, vocab: &Vocab) -> Step<Members> {
-    let Record::Object(mut out) = ctx.raw.clone().into_record() else { unreachable!("candidate lockset") };
-    for k in ["batch", "kv_cache_memory_bytes", "attention_backend", "tool_call_parser", "reasoning_parser"] {
+fn build_lockset(
+    cand: &Map<String, Value>,
+    ctx: &Ctx,
+    trial: ModelObject<'_>,
+    roles: &Roles,
+    vocab: &Vocab,
+) -> Step<Members> {
+    let Record::Object(mut out) = ctx.raw.clone().into_record() else {
+        unreachable!("candidate lockset")
+    };
+    for k in [
+        "batch",
+        "kv_cache_memory_bytes",
+        "attention_backend",
+        "tool_call_parser",
+        "reasoning_parser",
+    ] {
         out.set(k, Record::from(native_field(cand, k).clone()));
     }
     let derived_source = ctx
@@ -1594,16 +2003,23 @@ fn converged_path(
     let weights = measured("weights_gib");
     let overhead = measured("non_kv_overhead_gib");
     let clamp = native_field(cand, "kv_cache_memory_bytes");
-    let clamped_gib = (!clamp.is_null())
-        .then(|| breakdown_float(json_to_float(clamp).unwrap_or(0.0) / GIB));
-    let kv_gib = clamped_gib.as_ref().map_or(measured("kv_cache_gib"), ModelJson::value);
-    let calculated_total = if [weights, overhead, kv_gib].iter().all(|value| !value.is_null()) {
+    let clamped_gib =
+        (!clamp.is_null()).then(|| breakdown_float(json_to_float(clamp).unwrap_or(0.0) / GIB));
+    let kv_gib = clamped_gib
+        .as_ref()
+        .map_or(measured("kv_cache_gib"), ModelJson::value);
+    let calculated_total = if [weights, overhead, kv_gib]
+        .iter()
+        .all(|value| !value.is_null())
+    {
         let subtotal = add_breakdown(weights, overhead);
         Some(add_breakdown(subtotal.value(), kv_gib))
     } else {
         None
     };
-    let total = calculated_total.as_ref().map_or(measured("total_pool_gib"), ModelJson::value);
+    let total = calculated_total
+        .as_ref()
+        .map_or(measured("total_pool_gib"), ModelJson::value);
 
     let (name, port, served) = validate_serving(&cfg["serving"])?;
     let port = Text::from(port.to_string());
@@ -1617,15 +2033,26 @@ fn converged_path(
     let final_prov = trial.field("provenance");
     let lockset = build_lockset(cand, ctx, trial, roles, vocab)?;
     let budget_display = breakdown_float(budget);
-    let headroom = (!total.is_null()).then(|| breakdown_float(budget - total.float().unwrap_or(0.0)));
+    let headroom =
+        (!total.is_null()).then(|| breakdown_float(budget - total.float().unwrap_or(0.0)));
     let breakdown = [
-        weights, kv_gib, overhead, total, budget_display.value(),
+        weights,
+        kv_gib,
+        overhead,
+        total,
+        budget_display.value(),
         headroom.as_ref().map_or(ModelValue::NULL, ModelJson::value),
     ];
     let mut recipe_fields = recipe_set::project_candidate(cand);
-    recipe_fields.insert("gpu_memory_utilization".into(), raise(json_float(deploy_gmu))?);
+    recipe_fields.insert(
+        "gpu_memory_utilization".into(),
+        raise(json_float(deploy_gmu))?,
+    );
     for key in ["batch_source", "gmu_source"] {
-        recipe_fields.insert(key.into(), candidate_value(lockset.field(key).expect("stamped source"))?);
+        recipe_fields.insert(
+            key.into(),
+            candidate_value(lockset.field(key).expect("stamped source"))?,
+        );
     }
     recipe_fields.insert("target_gpu".into(), cfg["target_gpu"].clone());
 
@@ -1666,7 +2093,7 @@ fn converged_path(
     streams.stderr.push_text(&warnings);
     let paths = match outcome {
         Ok(p) => p,
-        Err(f) if f.class() == "FileExistsError" => {
+        Err(f) if f.kind() == ErrorKind::FileExists => {
             let mut t = f.wire_message();
             t.push_str(" (덮어쓰려면 --force)");
             return Err(die_py(1, t).into());
@@ -1682,11 +2109,17 @@ fn converged_path(
     let lockset_fields = ModelObject::Wire(&lockset);
     if let Some(out) = &ctx.out {
         write_lockset(out, &Record::Object(lockset.clone()))?;
-        let mut line = Message::new().lit("[recipe] lockset 각인(provenance=explorer-phase2 · batch_source=")
-            .field(lockset_fields.field("batch_source")).lit(" · gmu_source=")
-            .field(lockset_fields.field("gmu_source")).lit(" · kv_source=")
-            .field(lockset_fields.field("kv_source")).lit(" · trial_provenance=")
-            .field(final_prov).lit("): ").done();
+        let mut line = Message::new()
+            .lit("[recipe] lockset 각인(provenance=explorer-phase2 · batch_source=")
+            .field(lockset_fields.field("batch_source"))
+            .lit(" · gmu_source=")
+            .field(lockset_fields.field("gmu_source"))
+            .lit(" · kv_source=")
+            .field(lockset_fields.field("kv_source"))
+            .lit(" · trial_provenance=")
+            .field(final_prov)
+            .lit("): ")
+            .done();
         line.push_text(out);
         streams.print(&line);
     } else {
@@ -1705,22 +2138,51 @@ fn converged_path(
         breakdown_fields.set(key, value.to_record());
     }
     sum.set("vram_breakdown", Record::Object(breakdown_fields));
-    sum.set("generated_paths", Record::Array(paths.iter().map(|path| Record::String(record_text(path))).collect()));
-    sum.set("correction_history", Record::Array(history.iter().cloned().map(Record::from).collect()));
+    sum.set(
+        "generated_paths",
+        Record::Array(
+            paths
+                .iter()
+                .map(|path| Record::String(record_text(path)))
+                .collect(),
+        ),
+    );
+    sum.set(
+        "correction_history",
+        Record::Array(history.iter().cloned().map(Record::from).collect()),
+    );
     sum.set("provenance", final_prov.to_record());
     sum.set("measured", Record::Bool(measured));
     sum.set("gmu_roles", lockset_fields.field("gmu_roles").to_record());
-    sum.set("batch_derivation", lockset_fields.field("batch_derivation").to_record());
+    sum.set(
+        "batch_derivation",
+        lockset_fields.field("batch_derivation").to_record(),
+    );
     sum.set("lockset", Record::Object(lockset.clone()));
-    sum.set("lockset_out", ctx.out.as_ref().map_or(Record::Null, |path| Record::String(record_text(path))));
+    sum.set(
+        "lockset_out",
+        ctx.out
+            .as_ref()
+            .map_or(Record::Null, |path| Record::String(record_text(path))),
+    );
     if !measured {
-        streams.eprint(&Message::new().lit("[recipe] ⚠ 이 레시피는 실측이 아니다(provenance=")
-            .field(final_prov).lit(") — 서빙 판정·성능 인증의 근거로 쓰지 마라(plan_26081314 D1).").done());
+        streams.eprint(
+            &Message::new()
+                .lit("[recipe] ⚠ 이 레시피는 실측이 아니다(provenance=")
+                .field(final_prov)
+                .lit(") — 서빙 판정·성능 인증의 근거로 쓰지 마라(plan_26081314 D1).")
+                .done(),
+        );
     }
     sl(log.write_summary(&Record::Object(sum)))?;
     let mut sp = log.path().clone();
     sp.push_str("/run_summary.json");
-    streams.eprint(&Message::new().lit("[recipe] simlog 요약: ").text(&sp).done());
+    streams.eprint(
+        &Message::new()
+            .lit("[recipe] simlog 요약: ")
+            .text(&sp)
+            .done(),
+    );
 
     if engine.is_none() && (a.dry_run || a.mock_profile.is_some()) {
         streams.eprint(&Text::from(
@@ -1742,23 +2204,47 @@ fn converged_path(
         ("vram_budget_gb", raise(json_float(budget))?),
         ("estimated_vram_gb", native_total.clone()),
         ("tensor_parallel_size", Value::from(tp)),
-        ("safety_margin_threshold", raise(json_float(roles.gate_margin))?),
-        ("batch_source", candidate_value(lockset.field("batch_source").expect("stamped source"))?),
-        ("gmu_source", candidate_value(lockset.field("gmu_source").expect("stamped source"))?),
+        (
+            "safety_margin_threshold",
+            raise(json_float(roles.gate_margin))?,
+        ),
+        (
+            "batch_source",
+            candidate_value(lockset.field("batch_source").expect("stamped source"))?,
+        ),
+        (
+            "gmu_source",
+            candidate_value(lockset.field("gmu_source").expect("stamped source"))?,
+        ),
         ("selection_timestamp", Value::from(now_iso())),
         ("actual_vram_gb", native_total),
         ("serve_success", Value::Bool(true)),
         ("error_type", Value::Null),
         ("tokens_per_sec", Value::Null),
         ("batch", native_field(cand, "batch").clone()),
-        ("kv_cache_memory_bytes", native_field(cand, "kv_cache_memory_bytes").clone()),
-        ("attention_backend", native_field(cand, "attention_backend").clone()),
-        ("tool_call_parser", native_field(cand, "tool_call_parser").clone()),
-        ("reasoning_parser", native_field(cand, "reasoning_parser").clone()),
+        (
+            "kv_cache_memory_bytes",
+            native_field(cand, "kv_cache_memory_bytes").clone(),
+        ),
+        (
+            "attention_backend",
+            native_field(cand, "attention_backend").clone(),
+        ),
+        (
+            "tool_call_parser",
+            native_field(cand, "tool_call_parser").clone(),
+        ),
+        (
+            "reasoning_parser",
+            native_field(cand, "reasoning_parser").clone(),
+        ),
         ("converged", Value::Bool(true)),
         ("trial_count", Value::from(history.len() + 1)),
         ("correction_history", Value::from(history.to_vec())),
-    ].into_iter().map(|(key, value)| (key.into(), value)).collect();
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.into(), value))
+    .collect();
     if let Some(fake) = engine {
         fake.feedback(&rec);
     } else {
@@ -1772,13 +2258,24 @@ fn converged_path(
                 use crate::operation_record::ObjectFields;
                 use agent_runtime_support::json::wire::Record;
                 let total = other.to_record();
-                let Record::Object(mut fields) = Record::from(Value::Object(rec)) else { unreachable!() };
+                let Record::Object(mut fields) = Record::from(Value::Object(rec)) else {
+                    unreachable!()
+                };
                 fields.set("estimated_vram_gb", total.clone());
                 fields.set("actual_vram_gb", total);
-                raise(feedback::append_input(Record::Object(fields), &jsonl, &Clock::Local))?;
+                raise(feedback::append_input(
+                    Record::Object(fields),
+                    &jsonl,
+                    &Clock::Local,
+                ))?;
             }
         }
-        streams.eprint(&Message::new().lit("[recipe] 되먹임 로그 기록: ").text(&jsonl).done());
+        streams.eprint(
+            &Message::new()
+                .lit("[recipe] 되먹임 로그 기록: ")
+                .text(&jsonl)
+                .done(),
+        );
     }
     Ok(())
 }
@@ -1795,7 +2292,9 @@ fn add_breakdown(left: ModelValue<'_>, right: ModelValue<'_>) -> ModelJson {
         let sum = left + right;
         return match json_int(&sum) {
             Ok(value) => ModelJson::Native(value),
-            Err(_) => ModelJson::Wire(agent_runtime_support::json::wire::Record::Integer(sum.to_string())),
+            Err(_) => ModelJson::Wire(agent_runtime_support::json::wire::Record::Integer(
+                sum.to_string(),
+            )),
         };
     }
     breakdown_float(left.float().unwrap_or(0.0) + right.float().unwrap_or(0.0))
@@ -1834,11 +2333,19 @@ fn hitl(
             "provenance": null,
             "measured": prov.text().is_some_and(|text| text.as_str().eq(&Some("measured"))),
             "gmu_roles": null,
-        })) else { unreachable!() };
+        })) else {
+            unreachable!()
+        };
         sum.set("last_trial_log", log_path.to_record());
         sum.set("provenance", prov.to_record());
-        sum.set("gmu_roles", gmu_roles_record(roles, trial.map(|trial| trial_gmu(trial, cand)))?);
-        sum.set("batch_derivation", ctx.derivation.clone().map_or(Record::Null, Record::Object));
+        sum.set(
+            "gmu_roles",
+            gmu_roles_record(roles, trial.map(|trial| trial_gmu(trial, cand)))?,
+        );
+        sum.set(
+            "batch_derivation",
+            ctx.derivation.clone().map_or(Record::Null, Record::Object),
+        );
         sl(log.write_summary(&Record::Object(sum)))
     };
     let _ = summary();
@@ -1863,9 +2370,25 @@ fn hitl(
             cap
         )));
     }
-    streams.eprint(&Message::new().lit("[recipe] 증거 simlog 경로: ").text(run_dir).done());
+    streams.eprint(
+        &Message::new()
+            .lit("[recipe] 증거 simlog 경로: ")
+            .text(run_dir)
+            .done(),
+    );
     if log_path.is_truthy() {
-        streams.eprint(&Message::new().lit("[recipe]   마지막 트라이얼 로그: ").field(log_path).done());
+        streams.eprint(
+            &Message::new()
+                .lit("[recipe]   마지막 트라이얼 로그: ")
+                .field(log_path)
+                .done(),
+        );
     }
-    streams.eprint(&Message::new().lit("[recipe]   요약: ").text(run_dir).lit("/run_summary.json").done());
+    streams.eprint(
+        &Message::new()
+            .lit("[recipe]   요약: ")
+            .text(run_dir)
+            .lit("/run_summary.json")
+            .done(),
+    );
 }

@@ -8,17 +8,18 @@
 //! `null` is live HTTP, anything else is a mock. The result is printed as `json.dumps(result, ensure_ascii=False, indent=2)` and the
 //! status is 0 whatever `passed` says.
 
-use agent_runtime_support::json::wire::Text;
 use crate::cliparse::{Kind, Opt, Spec, Value};
+use crate::error::ErrorKind;
 use crate::escalation::Raised;
 use crate::functional_smoke::{smoke_model, Observe, SmokeInputs};
-use crate::operation_record::{self, text as record_text, Layout};
-use agent_runtime_support::json::wire::Record;
 use crate::memory::open_text_file;
-use crate::model_files::{model_json_from_text, os_failure, ModelJson, ModelValue};
-use crate::transform_cli::{finish, parse_command, Console, Exit, ProcessConsole};
 use crate::model_files::decode_file_text;
+use crate::model_files::{model_json_from_text, os_failure, ModelJson, ModelValue};
+use crate::operation_record::{self, text as record_text, Layout};
 use crate::operation_record::{string, Members, ObjectFields};
+use crate::transform_cli::{finish, parse_command, Console, Exit, ProcessConsole};
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::{Map, Value as Json};
 use std::io::Read;
 
@@ -123,7 +124,7 @@ fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'st
                 "file_open_error",
                 vec![
                     ("path", Record::String(record_text(&path))),
-                    ("type", string(&raised.class)),
+                    ("type", string(raised.class())),
                     ("message", Record::String(record_text(&raised.message))),
                 ],
             );
@@ -153,7 +154,7 @@ fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'st
             console.observe_wire(
                 "file_read_error",
                 vec![
-                    ("type", string(&raised.class)),
+                    ("type", string(raised.class())),
                     ("message", Record::String(record_text(&raised.message))),
                 ],
             );
@@ -165,7 +166,7 @@ fn read_file(console: &mut dyn Console, path: &Text<'static>) -> Result<Text<'st
 /// `json.load(open(path, "r", encoding="utf-8"))`: a decoding failure is the exception of the load (`Expecting value` is raised `from None`).
 fn json_error(failure: crate::error::Error) -> Raised {
     let mut raised = Raised::from(failure);
-    if raised.class == "JSONDecodeError"
+    if raised.kind() == Some(ErrorKind::JsonDecode)
         && raised
             .message
             .as_str()
@@ -204,13 +205,16 @@ pub fn execute(
                 Some(text) => ModelJson::Native(Json::String(text)),
                 None => ModelJson::Wire(Record::String(record_text(model))),
             };
-            smoke_model(observer, SmokeInputs {
-                base_url: base,
-                model: model.value(),
-                candidate: candidate.value(),
-                mocks: mock,
-                timeout,
-            })
+            smoke_model(
+                observer,
+                SmokeInputs {
+                    base_url: base,
+                    model: model.value(),
+                    candidate: candidate.value(),
+                    mocks: mock,
+                    timeout,
+                },
+            )
             .map(ModelJson::into_record)
         },
     )

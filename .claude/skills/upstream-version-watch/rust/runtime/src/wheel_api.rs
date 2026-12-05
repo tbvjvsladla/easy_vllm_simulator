@@ -15,10 +15,11 @@
 //! names in the original order; `relation` is `cause`, `context` or null and `next` carries the linked exception; `http_headers` is the ordered header
 //! list of an `HTTPError`. `frames` is always empty: interpreter stack frames inside the original's collector are auxiliary, not business values.
 
-use crate::tagged::{Argument, ArgumentMap};
 use crate::protocol_record::read_line;
-use recipe_runtime::error::Error as OperationError;
+use crate::tagged::{Argument, ArgumentMap};
 use crate::wire_text;
+use recipe_runtime::error::Error as OperationError;
+use recipe_runtime::error::ErrorKind;
 
 use crate::dto::{encode_record, wire_tag};
 use crate::dto_decode::{bind_required, decode_optional_record_call};
@@ -129,10 +130,9 @@ fn error_value(value: &ErrorValue, from_none: bool) -> Record {
         ErrorValue::Plain(plain) => plain_dto(plain),
         ErrorValue::Scalar(scalar) => scalar.dto(),
         ErrorValue::Json(value) => crate::dto::encode_json(value),
-        ErrorValue::Exception(error) => Record::Array(vec![
-            string("exception"),
-            exception_row(error, from_none),
-        ]),
+        ErrorValue::Exception(error) => {
+            Record::Array(vec![string("exception"), exception_row(error, from_none)])
+        }
         ErrorValue::HttpMessage(items) => crate::http_direct::failure::http_message_dto(items),
         ErrorValue::Tuple(members) => Record::Array(vec![
             string("tuple"),
@@ -149,7 +149,7 @@ fn error_value(value: &ErrorValue, from_none: bool) -> Record {
 /// The attributes of `error` the observer lists, with the two an `HTTPError` has through its file-object base (`name`, and `msg` = its reason).
 fn captured_attributes(error: &PyException) -> Vec<(&'static str, ErrorValue)> {
     let mut attributes: Vec<(&'static str, ErrorValue)> = error.attributes.clone();
-    if error.class == "HTTPError" {
+    if error.kind == ErrorKind::HttpStatus {
         attributes.push(("name", ErrorValue::text("<urllib response>")));
         if let Some((_, reason)) = error.attributes.iter().find(|(name, _)| *name == "reason") {
             attributes.push(("msg", reason.clone()));
@@ -175,9 +175,9 @@ fn constructor_of(error: &PyException) -> Option<Record> {
         }
         Some(row)
     };
-    let kind = string(error.class);
-    match error.class {
-        "SystemExit" => Some(object([
+    let kind = string(error.class());
+    match error.kind {
+        ErrorKind::Exit(_) => Some(object([
             ("kind", kind),
             (
                 "args",
@@ -191,38 +191,38 @@ fn constructor_of(error: &PyException) -> Option<Record> {
             ),
             (
                 "code",
-                attribute_of(error, "code")
-                    .map_or(Record::Null, |value| error_value(value, false)),
+                attribute_of(error, "code").map_or(Record::Null, |value| error_value(value, false)),
             ),
         ])),
-        "UnicodeDecodeError" | "UnicodeEncodeError" => Some(object([
+        ErrorKind::TextDecode | ErrorKind::TextEncode => Some(object([
             ("kind", kind),
             (
                 "fields",
                 fields(&["encoding", "object", "start", "end", "reason"])?,
             ),
         ])),
-        "error" if error.module == "re" => Some(object([
+        ErrorKind::BinaryLayout if error.module == "re" => Some(object([
             ("kind", kind),
             ("module", string("re")),
             ("fields", fields(&["msg", "pattern", "pos"])?),
         ])),
-        "ContractViolation" => Some(object([
+        ErrorKind::ContractViolation => Some(object([
             ("kind", kind),
             ("module", string(error.module)),
             ("fields", fields(&["code", "message", "field"])?),
         ])),
-        "ScannerError" | "ParserError" | "ComposerError" | "ConstructorError" => {
-            Some(object([
-                ("kind", kind),
-                ("module", string(error.module)),
-                (
-                    "fields",
-                    fields(&["context", "context_mark", "problem", "problem_mark", "note"])?,
-                ),
-            ]))
-        }
-        "JSONDecodeError" => Some(object([
+        ErrorKind::YamlScanner
+        | ErrorKind::YamlParser
+        | ErrorKind::YamlComposer
+        | ErrorKind::YamlConstructor => Some(object([
+            ("kind", kind),
+            ("module", string(error.module)),
+            (
+                "fields",
+                fields(&["context", "context_mark", "problem", "problem_mark", "note"])?,
+            ),
+        ])),
+        ErrorKind::JsonDecode => Some(object([
             ("kind", kind),
             ("fields", fields(&["msg", "doc", "pos"])?),
         ])),
@@ -238,7 +238,7 @@ pub fn exception_row(error: &PyException, from_none: bool) -> Record {
         None => (Record::Null, None),
     };
     let mut row = Record::Object(Vec::new());
-    row.set("type", string(error.class));
+    row.set("type", string(error.class()));
     row.set("module", string(error.module));
     row.set("message", Record::String(error.message.clone()));
     row.set(
@@ -284,7 +284,7 @@ pub fn exception_row(error: &PyException, from_none: bool) -> Record {
 /// `SystemExit(code)` as `sys.exit(code)` and argparse raise it.
 fn system_exit(code: i32) -> PyException {
     PyException {
-        class: "SystemExit",
+        kind: ErrorKind::Exit(code),
         module: "builtins",
         message: wire_text(&code.to_string()),
         args: vec![ErrorValue::integer(code)],
@@ -398,7 +398,10 @@ fn read_globals(given: Option<&Record>) -> Result<Globals, String> {
                 );
             }
         } else {
-            return Err(format!("globals holds argv and API only: {}", repr_code_points(key.code_points(), 0)));
+            return Err(format!(
+                "globals holds argv and API only: {}",
+                repr_code_points(key.code_points(), 0)
+            ));
         }
     }
     Ok(globals)
@@ -546,11 +549,11 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
     let Some(id) = members.get("id").cloned() else {
         return Err(request_error(Record::Null, "the request has no id"));
     };
-    if let Some((key, _)) = members
-        .members()
-        .iter()
-        .find(|(key, _)| !REQUEST_MEMBERS.iter().any(|known| key.as_str() == Some(*known)))
-    {
+    if let Some((key, _)) = members.members().iter().find(|(key, _)| {
+        !REQUEST_MEMBERS
+            .iter()
+            .any(|known| key.as_str() == Some(*known))
+    }) {
         return Err(request_error(
             id,
             &format!(
@@ -559,8 +562,8 @@ fn parse_line(line: &[u8]) -> Result<Request, Record> {
             ),
         ));
     }
-    let (args, kwargs) =
-        decode_optional_record_call(&members).map_err(|problem| request_error(id.clone(), &problem))?;
+    let (args, kwargs) = decode_optional_record_call(&members)
+        .map_err(|problem| request_error(id.clone(), &problem))?;
     Ok(Request {
         id,
         members,
@@ -600,8 +603,9 @@ pub fn answer_with(line: &[u8], columns: Option<&str>, fetch: ReleaseFetcher<'_>
     let bound = match operation {
         Operation::FetchJson => bind_required(&signature, &request.args, &request.kwargs)
             .map(|[(url, _)]| BoundOperation::FetchJson(url_text(url))),
-        Operation::Main => bind_required(&signature, &request.args, &request.kwargs)
-            .map(|[]| BoundOperation::Main),
+        Operation::Main => {
+            bind_required(&signature, &request.args, &request.kwargs).map(|[]| BoundOperation::Main)
+        }
     };
     let (ended, streams) = match bound {
         Err(failure) => (
@@ -724,7 +728,10 @@ mod tests {
         let seen = std::cell::RefCell::new(None);
         let fetch = |url: &WireText| -> Result<Record, FetchError> {
             *seen.borrow_mut() = Some(url.clone());
-            Ok(Record::Object(vec![("x".to_owned().into(), Record::Integer("1".to_owned()))]))
+            Ok(Record::Object(vec![(
+                "x".to_owned().into(),
+                Record::Integer("1".to_owned()),
+            )]))
         };
         let record = answer_record(
             r#"{"id":7,"operation":"resolve_wheel.fetch_json","kwargs_dto":["dict",[[["str","url"],["str","u"]]]]}"#,
@@ -747,8 +754,14 @@ mod tests {
     fn main_runs_over_the_declared_argv_and_keeps_its_streams_apart() {
         let release = |_: &WireText| -> Result<Record, FetchError> {
             let name = "vllm-0.32.0+cu129-cp38-abi3-manylinux_2_34_aarch64.whl";
-            let asset = Record::Object(vec![("name".to_owned().into(), Record::String(name.to_owned().into()))]);
-            Ok(Record::Object(vec![("assets".to_owned().into(), Record::Array(vec![asset]))]))
+            let asset = Record::Object(vec![(
+                "name".to_owned().into(),
+                Record::String(name.to_owned().into()),
+            )]);
+            Ok(Record::Object(vec![(
+                "assets".to_owned().into(),
+                Record::Array(vec![asset]),
+            )]))
         };
         let line = r#"{"id":1,"operation":"resolve_wheel.main","globals":{"argv":["resolve_wheel.sh","0.32.0","--arch","aarch64"]}}"#;
         let record = answer_record(line, &release);

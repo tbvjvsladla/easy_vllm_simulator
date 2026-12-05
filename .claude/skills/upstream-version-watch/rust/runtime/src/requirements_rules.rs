@@ -13,6 +13,7 @@ use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
 use crate::tagged::{Argument, SpecialKind};
 use crate::WireText;
+use recipe_runtime::error::ErrorKind;
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
 pub const BASE_PROVIDED: [&str; 8] = [
@@ -257,7 +258,7 @@ fn element_text(element: &Argument) -> Result<WireText, Box<PyException>> {
     match element.peel() {
         Argument::Str(text) => Ok(text.clone()),
         Argument::Bytes(_) => Err(Box::new(builtin(
-            "TypeError",
+            ErrorKind::Type,
             "a bytes-like object is required, not 'str'",
         ))),
         // a container answers `";" in r`, and then has no `split`
@@ -309,7 +310,7 @@ pub(crate) fn read_metadata_fields(
             });
         }
     }
-    Err(Box::new(builtin("RuntimeError", IDENTITY_FAILURE)))
+    Err(Box::new(builtin(ErrorKind::Runtime, IDENTITY_FAILURE)))
 }
 
 #[cfg(test)]
@@ -432,7 +433,7 @@ mod tests {
         let error = parse_requires(&list_element, &Argument::None).unwrap_err();
         assert_eq!(
             (
-                error.class,
+                error.class(),
                 error.message.as_str().map(str::to_owned).unwrap().as_str()
             ),
             ("AttributeError", "'list' object has no attribute 'split'")
@@ -445,10 +446,12 @@ mod tests {
             error.message.as_str().map(str::to_owned).unwrap(),
             "argument of type 'int' is not iterable"
         );
-        assert!(parse_requires(&Argument::Bytes(Vec::new()), &Argument::None)
-            .unwrap()
-            .lines
-            .is_empty());
+        assert!(
+            parse_requires(&Argument::Bytes(Vec::new()), &Argument::None)
+                .unwrap()
+                .lines
+                .is_empty()
+        );
     }
 
     #[test]

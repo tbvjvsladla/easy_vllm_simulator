@@ -3,17 +3,17 @@
 //! `fetch_hf_safetensors_total` and `parse` with `unittest.mock`; here the same behaviour is a dependency the check hands to the
 //! function under test (a stand-in fetch, a stand-in parse), so no global state is changed.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cli::Run;
+use crate::error::{Error, ErrorKind};
 use crate::estimate_vram;
 use crate::model_card::{self, Fetch};
 use crate::model_cli::{crosscheck_main, parse_main, Dependencies, Streams};
 use crate::model_config::{self, resolve_kv_layers, SAFETENSORS_MAX_HEADER};
 use crate::model_files::PrivateDirectory;
-use crate::pyexpr::Res;
 use crate::operation_record::{self, equal, integer, string, Members, ObjectFields};
+use crate::pyexpr::Res;
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::path::{Path, PathBuf};
 
@@ -288,9 +288,8 @@ fn hybrid_checks(checks: &mut Checks) {
         })
     };
     let no_warnings = Record::Array(Vec::new());
-    let value_of = |layers: &model_config::KvLayers| {
-        layers.num_full.clone().map_or(Record::Null, integer)
-    };
+    let value_of =
+        |layers: &model_config::KvLayers| layers.num_full.clone().map_or(Record::Null, integer);
 
     // A1: 64 layers, 16 full and 48 linear.
     let found = resolve(&layer_types(64, 4), 64, Some(4));
@@ -424,7 +423,7 @@ fn reject(
     scratch.write(headers, &config_value(Some("mxfp4")), None);
     alter(scratch);
     match parse_directory(&scratch.path()) {
-        Err(failure) if crate::model_dyn::is_value_error(failure.class()) => {
+        Err(failure) if crate::model_dyn::is_value_error(failure.kind()) => {
             let refused = failure
                 .message()
                 .contains("MXFP4_HEADER_LAYOUT_UNSUPPORTED");

@@ -10,25 +10,25 @@
 //! Standard error and output follow the stdio rules of the memory owner: a `print(file=sys.stderr)` falls back to standard output when
 //! standard error was closed at start (and a write failure stops the run), the parser's own writes and the uncaught report do not.
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
 use crate::cliparse::{
     format_usage, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Spec, Value,
 };
+use crate::error::{Error, ErrorKind};
 use crate::escalation::{
-    judge, judge_record, judge_names, Dependency, Judgment, Raised, Vocabulary,
+    judge, judge_names, judge_record, Dependency, Judgment, Raised, Vocabulary,
 };
 use crate::escalation_bridge::Bridge;
 use crate::memory::open_text_file;
 use crate::memory_cli::{print_to_stream, split_usage, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
-use crate::pyexpr::Res;
 use crate::model_files::decode_file_text;
-use agent_runtime_support::json::wire::Record;
 use crate::operation_record::{self, string, Members, ObjectFields};
 use crate::operation_record::{text as record_text, Layout};
+use crate::pyexpr::Res;
+use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::io::Read;
 
@@ -237,14 +237,17 @@ fn execute_with(
         host.load()?;
         let mut lines: Vec<Text<'static>> = Vec::new();
         for path in &events {
-            host.record_event("event_open", vec![("path", Record::String(record_text(&path)))]);
+            host.record_event(
+                "event_open",
+                vec![("path", Record::String(record_text(&path)))],
+            );
             match read_lines(path) {
                 Ok(read) => lines.extend(read),
-                Err(raised) if is_os_error(&raised.class) => {
+                Err(raised) if raised.kind().is_some_and(crate::model_dyn::is_os_error) => {
                     host.record_event(
                         "event_open_error",
                         vec![
-                            ("type", string(&raised.class)),
+                            ("type", string(raised.class())),
                             ("message", Record::String(record_text(&raised.message))),
                         ],
                     );
@@ -279,13 +282,24 @@ fn execute_with(
     let json = values.contains_key("json");
     let status = match vocabulary {
         Some(vocabulary) => {
-            let symptoms = Record::Array(symptoms.iter().map(|value| Record::String(record_text(value))).collect());
+            let symptoms = Record::Array(
+                symptoms
+                    .iter()
+                    .map(|value| Record::String(record_text(value)))
+                    .collect(),
+            );
             let report = judge_record(host, vocabulary, &symptoms, &hits)?;
             present(host, report, scanned, |value| value, json)?
         }
         None => {
             let report = judge_names(host, symptoms, hits)?;
-            present(host, report, scanned, |value| Record::String(record_text(&value)), json)?
+            present(
+                host,
+                report,
+                scanned,
+                |value| Record::String(record_text(&value)),
+                json,
+            )?
         }
     };
     Ok(done(status))
@@ -301,8 +315,11 @@ fn present<Symptom>(
     let holds = report.holds();
     if json {
         let shown = operation_record::render(
-            &Record::Object(report.into_wire(Record::String(record_text(&source)), encode)), false, Layout::Pretty(2))
-            .map_err(Raised::from)?;
+            &Record::Object(report.into_wire(Record::String(record_text(&source)), encode)),
+            false,
+            Layout::Pretty(2),
+        )
+        .map_err(Raised::from)?;
         host.print_stdout(&shown);
     } else {
         host.print_stdout(&Text::from(format!(
@@ -316,10 +333,6 @@ fn present<Symptom>(
         }
     }
     Ok(i32::from(!holds))
-}
-
-fn is_os_error(class: &str) -> bool {
-    crate::model_dyn::is_os_error(class)
 }
 
 // ── the self-test ────────────────────────────────────────────────────────────────────────────────
@@ -517,7 +530,7 @@ fn run_with(
     match execute_with(host, vocabulary, args, columns) {
         Ok(exit) => exit.status,
         Err(raised) => {
-            let report = if raised.class == "SystemExit" {
+            let report = if raised.exit_status().is_some() {
                 let mut text = raised.message.clone();
                 text.push_str("\n");
                 text

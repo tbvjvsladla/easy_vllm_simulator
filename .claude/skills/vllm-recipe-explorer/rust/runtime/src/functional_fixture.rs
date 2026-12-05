@@ -6,16 +6,18 @@
 //! here (the record has no `python_routing`); it is accepted and ignored. The HTTP is real (the base URL is the caller's own peer); the
 //! record's `trace` lists the HTTP steps and, for the command line, the file reads and the standard-error lines in order.
 
-use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::functional_cli::execute;
 use crate::functional_smoke::{call, Constants, Function, Observe, MODULE};
 use crate::memory_cli::{print_to_stream, write_real_stderr};
 use crate::memory_system::{startup_stdio, StdioAtStart};
-use crate::model_files::wire_text;
-use crate::operation_record::{self, exception_fields, integer, string, text as record_text, Members, ObjectFields};
 use crate::model_cli::Streams;
+use crate::model_files::wire_text;
+use crate::operation_record::{
+    self, exception_fields, integer, string, text as record_text, Members, ObjectFields,
+};
 use crate::pyexpr::Res;
 use crate::transform_cli::{finish, Console, Exit};
 use agent_runtime_support::json::wire::{Record, Text};
@@ -79,7 +81,8 @@ impl Case {
         else {
             return Err(spec_error("the spec is not an object"));
         };
-        if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE)) {
+        if !matches!(members.field("owner"), Some(Record::String(owner)) if owner.as_str() == Some(MODULE))
+        {
             return Err(spec_error("the owner is functional_smoke"));
         }
         if let Some(Record::Object(context)) = members.field("context") {
@@ -250,8 +253,10 @@ impl Controlled {
             let points = self.pending.code_points().collect::<Vec<_>>();
             let line = Text::from_code_points(points[..=at].to_vec());
             self.pending = Text::from_code_points(points[at + 1..].to_vec());
-            self.trace
-                .push(event("stderr", vec![("text", Record::String(record_text(&line)))]));
+            self.trace.push(event(
+                "stderr",
+                vec![("text", Record::String(record_text(&line)))],
+            ));
         }
     }
 
@@ -320,8 +325,7 @@ pub fn run_cli_case(case: &Case, args: &[Text<'static>], columns: Option<&str>) 
     let outcome = execute(&mut console, &args, columns);
     let (status, kind, raised) = match outcome {
         Ok(Exit { status, context }) => {
-            let mut exit = Raised::new("SystemExit", "builtins", Text::from(status.to_string()));
-            exit.set_exit_status(status);
+            let mut exit = Raised::exit(status);
             if let Some(context) = context {
                 exit.cause = Some(Box::new(context));
                 exit.via_context = true;
@@ -331,7 +335,7 @@ pub fn run_cli_case(case: &Case, args: &[Text<'static>], columns: Option<&str>) 
         Err(raised) => (1, "exception", raised),
     };
     row.set("kind", string(kind));
-    row.set("type", string(&raised.class));
+    row.set("type", string(raised.class()));
     row.set("message", Record::String(record_text(&raised.message)));
     row.set("exception_chain", raised.chain_record());
     row.set("status", integer(status));

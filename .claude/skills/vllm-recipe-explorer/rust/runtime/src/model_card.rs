@@ -3,29 +3,29 @@
 //! Hugging Face API. Open report fields retain their original exact values and messages.
 //! Card searches preserve code-point boundaries and existing model-label identity.
 
-use crate::operation_record::trim_wire;
-use agent_runtime_support::json::wire::Text;
 use crate::error::{Error, ErrorKind};
 use crate::model_config::{
     count_mxfp4_at, fixed, indexed_shard_paths, is_expert_tensor, Mxfp4Count, INDEX_NAME,
 };
 use crate::model_dyn::{
-    compare_text, contains, ends_with, int_over_float, int_over_int, is_os_error,
-    is_value_error, rstrip_slashes, s, KeyMap, Message, ModelKey,
+    compare_text, contains, ends_with, int_over_float, int_over_int, is_os_error, is_value_error,
+    rstrip_slashes, s, KeyMap, Message, ModelKey,
 };
 use crate::model_files::{
-    basename, entries_ending_with, exists, model_path, is_dir, is_file, join, lower,
-    model_json_from_utf8, read_model_json, read_text_replacing, read_unbounded_header, ModelJson,
-    wire_text, ModelObject, ModelText, ModelValue,
+    basename, entries_ending_with, exists, is_dir, is_file, join, lower, model_json_from_utf8,
+    model_path, read_model_json, read_text_replacing, read_unbounded_header, wire_text, ModelJson,
+    ModelObject, ModelText, ModelValue,
 };
+use crate::operation_record::trim_wire;
 use crate::operation_record::{
-    display, ensure_hashable, float_gt, get, int_of, integer, item, items, mapping,
-    string, subtract, text, truthy, Members, ObjectFields,
+    display, ensure_hashable, float_gt, get, int_of, integer, item, items, mapping, string,
+    subtract, text, truthy, Members, ObjectFields,
 };
 use crate::pyexpr::Res;
 use crate::quant_table;
 use agent_runtime_support::decimal::round_to_places;
 use agent_runtime_support::json::wire::Record;
+use agent_runtime_support::json::wire::Text;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
 use num_traits::Zero;
@@ -334,7 +334,7 @@ fn item_of(dict: &Record, key: &str) -> Res<Record> {
 }
 
 fn caught_in_reader(failure: &Error) -> bool {
-    is_os_error(failure.class()) || is_value_error(failure.class())
+    is_os_error(failure.kind()) || is_value_error(failure.kind())
 }
 
 /// `_read_st_header(path)`: the header JSON of a safetensors file, read without any bound or handler.
@@ -544,7 +544,10 @@ impl LayoutEvidence<'_> {
 /// the precision signature.
 pub fn scan_dtypes(model_dir: &Record, mxfp4: &Record) -> Res<Members> {
     let mxfp4 = (!matches!(mxfp4, Record::Null)).then_some(mxfp4);
-    let scan = scan_dtypes_at(&model_path(ModelValue::Wire(model_dir), true)?, mxfp4.map(LayoutEvidence::Caller))?;
+    let scan = scan_dtypes_at(
+        &model_path(ModelValue::Wire(model_dir), true)?,
+        mxfp4.map(LayoutEvidence::Caller),
+    )?;
     Ok(dtype_scan_value(scan, mxfp4.cloned()))
 }
 
@@ -615,7 +618,10 @@ fn scan_dtypes_at(
     let counts = counter_dict(&counts);
     let mut byte_gib = Members::new();
     for (key, bytes) in nbytes.iter() {
-        byte_gib.push((key.json_key(), Record::Float(round_to_places(bytes.in_gib()?, 2))));
+        byte_gib.push((
+            key.json_key(),
+            Record::Float(round_to_places(bytes.in_gib()?, 2)),
+        ));
     }
     let total_gib = round_to_places(sum.in_gib()?, 2);
     let expert_dtypes = counter_dict(&expert_dt);
@@ -867,16 +873,16 @@ pub(crate) enum HfLookup {
 impl HfLookup {
     pub(crate) fn wire(self) -> Record {
         match self {
-            Self::Unavailable(reason) => check([
-                ("ok", Record::Bool(false)),
-                ("reason", point_text(reason)),
-            ]),
+            Self::Unavailable(reason) => {
+                check([("ok", Record::Bool(false)), ("reason", point_text(reason))])
+            }
             Self::Total { total, parameters } => check([
                 ("ok", Record::Bool(true)),
                 ("total", integer(total)),
                 (
                     "parameters",
-                    parameters.map_or_else(|| Record::Object(Members::new()), ModelJson::into_record),
+                    parameters
+                        .map_or_else(|| Record::Object(Members::new()), ModelJson::into_record),
                 ),
             ]),
         }
@@ -921,7 +927,7 @@ pub(crate) fn hf_lookup_from_bytes(body: &[u8]) -> Res<HfLookup> {
     let parsed = model_json_from_utf8(body);
     let data = match parsed {
         Ok(data) => data,
-        Err(failure) if is_value_error(failure.class()) => {
+        Err(failure) if is_value_error(failure.kind()) => {
             let mut reason = s("응답 파싱 실패: ");
             reason.push_text(&failure.wire_message());
             return Ok(HfLookup::Unavailable(reason));
@@ -1155,12 +1161,7 @@ pub(crate) fn compare_hf_total(lookup: HfLookup, local: Option<&BigInt>) -> Res<
         } else {
             int_over_int(&num_traits::Signed::abs(&(local - &total)), &total)?
         };
-        return managed_report(
-            integer(local.clone()),
-            integer(total),
-            rel,
-            rel > 0.05,
-        );
+        return managed_report(integer(local.clone()), integer(total), rel, rel > 0.05);
     }
 
     let estimated_bytes = if let Some(parameters) = parameters {
@@ -1226,7 +1227,9 @@ pub(crate) fn external_report(
                 return Err(attribute_error(&parameters, "items"));
             };
             for (dtype, count) in parameters.iter() {
-                let (bpw, _) = quant_table::dtype_bpw_parts(&agent_runtime_support::json::wire::Record::String(dtype.clone()))?;
+                let (bpw, _) = quant_table::dtype_bpw_parts(
+                    &agent_runtime_support::json::wire::Record::String(dtype.clone()),
+                )?;
                 sum += crate::pyexpr::float_of_int(&int_of(count)?)? * bpw;
             }
             est_bytes = Record::Float(sum);
@@ -1304,12 +1307,7 @@ pub fn crosscheck(
         } else {
             Ok(ExternalCheck::Compared {
                 repo: hf_repo_id.clone(),
-                report: external_report(
-                    local_num_params,
-                    hf_repo_id,
-                    &Record::Float(0.05),
-                    fetch,
-                )?,
+                report: external_report(local_num_params, hf_repo_id, &Record::Float(0.05), fetch)?,
             })
         }
     })?;
@@ -1480,7 +1478,7 @@ impl CrosscheckReport {
     }
 
     pub(crate) fn wire(self, dir: Record) -> Members {
-        use Record::{Bool, Object as Dict, Array as List, Null as None};
+        use Record::{Array as List, Bool, Null as None, Object as Dict};
         let mut checks = Vec::new();
         if let Some(reason) = &self.layout_error {
             checks.push(check([
@@ -1695,7 +1693,7 @@ pub(crate) fn crosscheck_at(
     {
         match count_mxfp4_at(dir) {
             Ok(counts) => mxfp4 = Some(counts),
-            Err(failure) if is_value_error(failure.class()) => {
+            Err(failure) if is_value_error(failure.kind()) => {
                 layout_error = Some(failure.wire_message())
             }
             Err(failure) => return Err(failure),
@@ -1964,7 +1962,8 @@ pub fn human(report: &Record) -> Res<Text<'static>> {
         }
         .mark();
         let name = item_of(&entry, "name")?;
-        let name_is = |text: &str| matches!(&name, Record::String(own) if own.as_str() == Some(text));
+        let name_is =
+            |text: &str| matches!(&name, Record::String(own) if own.as_str() == Some(text));
         if name_is("precision") {
             lines.push(
                 human_check(mark, "precision: config=")

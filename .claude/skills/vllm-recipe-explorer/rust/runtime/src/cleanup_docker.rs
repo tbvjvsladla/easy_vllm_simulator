@@ -14,18 +14,21 @@
 //! Every file and process step is told to an [`Observe`] when the caller asks (the checks' control record); production tells nothing. The
 //! module's `REPO` is a value given to each call, never read from the environment. Nothing here knows a case, a provider or an answer.
 
-use crate::operation_record::trim_wire;
-use crate::error::{Error, ErrorKind};
 use crate::cleanup_process::{run_command, CommandArg, CommandArg::Utf8};
 use crate::cliparse::{Kind, Opt, Spec, Value};
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::functional_smoke::Observe;
 use crate::memory::open_text_file;
 use crate::model_files::{join, os_failure, splitlines, wire_failure, wire_text};
-use crate::operation_record::{code_text, display, get, integer, object, optional_field, string, text as field_text, Members, ObjectFields};
+use crate::operation_record::trim_wire;
+use crate::operation_record::{
+    code_text, display, get, integer, object, optional_field, string, text as field_text, Members,
+    ObjectFields,
+};
 use crate::transform_cli::{parse_command, Console};
-use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
 use agent_runtime_support::encoding::{decode_utf8, DecodeError, EncodeError as StreamEncodeError};
+use agent_runtime_support::json::wire::{self, EncodeError, Format, Record, Text};
 use std::collections::HashSet;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -175,8 +178,7 @@ fn dump_error(error: EncodeError) -> Box<Thrown> {
 }
 
 fn exit_with(code: i64) -> Box<Thrown> {
-    let mut raised = Raised::new("SystemExit", "builtins", Text::from(code.to_string()));
-    raised.set_status(code);
+    let raised = Raised::exit(code);
     Thrown::plain(raised)
 }
 
@@ -208,9 +210,9 @@ pub fn argparse_swallows(thrown: &Thrown) -> bool {
         None => {
             let raised = &thrown.raised;
             raised.module == "builtins"
-                && (raised.class == "AttributeError"
-                    || raised.class == "ConnectionError"
-                    || is_os_error(&raised.class))
+                && (raised.kind() == Some(ErrorKind::Attribute)
+                    || raised.kind() == Some(ErrorKind::Connection)
+                    || raised.kind().is_some_and(crate::model_dyn::is_os_error))
         }
     }
 }
@@ -325,7 +327,7 @@ fn list_dir(world: &mut World<'_>, path: &Text<'static>) -> Done<Vec<Text<'stati
                 world,
                 "listdir_error",
                 vec![
-                    ("type", string(&raised.class)),
+                    ("type", string(raised.class())),
                     ("module", string(&raised.module)),
                     ("message", code_text(&raised.message)),
                 ],
@@ -438,7 +440,7 @@ fn read_file(world: &mut World<'_>, path: &Text<'static>, errors: Errors) -> Don
                 "file_open_error",
                 vec![
                     ("path", code_text(&path)),
-                    ("type", string(&thrown.raised.class)),
+                    ("type", string(thrown.raised.class())),
                     ("message", code_text(&thrown.raised.message)),
                 ],
             );
@@ -465,16 +467,12 @@ fn read_file(world: &mut World<'_>, path: &Text<'static>, errors: Errors) -> Don
             .map_err(|error| unicode_error(&bytes, error)),
     };
     match &outcome {
-        Ok(text) => note(
-            world,
-            "file_read_return",
-            vec![("text", code_text(&text))],
-        ),
+        Ok(text) => note(world, "file_read_return", vec![("text", code_text(&text))]),
         Err(failure) => note(
             world,
             "file_read_error",
             vec![
-                ("type", string(&failure.raised.class)),
+                ("type", string(failure.raised.class())),
                 ("message", code_text(&failure.raised.message)),
             ],
         ),
@@ -658,21 +656,19 @@ impl Keep {
     }
 }
 
-fn is_os_error(class: &str) -> bool {
-    crate::model_dyn::is_os_error(class)
-}
-
 /// `except (OSError, UnicodeError, JSONDecodeError, KeyError, TypeError, ValueError)`.
-fn resolution_error(class: &str) -> bool {
-    is_os_error(class)
-        || crate::model_dyn::is_value_error(class)
-        || class == "KeyError"
-        || class == "TypeError"
+fn resolution_error(kind: ErrorKind) -> bool {
+    crate::model_dyn::is_os_error(kind)
+        || crate::model_dyn::is_value_error(kind)
+        || kind == ErrorKind::MissingKey
+        || kind == ErrorKind::Type
 }
 
 /// `except (OSError, UnicodeError)`.
-fn template_error(class: &str) -> bool {
-    is_os_error(class) || class == "UnicodeDecodeError" || class == "UnicodeEncodeError"
+fn template_error(kind: ErrorKind) -> bool {
+    crate::model_dyn::is_os_error(kind)
+        || kind == ErrorKind::TextDecode
+        || kind == ErrorKind::TextEncode
 }
 
 fn text(value: &str) -> Text<'static> {
@@ -754,7 +750,7 @@ fn read_resolution(world: &mut World<'_>, repo: &Text<'static>, keep: &mut Keep)
     };
     match inner(world, keep) {
         Ok(()) => Ok(()),
-        Err(error) if resolution_error(&error.raised.class) => Err(Thrown::from_cause(
+        Err(error) if error.raised.kind().is_some_and(resolution_error) => Err(Thrown::from_cause(
             "RuntimeError",
             with(
                 "canonical shared production resolution invalid: ",
@@ -776,7 +772,7 @@ fn read_template(
 ) -> Done<()> {
     let body = match read_file(world, path, Errors::Strict) {
         Ok(body) => body,
-        Err(error) if template_error(&error.raised.class) => {
+        Err(error) if error.raised.kind().is_some_and(template_error) => {
             return Err(Thrown::from_cause(
                 "RuntimeError",
                 with(
@@ -845,7 +841,14 @@ pub(crate) fn preserve_set_wire(
                 let path = join(&envdir, &name);
                 let body = match read_file(world, &path, Errors::Replace) {
                     Ok(body) => body,
-                    Err(error) if is_os_error(&error.raised.class) => continue,
+                    Err(error)
+                        if error
+                            .raised
+                            .kind()
+                            .is_some_and(crate::model_dyn::is_os_error) =>
+                    {
+                        continue
+                    }
                     Err(error) => return Err(error),
                 };
                 for value in image_tags(&body) {
@@ -1161,12 +1164,7 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
     let values = match parsed {
         Ok(values) => values,
         Err(exit) => {
-            let mut raised = Raised::new(
-                "SystemExit",
-                "builtins",
-                Text::from(exit.status.to_string()),
-            );
-            raised.set_status(exit.status);
+            let mut raised = Raised::exit(exit.status);
             // `parse_known_args` turns an `ArgumentError` into `self.error(str(err))`: the exit is raised while it is handled
             if let Some(cause) = exit.context.or_else(|| argument_error(message.as_ref())) {
                 raised.cause = Some(Box::new(cause));
@@ -1209,8 +1207,7 @@ pub(crate) fn main_with_repo<T: crate::cliparse::Argument>(
         let mut reference = display(&repository);
         reference.push_str(":");
         reference.push_text(&display(&tag));
-        let is_none =
-            |value: &Record| value.text().and_then(Text::as_str) == Some("<none>");
+        let is_none = |value: &Record| value.text().and_then(Text::as_str) == Some("<none>");
         let dangling = is_none(get(&image, "Repository").map_err(from_failure)?)
             || is_none(get(&image, "Tag").map_err(from_failure)?);
         if !dangling && keep.contains_wire(&reference) {
@@ -1393,10 +1390,7 @@ pub mod dto {
 
     pub fn run_tuple(code: i64, out: &Text<'static>) -> Record {
         let mut map = kind("run_tuple");
-        map.set(
-            "items",
-            Record::Array(vec![integer(code), code_text(&out)]),
-        );
+        map.set("items", Record::Array(vec![integer(code), code_text(&out)]));
         Record::Object(map)
     }
 

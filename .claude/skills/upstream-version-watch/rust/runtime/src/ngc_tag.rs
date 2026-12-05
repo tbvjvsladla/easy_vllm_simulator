@@ -19,19 +19,20 @@
 //! ends); suggestions Python may print under an `AttributeError` in a traceback are not reproduced.
 
 use agent_runtime_support::decimal;
+use recipe_runtime::error::ErrorKind;
 
+use crate::tagged::{equal, same_or_equal};
+use crate::wire_text;
 use crate::WireText;
 use agent_runtime_support::decimal::{int_from_points, NumberError};
-use crate::tagged::{equal, same_or_equal};
 use recipe_runtime::operation_record::truthy;
-use crate::wire_text;
 
 use crate::dto_decode::bind_required;
 use crate::ngc_inspect::{decode_stream, Docker};
+use crate::tagged::{Argument, ArgumentMap, SpecialKind};
 use crate::torch_pin::Returned;
 use agent_runtime_support::json::call::{required, Param, Signature};
 use agent_runtime_support::json::wire::{self, Record};
-use crate::tagged::{ArgumentMap, Argument, SpecialKind};
 use num_bigint::BigInt;
 use num_traits::{Signed, ToPrimitive, Zero};
 
@@ -132,20 +133,12 @@ pub type Call<T> = Result<T, Raised>;
 
 /// `str(exception)` of the integer conversion, as a row of the given place.
 fn conversion_error(error: NumberError, at: Where) -> Raised {
-    let class = if error.class == "ValueError" {
-        "ValueError"
-    } else {
-        "TypeError"
+    let class = match recipe_runtime::error::Error::number_kind(&error) {
+        ErrorKind::Value => ErrorKind::Value,
+        ErrorKind::Overflow => ErrorKind::Overflow,
+        _ => ErrorKind::Type,
     };
-    let mut raised = Raised::builtin(class, &error.message, at);
-    if let Raised::Exception(row) = &mut raised {
-        row.class = if error.class == "OverflowError" {
-            "OverflowError"
-        } else {
-            class
-        };
-    }
-    raised
+    Raised::builtin(class.class(), &error.message, at)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -253,8 +246,7 @@ fn plain(value: Argument) -> Returned {
 
 /// `release_tuple(v)`.
 pub fn release_tuple(args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
-    let [(value, _)] =
-        bind_required(&RELEASE_TUPLE, args, kwargs).map_err(Raised::from_failure)?;
+    let [(value, _)] = bind_required(&RELEASE_TUPLE, args, kwargs).map_err(Raised::from_failure)?;
     Ok(plain(match release_of(value)? {
         Some(release) => Argument::Tuple(release.into_iter().map(Argument::Int).collect()),
         None => Argument::None,
@@ -549,7 +541,8 @@ fn environment_of(image: &Record, arch: &WireText) -> Call<ImageEnvironment> {
         return Err(record_attribute_error(image, "get", Where::ImgGet));
     };
     let selector = "linux/".chars().map(u32::from).chain(arch.code_points());
-    let holder = root.iter()
+    let holder = root
+        .iter()
         .find(|(key, _)| key.code_points().eq(selector.clone()))
         .map(|(_, value)| value)
         .filter(|value| truthy(value))
@@ -614,7 +607,10 @@ fn equals_sign(value: &Record) -> bool {
     value.text().is_some_and(|text| text.as_str() == Some("="))
 }
 
-fn insert_environment(variables: &mut ImageEnvironment, mut points: impl Iterator<Item = u32> + Clone) {
+fn insert_environment(
+    variables: &mut ImageEnvironment,
+    mut points: impl Iterator<Item = u32> + Clone,
+) {
     if let Some(split) = points.clone().position(|point| point == u32::from('=')) {
         let key = WireText::from_code_points(points.by_ref().take(split).collect());
         variables.insert(key, WireText::from_code_points(points.skip(1).collect()));
@@ -623,7 +619,13 @@ fn insert_environment(variables: &mut ImageEnvironment, mut points: impl Iterato
 
 /// `inspect_env(tag, arch)`: `Ok(None)` is the original's `None` (the run or the JSON failed inside its `try`).
 fn inspect_dto(docker: &dyn Docker, tag: &Argument, arch: &Argument) -> Call<Option<ArgumentMap>> {
-    inspect_env(docker, InspectRequest { tag: &tag.display_text(), arch: &arch.display_text() })
+    inspect_env(
+        docker,
+        InspectRequest {
+            tag: &tag.display_text(),
+            arch: &arch.display_text(),
+        },
+    )
     .map(|environment| environment.map(ImageEnvironment::into_dict))
 }
 
@@ -632,7 +634,10 @@ pub struct InspectRequest<'a> {
     pub arch: &'a WireText,
 }
 
-pub fn inspect_env(docker: &dyn Docker, request: InspectRequest<'_>) -> Call<Option<ImageEnvironment>> {
+pub fn inspect_env(
+    docker: &dyn Docker,
+    request: InspectRequest<'_>,
+) -> Call<Option<ImageEnvironment>> {
     let Some(argv) = docker_argv(request.tag) else {
         return Ok(None);
     };
@@ -652,7 +657,11 @@ pub fn inspect_env(docker: &dyn Docker, request: InspectRequest<'_>) -> Call<Opt
 }
 
 /// `inspect_env(tag, arch)` as a called function.
-pub(crate) fn inspect_env_dto(docker: &dyn Docker, args: &[Argument], kwargs: &ArgumentMap) -> Call<Returned> {
+pub(crate) fn inspect_env_dto(
+    docker: &dyn Docker,
+    args: &[Argument],
+    kwargs: &ArgumentMap,
+) -> Call<Returned> {
     let [(tag, _), (arch, _)] =
         bind_required(&INSPECT_ENV, args, kwargs).map_err(Raised::from_failure)?;
     Ok(plain(match inspect_dto(docker, tag, arch)? {
@@ -748,7 +757,8 @@ mod tests {
         let call = |a: Argument, b: Argument| is_tuple_prefix(&[a, b], &ArgumentMap::new());
         let tuple =
             |items: &[i64]| Argument::Tuple(items.iter().map(|&n| Argument::int(n)).collect());
-        let verdict = |result: Call<Returned>| matches!(result.unwrap().value, Argument::Bool(true));
+        let verdict =
+            |result: Call<Returned>| matches!(result.unwrap().value, Argument::Bool(true));
         assert!(verdict(call(tuple(&[2, 11]), tuple(&[2, 11, 0]))));
         assert!(verdict(call(tuple(&[2, 11, 0]), tuple(&[2, 11]))));
         assert!(!verdict(call(tuple(&[2, 11]), tuple(&[2, 11]))));

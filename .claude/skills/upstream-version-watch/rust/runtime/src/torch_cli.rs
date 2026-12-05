@@ -89,7 +89,7 @@ fn report_uncaught(
     frames: &[Site],
     script: &WireText,
 ) -> i32 {
-    if thrown.raised.class == "SystemExit" {
+    if thrown.raised.exit_status().is_some() {
         return exit_status(thrown);
     }
     let plain = WireText::from(thrown.raised.report());

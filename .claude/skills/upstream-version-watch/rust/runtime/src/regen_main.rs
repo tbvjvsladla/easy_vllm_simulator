@@ -17,6 +17,7 @@
 //! shared helpers (`identity_of`, `wheel_metadata_via` with a file copy), so the temporary directories it creates really exist and are removed.
 
 use crate::wire_text;
+use recipe_runtime::error::ErrorKind;
 
 use crate::fetch_https::FetchEnvironment;
 use crate::host::Sink;
@@ -396,7 +397,7 @@ fn write_output(out: &WireText, text: &WireText) -> Flow<()> {
     })?;
     if name.contains(&0) {
         return Err(Stop::Raised {
-            error: Box::new(builtin("ValueError", "embedded null byte")),
+            error: Box::new(builtin(ErrorKind::Value, "embedded null byte")),
             site,
         });
     }
@@ -431,7 +432,7 @@ fn self_test(world: &mut RegenWorld<'_>) -> Flow<()> {
             Ok(())
         } else {
             Err(Stop::Raised {
-                error: Box::new(builtin("AssertionError", label)),
+                error: Box::new(builtin(ErrorKind::Assertion, label)),
                 site: Site::OpenOutput,
             })
         }

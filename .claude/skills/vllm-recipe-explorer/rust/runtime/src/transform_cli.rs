@@ -12,22 +12,22 @@
 //! lines apply (a `print(file=sys.stderr)` falls back to standard output when standard error was closed at start, the parser's own
 //! writes and the uncaught report do not).
 
-use agent_runtime_support::json::wire::Text;
-use crate::error::{Error, ErrorKind};
 use crate::cli::{emit, Run};
 use crate::cliparse::{format_usage, terminal_width, Kind, Opt, Outcome, Spec, Value};
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::memory::open_text_file;
 use crate::memory_cli::{print_to_stream, split_usage, write_real_stderr};
 use crate::memory_system::{startup_stdin_open, startup_stdio, StdioAtStart};
 use crate::model_cli::Streams;
+use crate::model_files::decode_file_text;
 use crate::model_files::{join, os_failure};
-use crate::pyexpr::Res;
 use crate::operation_record::{self, string, text as record_text, Layout, Members, ObjectFields};
+use crate::pyexpr::Res;
 use crate::rope_translate::{translate_config, Factor, Profile, Translation};
 use crate::vllm_log::log_cli_report;
 use agent_runtime_support::json::wire::Record;
-use crate::model_files::decode_file_text;
+use agent_runtime_support::json::wire::Text;
 use num_bigint::BigInt;
 use std::io::Read;
 
@@ -80,7 +80,7 @@ pub fn read_text_observed(
         console.observe_wire(
             event,
             vec![
-                ("type", string(&raised.class)),
+                ("type", string(raised.class())),
                 ("message", Record::String(record_text(&raised.message))),
             ],
         );
@@ -261,7 +261,11 @@ pub(crate) fn parse_command<T: crate::cliparse::Argument>(
 }
 
 fn json_text(value: &Record, pretty: bool) -> Result<Text<'static>, Raised> {
-    let layout = if pretty { Layout::Pretty(2) } else { Layout::Tight };
+    let layout = if pretty {
+        Layout::Pretty(2)
+    } else {
+        Layout::Tight
+    };
     operation_record::render(value, !pretty, layout).map_err(Raised::from)
 }
 
@@ -344,13 +348,15 @@ pub fn rope_execute(
 
 /// `except (OSError, ValueError)`.
 fn is_caught(raised: &Raised) -> bool {
-    crate::model_dyn::is_os_error(&raised.class) || crate::model_dyn::is_value_error(&raised.class)
+    raised.kind().is_some_and(|kind| {
+        crate::model_dyn::is_os_error(kind) || crate::model_dyn::is_value_error(kind)
+    })
 }
 
 /// The caught exception as the `SystemExit` raised in its handler has it: `JSONDecodeError("Expecting value")` is raised `from None`
 /// by the decoder (its context is suppressed); every other exception here is raised plain.
 fn with_context_flag(mut raised: Raised) -> Raised {
-    if raised.class == "JSONDecodeError"
+    if raised.kind() == Some(ErrorKind::JsonDecode)
         && raised
             .message
             .as_str()
@@ -368,7 +374,9 @@ fn field(value: &Record, key: &str) -> Record {
 
 fn item(value: &Record, key: &str) -> Res<Record> {
     match value {
-        Record::Object(_) => value.get(key).cloned()
+        Record::Object(_) => value
+            .get(key)
+            .cloned()
             .ok_or_else(|| Error::new(ErrorKind::MissingKey, Text::from(key.to_string()).repr())),
         other => Err(Error::new(
             ErrorKind::Type,
@@ -507,9 +515,7 @@ fn rope_self_test(console: &mut dyn Console, profile: &Profile) -> Result<i32, R
     );
     let merged = rope_parameters(&run(&cfg, 524288, Some(2.0))?)?;
     let naive = ["rope_type", "factor", "original_max_position_embeddings"];
-    let all_in_merged = naive
-        .iter()
-        .all(|key| merged.get(key).is_some());
+    let all_in_merged = naive.iter().all(|key| merged.get(key).is_some());
     let proper_subset = merged.members().len() > naive.len();
     checks.check(
         "★Y11 음성대조: 순진한 override 는 mrope·partial rotary 를 잃는다(병합이 그것을 막는다)",
@@ -562,7 +568,7 @@ pub fn log_execute(
                     console.observe_wire(
                         "stdin_read_error",
                         vec![
-                            ("type", string(&raised.class)),
+                            ("type", string(raised.class())),
                             ("message", Record::String(record_text(&raised.message))),
                         ],
                     );
