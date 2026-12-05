@@ -2,8 +2,8 @@
 //!
 //! The pattern is parsed by [`crate::py_regex_parse`] (the CPython 3.12.3 parser, errors included) and then *translated*, node by node, into core syntax
 //! that carries **no** crate-defined Unicode or case meaning: every character class is computed here as explicit code-point ranges from the
-//! interpreter's own tables (`\w` = `str.isalnum()` or `_`, `\d` = decimal digits, `\s` = `Py_UNICODE_ISSPACE`, from `agent-runtime-support`; simple lower
-//! case from its `str.lower()` tables, Unicode 15.0.0) and the `_casefix` equivalences of `re/_casefix.py`, and every literal is a `\x{..}` escape. The
+//! shared runtime's `\w`, `\d`, and `\s` classifications, Rust's lowercase mappings, and the `_casefix` equivalences of `re/_casefix.py`.
+//! Every literal is a `\x{..}` escape. The
 //! crate therefore contributes only the matching machinery (backtracking, look-around, back-references, atomic groups), not its own `\w` or
 //! case-folding, which follow a different Unicode revision.
 //!
@@ -14,14 +14,16 @@
 //! Named boundaries (reported, never faked): a back-reference under `IGNORECASE` (the core compares exactly), text with a lone surrogate (the core
 //! needs scalar values), the core's own compile or backtrack limits, and the `LOCALE` flag of `bytes` patterns.
 
-use crate::wire_text;
+use crate::{wire_text, WireText};
 
 use crate::py_regex_parse::{
     parse_pattern, At, Category, Node, ParseFailure, ParsedPattern, RepeatKind, SetItem,
     FLAG_ASCII, FLAG_DOTALL, FLAG_IGNORECASE, FLAG_LOCALE, FLAG_MULTILINE, FLAG_UNICODE, MAXREPEAT,
 };
-use agent_runtime_support::pylower::python_lower;
-use agent_runtime_support::pystr::{is_decimal_digit, is_python_space, is_python_word, WireText};
+use agent_runtime_support::text::{
+    is_decimal_point as is_decimal_digit, is_space_point as is_python_space,
+    is_word_point as is_python_word,
+};
 use std::sync::OnceLock;
 
 const MAX_POINT: u32 = 0x10FFFF;
@@ -228,8 +230,7 @@ fn category_set(category: Category, unicode: bool) -> CodeSet {
     }
 }
 
-/// `(character, simple lower case)` for every character whose simple lower case is another character, from the interpreter's `str.lower()` tables
-/// (a one-scalar lower case; for U+0130 and the capital sigma, the first scalar of the full mapping, which is `_PyUnicode_ToLowercase`).
+/// Rust's first lowercase scalar for every character whose lowercase starts with a different character.
 fn lower_pairs() -> &'static Vec<(u32, u32)> {
     static PAIRS: OnceLock<Vec<(u32, u32)>> = OnceLock::new();
     PAIRS.get_or_init(|| {
@@ -241,8 +242,7 @@ fn lower_pairs() -> &'static Vec<(u32, u32)> {
             if point < 0x41 || (0x7B..0xC0).contains(&point) {
                 continue; // no case mapping below 0x41 or in 0x7B..0xBF except none (0xB5 maps upward only)
             }
-            let lowered = python_lower(&c.to_string());
-            let first = lowered.chars().next().map(u32::from).unwrap_or(point);
+            let first = c.to_lowercase().next().map(u32::from).unwrap_or(point);
             if first != point {
                 pairs.push((point, first));
             }
@@ -906,7 +906,7 @@ mod tests {
     }
 
     #[test]
-    fn ignorecase_uses_the_python_lowering_and_the_casefix_pairs() {
+    fn ignorecase_uses_scalar_lowering_and_the_casefix_pairs() {
         // İ lowers to 'i'; ı and ſ and the Kelvin sign are equivalent to i, s, k under re.IGNORECASE
         assert_eq!(spans("(?i)[a-z]+", "İıſK"), vec![(0, 4)]);
         assert_eq!(spans("(?i)i", "İıI"), vec![(0, 1), (1, 2), (2, 3)]);

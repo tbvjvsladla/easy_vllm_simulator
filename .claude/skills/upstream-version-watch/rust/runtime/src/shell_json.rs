@@ -1,18 +1,16 @@
 //! Borrowed views of ordered shell JSON and exact open-record values.
 
-use recipe_runtime::error::{Error as OperationError, ErrorKind};
-use crate::wire_text;
-
-use crate::WireText;
+use crate::{wire_text, WireText};
 use agent_runtime_support::json::{
     self,
     wire::{self, Record, Text},
 };
 use agent_runtime_support::repr_text::exact::repr_code_points;
 use agent_runtime_support::serde_json::{self, Value};
-use agent_runtime_support::text::{self};
+use agent_runtime_support::text;
 use num_bigint::BigInt;
 use num_traits::{FromPrimitive, ToPrimitive};
+use recipe_runtime::error::{Error as OperationError, ErrorKind};
 use recipe_runtime::operation_record::{self, Layout};
 use std::borrow::Cow;
 use std::cmp::Ordering;

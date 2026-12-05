@@ -315,8 +315,8 @@ mod tests {
 
 #[cfg(test)]
 mod request_line_tests {
-    use crate::wire_text;
     use super::*;
+    use crate::wire_text;
 
     fn refused(selector: &str, carrier: &SurrogateCarrier) -> Box<PyException> {
         check_request_line(selector, carrier).expect_err("the request line is refused")

@@ -9,9 +9,7 @@
 //!
 //! Position arithmetic follows the original: the tokenizer's `index` is the offset after the current token and `tell()` is `index - len(next)`.
 
-use crate::wire_text;
-
-use agent_runtime_support::pystr::WireText;
+use crate::{wire_text, WireText};
 use std::collections::BTreeMap;
 
 pub const MAXREPEAT: u64 = 4_294_967_295;

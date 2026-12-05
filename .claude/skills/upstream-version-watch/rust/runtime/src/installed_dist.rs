@@ -114,7 +114,7 @@ fn normalize(name: &str) -> String {
 
 /// The distribution name a child of a `sys.path` entry is filed under, when it is a `.dist-info` / `.egg-info` entry.
 fn filed_name(child: &str) -> Option<String> {
-    let low = (child).to_lowercase();
+    let low = child.to_lowercase();
     if !(low.ends_with(".dist-info") || low.ends_with(".egg-info")) {
         return None;
     }

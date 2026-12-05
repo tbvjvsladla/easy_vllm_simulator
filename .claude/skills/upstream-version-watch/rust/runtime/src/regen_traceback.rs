@@ -353,9 +353,9 @@ pub fn print_report(print: PrintSite, block: &WireText, script: &WireText) -> Wi
 
 #[cfg(test)]
 mod tests {
-    use crate::wire_text;
     use super::*;
     use crate::py_errors::{builtin, with_message};
+    use crate::wire_text;
 
     const SCRIPT: &str = "/x/regen_requirements.py";
 

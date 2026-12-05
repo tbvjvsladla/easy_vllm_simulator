@@ -9,13 +9,11 @@
 //! The public function takes typed Python values because the original is called with whatever the caller passes: the iteration of `reqs` and the
 //! membership and `split` calls on its elements fail with the exceptions CPython raises for that type, at the element where they happen.
 
-use crate::WireText;
-use agent_runtime_support::text::is_space_point as is_python_space;
-use crate::wire_text;
-
 use crate::http_direct::PyException;
 use crate::py_errors::{attribute_error, builtin, not_a_container, not_iterable};
 use crate::tagged::{Argument, SpecialKind};
+use crate::WireText;
+use agent_runtime_support::text::is_space_point as is_python_space;
 
 /// `BASE_PROVIDED`: packages the base image provides; a requirement of one of them is dropped.
 pub const BASE_PROVIDED: [&str; 8] = [
@@ -181,7 +179,7 @@ fn filter_code_points(
         base_points[..name_end].to_vec(),
     ));
     // A name with a lone surrogate can neither match a base package nor receive a ceiling.
-    let policy = match name.as_str().map(str::to_owned) {
+    let policy = match name.as_str() {
         Some(name) => requirement_policy(&name.to_lowercase(), exempt_transformers),
         None => RequirementPolicy::Keep,
     };
@@ -214,19 +212,16 @@ pub fn parse_requirement_texts(requirements: &[WireText], exempt_transformers: b
     let mut applied = Vec::new();
     let lines = requirements
         .iter()
-        .filter_map(
-            |requirement| match requirement.as_str().map(str::to_owned) {
-                Some(text) => filter_utf8(&text, exempt_transformers, &mut applied)
-                    .map(|line| wire_text(&line)),
-                None => filter_code_points(requirement, exempt_transformers, &mut applied),
-            },
-        )
+        .filter_map(|requirement| match requirement.as_str() {
+            Some(text) => filter_utf8(text, exempt_transformers, &mut applied).map(WireText::from),
+            None => filter_code_points(requirement, exempt_transformers, &mut applied),
+        })
         .collect();
     Parsed {
         lines: sorted_unique(lines),
         applied: sorted_utf8(applied)
             .into_iter()
-            .map(|note| wire_text(&note))
+            .map(WireText::from)
             .collect(),
     }
 }
@@ -321,6 +316,7 @@ pub(crate) fn read_metadata_fields(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wire_text;
 
     fn texts(items: &[&str]) -> Vec<WireText> {
         items.iter().map(|item| wire_text(item)).collect()
