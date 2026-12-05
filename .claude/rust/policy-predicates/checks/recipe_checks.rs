@@ -65,6 +65,8 @@ fn mutations() -> Vec<(&'static str, String, &'static str, &'static str, &'stati
     vec![
         ("HOST_SAFETY_LAYERED_DEFENSE.C1", format!("{RT}/run_trial_session.rs"), "        .arg(container)\n", "        .arg(\"fixed\")\n",
          "PredicateFailure: watchdog Popen must bind the resolved script and this trial's container identity"),
+        ("HOST_SAFETY_LAYERED_DEFENSE.C1", format!("{RT}/run_trial_session.rs"), "start_memwatch(\n        &root,\n        container,", "start_memwatch(\n        &root,\n        \"fixed\",",
+         "PredicateFailure: watchdog Popen must bind the resolved script and this trial's container identity"),
         ("HOST_SAFETY_LAYERED_DEFENSE.C1", ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs".into(), "pub const DEFAULT_THRESH_MIB: i64 = 10240;", "pub const DEFAULT_THRESH_MIB: i64 = 4096;",
          "PredicateFailure: default MemAvailable threshold must be 10240 MiB"),
         ("HOST_SAFETY_LAYERED_DEFENSE.C1", ".claude/skills/terraforming_node/rust/src/hostsafety/target.rs".into(), "let repo = image.rsplit('/').next().unwrap_or(image).to_lowercase();", "let repo = image.to_lowercase();",

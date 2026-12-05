@@ -93,8 +93,12 @@ pub fn predicate_HOST_SAFETY_LAYERED_DEFENSE_C1() -> R {
     let launch = &launch[..launch.find(".spawn()").unwrap_or(launch.len())];
     req(launch.contains(".arg(&script)") && launch.contains(".arg(container)") && start_fn.contains("\"mem_watchdog.sh\""),
         "watchdog Popen must bind the resolved script and this trial's container identity")?;
-    let session = rt_src("src/run_trial_session.rs")?;
-    req(session.contains("start_memwatch(&root, &container,"), "watchdog Popen must bind the resolved script and this trial's container identity")?;
+    let session = rust_fn_body(&rt, "run_session_with_candidate")?;
+    let session: String = session.split_whitespace().collect();
+    req(
+        session.contains("start_memwatch(&root,container,"),
+        "watchdog Popen must bind the resolved script and this trial's container identity",
+    )?;
 
     let compose = rendered("compose")?;
     req(compose.contains("oom_score_adj: 800"), "container oom_score_adj must be 800 (kernel OOM-killer targeting)")?;
