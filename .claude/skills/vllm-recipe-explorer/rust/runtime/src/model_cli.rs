@@ -7,8 +7,7 @@ use crate::cliparse::{
     exit_with, parse as parse_arguments, terminal_width, Kind, Opt, Outcome, Positional, Spec,
     Value,
 };
-use crate::error::Error;
-use crate::error::ErrorKind;
+use crate::error::{Error, ErrorKind};
 use crate::model_card::{
     self, with_commas, ExternalCheck, ExternalReport, Fetch, Origin, Verdict, HF_API_BASE,
 };
@@ -75,13 +74,13 @@ impl Streams {
 }
 
 /// The name Python prints for an exception class in a traceback.
-fn qualified(class: &str) -> &str {
-    match class {
-        "JSONDecodeError" => "json.decoder.JSONDecodeError",
-        "error" => "struct.error",
-        "InvalidURL" => "http.client.InvalidURL",
-        "IncompleteRead" => "http.client.IncompleteRead",
-        other => other,
+fn qualified(error: &Error) -> &str {
+    match error.kind() {
+        ErrorKind::JsonDecode => "json.decoder.JSONDecodeError",
+        ErrorKind::BinaryLayout => "struct.error",
+        ErrorKind::InvalidUrl => "http.client.InvalidURL",
+        ErrorKind::IncompleteRead => "http.client.IncompleteRead",
+        _ => error.class(),
     }
 }
 
@@ -89,7 +88,7 @@ fn qualified(class: &str) -> &str {
 /// whatever the message holds (several lines included), qualified as the interpreter qualifies it. The interpreter's own
 /// frames are not reproduced and no stand-in line is written for them; the rest of the report is the standard error as it is.
 pub fn uncaught(mut streams: Streams, failure: &Error) -> Run {
-    streams.stderr.push_str(qualified(failure.class()));
+    streams.stderr.push_str(qualified(failure));
     if !failure.message().is_empty() {
         streams.stderr.push_str(": ");
         streams.stderr.push_text(&failure.wire_message());

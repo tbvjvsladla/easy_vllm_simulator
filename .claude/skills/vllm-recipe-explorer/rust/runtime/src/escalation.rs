@@ -246,11 +246,14 @@ impl Raised {
         self
     }
 
+    pub(crate) fn chain(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |link| link.cause.as_deref())
+    }
+
     /// `exception_chain`: this exception first, then each cause.
     pub fn chain_record(&self) -> Record {
         let mut rows = Vec::new();
-        let mut current = Some(self);
-        while let Some(link) = current {
+        for link in self.chain() {
             let mut row = Members::new();
             row.set("type", string(link.class()));
             row.set("module", string(&link.module));
@@ -268,7 +271,6 @@ impl Raised {
                 row.set("code", code);
             }
             rows.push(Record::Object(row));
-            current = link.cause.as_deref();
         }
         Record::Array(rows)
     }

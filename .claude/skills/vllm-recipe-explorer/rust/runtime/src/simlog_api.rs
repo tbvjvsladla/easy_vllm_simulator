@@ -10,7 +10,7 @@
 //!
 //! The paths of a request are used as given, with the process's own working directory and umask; the writes are the real ones.
 
-use crate::error::Error;
+use crate::error::{Error, ErrorKind};
 use crate::escalation::Raised;
 use crate::operation_record::{self, integer, reply, string, text, Members, ObjectFields};
 use crate::simlog::{call, Done, Function, Host, Plain, Thrown, MODULE, YAML_VERSION};
@@ -71,13 +71,15 @@ pub fn resolve(operation: &str) -> Result<Function, Raised> {
 pub fn chain_of(thrown: &Thrown) -> Record {
     let mut chain = thrown.raised.chain_record();
     if let Record::Array(rows) = &mut chain {
-        for (index, row) in rows.iter_mut().enumerate() {
-            let Some(Some(args)) = thrown.row_args.get(index) else {
+        for ((row, link), args) in rows
+            .iter_mut()
+            .zip(thrown.raised.chain())
+            .zip(&thrown.row_args)
+        {
+            let (Record::Object(row), Some(args)) = (row, args) else {
                 continue;
             };
-            let Record::Object(row) = row else { continue };
-            if matches!(row.field("type"), Some(Record::String(name)) if name.as_str() == Some("UnicodeEncodeError"))
-            {
+            if link.kind() == Some(ErrorKind::TextEncode) {
                 row.set(
                     "constructor_args",
                     Record::Array(vec![

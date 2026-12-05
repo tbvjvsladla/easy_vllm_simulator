@@ -242,8 +242,8 @@ fn parse_ack(raw: &[u8], sequence: i64) -> Result<Option<Box<Thrown>>, String> {
     };
     let bases = bases_of(ack.field("builtin_bases"))?;
     // a constructor belongs to exactly the exceptions that ARE a `UnicodeEncodeError` or a `UnicodeDecodeError` (by their real ancestry)
-    let has = |name: &str| bases.iter().any(|base| base == name);
-    let (is_encode, is_decode) = (has("UnicodeEncodeError"), has("UnicodeDecodeError"));
+    let is_encode = bases.contains(&ErrorKind::TextEncode);
+    let is_decode = bases.contains(&ErrorKind::TextDecode);
     if (is_encode || is_decode) != with_constructor {
         return Err(invalid(
             "a constructor belongs to exactly the two Unicode classes",
@@ -269,9 +269,9 @@ fn parse_ack(raw: &[u8], sequence: i64) -> Result<Option<Box<Thrown>>, String> {
 /// non-empty list of distinct non-empty names that ends with `BaseException` (or `BaseException`, `object`: the builtin `object` every MRO
 /// ends in, which has no exception meaning). The immediate `type` and `module` are descriptive strings, never proof of a canonical identity
 /// (`type("OSError", (Exception,), {"__module__": "builtins"})` is a valid class whose canonical ancestry is `Exception`): the constraints on
-/// the hierarchy are read from the canonical names PRESENT in the list, an `OSError`-family builtin has `OSError`, the Unicode classes have
-/// `UnicodeError` and `ValueError`.
-fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
+/// the hierarchy are read from the canonical names PRESENT in the list. Known exception labels are decoded to kinds after the
+/// descriptor's names and terminal entries have been validated.
+fn bases_of(value: Option<&Record>) -> Result<Vec<ErrorKind>, String> {
     let bad = |why: &str| format!("invalid acknowledgement: builtin_bases {why}");
     let Some(Record::Array(rows)) = value else {
         return Err(bad("is not a list"));
@@ -305,20 +305,23 @@ fn bases_of(value: Option<&Record>) -> Result<Vec<String>, String> {
     {
         return Err(bad("does not end with BaseException"));
     }
-    let has = |name: &str| bases.iter().any(|base| base == name);
-    if bases.iter().any(|base| {
-        ErrorKind::from_class(base)
-            .is_some_and(|kind| is_os_error(kind) || kind == ErrorKind::Connection)
-    }) && !has("OSError")
+    let kinds: Vec<_> = bases
+        .iter()
+        .filter_map(|base| ErrorKind::from_class(base))
+        .collect();
+    if kinds
+        .iter()
+        .any(|&kind| is_os_error(kind) || kind == ErrorKind::Connection)
+        && !kinds.contains(&ErrorKind::Io)
     {
         return Err(bad("names an OSError-family class without OSError"));
     }
-    if (has("UnicodeEncodeError") || has("UnicodeDecodeError"))
-        && !(has("UnicodeError") && has("ValueError"))
+    if (kinds.contains(&ErrorKind::TextEncode) || kinds.contains(&ErrorKind::TextDecode))
+        && !(kinds.contains(&ErrorKind::Unicode) && kinds.contains(&ErrorKind::Value))
     {
         return Err(bad("lacks UnicodeError and ValueError for a Unicode class"));
     }
-    Ok(bases)
+    Ok(kinds)
 }
 
 impl CleanupConsole for EventConsole<'_> {

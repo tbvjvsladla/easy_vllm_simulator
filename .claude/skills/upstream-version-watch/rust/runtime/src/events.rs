@@ -259,27 +259,22 @@ fn bases_of(value: Option<&Record>) -> Result<Vec<ErrorKind>, String> {
     {
         return Err(bad("does not end with BaseException"));
     }
-    let has = |name: &str| bases.iter().any(|base| base == name);
-    if !has("OSError")
-        && bases
-            .iter()
-            .filter_map(|name| ErrorKind::from_class(name))
-            .any(crate::thrown::is_os_error)
-    {
+    let kinds: Vec<_> = bases
+        .iter()
+        .filter_map(|name| ErrorKind::from_class(name))
+        .collect();
+    if !kinds.contains(&ErrorKind::Io) && kinds.iter().copied().any(crate::thrown::is_os_error) {
         return Err(bad("names an OSError-family class without OSError"));
     }
-    if (has("UnicodeEncodeError") || has("UnicodeDecodeError"))
-        && !(has("UnicodeError") && has("ValueError"))
+    if (kinds.contains(&ErrorKind::TextEncode) || kinds.contains(&ErrorKind::TextDecode))
+        && !(kinds.contains(&ErrorKind::Unicode) && kinds.contains(&ErrorKind::Value))
     {
         return Err(bad("lacks UnicodeError and ValueError for a Unicode class"));
     }
-    if has("ModuleNotFoundError") && !has("ImportError") {
+    if kinds.contains(&ErrorKind::ModuleNotFound) && !kinds.contains(&ErrorKind::Import) {
         return Err(bad("names ModuleNotFoundError without ImportError"));
     }
-    Ok(bases
-        .iter()
-        .filter_map(|name| ErrorKind::from_class(name))
-        .collect())
+    Ok(kinds)
 }
 
 fn parse_write_ack(ack: &Record) -> Result<Acknowledgement, String> {

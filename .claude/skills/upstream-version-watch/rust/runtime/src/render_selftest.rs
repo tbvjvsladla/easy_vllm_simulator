@@ -11,6 +11,7 @@ use crate::render_dockerfile::{
     build_cluster_env, build_nccl_env, env_tier, materialize_configs, render_cluster_envfile,
     render_nccl_envfile, IFACE_ENV_KEYS, RUNNER_SCRIPTS,
 };
+use recipe_runtime::error::ErrorKind;
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -393,8 +394,8 @@ fn diff_msg(
     format!("{label} 렌더 != golden(집합 동치 위반)\n  rendered-side={only_r:?}\n  golden-side={only_g:?}")
 }
 
-fn is_class<T>(r: Result<T, Raised>, class: &str) -> bool {
-    matches!(r, Err(e) if e.kind.class() == class)
+fn is_kind<T>(r: Result<T, Raised>, kind: ErrorKind) -> bool {
+    matches!(r, Err(e) if e.kind == kind)
 }
 
 fn envfile_tests(
@@ -427,19 +428,19 @@ fn envfile_tests(
         ),
     )?;
     req(
-        is_class(
+        is_kind(
             build_nccl_env(&ic(vec![("platform_preset", sv("no-such-preset"))])),
-            "KeyError",
+            ErrorKind::MissingKey,
         ),
         "미지 platform_preset 인데 통과(fail-loud 위반)",
     )?;
     req(
-        is_class(
+        is_kind(
             build_nccl_env(&dv(vec![(
                 "interconnect",
                 dv(vec![("platform_preset", sv("dgx-spark-gb10"))]),
             )])),
-            "ValueError",
+            ErrorKind::Value,
         ),
         "interconnect 필드 결손인데 통과(fail-loud 위반)",
     )?;
@@ -461,9 +462,9 @@ fn envfile_tests(
         "nccl_transport=socket 명시가 부재(기본)와 갈라졌다",
     )?;
     req(
-        is_class(
+        is_kind(
             build_nccl_env(&ic(vec![("nccl_transport", sv("roce"))])),
-            "ValueError",
+            ErrorKind::Value,
         ),
         "미지 nccl_transport 인데 통과(fail-loud 위반)",
     )?;
@@ -501,7 +502,7 @@ fn envfile_tests(
         vec![("interconnect", dv(vec![("platform_preset", sv("no-such"))]))],
     );
     req(
-        is_class(build_cluster_env(&bad_preset), "KeyError"),
+        is_kind(build_cluster_env(&bad_preset), ErrorKind::MissingKey),
         "미지 platform_preset 인데 통과(fail-loud 위반)",
     )?;
     let one_node = dv(vec![
@@ -512,7 +513,7 @@ fn envfile_tests(
         ("nodes", lv(vec![node("main", "198.51.100.10")])),
     ]);
     req(
-        is_class(build_cluster_env(&one_node), "ValueError"),
+        is_kind(build_cluster_env(&one_node), ErrorKind::Value),
         "sub 노드 결손인데 통과(fail-loud 위반)",
     )?;
     println!("[render] cluster self-test OK — .env.cluster {}키 == golden 집합 동치 · 미지preset/노드결손 fail-loud 정상", cgolden.len());
@@ -875,9 +876,9 @@ fn materialize_self_test(tdp: &Path, skill_root: &Path) -> R {
     }
     materialize_configs(skill_root, &td, "multi").map_err(raised)?;
     req(
-        is_class(
+        is_kind(
             materialize_configs(&td.join("missing-shared-assets"), &td, "multi"),
-            "FileNotFoundError",
+            ErrorKind::FileNotFound,
         ),
         "shared source 부재인데 통과(fail-loud 위반)",
     )?;

@@ -69,7 +69,7 @@ pub struct Thrown {
     pub ctors: Vec<Option<Ctor>>,
     /// The canonical builtin classes in the MRO of an exception the CALLER reported (`builtin_bases` of a write acknowledgement), in MRO order;
     /// `None` for an exception raised here. It classifies argparse's `except (AttributeError, OSError)` and is not part of the result chain.
-    pub bases: Option<Vec<String>>,
+    pub bases: Option<Vec<ErrorKind>>,
 }
 
 pub type Done<T> = Result<T, Box<Thrown>>;
@@ -206,7 +206,7 @@ pub fn argparse_swallows(thrown: &Thrown) -> bool {
     match &thrown.bases {
         Some(bases) => bases
             .iter()
-            .any(|base| base == "OSError" || base == "AttributeError"),
+            .any(|base| matches!(base, ErrorKind::Io | ErrorKind::Attribute)),
         None => {
             let raised = &thrown.raised;
             raised.module == "builtins"
