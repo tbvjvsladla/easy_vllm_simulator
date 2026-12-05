@@ -2,7 +2,7 @@
 name = "agent-runtime-support"
 version = "0.1.0"
 edition = "2021"
-description = "Shared value, text and JSON layer of the owner Rust packages: the native serde_json layer (json, bridge, Value schema validator, YAML 1.2 reader and block writer over yaml-rust2) beside the Python-compatible py* modules still being retired (str, JSON, numbers, ordering); no orchestration, process, network or credentials"
+description = "Shared encoding, JSON, schema, decimal and YAML operations for the owner Rust packages"
 publish = false
 # `tests/` is a scratch name in this repository; integration checks, if any, live in `checks/`.
 autotests = false
