@@ -7,14 +7,17 @@ use super::{Console, Context, Done, Stop};
 use crate::assemble_sweep_meta::is_digit_text;
 use crate::campaign_record::{CampaignField as Field, CampaignRecord as Record};
 use crate::dataset_prep::dump_failure;
+use crate::error::ErrorKind;
 use crate::guidellm::Failure;
-use crate::ospath;
-use crate::repeat_text::cat;
+use crate::ospath::native as ospath;
+use crate::repeat_text::native_text as cat;
 use crate::report_support::ReportValue;
-use crate::wire_text::{os_text, wire_text, WireText, WireTextExt as _};
-use agent_runtime_support::decimal::int_from_code_points;
+use agent_runtime_support::decimal::int_from_text;
+use agent_runtime_support::repr_text::exact::repr_str;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
+use std::ffi::OsStr;
+use std::path::{Component, Path};
 
 const NULL: Field<'static> = Field::Native(&Value::Null);
 
@@ -37,8 +40,8 @@ fn get_or_empty_object<'a>(value: Field<'a>, key: &str) -> Result<Field<'a>, Fai
 /// `isdigit()` also accepts superscripts, which `int()` then refuses with its own `ValueError`.
 fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<Record, Stop> {
     let raw = context.required(name)?;
-    let number = if raw.as_str().is_some_and(is_digit_text) {
-        let number = int_from_code_points(raw.code_points()).map_err(Failure::from)?;
+    let number = if is_digit_text(&raw) {
+        let number = int_from_text(&raw).map_err(Failure::from)?;
         (number > BigInt::from(0)).then_some(number)
     } else {
         None
@@ -48,7 +51,7 @@ fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<
         None => {
             console.warn(&format!(
                 "[broad_search] ERROR {name} 는 양의 정수여야 한다(받은 값: {})\n",
-                raw.repr()
+                repr_str(&raw)
             ));
             Err(Stop::Exit(2))
         }
@@ -58,9 +61,9 @@ fn positive(context: &Context<'_>, console: &mut Console, name: &str) -> Result<
 /// `broad-init STATE`: the declared budget and the cells to run, written as a fresh state file.
 pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
     let listed = context.required("CELLS")?;
-    let cells: Vec<WireText> = split_commas(&listed)
-        .into_iter()
-        .map(|cell| cell.strip())
+    let cells: Vec<&str> = listed
+        .split(',')
+        .map(str::trim)
         .filter(|cell| !cell.is_empty())
         .collect();
     if cells.is_empty() {
@@ -100,44 +103,30 @@ pub(super) fn init(context: &Context<'_>, console: &mut Console) -> Done {
     state.set("cells_planned", planned.into());
     state.set_record(
         "cells_remaining",
-        Record::array(cells.into_iter().map(Record::from_text).collect()),
+        Record::array(
+            cells
+                .into_iter()
+                .map(|name| Record::from_text(name.to_owned()))
+                .collect(),
+        ),
     );
     state.set("cells", Value::Array(Vec::new()));
-    write_pretty_record(context.argument(0)?, &state, false)?;
+    write_pretty_record(context.path(0)?, &state, false)?;
     let shown = state
         .value()
         .required("declared_budget")?
         .dumps_compact()
         .map_err(dump_failure)?;
-    console.print(cat!(
-        "[broad_search] init — sweep=",
-        sweep_id,
-        " cells=",
-        planned.to_string(),
-        " 예산=",
-        shown
-    ));
+    console.print_json_with_prefix(
+        format!("[broad_search] init — sweep={sweep_id} cells={planned} 예산="),
+        &shown,
+    );
     Ok(())
 }
 
-/// `CELLS.split(",")`.
-fn split_commas(value: &WireText) -> Vec<WireText> {
-    let comma = u32::from(',');
-    value
-        .code_points()
-        .collect::<Vec<_>>()
-        .split(|&point| point == comma)
-        .map(|part| WireText::from_code_points(part.to_vec()))
-        .collect()
-}
-
 /// `_load(name)`: a JSON document of the sweep directory, or nothing for an unreadable or damaged one.
-fn load_sweep_file(sweep_dir: &WireText, name: &[&str]) -> Result<Option<Record>, Failure> {
-    let mut path = sweep_dir.clone();
-    for part in name {
-        path = ospath::join_all(&path, &[*part]);
-    }
-    Record::load_optional(&path)
+fn load_sweep_file(sweep_dir: &Path, name: &[&str]) -> Result<Option<Record>, Failure> {
+    Record::load_path(&ospath::join_all(sweep_dir, name))
 }
 
 const BENCH_MODE_KEYS: [&str; 5] = [
@@ -153,10 +142,10 @@ const BENCH_MODE_KEYS: [&str; 5] = [
 fn bench_mode_fields(
     context: &Context<'_>,
     outcome: Field<'_>,
-    sweep_dir: &WireText,
+    sweep_dir: &Path,
     index: Field<'_>,
 ) -> Result<Record, Failure> {
-    let empty = |source: WireText| {
+    let empty = |source: String| {
         let mut fields = Record::object();
         for key in BENCH_MODE_KEYS {
             fields.set(key, Value::Null);
@@ -172,10 +161,10 @@ fn bench_mode_fields(
         )));
     }
     // The original added the scripts directory to its import path here; the variable is still part of the contract.
-    context.required("SDIR")?;
+    context.required_path("SDIR")?;
     let index_path = ospath::join_all(sweep_dir, &["sweep_index.json"]);
     let decision = crate::classify_cell::read_bench_mode_record_for(
-        Record::from_text(index_path).value(),
+        Record::from_path(&index_path).value(),
         Field::NULL,
         index,
     )?;
@@ -212,7 +201,7 @@ fn verdict_narrative(verdict: Field<'_>) -> Result<Record, Failure> {
     let suffix = if code.truthy() {
         cat!(" · reason_code=", code.display_text())
     } else {
-        WireText::default()
+        String::new()
     };
     Ok(Record::from_text(cat!(
         headline.display_text(),
@@ -228,7 +217,7 @@ fn verdict_narrative(verdict: Field<'_>) -> Result<Record, Failure> {
 
 /// `broad-cell STATE`: records one cell in the state file (a cell with the same key is replaced).
 pub(super) fn cell(context: &Context<'_>, console: &mut Console) -> Done {
-    let state_path = context.argument(0)?;
+    let state_path = context.path(0)?;
     let mut state = load_record(state_path)?;
     let (cell, outcome) = cell_record(context, Citation::Declared)?;
     replace_cell(&mut state, cell)?;
@@ -267,7 +256,7 @@ const DECLARED_BUDGET_ABSENT: &str =
 /// `campaigns/<id>/sweeps/<name>.json`, and outside a campaign (`_bootstrap`) the writer is a no-op. A state that does not
 /// exist yet is opened as a standalone state whose absent budget says so.
 pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Done {
-    let state_path = context.argument(0)?;
+    let state_path = context.path(0)?;
     let campaign = match campaign_of_state(state_path) {
         Ok(campaign) => campaign,
         Err(reason) => {
@@ -278,10 +267,11 @@ pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Don
         }
     };
     let Some(campaign) = campaign else {
-        console.print(cat!(
+        console.print_path(
             "[sweep_bench] ⓘ 캠페인 밖(ACTIVE=_bootstrap) — 캠페인 sweep 기록을 쓰지 않는다(writer no-op): ",
-            state_path.clone()
-        ));
+            state_path,
+            "",
+        );
         return Ok(());
     };
     let fresh = !ospath::lexists(state_path);
@@ -294,67 +284,72 @@ pub(super) fn campaign_cell(context: &Context<'_>, console: &mut Console) -> Don
     cell.set("axis_citation_source", AXIS_CITATION_ABSENT.into());
     replace_cell(&mut state, cell)?;
     if fresh {
-        crate::pyfs::mkdir_parents_exist_ok(&ospath::split(state_path).0)?;
+        crate::pyfs::native::mkdir_parents_exist_ok(&ospath::split(state_path).0)?;
     }
     write_pretty_record(state_path, &state, false)?;
     let key = context.required("CELL_KEY")?;
-    let shown = ospath::relpath(state_path, &context.required("REPO")?)?;
-    console.print(cat!(
-        "[sweep_bench] 캠페인 sweep 기록(",
-        wire_text(&campaign),
-        "): ",
-        shown.clone(),
-        " · cell ",
-        key.clone(),
-        " → ",
-        outcome.value().display_text()
-    ));
-    console.print(cat!(
-        "[sweep_bench]   셀 상태는 이 기록에서 읽는다: campaign_init.sh --cell-set ",
-        key,
-        " --outcome ",
-        outcome.value().display_text(),
-        " --sweep-state ",
-        shown,
-        " --utc <UTC>"
-    ));
+    let shown = ospath::relpath(state_path, &context.required_path("REPO")?)?;
+    let outcome = outcome.value().display_text();
+    console.print_path(
+        &format!("[sweep_bench] 캠페인 sweep 기록({campaign}): "),
+        &shown,
+        &format!(" · cell {key} → {outcome}"),
+    );
+    console.print_path(
+        &format!("[sweep_bench]   셀 상태는 이 기록에서 읽는다: campaign_init.sh --cell-set {key} --outcome {outcome} --sweep-state "),
+        &shown,
+        " --utc <UTC>",
+    );
     Ok(())
 }
 
 /// The campaign a sweep state belongs to, from its place: `campaigns/<id>/sweeps/<name>.json` → `Some(id)`, the reserved
 /// `_bootstrap` instance → `None` (no campaign); any other place is refused (it was not derived from the declaration).
-fn campaign_of_state(path: &WireText) -> Result<Option<String>, String> {
-    let shown = path.to_utf8().unwrap_or_default();
-    let parts: Vec<&str> = shown
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect();
+fn campaign_of_state(path: &Path) -> Result<Option<String>, String> {
+    let shown = crate::cli::path_display(path);
     let refuse = || {
         format!("{shown:?} 는 campaigns/<id>/sweeps/<name>.json 이 아니다 — 자리는 campaign_init.sh --derive sweep 의 파생이다(호출자가 고르지 않는다)")
     };
-    if parts.len() < 4 || parts.contains(&"..") {
+    if path.components().any(|part| part == Component::ParentDir) {
         return Err(refuse());
     }
-    let tail = &parts[parts.len() - 4..];
-    let named = tail[3]
-        .strip_suffix(".json")
+    let parts = path
+        .components()
+        .filter_map(|part| match part {
+            Component::Normal(part) => Some(part),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [.., campaigns, id, sweeps, name] = parts.as_slice() else {
+        return Err(refuse());
+    };
+    let named = name
+        .as_encoded_bytes()
+        .strip_suffix(b".json")
         .is_some_and(|stem| !stem.is_empty());
-    if tail[0] != "campaigns" || tail[2] != "sweeps" || !named {
+    if *campaigns != OsStr::new("campaigns") || *sweeps != OsStr::new("sweeps") || !named {
         return Err(refuse());
     }
-    match tail[1] {
-        "_bootstrap" => Ok(None),
-        "_template" => Err(format!(
+    match id.to_str() {
+        Some("_bootstrap") => Ok(None),
+        Some("_template") => Err(format!(
             "{shown:?} 는 뼈대(_template)다 — 인스턴스가 아니다"
         )),
-        id => Ok(Some(id.to_string())),
+        Some(id) => Ok(Some(id.to_owned())),
+        None => Err("campaign ID is not valid UTF-8".into()),
     }
 }
 
 /// The state a standalone campaign-cell sweep opens: no declared budget (said so), no planned cells, the record list.
-fn standalone_state(context: &Context<'_>, state_path: &WireText) -> Result<Record, Failure> {
-    let name = ospath::split(state_path).1.to_utf8().unwrap_or_default();
-    let sweep_id = name.strip_suffix(".json").unwrap_or(&name).to_string();
+fn standalone_state(context: &Context<'_>, state_path: &Path) -> Result<Record, Failure> {
+    let (_, name) = ospath::split(state_path);
+    let name = name.to_str().ok_or_else(|| {
+        Failure::Builtin(
+            ErrorKind::UnicodeError,
+            "sweep ID is not valid UTF-8".into(),
+        )
+    })?;
+    let sweep_id = name.strip_suffix(".json").unwrap_or(name).to_owned();
     let mut state = Record::object();
     state.set("schema_version", 1.into());
     state.set("sweep_id", sweep_id.into());
@@ -375,9 +370,10 @@ fn standalone_state(context: &Context<'_>, state_path: &WireText) -> Result<Reco
 /// the outcome it carries. plan_26111708 B L12: the one record builder — `broad-cell` and `campaign-cell-record` both
 /// write what this returns (the citation is the only field whose source differs).
 fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Record), Failure> {
-    let classification = Record::parse_text(&context.required("CLS")?).map_err(load_failure)?;
+    let classification =
+        Record::parse_stdin(context.required("CLS")?.as_bytes()).map_err(load_failure)?;
     let classification = classification.value();
-    let sweep_dir = context.required("SWEEPDIR")?;
+    let sweep_dir = context.required_path("SWEEPDIR")?;
     let index = or_empty_object(load_sweep_file(&sweep_dir, &["sweep_index.json"])?);
     let verdict = or_empty_object(load_sweep_file(&sweep_dir, &["verdict.json"])?);
     let outcome = classification.get_or_null("cell_outcome")?;
@@ -408,7 +404,10 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
     cell.set_record(
         "sweep_dir",
         if carried {
-            Record::from_text(ospath::relpath(&sweep_dir, &context.required("REPO")?)?)
+            Record::from_path(&ospath::relpath(
+                &sweep_dir,
+                &context.required_path("REPO")?,
+            )?)
         } else {
             NULL.to_record()
         },
@@ -526,28 +525,22 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
     cell.set_record(
         "next_intent",
         context
-            .non_empty("NEXT_INTENT")
+            .non_empty("NEXT_INTENT")?
             .map_or_else(|| NULL.to_record(), Record::from_text),
     );
-    cell.set_record("thermal_uncalibrated", uncalibrated(context));
+    cell.set_record("thermal_uncalibrated", uncalibrated(context)?);
     cell.set(
         "thermal_uncalibrated_ack",
-        Value::Bool(
-            context
-                .env
-                .get("ACK_UNCAL")
-                .map(|value| os_text(value.as_encoded_bytes()))
-                .is_some_and(|own| own.matches_text("1")),
-        ),
+        Value::Bool(context.variable("ACK_UNCAL")?.as_deref() == Some("1")),
     );
     cell.set_record("cell_provenance", provenance(context)?);
-    if let Some(reason) = context.non_empty("SERVE_FAILED_REASON") {
+    if let Some(reason) = context.non_empty("SERVE_FAILED_REASON")? {
         cell.set_record("serve_failed_reason", Record::from_text(reason.clone()));
         let note = cell.value().required("note")?;
         let earlier = if note.truthy() {
             note.display_text()
         } else {
-            WireText::default().to_string()
+            String::new()
         };
         cell.set_record("note", Record::from_text(cat!(earlier, " / ", reason)));
     }
@@ -555,30 +548,26 @@ fn cell_record(context: &Context<'_>, citation: Citation) -> Result<(Record, Rec
 }
 
 /// `[x for x in THERMAL_UNCAL.split(",") if x] or None`.
-fn uncalibrated(context: &Context<'_>) -> Record {
-    let listed = context
-        .env
-        .get("THERMAL_UNCAL")
-        .map(|value| os_text(value.as_encoded_bytes()))
-        .unwrap_or_default();
-    let names: Vec<Record> = split_commas(&listed)
-        .into_iter()
+fn uncalibrated(context: &Context<'_>) -> Result<Record, Failure> {
+    let listed = context.variable("THERMAL_UNCAL")?.unwrap_or_default();
+    let names = listed
+        .split(',')
         .filter(|name| !name.is_empty())
-        .map(Record::from_text)
-        .collect();
-    if names.is_empty() {
+        .map(|name| Record::from_text(name.to_owned()))
+        .collect::<Vec<_>>();
+    Ok(if names.is_empty() {
         NULL.to_record()
     } else {
         Record::array(names)
-    }
+    })
 }
 
 /// The precheck verdict of the cell as the shell passed it: its JSON, or an `unreadable` note holding the raw text.
 fn provenance(context: &Context<'_>) -> Result<Record, Failure> {
     let raw = context
-        .non_empty("CELL_PROV")
-        .unwrap_or_else(|| wire_text("null"));
-    match Record::parse_text(&raw) {
+        .non_empty("CELL_PROV")?
+        .unwrap_or_else(|| "null".into());
+    match Record::parse_stdin(raw.as_bytes()) {
         Ok(parsed) => Ok(parsed),
         Err(error) if error.is_value_error() => {
             let mut note = Record::object();
@@ -586,9 +575,7 @@ fn provenance(context: &Context<'_>) -> Result<Record, Failure> {
             note.set_record(
                 "raw",
                 context
-                    .env
-                    .get("CELL_PROV")
-                    .map(|value| os_text(value.as_encoded_bytes()))
+                    .variable("CELL_PROV")?
                     .map_or_else(|| NULL.to_record(), Record::from_text),
             );
             Ok(note)

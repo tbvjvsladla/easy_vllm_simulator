@@ -6,16 +6,15 @@ use crate::campaign_record::CampaignRecord as JsonRecord;
 use crate::dataset_prep::dump_failure;
 use crate::guidellm::Failure;
 use crate::lite_engine_log::decode_log_text;
-use crate::ospath;
-use crate::repeat_text::cat;
+use crate::repeat_text::native_text as cat;
 use crate::sweep_meta_scan as scan;
-use crate::wire_text::{wire_text, WireText};
 use agent_runtime_support::decimal::int_from_code_points;
 use agent_runtime_support::serde_json::Value;
 use num_bigint::BigInt;
+use std::path::Path;
 
-fn int_of(text: &WireText) -> Result<BigInt, Failure> {
-    int_from_code_points(text.code_points()).map_err(Failure::from)
+fn int_of(text: &str) -> Result<BigInt, Failure> {
+    int_from_code_points(text.chars().map(u32::from)).map_err(Failure::from)
 }
 
 /// `max-level`: one level's result as a JSON line (`ML`, `SE`, `ST` from the environment).
@@ -28,46 +27,31 @@ pub(super) fn max_level(context: &Context<'_>, console: &mut Console) -> Done {
     result.set_record("serve_smoke_exit", JsonRecord::from_integer(exit_status));
     result.set_record("status", JsonRecord::from_text(status));
     let shown = result.dumps_compact().map_err(dump_failure)?;
-    console.print(shown);
+    console.print_json(shown);
     Ok(())
 }
 
 /// `open(path, encoding="utf-8", errors="replace").read()`, or nothing for any `OSError`.
-fn read_text(path: &WireText) -> Vec<char> {
-    match crate::pyfs::read_bytes(path) {
+fn read_text(path: &Path) -> Vec<char> {
+    match crate::pyfs::native::read_bytes(path) {
         Ok(bytes) => decode_log_text(&bytes),
         Err(_) => Vec::new(),
     }
 }
 
-/// `text.split()`: the words between whitespace of any Unicode kind.
-fn words(text: &WireText) -> Vec<WireText> {
-    text.code_points()
-        .collect::<Vec<_>>()
-        .split(|&point| char::from_u32(point).is_some_and(char::is_whitespace))
-        .filter(|word| !word.is_empty())
-        .map(|word| WireText::from_code_points(word.to_vec()))
-        .collect()
-}
-
 /// A declared value of the config or manifest text, `"NA"`-style fallback applied by the caller.
-fn declared(text: &[char], key: &str) -> Option<WireText> {
-    scan::grep_yaml(text, key)
-        .filter(|value| !value.is_empty())
-        .map(|value| wire_text(&value))
+fn declared(text: &[char], key: &str) -> Option<String> {
+    scan::grep_yaml(text, key).filter(|value| !value.is_empty())
 }
 
-fn or_text(value: Option<WireText>, default: &str) -> WireText {
-    value.unwrap_or_else(|| wire_text(default))
+fn or_text(value: Option<String>, default: &str) -> String {
+    value.unwrap_or_else(|| default.to_owned())
 }
 
 /// One level's recorded result, or the `safe` default when the level directory has no readable result.
-fn level_result(max_dir: &WireText, level: &BigInt) -> Result<JsonRecord, Failure> {
-    let path = ospath::join_all(
-        &ospath::join_all(max_dir, &[&format!("level_{level}")]),
-        &["result.json"],
-    );
-    match JsonRecord::load_optional(&path)? {
+fn level_result(max_dir: &Path, level: &BigInt) -> Result<JsonRecord, Failure> {
+    let path = max_dir.join(format!("level_{level}")).join("result.json");
+    match JsonRecord::load_path(&path)? {
         Some(result) => Ok(result),
         None => {
             let mut standard = JsonRecord::object();
@@ -80,7 +64,7 @@ fn level_result(max_dir: &WireText, level: &BigInt) -> Result<JsonRecord, Failur
 
 /// `int(os.environ[name]) if os.environ.get(name) else None`.
 fn optional_count(context: &Context<'_>, name: &str) -> Result<JsonRecord, Failure> {
-    match context.non_empty(name) {
+    match context.non_empty(name)? {
         Some(text) => Ok(JsonRecord::from_integer(int_of(&text)?)),
         None => Ok(JsonRecord::NULL),
     }
@@ -89,38 +73,33 @@ fn optional_count(context: &Context<'_>, name: &str) -> Result<JsonRecord, Failu
 /// `max-index`: the index of the walk (`max_index.json` in `MAXDIR`) and one summary line.
 pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     // The original put the scripts directory on its import path first; the variable stays required.
-    context.required("SDIR")?;
+    context.required_path("SDIR")?;
     let config = context.required("CONFIG")?;
     let topology = context.required("TOPO")?;
-    let max_dir = context.required("MAXDIR")?;
-    let manifest = read_text(&context.required("MANIFEST")?);
-    let serve_config = read_text(&context.required("CFGYAML")?);
+    let max_dir = context.required_path("MAXDIR")?;
+    let manifest = read_text(&context.required_path("MANIFEST")?);
+    let serve_config = read_text(&context.required_path("CFGYAML")?);
     let gpu = or_text(declared(&manifest, "gpu_model"), "NA");
-    let gpu_key = crate::bench_naming::gpu_key_text(&gpu.to_string());
-    let vllm = match context.non_empty("EASY_VLLM_VERSION") {
+    let gpu_key = crate::bench_naming::gpu_key_text(&gpu);
+    let vllm = match context.non_empty("EASY_VLLM_VERSION")? {
         Some(version) => version,
-        None => or_text(
-            scan::comment_version(&serve_config).map(|v| wire_text(&v)),
-            "NA",
-        ),
+        None => or_text(scan::comment_version(&serve_config), "NA"),
     };
     let tensor_parallel = or_text(declared(&serve_config, "tensor-parallel-size"), "1");
     let mut levels: Vec<BigInt> = Vec::new();
-    for word in words(
-        &context
-            .env
-            .get("SAFE_LEVELS")
-            .map(|value| crate::wire_text::os_text(value.as_encoded_bytes()))
-            .unwrap_or_default(),
-    ) {
-        levels.push(int_of(&word)?);
+    for word in context
+        .variable("SAFE_LEVELS")?
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        levels.push(int_of(word)?);
     }
     levels.sort();
     let mut safe_levels = Vec::new();
     for level in &levels {
         safe_levels.push(level_result(&max_dir, level)?);
     }
-    let truncation = read_text(&ospath::join_all(&max_dir, &["truncation.log"]));
+    let truncation = read_text(&max_dir.join("truncation.log"));
     let truncated: Vec<_> = scan::split_lines(&truncation)
         .iter()
         .map(|line| scan::to_string(line))
@@ -133,7 +112,7 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     for (key, text) in [
         ("model", config.clone()),
         ("gpu_model", gpu),
-        ("gpu_key", gpu_key.into()),
+        ("gpu_key", gpu_key),
         ("vllm_version", vllm),
         ("topology", topology.clone()),
         ("tensor_parallel_size", tensor_parallel),
@@ -167,18 +146,20 @@ pub(super) fn max_index(context: &Context<'_>, console: &mut Console) -> Done {
     index.set_record("meta", meta);
     index.set_record("safe_levels", JsonRecord::array(safe_levels));
     index.set("truncated", Value::Array(truncated));
-    let output = ospath::join_all(&max_dir, &["max_index.json"]);
+    let output = max_dir.join("max_index.json");
     write_pretty(&output, &index, false)?;
-    console.print(cat!(
+    console.print_path(
         "[max_envelope] max_index.json → ",
-        output,
-        " (안전상한 max-model-len=",
-        ceiling_text,
-        " · 안전레벨 ",
-        level_count.to_string(),
-        " · 절삭 ",
-        truncated_count.to_string(),
-        ")"
-    ));
+        &output,
+        &cat!(
+            " (안전상한 max-model-len=",
+            ceiling_text,
+            " · 안전레벨 ",
+            level_count.to_string(),
+            " · 절삭 ",
+            truncated_count.to_string(),
+            ")"
+        ),
+    );
     Ok(())
 }

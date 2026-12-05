@@ -3,22 +3,18 @@
 //! uncaught failure) and checks what came out. The full behaviour contract is the registered checks, not this.
 use crate::error::{ErrorKind, Failure};
 
-use super::{execute, Console, Context, Ending, Operation, PROGRAM};
+use super::{execute, Console, Context, Ending, Line, Operation, PROGRAM};
 use crate::assemble_sweep_meta::MapEnv;
 use crate::cli::{write_stderr, Streams};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use std::ffi::OsString;
 use std::path::Path;
 
-fn arguments(words: &[&str]) -> Vec<WireText> {
-    words.iter().map(|word| wire_text(word)).collect()
-}
-
 fn run_one(operation: Operation, args: &[&str], env: &MapEnv, stdin: &str) -> (Console, Ending) {
-    let args = arguments(args);
+    let args: Vec<_> = args.iter().map(OsString::from).collect();
     let context = Context {
         args: &args,
         env,
-        stdin: wire_text(stdin),
+        stdin: stdin.as_bytes().to_vec(),
         clock: &|| "2030-01-02T03:04:05Z".to_string(),
     };
     let mut console = Console::default();
@@ -27,11 +23,12 @@ fn run_one(operation: Operation, args: &[&str], env: &MapEnv, stdin: &str) -> (C
 }
 
 fn first_line(console: &Console) -> String {
-    console
-        .stdout_lines()
-        .first()
-        .and_then(WireText::to_utf8)
-        .unwrap_or_default()
+    match console.lines.first() {
+        Some(Line::Text(line)) => line.clone(),
+        Some(Line::Json(line)) => line.as_str().unwrap_or_default().to_owned(),
+        Some(Line::Filesystem(bytes)) => String::from_utf8_lossy(bytes).into_owned(),
+        None => String::new(),
+    }
 }
 
 fn check_all(root: &Path) -> Result<usize, Vec<String>> {
@@ -103,7 +100,7 @@ fn check_all(root: &Path) -> Result<usize, Vec<String>> {
     );
     let (console, ended) = run_one(Operation::DatasetKind, &[&state], &env, "");
     expect(
-        console.stdout_lines().is_empty()
+        console.lines.is_empty()
             && matches!(&ended, Ending::Raised(failure) if matches!(failure, Failure::Builtin(ErrorKind::KeyError, _))),
         "a document without the member ends with the KeyError of the lookup",
     );
@@ -139,11 +136,7 @@ fn check_all(root: &Path) -> Result<usize, Vec<String>> {
         "",
     );
     expect(
-        ended == Ending::Exit(2)
-            && console
-                .stderr_text()
-                .to_utf8()
-                .is_some_and(|text| text.contains("existing evidence is preserved")),
+        ended == Ending::Exit(2) && console.errors.contains("existing evidence is preserved"),
         "sweep-path refuses to reuse an existing output directory",
     );
     if problems.is_empty() {

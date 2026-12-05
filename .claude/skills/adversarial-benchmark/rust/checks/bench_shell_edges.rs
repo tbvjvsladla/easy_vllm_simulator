@@ -4,17 +4,16 @@
 //! argument, variable and operation, the path normalisation of a claimed directory and the program's own start-up
 //! check. Every run uses a `PATH` that finds no program.
 
-use sweep_stop::wire_text::wire_text;
 #[path = "common.rs"]
 mod common;
 
+use agent_runtime_support::json::wire::Record;
 use common::{data_path, wire_file, wire_string};
 use std::ffi::OsString;
 use std::io::Write;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use agent_runtime_support::json::wire::Record;
 
 struct Ran {
     status: Option<i32>,
@@ -34,6 +33,11 @@ impl Ran {
 }
 
 fn run(args: &[&str], env: &[(&str, Vec<u8>)], stdin: &[u8], cwd: Option<&Path>) -> Ran {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    run_os(&args, env, stdin, cwd)
+}
+
+fn run_os(args: &[OsString], env: &[(&str, Vec<u8>)], stdin: &[u8], cwd: Option<&Path>) -> Ran {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bench_shell"));
     command.args(args).env_clear().env("PATH", "/nonexistent");
     for (name, value) in env {
@@ -80,8 +84,16 @@ fn text(value: &str) -> Vec<u8> {
 #[test]
 fn warm_fraction_is_cpythons_rounded_true_division() {
     let document = vectors();
-    for case in document.get("warm_fraction").and_then(Record::items).expect("fixture array") {
-        let args: Vec<String> = case.get("args").expect("args").items().expect("fixture array")
+    for case in document
+        .get("warm_fraction")
+        .and_then(Record::items)
+        .expect("fixture array")
+    {
+        let args: Vec<String> = case
+            .get("args")
+            .expect("args")
+            .items()
+            .expect("fixture array")
             .iter()
             .map(|value| wire_string(Some(value)))
             .collect();
@@ -114,10 +126,17 @@ fn contract() -> Record {
 fn plain_decimal_counts_are_values_under_the_recorded_contract() {
     // Leading zeros and an explicit plus sign are decimal values now (the original source refused `01`).
     let document = contract();
-    let rows = document.get("warm_fraction_values").and_then(Record::items).expect("fixture array");
+    let rows = document
+        .get("warm_fraction_values")
+        .and_then(Record::items)
+        .expect("fixture array");
     assert!(rows.len() >= 10);
     for row in rows {
-        let args: Vec<String> = row.get("args").expect("args").items().expect("fixture array")
+        let args: Vec<String> = row
+            .get("args")
+            .expect("args")
+            .items()
+            .expect("fixture array")
             .iter()
             .map(|value| wire_string(Some(value)))
             .collect();
@@ -158,10 +177,16 @@ fn warm_fraction_refuses_everything_outside_the_declared_grammar_without_evaluat
     let document = contract();
     let refusal = wire_string(document.get("refusal_stderr"));
     assert!(refusal.starts_with("[bench_shell] ERROR warm-fraction"));
-    let rows = document.get("warm_fraction_refused").and_then(Record::items).expect("fixture array");
+    let rows = document
+        .get("warm_fraction_refused")
+        .and_then(Record::items)
+        .expect("fixture array");
     assert!(rows.len() >= 20);
     for row in rows {
-        let args: Vec<String> = row.get("args").and_then(Record::items).expect("args")
+        let args: Vec<String> = row
+            .get("args")
+            .and_then(Record::items)
+            .expect("args")
             .iter()
             .map(|value| wire_string(Some(value)))
             .collect();
@@ -271,13 +296,13 @@ fn a_nul_in_the_path_is_the_loaders_error_for_both_operations_at_library_level()
     // The operating system cannot hand a NUL in argv, so this is a library context, not a fabricated CLI call.
     use sweep_stop::assemble_sweep_meta::MapEnv;
     use sweep_stop::bench_shell::{execute, Console, Context, Ending, Operation};
-    let args = [wire_text("a\0b")];
+    let args = [OsString::from("a\0b")];
     let env = MapEnv::new();
     let ended = |operation| {
         let context = Context {
             args: &args,
             env: &env,
-            stdin: wire_text(""),
+            stdin: Vec::new(),
             clock: &|| "2030-01-02T03:04:05Z".to_string(),
         };
         execute(operation, &context, &mut Console::default())
@@ -288,9 +313,43 @@ fn a_nul_in_the_path_is_the_loaders_error_for_both_operations_at_library_level()
 }
 
 #[test]
+fn shell_preserves_non_utf8_paths_and_rejects_non_utf8_text_arguments() {
+    let directory = scratch("native-arguments");
+    let path = directory.join(OsString::from_vec(b"measurement-\xff.json".to_vec()));
+    std::fs::write(&path, br#"{"measurement_ok":true}"#).expect("measurement");
+    let accepted = run_os(
+        &["measurement-ok".into(), path.into_os_string()],
+        &[],
+        b"",
+        None,
+    );
+    assert_eq!(accepted.status, Some(0));
+    assert!(accepted.stderr.is_empty());
+
+    let rejected = run_os(
+        &[
+            "warm-fraction".into(),
+            OsString::from_vec(vec![0xff]),
+            "3".into(),
+        ],
+        &[],
+        b"",
+        None,
+    );
+    assert_eq!(rejected.status, Some(2));
+    assert!(rejected.stdout.is_empty());
+    assert!(rejected.stderr.contains("argument 1 is not valid UTF-8"));
+    std::fs::remove_dir_all(directory).expect("remove scratch");
+}
+
+#[test]
 fn prefix_snapshot_sums_counters_like_cpython() {
     let document = vectors();
-    for case in document.get("prefix_snapshot").and_then(Record::items).expect("fixture array") {
+    for case in document
+        .get("prefix_snapshot")
+        .and_then(Record::items)
+        .expect("fixture array")
+    {
         let input = wire_string(case.get("stdin"));
         let want = wire_string(case.get("out"));
         let ran = run(&["prefix-snapshot"], &[], input.as_bytes(), None);
@@ -319,7 +378,11 @@ fn a_malformed_counter_is_the_valueerror_of_float() {
 fn prefix_record_computes_the_rate_with_exact_integer_division() {
     let document = vectors();
     let directory = scratch("record");
-    for case in document.get("prefix_record").and_then(Record::items).expect("fixture array") {
+    for case in document
+        .get("prefix_record")
+        .and_then(Record::items)
+        .expect("fixture array")
+    {
         let out = directory.join("record.json");
         let before = wire_string(case.get("before"));
         let after = wire_string(case.get("after"));
@@ -339,10 +402,7 @@ fn prefix_record_computes_the_rate_with_exact_integer_division() {
         assert_eq!(ran.status, Some(0), "{before} -> {after}");
         let written = std::fs::read_to_string(&out).expect("record");
         let parsed = common::wire_record(&written);
-        let rate = parsed
-            .get("hit_rate_run")
-            .cloned()
-            .expect("rate member");
+        let rate = parsed.get("hit_rate_run").cloned().expect("rate member");
         match (rate, case.get("hit_rate_run")) {
             (Record::Null, Some(Record::Null)) => {}
             (Record::Float(got), Some(Record::Float(want))) => {
@@ -424,8 +484,8 @@ fn init_env(sweep_id: Vec<u8>) -> Vec<(&'static str, Vec<u8>)> {
 }
 
 #[test]
-fn an_unencodable_value_leaves_the_chunks_before_it_in_the_file() {
-    let directory = scratch("partial-init");
+fn an_invalid_sweep_id_is_refused_before_creating_the_state_file() {
+    let directory = scratch("invalid-init-id");
     let state = directory.join("state.json");
     let ran = run(
         &["broad-init", state.to_str().unwrap()],
@@ -436,12 +496,9 @@ fn an_unencodable_value_leaves_the_chunks_before_it_in_the_file() {
     assert_eq!(ran.status, Some(1));
     assert_eq!(
         ran.last_line(),
-        "UnicodeEncodeError: 'utf-8' codec can't encode character '\\udcff' in position 2: surrogates not allowed"
+        "UnicodeError: environment variable SWEEP_ID is not valid UTF-8"
     );
-    assert_eq!(
-        std::fs::read(&state).expect("the file was opened before the dump"),
-        b"{\n  \"schema_version\": 1,\n  \"sweep_id\": ".to_vec()
-    );
+    assert!(!state.exists());
     let _ = std::fs::remove_dir_all(&directory);
 }
 

@@ -1,7 +1,6 @@
 //! Reads a live Native attachment from the upstream serving owner.
 
-use super::{Console, Context, Done, Stop};
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use super::{argument_text, Console, Context, Done, Stop};
 use agent_runtime_support::{json, serde_json::Value};
 use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -10,32 +9,37 @@ use std::path::{Component, Path};
 use std::process::{Command, Stdio};
 
 pub(super) fn read(context: &Context<'_>, console: &mut Console) -> Done {
-    let args = context
-        .args
-        .iter()
-        .map(WireText::to_utf8)
-        .collect::<Option<Vec<_>>>();
-    let result = match args.as_deref() {
-        Some([repo, topology, cell, run_id, campaign]) => {
-            verified(Path::new(repo), topology, cell, run_id, campaign)
-                .map(|attachment| attachment.line)
-        }
-        Some([repo, topology, cell, run_id, campaign, option, expected])
-            if topology == "single" && option == "--model-path" && !campaign.is_empty() =>
-        {
-            let repo = Path::new(repo);
-            verified(repo, topology, cell, run_id, campaign).and_then(|attachment| {
-                if attachment.line != *expected {
+    let result = (|| -> Result<String, String> {
+        match context.args {
+            [repo, topology, cell, run_id, campaign] => verified(
+                Path::new(repo),
+                argument_text(topology)?,
+                argument_text(cell)?,
+                argument_text(run_id)?,
+                argument_text(campaign)?,
+            )
+            .map(|attachment| attachment.line),
+            [repo, topology, cell, run_id, campaign, option, expected]
+                if topology == "single" && option == "--model-path" && !campaign.is_empty() =>
+            {
+                let repo = Path::new(repo);
+                let (cell, run_id, campaign) = (
+                    argument_text(cell)?,
+                    argument_text(run_id)?,
+                    argument_text(campaign)?,
+                );
+                let attachment = verified(repo, "single", cell, run_id, campaign)?;
+                if attachment.line != argument_text(expected)? {
                     return Err("serving attachment changed before reading its model path".into());
                 }
                 single_model_path(repo, campaign, cell, run_id)
-            })
+            }
+            _ => Err("native-attachment requires REPO TOPOLOGY CELL RUN_ID CAMPAIGN".into()),
         }
-        _ => Err("native-attachment requires REPO TOPOLOGY CELL RUN_ID CAMPAIGN".into()),
-    };
+    })();
     match result {
         Ok(value) => {
-            console.print(wire_text(&value));
+            console.print(value);
             Ok(())
         }
         Err(reason) => {

@@ -1,10 +1,11 @@
-use super::{native_attachment, Console, Context, Done, Stop};
+use super::{argument_text, native_attachment, Console, Context, Done, Stop};
 use crate::native_guidellm::Runner;
-use crate::wire_text::{wire_text, WireText, WireTextExt as _};
+use agent_runtime_support::json::wire::{self, Format, Record};
 use agent_runtime_support::{
     json,
     serde_json::{self, json, Value},
 };
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -65,12 +66,27 @@ impl Scope<'_> {
 }
 
 fn read_record(path: &Path) -> Result<Option<Value>, String> {
+    read_document(path, |text| {
+        json::from_str_unique(text).map_err(|e| e.to_string())
+    })
+}
+
+fn read_completion(path: &Path) -> Result<Option<Record>, String> {
+    read_document(path, |text| {
+        wire::from_str_unique(text)
+            .map(|document| Record::decode(document.root()))
+            .map_err(|e| e.to_string())
+    })
+}
+
+fn read_document<T>(
+    path: &Path,
+    decode: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<Option<T>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => {
             let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
-            json::from_str_unique(&text)
-                .map(Some)
-                .map_err(|e| e.to_string())
+            decode(&text).map(Some)
         }
         Ok(_) => Err(format!("invalid resource decision file {}", path.display())),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -88,6 +104,13 @@ fn nonce() -> Result<String, String> {
 }
 
 fn publish(path: &Path, record: &Value) -> io::Result<()> {
+    publish_document(path, |file| Ok(serde_json::to_writer_pretty(file, record)?))
+}
+
+fn publish_document(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let temporary = path.with_file_name(format!(".{}", nonce().map_err(io::Error::other)?));
     let mut file = OpenOptions::new()
         .write(true)
@@ -95,7 +118,7 @@ fn publish(path: &Path, record: &Value) -> io::Result<()> {
         .mode(0o600)
         .open(&temporary)?;
     let result = (|| {
-        serde_json::to_writer_pretty(&mut file, record)?;
+        write(&mut file)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         fs::hard_link(&temporary, path)
@@ -222,7 +245,7 @@ fn decision(request: &Value, scope: &Value, id: &str, choice: &str) -> Result<Va
 }
 
 fn print(console: &mut Console, value: &Value) {
-    console.print(wire_text(&value.to_string()));
+    console.print(value.to_string());
 }
 
 fn report(result: Result<(), String>, console: &mut Console) -> Done {
@@ -292,19 +315,21 @@ pub(super) fn check(context: &Context<'_>, console: &mut Console) -> Done {
             return Err("native-resource-check requires REPO TOPOLOGY CELL RUN CAMPAIGN ATTACHMENT BUDGET CLIENT RUNNER VERSION".into());
         };
         let live = scope.verified()?;
-        if live["attachment"] != *expected {
+        if live["attachment"] != argument_text(expected)? {
             return Err("serving attachment changed before capacity check".into());
         }
         let dir = scope.directory();
         if let Some(record) = read_record(&dir.join("request.json"))? {
             return show_pending(&dir, &live, &record, console);
         }
-        let budget_mib = budget.parse::<u64>().map_err(|e| e.to_string())?;
+        let budget_mib = argument_text(budget)?
+            .parse::<u64>()
+            .map_err(|e| e.to_string())?;
         let bytes = budget_bytes(budget_mib).ok_or("invalid declared benchmark budget")?;
         let installation = crate::native_guidellm_install::installed(
             Path::new(client),
             Path::new(runner),
-            version,
+            argument_text(version)?,
         )?;
         let observation = observe(&installation.supervisor, budget_mib)?;
         if scope.verified()? != live {
@@ -332,7 +357,7 @@ pub(super) fn check(context: &Context<'_>, console: &mut Console) -> Done {
 pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
     let scope_len = 6;
     if !matches!(context.args.get(scope_len..), Some([separator, subcommand, ..])
-        if separator.matches_text("--") && subcommand.matches_text("run"))
+        if separator == "--" && subcommand == "run")
     {
         return report(
             Err(
@@ -342,16 +367,13 @@ pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
             console,
         );
     }
-    let guide_args = context.args[scope_len + 1..]
-        .iter()
-        .map(|arg| crate::pyfs::os_string(arg).map_err(crate::pyfs::FsFailure::into_failure))
-        .collect::<Result<Vec<_>, _>>()?;
+    let guide_args = &context.args[scope_len + 1..];
     let result = args(&context.args[..scope_len], |scope, extra| {
         let [expected] = extra else {
             return Err("missing Native attachment".into());
         };
         let live = scope.verified()?;
-        if live["attachment"] != *expected {
+        if live["attachment"] != argument_text(expected)? {
             return Err("serving attachment changed before GuideLLM measurement".into());
         }
         let dir = scope.directory();
@@ -379,7 +401,7 @@ pub(super) fn measure(context: &Context<'_>, console: &mut Console) -> Done {
                 console,
             );
         }
-        let Some(observation) = runner.measure(&guide_args)? else {
+        let Some(observation) = runner.measure(guide_args)? else {
             return Ok(false);
         };
         publish_measurement_failure(
@@ -430,7 +452,7 @@ pub(super) fn reply(context: &Context<'_>, console: &mut Console) -> Done {
         let dir = scope.directory();
         let request =
             read_record(&dir.join("request.json"))?.ok_or("resource request is absent")?;
-        let reply = decision(&request, &live, id, choice)?;
+        let reply = decision(&request, &live, argument_text(id)?, argument_text(choice)?)?;
         if scope.verified()? != live {
             return Err("serving instance changed before recording the reply".into());
         }
@@ -442,28 +464,24 @@ pub(super) fn reply(context: &Context<'_>, console: &mut Console) -> Done {
 }
 
 fn args<T>(
-    arguments: &[WireText],
-    use_scope: impl FnOnce(Scope<'_>, &[String]) -> Result<T, String>,
+    arguments: &[OsString],
+    use_scope: impl FnOnce(Scope<'_>, &[OsString]) -> Result<T, String>,
 ) -> Result<T, String> {
-    let values = arguments
-        .iter()
-        .map(WireText::to_utf8)
-        .collect::<Option<Vec<_>>>()
-        .ok_or("resource decision inputs must be UTF-8")?;
-    let [repo, topology, cell, run, campaign, extra @ ..] = values.as_slice() else {
+    let [repo, topology, cell, run, campaign, extra @ ..] = arguments else {
         return Err(
             "resource decision requires a repository, topology, cell, run and campaign".into(),
         );
     };
+    let campaign = argument_text(campaign)?;
     if campaign.is_empty() {
         return Err("resource decision requires the expected campaign ID".into());
     }
     use_scope(
         Scope {
             repo: Path::new(repo),
-            topology,
-            cell,
-            run,
+            topology: argument_text(topology)?,
+            cell: argument_text(cell)?,
+            run: argument_text(run)?,
             campaign,
         },
         extra,
@@ -491,7 +509,7 @@ pub(super) fn lite_admit(context: &Context<'_>, console: &mut Console) -> Done {
                 print(console, &request);
                 Ok(true)
             }
-            Some(reply) if reply == expected && read_record(&dir.join("lite.json"))?.is_none() => Ok(false),
+            Some(reply) if reply == expected && read_completion(&dir.join("lite.json"))?.is_none() => Ok(false),
             Some(_) => Err("this serving run requires the selected owner action or has already completed verified lite".into()),
         }
     });
@@ -536,6 +554,7 @@ pub(super) fn lite(context: &Context<'_>, console: &mut Console) -> Done {
         let dir = scope.directory();
         let request =
             read_record(&dir.join("request.json"))?.ok_or("resource request is absent")?;
+        let id = argument_text(id)?;
         let expected = decision(&request, &live, id, LITE)?;
         if read_record(&dir.join("reply.json"))? != Some(expected) {
             return Err("verified lite requires the exact approved lite-only reply".into());
@@ -544,19 +563,35 @@ pub(super) fn lite(context: &Context<'_>, console: &mut Console) -> Done {
         if !verified_lite(&lite, &live) {
             return Err("lite raw is not PASS for this exact serving instance".into());
         }
-        let completion = json!({
+        let mut completion = Record::from(json!({
             "schema_version": 1, "kind": "native_guidellm_resource_lite",
-            "request_id": id, "scope": live, "lite_raw": raw, "benchmark_mode": "lite",
-        });
+            "request_id": id, "scope": live, "lite_raw": null, "benchmark_mode": "lite",
+        }));
+        completion.set(
+            "lite_raw",
+            crate::campaign_record::record_path(Path::new(raw)),
+        );
         let path = dir.join("lite.json");
-        match publish(&path, &completion) {
+        let encoded;
+        let published = if let Ok(native) = completion.project_checked() {
+            encoded = native.to_string();
+            publish(&path, &native)
+        } else {
+            encoded = completion
+                .encode_text(Format::Ascii)
+                .map_err(|error| crate::campaign_record::record_encode_failure(error).message())?
+                .into_utf8()
+                .expect("ASCII JSON");
+            publish_document(&path, |file| file.write_all(encoded.as_bytes()))
+        };
+        match published {
             Ok(()) => (),
             Err(e)
                 if e.kind() == io::ErrorKind::AlreadyExists
-                    && read_record(&path)? == Some(completion.clone()) => {}
+                    && read_completion(&path)? == Some(completion) => {}
             Err(e) => return Err(e.to_string()),
         }
-        print(console, &completion);
+        console.print(encoded);
         Ok(())
     });
     report(result, console)
@@ -567,6 +602,7 @@ pub(super) fn successor(context: &Context<'_>, console: &mut Console) -> Done {
         let [old_run, id] = extra else {
             return Err("native-resource-successor requires REPO TOPOLOGY CELL NEW_RUN CAMPAIGN OLD_RUN REQUEST_ID".into());
         };
+        let (old_run, id) = (argument_text(old_run)?, argument_text(id)?);
         if !native_attachment::safe_id(old_run) || old_run.len() > 64 || old_run == scope.run {
             return Err("the upstream owner must supply a different serving run ID".into());
         }

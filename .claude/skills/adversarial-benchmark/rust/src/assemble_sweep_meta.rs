@@ -20,9 +20,7 @@
 use crate::error::ErrorKind;
 
 use crate::campaign_record::record_encode_failure as dump_failure;
-use crate::campaign_record::{
-    record_path, CampaignField as JsonField, CampaignRecord as JsonRecord,
-};
+use crate::campaign_record::{CampaignField as JsonField, CampaignRecord as JsonRecord};
 use crate::guidellm::Failure;
 use crate::ospath::native as ospath;
 use crate::pyfs::native as fs;
@@ -233,10 +231,6 @@ fn required_path(env: &dyn EnvSource, name: &str) -> Flow<PathBuf> {
 
 fn non_empty(env: &dyn EnvSource, name: &str) -> Flow<Option<String>> {
     Ok(var(env, name)?.filter(|value| !value.is_empty()))
-}
-
-fn path_value(path: &Path) -> JsonRecord {
-    JsonRecord::Open(record_path(path)).into_native_if_lossless()
 }
 
 /// The `AttributeError` of `value.name` for a value that has no such attribute.
@@ -555,7 +549,7 @@ fn lite_block(env: &dyn EnvSource) -> Flow<JsonRecord> {
         Err(Failure::ExitReason(reason)) => Err(Stop::Reason(reason)),
         Err(failure) => {
             let mut map = JsonRecord::object();
-            map.set_record("raw_json", path_value(&raw_path));
+            map.set_record("raw_json", JsonRecord::from_path(&raw_path));
             map.set_record(
                 "error",
                 JsonRecord::from_text(cat!("lite_metrics 산정 실패: ", failure.message())),
@@ -574,7 +568,7 @@ fn lite_attempt(raw_path: &Path) -> Result<JsonRecord, Failure> {
     let verdict = crate::lite_metrics::read_lite_verdict_record(reading);
     let verdict = verdict.map_or(Value::Null, |own| text(own.label()));
     let mut block = JsonRecord::object();
-    block.set_record("raw_json", path_value(raw_path));
+    block.set_record("raw_json", JsonRecord::from_path(raw_path));
     block.set("lite_verdict", verdict);
     for name in [
         "gen_tps",
@@ -997,7 +991,7 @@ fn level_records(sweep_dir: &Path, cfg: &str, ordered: &[BigInt]) -> Flow<JsonRe
         entry.set_record("measured", measured.unwrap_or(NULL));
         entry.set_record(
             "bench_json",
-            path_value(&level_file(sweep_dir, level, &cat!("bench_", cfg, ".json"))),
+            JsonRecord::from_path(&level_file(sweep_dir, level, &cat!("bench_", cfg, ".json"))),
         );
         levels.push(entry);
     }

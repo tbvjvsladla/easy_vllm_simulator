@@ -85,16 +85,6 @@ impl CampaignRecord {
         Self::parse(&text).map(Self::into_native_if_lossless)
     }
 
-    pub(crate) fn parse_text(text: &WireText) -> Result<Self, wire::Error> {
-        if let Some(text) = text.to_utf8() {
-            Self::parse(&text).map(Self::into_native_if_lossless)
-        } else if let Ok(bytes) = text.os_bytes() {
-            wire::from_stdin(&bytes).map(|document| Self::Open(Record::decode(document.root())))
-        } else {
-            wire::from_code_points(text.code_points(), false).map(Self::Open)
-        }
-    }
-
     pub(crate) fn parse_open_line(text: &Text<'_>, trim: bool) -> Result<Self, wire::Error> {
         if !trim {
             return wire::from_code_points(text.code_points(), false).map(Self::Open);
@@ -118,13 +108,6 @@ impl CampaignRecord {
                 wire::from_stdin(bytes).map(|document| Self::Open(Record::decode(document.root())))
             }
         }
-    }
-
-    pub(crate) fn load_optional(path: &WireText) -> Result<Option<Self>, Failure> {
-        let Ok(path) = crate::pyfs::native_path(path) else {
-            return Ok(None);
-        };
-        Self::load_path(&path)
     }
 
     pub(crate) fn load_path(path: &std::path::Path) -> Result<Option<Self>, Failure> {
@@ -163,6 +146,10 @@ impl CampaignRecord {
         } else {
             Self::Open(Record::String(text))
         }
+    }
+
+    pub(crate) fn from_path(path: &std::path::Path) -> Self {
+        Self::Open(record_path(path)).into_native_if_lossless()
     }
 
     pub(crate) fn from_integer(number: BigInt) -> Self {
