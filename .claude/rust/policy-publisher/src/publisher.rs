@@ -1392,7 +1392,7 @@ fn ensure_report_scaffold(
 
 // ── raw-evidence source resolution ───────────────────────────────────────────────────────────────────────────
 
-/// `_resolve_src` -> (bytes, sha256).
+/// Read the resolved evidence bytes.
 fn resolve_src(repo_root: &Path, src: &str, prefix: &str) -> R<Vec<u8>> {
     if gate::is_absolute_path_string(src) {
         return fail(
@@ -2343,7 +2343,7 @@ pub fn cmd_publish_benchmark(ctx: &Ctx, a: &Args) -> R<Exit> {
     if verdict == "PASS" {
         if let Some(csrc) = cert_src_arg {
             let rel = require_canonical_bench_src(&repo_root, csrc, "benchmark", cert_prefix)?;
-            let (cbytes, _) = resolve_src(&repo_root, &rel, cert_prefix)?;
+            let cbytes = resolve_src(&repo_root, &rel, cert_prefix)?;
             let ctext = utf8_text(&cbytes);
             let (fields, ok) = match &ctext {
                 Some(t) => gate::parse_flat_certificate(t),
@@ -3017,7 +3017,7 @@ pub fn cmd_init(ctx: &Ctx, a: &Args) -> R<Exit> {
                     )
                 }
             };
-            let (rbytes, _) = resolve_src(&repo_root, &report_rel, "INIT_DOWNGRADE_REPORT")?;
+            let rbytes = resolve_src(&repo_root, &report_rel, "INIT_DOWNGRADE_REPORT")?;
             let (mc, mc_state) = measurement_config(&utf8_text(&rbytes).unwrap_or_default());
             let owner = load_classify(ctx)?;
             let kind_v = owner
@@ -3307,7 +3307,7 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
         "bench_report",
         prefix,
     )?;
-    let (rbytes, _) = resolve_src(&repo_root, &report_rel, prefix)?;
+    let rbytes = resolve_src(&repo_root, &report_rel, prefix)?;
     let (mc, state) = measurement_config(&utf8_text(&rbytes).unwrap_or_default());
     let mode = mc
         .as_ref()
@@ -3328,7 +3328,7 @@ pub fn cmd_publish_lite_report(ctx: &Ctx, a: &Args) -> R<Exit> {
     if let Some(csrc) = arg(a, "--certificate-src").filter(|x| !x.is_empty()) {
         let cp = "PUBLISH_LITE_REPORT_CERTIFICATE";
         let rel = require_canonical_bench_src(&repo_root, csrc, "benchmark", cp)?;
-        let (cbytes, _) = resolve_src(&repo_root, &rel, cp)?;
+        let cbytes = resolve_src(&repo_root, &rel, cp)?;
         let (fields, ok) = match utf8_text(&cbytes) {
             Some(t) => gate::parse_flat_certificate(&t),
             None => (gate::CertFields::default(), false),
