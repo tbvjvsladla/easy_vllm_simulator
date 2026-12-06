@@ -1,6 +1,7 @@
 //! Rust port of `.claude/policies/runtime/completion_gate.py`: the manifest-driven 3-state completion gate
 //! (`verify`) and the side-effect authorization gate (`authorize`). Same reason codes, messages, exit codes,
-//! JSON (sort_keys, indent=2, ensure_ascii=False) and filesystem rules (descriptor-relative O_NOFOLLOW walks).
+//! JSON formatting (sort_keys, indent=2, ensure_ascii=False) and descriptor-relative O_NOFOLLOW walks.
+//! Checked-evidence entries report type and identity without file or directory digests.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -349,19 +350,15 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// `_tree_fingerprint` -> Ok((hash, has_raw_evidence)) | Err(reason).
-fn tree_fingerprint(dir: &Fd) -> Result<(String, bool), &'static str> {
-    let mut names = fsx::listdir_fd(dir.raw()).map_err(|_| "tree_unreadable")?;
-    // Raw name bytes: for valid UTF-8 byte order is code point order, and a non-UTF-8 name is carried as bytes.
-    names.sort();
-    let mut records: Vec<u8> = Vec::new();
+/// Validate the evidence tree and report whether it contains nonempty raw evidence.
+fn tree_has_raw_evidence(dir: &Fd) -> Result<bool, &'static str> {
+    let names = fsx::listdir_fd(dir.raw()).map_err(|_| "tree_unreadable")?;
     let mut has_raw = false;
     for name in names {
         let st = fsx::lstatat(dir.raw(), &name).map_err(|_| "tree_unreadable")?;
         if fsx::is_lnk(&st) {
             return Err("tree_contains_symlink");
         }
-        let len_prefix = (name.len() as u32).to_be_bytes();
         if fsx::is_dir(&st) {
             let sub = fsx::openat(
                 dir.raw(),
@@ -369,12 +366,7 @@ fn tree_fingerprint(dir: &Fd) -> Result<(String, bool), &'static str> {
                 libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
             )
             .map_err(|_| "tree_unreadable")?;
-            let (sub_hash, sub_raw) = tree_fingerprint(&sub)?;
-            has_raw = has_raw || sub_raw;
-            records.push(b'D');
-            records.extend_from_slice(&len_prefix);
-            records.extend_from_slice(&name);
-            records.extend_from_slice(&unhex(&sub_hash));
+            has_raw |= tree_has_raw_evidence(&sub)?;
         } else if fsx::is_reg(&st) {
             let fd = fsx::openat(
                 dir.raw(),
@@ -382,26 +374,13 @@ fn tree_fingerprint(dir: &Fd) -> Result<(String, bool), &'static str> {
                 libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK,
             )
             .map_err(|_| "tree_unreadable")?;
-            let (h, _) = hash_fd(&fd, false);
-            if st.st_size > 0 {
-                has_raw = true;
-            }
-            records.push(b'F');
-            records.extend_from_slice(&len_prefix);
-            records.extend_from_slice(&name);
-            records.extend_from_slice(&unhex(&h));
+            fsx::read_all_dup(&fd).map_err(|_| "tree_unreadable")?;
+            has_raw |= st.st_size > 0;
         } else {
             return Err("tree_contains_special_file");
         }
     }
-    Ok((hex(&Sha256::digest(&records)), has_raw))
-}
-
-fn unhex(h: &str) -> Vec<u8> {
-    (0..h.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap_or(0))
-        .collect()
+    Ok(has_raw)
 }
 
 /// The result dict of `resolve_and_stat_evidence`.
@@ -410,7 +389,6 @@ pub struct Resolved {
     pub status: &'static str,
     pub kind: Option<&'static str>,
     pub sha256: Option<String>,
-    pub tree_sha256: Option<String>,
     pub content_bytes: Option<Vec<u8>>,
 }
 
@@ -457,12 +435,11 @@ pub fn resolve_and_stat_evidence(
             r.status = "wrong_type";
             return r;
         }
-        match tree_fingerprint(&fd) {
+        match tree_has_raw_evidence(&fd) {
             Err(_) => {
                 r.status = "wrong_type";
             }
-            Ok((h, has_raw)) => {
-                r.tree_sha256 = Some(h);
+            Ok(has_raw) => {
                 r.status = if has_raw { "ok" } else { "empty_tree" };
             }
         }
@@ -2090,7 +2067,7 @@ fn sibling_certificates_with_key(
     manifest_dir: &Path,
     cert_rel: &str,
     run_key: &[String],
-) -> Vec<(String, String)> {
+) -> Vec<(String, Vec<u8>)> {
     let parts = match lexical_components(manifest_dir, repo_root, cert_rel) {
         Some(p) if !p.is_empty() => p,
         _ => return vec![],
@@ -2128,26 +2105,18 @@ fn sibling_certificates_with_key(
             );
             continue;
         }
-        let (fields, ok) = match std::str::from_utf8(r.content_bytes.as_deref().unwrap_or(b"")) {
+        let Some(bytes) = r.content_bytes else {
+            continue;
+        };
+        let (fields, ok) = match std::str::from_utf8(&bytes) {
             Ok(t) => parse_flat_certificate(t),
             Err(_) => (Fields::default(), false),
         };
         if ok && certificate_run_key(&fields).as_deref() == Some(run_key) {
-            out.push((rel, r.sha256.unwrap_or_default()));
+            out.push((rel, bytes));
         }
     }
     out
-}
-
-fn resolved_out(r: Option<&Resolved>) -> (Value, Value, Value) {
-    match r {
-        None => (Value::Null, Value::Null, Value::Null),
-        Some(r) => (
-            opt_s(r.kind),
-            opt_s(r.sha256.as_deref()),
-            opt_s(r.tree_sha256.as_deref()),
-        ),
-    }
 }
 
 fn mapped_identity(mapped: &[(&'static str, Option<String>)]) -> Value {
@@ -2440,7 +2409,6 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
         return emit(sch, base_obj(&rs, &checked), 2);
     }
     if let Some(c) = &capacity {
-        let (ty, sha, tree) = resolved_out(cr_gate.as_ref());
         checked.set(
             "capacity_rejection.gate_evidence",
             D::new()
@@ -2453,9 +2421,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     "exists",
                     Value::Bool(cr_gate.as_ref().is_some_and(|r| r.ok())),
                 )
-                .put("type", ty)
-                .put("sha256", sha)
-                .put("tree_sha256", tree)
+                .put("type", opt_s(cr_gate.as_ref().and_then(|r| r.kind)))
                 .put("identity_checked", Value::Bool(false))
                 .put("identity_match", Value::Null)
                 .v(),
@@ -2621,7 +2587,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                     }
                 }
                 let run_key = certificate_run_key(&cf);
-                let mut duplicates: Vec<(String, String)> = vec![];
+                let mut duplicates = Vec::new();
                 match &run_key {
                     None => {
                         identity_ok = false;
@@ -2655,9 +2621,9 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                         );
                         if !duplicates.is_empty() {
                             identity_ok = false;
-                            let same = duplicates
-                                .iter()
-                                .all(|(_, d)| Some(d.as_str()) == r.sha256.as_deref());
+                            let same = duplicates.iter().all(|(_, bytes)| {
+                                Some(bytes.as_slice()) == r.content_bytes.as_deref()
+                            });
                             let dpaths: Vec<&str> =
                                 duplicates.iter().map(|(p, _)| p.as_str()).collect();
                             rs.add(
@@ -2903,7 +2869,6 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
             }
         }
 
-        let (ty, sha, tree) = resolved_out(r);
         checked.set(
             key,
             D::new()
@@ -2916,9 +2881,7 @@ pub fn cmd_verify(sch: &Schemas, env: &Env, manifest_arg: &str, repo_root_arg: O
                         .unwrap_or(Value::Null),
                 )
                 .put("exists", Value::Bool(exists))
-                .put("type", ty)
-                .put("sha256", sha)
-                .put("tree_sha256", tree)
+                .put("type", opt_s(r.and_then(|r| r.kind)))
                 .put("identity_checked", Value::Bool(identity_checked))
                 .put("identity_match", identity_match.clone())
                 .v(),
